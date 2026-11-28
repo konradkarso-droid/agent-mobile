@@ -238,4 +238,27 @@ class AddressInRibbonTest {
     fun `пустая лента — правило без лица`() {
         assertEquals(Address.AGENT, Coordinates.addressInRibbon(emptyList(), "Что снилось?", 0L))
     }
+
+    // Порог тишины — параметр (gate.ChatFeed.CONVERSATION_SILENCE_MS): разговор
+    // чата живёт дольше часового эпизода, и наследование адреса живёт с ним,
+    // а не обрывается раньше самого разговора.
+
+    @Test
+    fun `с порогом разговора чата пауза в пару часов адрес не обрывает`() {
+        val history = listOf("Как меня зовут?" to 0L)
+        val threeHours = 3 * hour
+        assertEquals(
+            Address.OWNER,
+            Coordinates.addressInRibbon(history, "А про чай?", threeHours - 1, silenceMs = threeHours),
+        )
+    }
+
+    @Test
+    fun `пауза дольше порога разговора адрес обрывает и с ним`() {
+        val history = listOf("Как меня зовут?" to 0L)
+        assertEquals(
+            Address.AGENT,
+            Coordinates.addressInRibbon(history, "А про чай?", 3 * hour + 1, silenceMs = 3 * hour),
+        )
+    }
 }

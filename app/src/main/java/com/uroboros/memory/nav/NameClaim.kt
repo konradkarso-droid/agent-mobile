@@ -80,14 +80,22 @@ object NameClaim {
      * Последнее заявление имени собеседника [person] в его записях. Записи,
      * ждущие проверки и отвергнутые, не смотрятся — как в портрете. Кто
      * сказал — Coordinates.speakerOf с ключом владельца [ownerKey].
+     *
+     * У записи с ключом канала подпись снимается (ForeignSpeech.unsigned):
+     * слова владельца из телеграма, сказанные до отметки «это я», лежат с
+     * подписью его тогдашнего имени («Конрад: Меня зовут Конрад»), и без
+     * снятия имя в них не находилось бы никогда — заявка не совпадает с
+     * началом предложения, пока перед ним стоит подпись. Записи с экрана —
+     * без ключа и без подписи, у них текст как есть.
      */
     fun of(records: List<Sticker>, person: PersonKey = PersonKey.OWNER, ownerKey: String? = null): Result {
         val own = records.filter {
             Coordinates.speakerOf(it, ownerKey) == person && !it.reviewPending && it.rejectedAt == null
         }
         val claims = own.mapNotNull { r ->
-            val mine = ForeignSpeech.ownSentences(r.content)
-            PersonForm.of(r.content).sentences.withIndex()
+            val text = if (r.speaker == null) r.content else ForeignSpeech.unsigned(r.content)
+            val mine = ForeignSpeech.ownSentences(text)
+            PersonForm.of(text).sentences.withIndex()
                 .firstNotNullOfOrNull { (i, s) -> if (mine.getOrElse(i) { true }) claimed(s.sentence) else null }
                 ?.let { r to it }
         }

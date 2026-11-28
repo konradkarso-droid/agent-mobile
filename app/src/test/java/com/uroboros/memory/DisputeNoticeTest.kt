@@ -1,7 +1,9 @@
 package com.uroboros.memory
 
+import com.uroboros.memory.nav.TestVerbs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -30,6 +32,10 @@ import org.junit.Test
  */
 class DisputeNoticeTest {
 
+    /** Таблица глаголов — как на телефоне (см. nav.TestVerbs): «о себе» считается по лицу глагола. */
+    @Before
+    fun verbs() = TestVerbs.install()
+
     /**
      * Записи, сказанные человеком, — обычный случай этих проверок.
      * Происхождение сверке нужно ровно для одного запрета (пара из двух
@@ -40,6 +46,41 @@ class DisputeNoticeTest {
 
     private fun reported(vararg texts: String) =
         texts.map { DisputeNotice.Record(it, SourceKind.AGENT_INFERRED.name) }
+
+    /** Слова разных людей о себе — с ключами канала: пара разводится до модели. */
+    private val ownerKey = "tg:user:1"
+    private val otherKey = "tg:user:2"
+
+    private val mine = "Я работаю по субботам"
+    private val foreign = "Пракс: Я не работаю по субботам"
+
+    @Test
+    fun `слова разных людей о себе сверкой не спорят`() {
+        val records = listOf(
+            DisputeNotice.Record(mine, SourceKind.USER_STATED.name),
+            DisputeNotice.Record(foreign, SourceKind.USER_STATED.name, otherKey),
+        )
+        // И между собой, и с репликой владельца.
+        assertEquals(DisputeNotice.Result.Clean, DisputeNotice.of(records, mine, ownerKey))
+        assertEquals(DisputeNotice.Result.Clean, DisputeNotice.of(records, ownerKey = ownerKey))
+    }
+
+    @Test
+    fun `слова одного человека о себе сверкой спорят как прежде`() {
+        assertEquals(
+            DisputeNotice.Result.Found::class.java,
+            DisputeNotice.of(said(mine, "Я не работаю по субботам"), mine, ownerKey)::class.java,
+        )
+    }
+
+    @Test
+    fun `слова разных людей об одном факте сверкой спорят как прежде`() {
+        val records = listOf(
+            DisputeNotice.Record("Магазин открывается в восемь", SourceKind.USER_STATED.name),
+            DisputeNotice.Record("Магазин открывается в девять", SourceKind.USER_STATED.name, otherKey),
+        )
+        assertEquals(DisputeNotice.Result.Found::class.java, DisputeNotice.of(records, ownerKey = ownerKey)::class.java)
+    }
 
     private val instrument = "Мой любимый инструмент — рубанок с деревянной колодкой"
     private val instrumentDenied = "Мой любимый инструмент — не рубанок с деревянной колодкой"

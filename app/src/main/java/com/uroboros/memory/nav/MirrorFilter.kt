@@ -57,6 +57,20 @@ import com.uroboros.memory.nav.Coordinates.Address
  *    правило не трогает: там агент — половина вопроса. Записи владельца это
  *    правило не касается: его обращения к агенту снимает граница (правило 0).
  *
+ * 4. НА ВОПРОС О СОБЕСЕДНИКЕ (адрес «владелец» и «владелец и агент») не
+ *    приходит и запись ДРУГОГО ЧЕЛОВЕКА ИЗ КАНАЛА (ключ канала не равен ключу
+ *    владельца): слова людей из телеграма лежат с тем же провенансом, что
+ *    слова владельца («со слов пользователя»), и без этого правила чужое «я»
+ *    читалось бы словами владельца — подпись «Твои слова» на записи Пракса
+ *    врала бы в обе стороны: и модели, и человеку. Ошибка в сторону пропуска,
+ *    как у портрета (nav.Portrait): запись чужого человека не отвечает за
+ *    слова владельца о себе. На остальных адресах к чужой записи идёт то же
+ *    правило, что ко всем: своим «я» на вопрос к агенту она не приходит
+ *    (правило 2), смешанная не приходит никуда (правило 1). Кто владелец,
+ *    решает отметка «это я» на экране врат ([ownerKey]): не отмечен — его
+ *    собственные слова из канала числятся чужой персоной, ошибка в ту же
+ *    сторону.
+ *
  * Что приходит, как прежде:
  *  - запись владельца о собеседнике без его «я» («Будет тебе новый опыт») —
  *    агент принимает её своей новостью;
@@ -74,12 +88,18 @@ import com.uroboros.memory.nav.Coordinates.Address
  */
 object MirrorFilter {
 
+    /** Чужая персона — не владелец и не агент (правило 4 в описании объекта). */
+    private fun foreign(key: PersonKey?): Boolean =
+        key != null && key != PersonKey.OWNER && key != PersonKey.AGENT
+
     /**
      * Проходит ли запись на вопрос с адресом [address]. [retell] — таблица
      * разворота, если он доступен; null — недоступен, смешанные снимаются все.
+     * [ownerKey] — ключ владельца из канала (отметка «это я»): без него
+     * `source` чужих слов из канала читался бы как слова владельца.
      */
-    fun keeps(record: Sticker, address: Address, retell: RetellTable? = null): Boolean =
-        shown(record, address, retell) != null
+    fun keeps(record: Sticker, address: Address, retell: RetellTable? = null, ownerKey: String? = null): Boolean =
+        shown(record, address, retell, ownerKey) != null
 
     /** Текст записи, как он идёт модели: [retold] — пересказом, иначе цитатой. */
     data class Shown(val text: String, val retold: Boolean)
@@ -87,12 +107,13 @@ object MirrorFilter {
     /**
      * Как запись идёт модели на вопрос с адресом [address]; null — снята.
      * Одно место решения для отбора (снять или нет) и для экрана (что подать):
-     * граница (правило 0), затем агент о себе на вопрос о владельце (правило
-     * 3), затем смешанная (правило 1), затем чужое «я» на вопрос к агенту
-     * (правило 2).
+     * граница (правило 0), затем чужая персона на вопросе о собеседнике
+     * (правило 4), затем агент о себе на вопрос о владельце (правило 3), затем
+     * смешанная (правило 1), затем чужое «я» на вопрос к агенту (правило 2).
      */
-    fun shown(record: Sticker, address: Address, retell: RetellTable? = null): Shown? {
-        val speaker = Coordinates.speakerOf(record.source) ?: return Shown(record.content, retold = false)
+    fun shown(record: Sticker, address: Address, retell: RetellTable? = null, ownerKey: String? = null): Shown? {
+        val speaker = Coordinates.speakerOf(record, ownerKey) ?: return Shown(record.content, retold = false)
+        if (foreign(speaker) && (address == Address.OWNER || address == Address.BOTH)) return null
         if (speaker == PersonKey.OWNER && (address == Address.OWNER || address == Address.BOTH)) {
             return bounded(record.content)?.let { Shown(it, retold = false) }
         }
@@ -131,9 +152,9 @@ object MirrorFilter {
      * из правила 1; иначе null. Вызывается из [shown], после границы: на
      * адресах «владелец» и «оба» смешанной записи владельца сюда не доходит.
      */
-    fun retold(record: Sticker, address: Address, retell: RetellTable?): String? {
+    fun retold(record: Sticker, address: Address, retell: RetellTable?, ownerKey: String? = null): String? {
         if (retell == null || address == Address.AGENT) return null
-        if (Coordinates.speakerOf(record.source) != PersonKey.OWNER) return null
+        if (Coordinates.speakerOf(record, ownerKey) != PersonKey.OWNER) return null
         if (!isMixed(record.content)) return null
         return Retelling.retell(record.content, retell).text
     }
@@ -152,8 +173,13 @@ object MirrorFilter {
     }
 
     /** Прошедшие записи в прежнем порядке и число снятых. */
-    fun apply(records: List<Sticker>, address: Address, retell: RetellTable? = null): Pair<List<Sticker>, Int> {
-        val kept = records.filter { keeps(it, address, retell) }
+    fun apply(
+        records: List<Sticker>,
+        address: Address,
+        retell: RetellTable? = null,
+        ownerKey: String? = null,
+    ): Pair<List<Sticker>, Int> {
+        val kept = records.filter { keeps(it, address, retell, ownerKey) }
         return kept to (records.size - kept.size)
     }
 
@@ -174,9 +200,10 @@ object MirrorFilter {
         }
         return when (address) {
             Address.AGENT -> "адрес — агент · снято записей с чужим «я»: $removed"
-            // На этих адресах снимает граница (правило 0), смешанных после неё нет.
-            Address.OWNER -> "адрес — владелец · снято границей (обращения к агенту) и записей агента о себе: $removed"
-            Address.BOTH -> "адрес — владелец и агент · снято границей (обращения к агенту): $removed"
+            // На этих адресах снимает граница (правило 0), чужие персоны
+            // (правило 4) и записи агента о себе; смешанных после границы нет.
+            Address.OWNER -> "адрес — владелец · снято границей (обращения к агенту), чужими персонами и записями агента о себе: $removed"
+            Address.BOTH -> "адрес — владелец и агент · снято границей (обращения к агенту) и чужими персонами: $removed"
             Address.UNDEFINED -> "адрес не определён · снято смешанных: $removed$retellPart"
         }
     }

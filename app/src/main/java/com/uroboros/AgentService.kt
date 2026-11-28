@@ -708,7 +708,7 @@ class AgentService : Service() {
             showJudgeLine("Не сужу: судить нечего — память с прошлой проверки не менялась.")
             return
         }
-        if (!JudgeLauncher(applicationContext, engine).hasPending(modelUri)) {
+        if (!JudgeLauncher(applicationContext, engine) { ChatPrefs.owner(applicationContext)?.key?.id }.hasPending(modelUri)) {
             nothingToJudgeAt = memoryPrint
             showJudgeLine("Не сужу: в автоматической очереди новых пар нет.")
             return
@@ -1084,7 +1084,7 @@ class AgentService : Service() {
             val report = try {
                 acquireWakeLock(budgetMs)
                 val nightLine = loadForNight()
-                val judged = JudgeLauncher(applicationContext, objects.llmEngine)
+                val judged = JudgeLauncher(applicationContext, objects.llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id }
                     .runAndReport(modelIdentity, budgetMs) { done ->
                         val now = System.currentTimeMillis()
                         _state.value = RunState.Running(startedAt, done, now, self)

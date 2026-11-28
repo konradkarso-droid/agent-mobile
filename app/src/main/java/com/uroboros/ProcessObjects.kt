@@ -4,6 +4,7 @@ import com.uroboros.will.tasks.ChatTasks
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import android.content.Context
+import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.gate.store.GateTokenStore
 import com.uroboros.llm.BuildSelfDescription
 import com.uroboros.llm.ConversationTurns
@@ -151,7 +152,10 @@ object ProcessObjects {
             tasks.watchdogCut()
         }
         return Held(
-            mediator = TrustedMediator(app),
+            // Ключ владельца из канала — память получает его здесь, а не читает
+            // настройки канала сама: слой памяти не знает о канале, но обязан
+            // знать, чьи слова из канала — слова владельца (отметка «это я»).
+            mediator = TrustedMediator(app) { ChatPrefs.owner(app)?.key?.id },
             watchdog = watchdog,
             llmEngine = llmEngine,
             turns = turns,

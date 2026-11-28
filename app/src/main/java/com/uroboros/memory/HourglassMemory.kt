@@ -695,6 +695,18 @@ class HourglassMemory(
      * Умолчание — словарь приложения (nav.LemmaHolder); тест подаёт свой.
      */
     private val lemmas: () -> LemmaDictionary? = { LemmaHolder.loaded },
+    /**
+     * Ключ владельца в канале (отметка «это я», gate.ChatPrefs): без него
+     * зеркало, проверка противоречий, судья и поправка о себе читали бы
+     * `source` чужих слов из канала как слова владельца. Читается на каждом
+     * деле, а не один раз при сборке: отметку можно поставить и позже.
+     * Передаётся поставщик, а не значение, чтобы живое состояние канала не
+     * застряло в памяти процесса на его срок. Умолчание null — не отмечен;
+     * так собирается в тестах без Android, и чужие персоны от этого только
+     * расходятся с владельцем, а не сливаются с ним (ошибка в безопасную
+     * сторону, как у портрета).
+     */
+    private val ownerKey: () -> String? = { null },
 ) {
 
     /**
@@ -1026,8 +1038,9 @@ class HourglassMemory(
         // модель получит её пересказом (nav.Retelling).
         val mirrorOn = purpose == RetrievalPurpose.ANSWERING_USER
         val retell = RetellHolder.table
+        val speakerKey = ownerKey()
         fun mirrored(found: List<Sticker>): List<Sticker> =
-            if (mirrorOn) MirrorFilter.apply(found, address, retell).first else found
+            if (mirrorOn) MirrorFilter.apply(found, address, retell, speakerKey).first else found
         val anchoredKept = mirrored(anchored?.stickers.orEmpty())
         val anchoredIds = anchoredKept.mapTo(HashSet()) { it.id }
         val questionKept = anchoredKept + mirrored(question?.stickers.orEmpty()).filterNot { it.id in anchoredIds }
@@ -1038,7 +1051,7 @@ class HourglassMemory(
         val mirrorRemoved = if (!mirrorOn) 0 else
             (anchored?.stickers.orEmpty() + question?.stickers.orEmpty() + theme?.stickers.orEmpty() +
                 coldAnchored?.stickers.orEmpty() + cold?.stickers.orEmpty())
-                .filterNot { MirrorFilter.keeps(it, address, retell) }
+                .filterNot { MirrorFilter.keeps(it, address, retell, speakerKey) }
                 .mapTo(HashSet()) { it.id }.size
 
         // Без просьбы холод садится как на просьбу, если горячее по якорям
@@ -1934,7 +1947,7 @@ class HourglassMemory(
             ReviewEntry.FAILURE
         } else {
             try {
-                if (RiskTrigger.evaluate(sticker, hotPool).shouldReview) ReviewEntry.DISPUTE
+                if (RiskTrigger.evaluate(sticker, hotPool, ownerKey()).shouldReview) ReviewEntry.DISPUTE
                 else ReviewEntry.CLEAN
             } catch (e: Exception) {
                 ReviewEntry.FAILURE
@@ -1971,7 +1984,7 @@ class HourglassMemory(
      */
     private suspend fun correctOwn(saved: Sticker): List<Long> =
         try {
-            OwnCorrection.superseded(saved, dao.getAll())
+            OwnCorrection.superseded(saved, dao.getAll(), ownerKey())
                 .filter { reject(it.id, RejectPath.CORRECTED) == RejectOutcome.DONE }
                 .map { it.id }
         } catch (e: Exception) {
@@ -2034,7 +2047,7 @@ class HourglassMemory(
     suspend fun recheckForAccept(sticker: Sticker): RecheckOutcome =
         try {
             val hotPool = dao.getByTagInLayers(sticker.tag, HOT_LAYERS)
-            val decision = RiskTrigger.evaluate(sticker, hotPool)
+            val decision = RiskTrigger.evaluate(sticker, hotPool, ownerKey())
             val opponentId = decision.contradictionCandidateId
             if (opponentId != null) RecheckOutcome.Disputes(opponentId)
             else RecheckOutcome.Clean
@@ -2187,8 +2200,10 @@ class HourglassMemory(
                 // Пара из двух отчётов агента не сравнивается — почему, см.
                 // RiskTrigger.bothAgentReports. В счёт сравнений она не идёт:
                 // счёт отвечает на вопрос «сколько пар правило посмотрело», и
-                // несравниваемая пара его завышала бы.
+                // несравниваемая пара его завышала бы. Слова разных людей о
+                // себе — тот же запрет (RiskTrigger.differentPeopleAboutSelf).
                 if (RiskTrigger.bothAgentReports(sticker.source, other.source)) continue
+                if (RiskTrigger.differentPeopleAboutSelf(sticker, other, ownerKey())) continue
                 comparisons++
                 val pairMarks = RiskTrigger.contradictionMarks(sticker.content, other.content)
                 if (pairMarks.isEmpty()) continue
@@ -2202,6 +2217,7 @@ class HourglassMemory(
             for (other in dao.getByTagInLayers(sticker.tag, COLD_LAYERS)) {
                 if (other.id == sticker.id) continue
                 if (RiskTrigger.bothAgentReports(sticker.source, other.source)) continue
+                if (RiskTrigger.differentPeopleAboutSelf(sticker, other, ownerKey())) continue
                 comparisons++
                 val pairMarks = RiskTrigger.contradictionMarks(sticker.content, other.content)
                 if (pairMarks.isEmpty()) continue

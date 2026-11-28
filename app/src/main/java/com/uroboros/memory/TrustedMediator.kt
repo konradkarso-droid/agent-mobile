@@ -107,7 +107,18 @@ sealed class SaveResult {
  * дыры №4, она затрагивает уже оттестированную логику ранжирования и делается
  * отдельно, не в один заход с изменением контракта записи.
  */
-class TrustedMediator(context: Context) {
+class TrustedMediator(
+    context: Context,
+    /**
+     * Ключ владельца в канале (отметка «это я», gate.ChatPrefs) — поставщиком, а
+     * не значением: отметка живёт в настройках канала и меняется без смены
+     * памяти. Слой памяти не ходит в настройки канала сам (ARCHITECTURE §1) —
+     * ключ приносит тот, кто собрал фасад. Умолчание null — не отмечен; так
+     * слова владельца из канала числятся чужой персоной (ошибка в безопасную
+     * сторону), а не наоборот.
+     */
+    private val ownerKey: () -> String? = { null },
+) {
     private val dao = MemoryDatabase.getInstance(context).stickerDao()
 
     /**
@@ -120,7 +131,7 @@ class TrustedMediator(context: Context) {
      */
     private val reviewWitness = ReviewWitness(PrefsReviewWitnessStore(context))
 
-    private val hourglass = HourglassMemory(dao, reviewWitness)
+    private val hourglass = HourglassMemory(dao, reviewWitness, ownerKey = ownerKey)
     private val snapshotDao = MemoryDatabase.getInstance(context).lastStableSnapshotDao()
 
     /**

@@ -82,4 +82,28 @@ class SpeakerKeyTest {
         val image = Sticker(id = 1, content = "Я на картинке", source = SourceKind.OCR_EXTRACTED.name)
         assertNull(Coordinates.speakerOf(image, owner))
     }
+
+    // Слова владельца из канала, сказанные ДО отметки «это я»: лежат с
+    // подписью тогдашнего имени, а числятся его (ключ совпал). Подпись — его
+    // собственная, и портрет и имя снимают её, как снимают чужим персонам.
+
+    @Test
+    fun `портрет владельца читает его слова из канала без подписи`() {
+        val records = listOf(
+            record(1, "Конрад: По профессии я химик.", owner),
+            record(2, "Я люблю поезда.", other),
+        )
+        val mine = Portrait.of(records, ownerKey = owner).passed.map { it.sentence }
+        assertTrue(mine.toString(), "По профессии я химик." in mine)
+        assertFalse(mine.toString(), "Я люблю поезда." in mine)
+    }
+
+    @Test
+    fun `имя владельца, заявленное в канале до отметки, находится`() {
+        val records = listOf(
+            record(1, "Меня зовут Пётр.", at = now - 1),
+            record(2, "Конрад: Меня зовут Конрад.", owner),
+        )
+        assertEquals("Конрад", NameClaim.of(records, ownerKey = owner).found?.name)
+    }
 }

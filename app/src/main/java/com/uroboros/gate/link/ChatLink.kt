@@ -1268,9 +1268,19 @@ object ChatLink {
         return window.lines.dropLast(asked.size).filter { !it.isAgent }
     }
 
-    /** Адрес вопроса этого хода (Coordinates.addressInRibbon) — одно место для записей и описания ночи. */
+    /**
+     * Адрес вопроса этого хода (Coordinates.addressInRibbon) — одно место для
+     * записей и описания ночи. Порог тишины — разговорный (ChatFeed.
+     * CONVERSATION_SILENCE_MS): пока разговор чата жив, наследование адреса
+     * живёт с ним, а не с часом экранного эпизода — час обрывал его раньше
+     * самого разговора, и безличное «А про чай?» после паузы в пару часов
+     * теряло адрес «владелец» и записи о себе с ним.
+     */
     private fun addressOf(window: ChatFeed.Window, question: String, now: Long): Coordinates.Address =
-        Coordinates.addressInRibbon(earlierWords(window).map { it.text to it.at }, question, now)
+        Coordinates.addressInRibbon(
+            earlierWords(window).map { it.text to it.at }, question, now,
+            silenceMs = ChatFeed.CONVERSATION_SILENCE_MS,
+        )
 
     /** Сверка прошлого ответа в чате: заявки без опоры (null — не сверялось) и почему не сверялось. */
     private class Claims(val found: List<SelfClaim.Unsupported>?, val why: String?)
@@ -1405,8 +1415,11 @@ object ChatLink {
                 ownSpeechFound = if (own.asked) own.said.size else null,
                 ownSpeechServiceDropped = own.serviceDropped,
             )
-            val lines = found.stickers.map {
-                RecallLines.of(it, address, RetellHolder.table, now, if (it.createdAt < conversationStart) 0 else 1, 1).text
+            val lines = found.stickers.mapNotNull {
+                RecallLines.of(
+                    it, address, RetellHolder.table, now, if (it.createdAt < conversationStart) 0 else 1, 1,
+                    ownerKey = owner?.key?.id,
+                )?.text
             }
             val mine = ownLines(found.ownSpeechSeated)
             Recall(

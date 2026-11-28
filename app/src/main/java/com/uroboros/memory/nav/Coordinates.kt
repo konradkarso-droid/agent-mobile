@@ -37,7 +37,17 @@ object Coordinates {
      * облако, портрет и имя.
      */
     fun speakerOf(record: Sticker, ownerKey: String?): PersonKey? =
-        record.speaker?.let { if (it == ownerKey) PersonKey.OWNER else PersonKey(it) } ?: speakerOf(record.source)
+        speakerOf(record.source, record.speaker, ownerKey)
+
+    /**
+     * То же по частям записи — [source] и ключ канала [speaker] по отдельности.
+     * Одно место на всех, кому запись передана не целиком: сверка поданного
+     * (memory.DisputeNotice) собирает своё «кто сказал» из тех же полей, и
+     * второй реализации здесь не место — разойдясь, они дали бы зеркалу и
+     * сверке разных говорящих.
+     */
+    fun speakerOf(source: String, speaker: String?, ownerKey: String?): PersonKey? =
+        speaker?.let { if (it == ownerKey) PersonKey.OWNER else PersonKey(it) } ?: speakerOf(source)
 
     fun speakerOf(source: String): PersonKey? = when (source) {
         SourceKind.USER_STATED.name -> PersonKey.OWNER
@@ -82,8 +92,12 @@ object Coordinates {
         return About(persons, form.unclear)
     }
 
-    /** «О ком» записи памяти целиком: кто сказал — по `source`. */
-    fun aboutRecord(content: String, source: String): About = aboutOf(content, speakerOf(source))
+    /**
+     * «О ком» записи памяти целиком: кто сказал — по `source` и ключу канала
+     * ([speakerOf] с ключом владельца), не по одному `source`.
+     */
+    fun aboutRecord(content: String, source: String, speaker: String? = null, ownerKey: String? = null): About =
+        aboutOf(content, speakerOf(source, speaker, ownerKey))
 
     /** Подпись «кто → о ком» для прибора: «владелец → владелец+агент». */
     fun mark(speaker: PersonKey?, about: About): String {
@@ -200,21 +214,36 @@ object Coordinates {
     /**
      * Адрес нового вопроса с учётом прошлых вопросов владельца той же ленты:
      * адреса считаются по порядку, продолжение наследует адрес прошлого
-     * вопроса только в том же эпизоде (Episodes.startsNew — тишина дольше
-     * часа его обрывает). Ходы, начатые агентом (пустой вопрос), пропускаются.
+     * вопроса только в том же эпизоде (Episodes.startsNew). Ходы, начатые
+     * агентом (пустой вопрос), пропускаются.
+     *
+     * ПОРОГ ТИШИНЫ — ПАРАМЕТР, А НЕ ЧАС. У ленты экрана и у разговора чата
+     * телеграма пороги разные: разговор чата живёт дольше (gate.ChatFeed.
+     * CONVERSATION_SILENCE_MS), и час на нём обрывал наследование адреса
+     * раньше, чем сам разговор, — безличное «А про чай?» после паузы в пару
+     * часов получало адрес «агент» вместо наследованного «владелец», и
+     * зеркало молча снимало записи владельца о себе. Умолчание — час
+     * эпизода (Episodes.EPISODE_SILENCE_MS): лента экрана живёт часами
+     * эпизода, и её порог не привязан к чату.
      *
      * @param history вопросы ленты и время их хода (null — неизвестно).
+     * @param silenceMs какая тишина обрывает наследование (см. Episodes.startsNew).
      */
-    fun addressInRibbon(history: List<Pair<String, Long?>>, question: String, now: Long): Address {
+    fun addressInRibbon(
+        history: List<Pair<String, Long?>>,
+        question: String,
+        now: Long,
+        silenceMs: Long = Episodes.EPISODE_SILENCE_MS,
+    ): Address {
         var previous: Address? = null
         var prevAt: Long? = null
         for ((q, at) in history) {
             if (q.isBlank()) continue
-            if (Episodes.startsNew(prevAt, at, closedBetween = false)) previous = null
+            if (Episodes.startsNew(prevAt, at, closedBetween = false, silenceMs)) previous = null
             previous = questionAddress(q, previous)
             if (at != null) prevAt = at
         }
-        if (Episodes.startsNew(prevAt, now, closedBetween = false)) previous = null
+        if (Episodes.startsNew(prevAt, now, closedBetween = false, silenceMs)) previous = null
         return questionAddress(question, previous)
     }
 
@@ -227,11 +256,11 @@ object Coordinates {
      * заново. Считается по нынешнему правилу, не по тому, что стояло в момент
      * хода (см. описание объекта). Время хода неизвестно — берётся [now].
      */
-    fun lastRibbonAddress(history: List<Pair<String, Long?>>, now: Long): Address? {
+    fun lastRibbonAddress(history: List<Pair<String, Long?>>, now: Long, silenceMs: Long = Episodes.EPISODE_SILENCE_MS): Address? {
         val last = history.indexOfLast { it.first.isNotBlank() }
         if (last < 0) return null
         val (question, at) = history[last]
-        return addressInRibbon(history.subList(0, last), question, at ?: now)
+        return addressInRibbon(history.subList(0, last), question, at ?: now, silenceMs)
     }
 
     /** Слова адреса для прибора. */

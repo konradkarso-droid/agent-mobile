@@ -1,6 +1,9 @@
 package com.uroboros.memory
 
+import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.ForeignSpeech
+import com.uroboros.memory.nav.OwnCorrection
+import com.uroboros.memory.nav.PersonKey
 import com.uroboros.util.TextFold
 
 object RiskTrigger {
@@ -203,10 +206,10 @@ object RiskTrigger {
         val exactRemainder: Boolean = false,
     )
 
-    fun evaluate(candidate: Sticker, sameTagHotStickers: List<Sticker>): Decision {
+    fun evaluate(candidate: Sticker, sameTagHotStickers: List<Sticker>, ownerKey: String? = null): Decision {
         val reasons = mutableListOf<String>()
 
-        val contradiction = findContradiction(candidate, sameTagHotStickers)
+        val contradiction = findContradiction(candidate, sameTagHotStickers, ownerKey)
         if (contradiction != null) {
             reasons += "contradiction"
             return Decision(
@@ -356,6 +359,52 @@ object RiskTrigger {
     fun bothAgentReports(oneSource: String, otherSource: String): Boolean =
         oneSource == SourceKind.AGENT_INFERRED.name &&
             otherSource == SourceKind.AGENT_INFERRED.name
+
+    /**
+     * Слова разных людей о себе — пара, которую не сравнивают: ни правилом
+     * при сохранении, ни судьёй ночью, ни сверкой поданного. Одно место на
+     * весь проект, рядом с [bothAgentReports], по той же причине: решение
+     * одно, и двух его копий быть не должно — разойдясь, они дали бы очередь
+     * и список судьи, спорящие друг с другом.
+     *
+     * ЗАЧЕМ. «Пракс: Я не работаю по субботам» и «Я работаю по субботам»
+     * владельца — слова разных людей о себе: они верны ОБЕ, а похожесть и
+     * отрицание делают из них ложный спор, который человеку пришлось бы
+     * разбирать. Разводятся до вызова модели: пары об одном внешнем факте
+     * («Магазин открывается в 8» против «в 9») от разных людей сравниваются
+     * как раньше — спор о мире не становится чужим от того, кто его назвал.
+     *
+     * МЕРКА «О СЕБЕ» — nav.OwnCorrection.aboutSelf: первое лицо без обращения
+     * к собеседнику. Она одна на проект, и здесь сознательно берётся она же,
+     * а не новая копия: поправка о себе, спор и судья должны расходиться
+     * одинаково о том, что «о себе», иначе они разойдутся на первом же
+     * пересказе.
+     *
+     * ЧТО ЗДЕСЬ НЕ РАЗВОДИТСЯ — и это граница, а не недоделка:
+     *  - говорящий не ясен у хотя бы одной записи (картинка) — сравнивается
+     *    как прежде: сомнение не повод молчать; за это платится ложным спором
+     *    с распознанной с картинки записью о себе, случай редкий и объявленный;
+     *  - слова ОДНОГО человека о себе — спорят: это настоящая перемена, и
+     *    её разбирает либо человек (очередь), либо снимает поправка о себе;
+     *  - слова одного о другом («Ты работаешь по субботам») — не «о себе»,
+     *    сравниваются как прежде.
+     */
+    fun differentPeopleAboutSelf(one: Sticker, other: Sticker, ownerKey: String?): Boolean =
+        differentPeopleAboutSelf(
+            Coordinates.speakerOf(one, ownerKey), one.content,
+            Coordinates.speakerOf(other, ownerKey), other.content,
+        )
+
+    /** То же правило по частям: говорящие уже посчитаны (Coordinates.speakerOf) — для сверки поданного (memory.DisputeNotice). */
+    fun differentPeopleAboutSelf(
+        oneSpeaker: PersonKey?,
+        oneContent: String,
+        otherSpeaker: PersonKey?,
+        otherContent: String,
+    ): Boolean {
+        if (oneSpeaker == null || otherSpeaker == null || oneSpeaker == otherSpeaker) return false
+        return OwnCorrection.aboutSelf(oneContent) && OwnCorrection.aboutSelf(otherContent)
+    }
 
     /**
      * Близки ли два текста настолько, что правило вообще берётся их
@@ -787,11 +836,15 @@ object RiskTrigger {
      * заново на каждой паре, а не один раз на весь пул: пул ограничен
      * горячими слоями одного тега, и цена этого — десятки коротких строк на
      * сохранение. Плата за то, что правило живёт в одном месте.
+     *
+     * [ownerKey] — ключ владельца из канала: слова разных людей о себе не
+     * сравниваются ([differentPeopleAboutSelf]).
      */
-    private fun findContradiction(candidate: Sticker, pool: List<Sticker>): Sticker? {
+    private fun findContradiction(candidate: Sticker, pool: List<Sticker>, ownerKey: String?): Sticker? {
         for (existing in pool) {
             if (existing.id == candidate.id) continue
             if (bothAgentReports(candidate.source, existing.source)) continue
+            if (differentPeopleAboutSelf(candidate, existing, ownerKey)) continue
             if (contradicts(candidate.content, existing.content)) return existing
         }
         return null
