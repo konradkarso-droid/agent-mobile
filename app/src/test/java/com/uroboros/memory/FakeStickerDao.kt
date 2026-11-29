@@ -94,6 +94,17 @@ class FakeStickerDao : StickerDao {
     /** Ответ на getAll() — всю таблицу целиком читает ночной показ снов. */
     var onGetAll: (() -> List<Sticker>)? = null
 
+    /**
+     * Ответ на recordsOf(speaker, source) — записи одной персоны, которые
+     * горячий путь читает вместо всей базы: портрет и имя на экране, поправка
+     * о себе при сохранении (HourglassMemory.correctOwn). Подделка, как и
+     * всюду, не воспроизводит SQL: предикат WHERE (говорящий, очередь
+     * проверки, отвергнутые) — свойство базы, и тест кладёт в ответ ровно
+     * то, что должен вернуть запрос. Проверять здесь сам запрос — тестом с
+     * базой в памяти, как и у searchAnyCase.
+     */
+    var onRecordsOf: ((speaker: String?, source: String?) -> List<Sticker>)? = null
+
     /** Ответ на getById(id) — записи сна по номеру читает подхват. */
     var onGetById: ((id: Long) -> Sticker?)? = null
 
@@ -313,10 +324,12 @@ class FakeStickerDao : StickerDao {
     override suspend fun saidBy(speaker: String, limit: Int): List<Sticker> = unprepared("saidBy")
     override suspend fun saidIn(chat: String, limit: Int): List<Sticker> = unprepared("saidIn")
     // Горячий путь (портрет/имя на экране, поправка о себе) читает записи
-    // одного говорящего. Неподготовлен как saidBy: поправка о себе глотает
-    // сбой чтения (HourglassMemory.correctOwn), и тесты сохранения проходят
-    // без неё — как проходили с getAll, который она читала прежде.
-    override suspend fun recordsOf(speaker: String?, source: String?): List<Sticker> = unprepared("recordsOf")
+    // одного говорящего. Неподготовлен без заготовки — как saidBy: сбой
+    // чтения поправка глотает, и тесты сохранения идут мимо.
+    override suspend fun recordsOf(speaker: String?, source: String?): List<Sticker> {
+        val answer = onRecordsOf ?: unprepared("recordsOf")
+        return answer(speaker, source)
+    }
     override suspend fun passportWall(): List<String> = unprepared("passportWall")
     override suspend fun passportAll(): List<Sticker> = unprepared("passportAll")
     override suspend fun acceptPendingPassport(): Int = unprepared("acceptPendingPassport")

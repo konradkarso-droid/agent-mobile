@@ -162,7 +162,9 @@ class OwnCorrectionTest {
             onInsert = { 2L }
             onGetExpired = { emptyList() }
             onGetByTagInLayers = { _, _ -> listOf(old) }
-            onGetAll = { listOf(old, rec(2, "Я не работаю по субботам")) }
+            // Поправка читает записи одного говорящего (recordsOf), а не всю
+            // базу: пул те же записи, что раньше давал getAll.
+            onRecordsOf = { _, _ -> listOf(old, rec(2, "Я не работаю по субботам")) }
         }
         val outcome = HourglassMemory(dao).saveEventChecked(
             Sticker(content = "Я не работаю по субботам", source = SourceKind.USER_STATED.name),
@@ -177,7 +179,7 @@ class OwnCorrectionTest {
             onInsert = { 2L }
             onGetExpired = { emptyList() }
             onGetByTagInLayers = { _, _ -> emptyList() }
-            onGetAll = { throw IllegalStateException("база недоступна") }
+            onRecordsOf = { _, _ -> throw IllegalStateException("база недоступна") }
         }
         val outcome = HourglassMemory(dao).saveEventChecked(
             Sticker(content = "Я не работаю по субботам", source = SourceKind.USER_STATED.name),
