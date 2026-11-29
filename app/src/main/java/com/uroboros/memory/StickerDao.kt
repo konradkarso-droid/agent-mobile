@@ -306,6 +306,27 @@ interface StickerDao {
     suspend fun saidBy(speaker: String, limit: Int): List<Sticker>
 
     /**
+     * Видимые записи одной персоны — SQL-предфильтр по говорящему для горячего
+     * пути: портрет и имя на экране (MainActivity) и поправка о себе
+     * (HourglassMemory.correctOwn) читают только их, а не всю базу (разбор
+     * §2.1: dao.getAll() в горячем пути запрещён — ARCHITECTURE §3.3). Параметры
+     * — из Coordinates.speakerQuery, обратного к Coordinates.speakerOf:
+     * предфильтр и подсчёт говорящего обязаны отбирать одни и те же записи, и
+     * держит это соседство двух отображений в одном файле Coordinates.
+     *
+     * Слой, в отличие от [saidBy], не отбирается — НАМЕРЕННО: правила
+     * потребителей не меняются (портрет nav.Portrait.ownRecords и поправка
+     * nav.OwnCorrection слоя не смотрят), и предфильтр, глядящий на слой,
+     * разошёлся бы с ними. Очередь проверки и отвергнутые — как у них же.
+     */
+    @Query(
+        "SELECT * FROM stickers WHERE reviewPending = 0 AND rejectedAt IS NULL " +
+            "AND (speaker = :speaker OR (speaker IS NULL AND source = :source)) " +
+            "ORDER BY createdAt DESC"
+    )
+    suspend fun recordsOf(speaker: String?, source: String?): List<Sticker>
+
+    /**
      * Видимые записи, прозвучавшие в одном чате ([chat] — ключ чата и ветки,
      * memory.Heard), свежие первыми. Для группы: ей видно только сказанное в
      * ней. В остальном — как [saidBy].

@@ -5276,12 +5276,23 @@ class MainActivity : AppCompatActivity() {
                 val portraitFound: Result<Triple<Portrait.Result, List<Sticker>, NameClaim.Result>> =
                     runCatching {
                         val db = MemoryDatabase.getInstance(applicationContext)
-                        val all = db.stickerDao().getAll()
-                        // Ночные отметки: факты первыми, устаревшее — вон из портрета (dream.FactsReader).
-                        val night = FactsReader.read(db, all)
+                        // Горячий путь читает только записи владельца, а не всю
+                        // базу (разбор §2.1): портрет и имя смотрят записи одной
+                        // персоны — SQL-предфильтр по говорящему (StickerDao.
+                        // recordsOf, параметры из Coordinates.speakerQuery —
+                        // обратного к speakerOf), вместо полного морфологического
+                        // разбора всей базы на каждом ходе.
+                        val mine = Coordinates.speakerQuery(PersonKey.OWNER, ownerKey)
+                            .let { db.stickerDao().recordsOf(it.speaker, it.noSpeakerSource) }
+                        // Ночные отметки: факты первыми, устаревшее — вон из
+                        // портрета (dream.FactsReader). Пары устаревания строятся
+                        // внутри одной персоны (FactAgingStep), поэтому пары
+                        // чужих людей в этот список не входят и владельцевому
+                        // портрету их не видно.
+                        val night = FactsReader.read(db, mine)
                         Triple(
-                            Portrait.of(all, current = userText, ownerKey = ownerKey, marks = night.marks, outdated = night.outdated),
-                            all, NameClaim.of(all, ownerKey = ownerKey),
+                            Portrait.of(mine, current = userText, ownerKey = ownerKey, marks = night.marks, outdated = night.outdated),
+                            mine, NameClaim.of(mine, ownerKey = ownerKey),
                         )
                     }
                 val portrait = portraitFound.getOrNull()?.first
