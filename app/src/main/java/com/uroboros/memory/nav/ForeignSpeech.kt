@@ -42,6 +42,12 @@ import com.uroboros.memory.Sentences
  * дословно:» — тоже, всё после неё. Ярлык — не подпись: «Итог:», «Важно:»,
  * «Вопрос:» ([LABELS]) — слова владельца.
  *
+ * ПОДПИСЬ ИЗ ДВУХ СЛОВ — ТОЖЕ ПОДПИСЬ («Анна Мария: …»), если каждое слово
+ * может быть говорящим и первое — не ярлык ([isSpeakerName]): имена в
+ * телеграме составные, и без этого правила чужие слова с ними лежали бы без
+ * подписи — чужое «я» шло бы своими словами. Три и больше слов — не подпись
+ * (заголовки вставленных текстов).
+ *
  * ЧЕГО НЕ УМЕЕТ:
  *  - по словам, без разбора по ролям: подлежащее пересказа — слово прямо перед
  *    глаголом речи; «Вчера Клод мне сказал, что…» отдаст имя «мне»;
@@ -99,12 +105,13 @@ object ForeignSpeech {
     /** Разбор одного предложения. */
     fun of(sentence: String): Result {
         val s = sentence.trim()
-        // 1. Подпись в начале: «Клод: …», «Пишет Денис: …», «Передаю слова Клода: …».
+        // 1. Подпись в начале: «Клод: …», «Анна Мария: …», «Пишет Денис: …»,
+        //    «Передаю слова Клода: …».
         SIGNATURE.matchEntire(s)?.let { m ->
             val lead = m.groupValues[1]
             val name = m.groupValues[2]
             val rest = m.groupValues[3]
-            if (!isSpeakerWord(name)) return ofLabelled(s, rest)
+            if (!isSpeakerName(name)) return ofLabelled(s, rest)
             if (fold(name) in LABELS) {
                 return if (fold(name) == "цитата") Result(Kind.TEXT_QUOTE, null, true, listOf(Voice(s, null)))
                 else of(rest).let { r -> if (r.kind == Kind.OWN) Result(Kind.OWN, null, true, listOf(Voice(s, null))) else r }
@@ -262,6 +269,28 @@ object ForeignSpeech {
         }
     }
 
+    /**
+     * Может ли ТО, ЧТО ПЕРЕД ДВОЕТОЧИЕМ, быть подписью говорящего: одно слово —
+     * если может быть говорящим оно ([isSpeakerWord]); ДВА слова с заглавной —
+     * если каждое может («Анна Мария:» — имя и фамилия или два имени) и первое —
+     * не ярлык ([LABELS]): «Правило слов:» — слова владельца, не реплика.
+     * Проверка словарём обязательна: без неё заголовок вставленного текста из
+     * двух слов с заглавной («Тихий Омут:») читался бы репликой говорящего
+     * «Тихий Омут», а чужие слова из канала с составным именем (gate.TgWords
+     * .memoryText пишет имя, как человек записан в телеграме) — оставались бы
+     * без подписи, и чужое «я» шло бы своими словами. Подпись из трёх и более
+     * слов не узнаётся: составные имена длиннее двух слов в живых записях не
+     * встречались, а трёхсловный заголовок — обычное дело.
+     */
+    private fun isSpeakerName(name: String): Boolean {
+        val words = name.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return when (words.size) {
+            1 -> isSpeakerWord(words[0])
+            2 -> fold(words[0]) !in LABELS && words.all { isSpeakerWord(it) }
+            else -> false
+        }
+    }
+
     /** «Купил: молоко…» — двоеточие без говорящего: вид решает остальная часть, голос владельца. */
     private fun ofLabelled(whole: String, rest: String): Result =
         of(rest).let { r -> if (r.kind == Kind.OWN) Result(Kind.OWN, null, true, listOf(Voice(whole, null))) else r }
@@ -287,7 +316,7 @@ object ForeignSpeech {
     // за буквы не считает.
     private val WORD = Regex("""[\p{L}][\p{L}\-]*""")
     private val QUOTE = Regex("""[«"„].+[»"“]""")
-    private val SIGNATURE = Regex("""^((?:(?:Пишет|Передаю\s+слова|Слова)\s+)?)(\p{Lu}[\p{L}\-]{1,30})\s*:\s*(.*)$""", RegexOption.DOT_MATCHES_ALL)
+    private val SIGNATURE = Regex("""^((?:(?:Пишет|Передаю\s+слова|Слова)\s+)?)(\p{Lu}[\p{L}\-]{1,30}(?:\s+\p{Lu}[\p{L}\-]{1,30})?)\s*:\s*(.*)$""", RegexOption.DOT_MATCHES_ALL)
     private val FRAME_COLON = Regex("""^([^:«"„]{2,120}?):\s*(.+)$""", RegexOption.DOT_MATCHES_ALL)
     private val QUOTE_THEN_FRAME = Regex("""^[«"„](.+?)[»"“]\s*,?\s*[—–-]\s*(\p{L}+)\s+(\p{L}+)""")
     private val SAYING = Regex("""^как\s+(говорил|говорила|говорят|говаривал|сказал)\p{L}*\s+\p{L}+\s*,""")
