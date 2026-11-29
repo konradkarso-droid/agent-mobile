@@ -198,7 +198,18 @@ object ChatRecall {
         zone: ZoneId = ZoneId.systemDefault(),
     ): String {
         if (scope != Scope.GROUP) {
-            return ProvenanceLabels.recordForModel(record, now, zone, recordEpisode = if (past) 0 else 1, currentEpisode = 1)
+            // В личке модель отвечает собеседнику: «ты» этого разговора — сам
+            // говорящий записи, поэтому его ключ передаётся как ownerKey, и
+            // запись подписывается «Твои слова» (шапка: «он и есть „ты“»).
+            // Без ключа запись канала с чужим ключом после разделения подписей
+            // читалась бы «Слова собеседника (имя)» — верно там, где модель
+            // отвечает владельцу (экран, RecallLines), но в личке собеседник
+            // прочёл бы свои слова как слова третьего лица о нём самом.
+            return ProvenanceLabels.recordForModel(
+                record, now, zone,
+                recordEpisode = if (past) 0 else 1, currentEpisode = 1,
+                ownerKey = record.speaker,
+            )
         }
         val time = if (past) ProvenanceLabels.pastEpisodeTime(record.createdAt, now, zone)
         else ProvenanceLabels.ageForModel(record.createdAt, now, zone)

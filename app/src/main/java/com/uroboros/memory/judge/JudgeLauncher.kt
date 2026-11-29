@@ -67,6 +67,12 @@ data class RingCounters(
  * знать ни про базу, ни про хранилище вердиктов, ни про то, чем считается
  * отпечаток судьи.
  *
+ * СЛОВА РАЗНЫХ ЛЮДЕЙ О СЕБЕ здесь не судятся: ключ владельца приходит
+ * поставщиком [ownerKey], как в остальной памяти (HourglassMemory), — из
+ * отметки «это я» на экране врат (gate.ChatPrefs). Слой судьи не ходит в
+ * настройки канала сам: он получил бы право читать канал из глубины, где
+ * никто не увидит, чем ещё он это право воспользовался.
+ *
  * ЗДЕСЬ НЕТ РЕШЕНИЙ О ТОМ, ЧТО ЗНАЧИТ ВЕРДИКТ. Только сборка и перевод чисел в
  * текст; разбор — в [JudgeRun], вердикт — в [MemoryJudge], вид на экране — в
  * JudgeUi.
@@ -74,6 +80,7 @@ data class RingCounters(
 class JudgeLauncher(
     context: Context,
     private val engine: LlmEngine,
+    private val ownerKey: () -> String? = { null },
 ) {
     private val resolver = context.applicationContext.contentResolver
     private val db = MemoryDatabase.getInstance(context)
@@ -161,6 +168,7 @@ class JudgeLauncher(
     private suspend fun run(modelIdentity: String): JudgeRun = JudgeRun(
         engine, stickers, verdicts, EngineJudgeLlm(engine), timeouts,
         DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean),
+        ownerKey,
     )
 
     /**

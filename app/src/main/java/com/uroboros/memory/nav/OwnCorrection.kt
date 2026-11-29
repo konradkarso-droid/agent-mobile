@@ -15,7 +15,11 @@ import com.uroboros.memory.Sticker
  * он это сделал. Поздняя фраза сильнее ранней.
  *
  * УСЛОВИЯ — все сразу ([superseded]):
- *  - обе записи — сказанное одним собеседником (Coordinates.speakerOf);
+ *  - обе записи — сказанное одним собеседником (Coordinates.speakerOf с
+ *    ключом владельца): слова другого человека из канала не снимают записей
+ *    владельца — до ключа говорящий обеих читался по `source`, чужая персона
+ *    числилась владельцем, и единственное, что держало её за чужой голос,
+ *    была подпись в тексте — случайная защита, а не граница;
  *  - обе — целиком его своя речь, без подписи, пересказа и цитаты
  *    (ForeignSpeech.allOwn): «Клод сказал, что я не программист» — заявка
  *    Клода, а не перемена от того, кто знает; вставленная реплика Клода с его
@@ -54,15 +58,18 @@ object OwnCorrection {
     /**
      * Какие записи из [pool] снимает новая запись [candidate]. Пусто — нечего
      * снимать (в том числе когда кандидат не о себе).
+     *
+     * [ownerKey] — ключ владельца из канала (отметка «это я»): слова снимаются
+     * только у того же говорящего, чей ключ совпал.
      */
-    fun superseded(candidate: Sticker, pool: List<Sticker>): List<Sticker> {
-        val speaker = Coordinates.speakerOf(candidate.source) ?: return emptyList()
+    fun superseded(candidate: Sticker, pool: List<Sticker>, ownerKey: String? = null): List<Sticker> {
+        val speaker = Coordinates.speakerOf(candidate, ownerKey) ?: return emptyList()
         if (!aboutSelf(candidate.content) || !ForeignSpeech.allOwn(candidate.content)) return emptyList()
         // Разбор чужой речи — последним: он дороже остальных проверок, а
         // доходят до него только пары, которые снялись бы.
         return pool.filter { old ->
             old.id != candidate.id &&
-                Coordinates.speakerOf(old.source) == speaker &&
+                Coordinates.speakerOf(old, ownerKey) == speaker &&
                 !old.reviewPending && old.rejectedAt == null &&
                 aboutSelf(old.content) &&
                 RiskTrigger.contradicts(old.content, candidate.content) &&

@@ -1,5 +1,8 @@
 package com.uroboros.memory
 
+import com.uroboros.memory.nav.Coordinates
+import com.uroboros.memory.nav.ForeignSpeech
+import com.uroboros.memory.nav.PersonKey
 import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
@@ -61,6 +64,11 @@ object ProvenanceLabels {
      * что и происхождение (см. шапку). У записи без источника сказуемого нет,
      * поэтому время там называется отдельно.
      *
+     * [ownerKey] — ключ владельца из канала (отметка «это я»): запись другого
+     * человека из канала подписывается словами собеседника
+     * ([FOREIGN_FOR_MODEL]), а не «Твои слова» — модель читает подпись
+     * дословно, и чужое «я» под ней называлось бы словами владельца.
+     *
      * Запись из ПРОШЛОГО ЭПИЗОДА (memory.nav.Episodes) получает впереди
      * подписи «в прошлом разговоре»: «Твои слова в прошлом разговоре, пару
      * часов назад: «…».». Без этого модель знает только время, а не то, что
@@ -72,9 +80,10 @@ object ProvenanceLabels {
         zone: ZoneId = ZoneId.systemDefault(),
         recordEpisode: Int? = null,
         currentEpisode: Int? = null,
+        ownerKey: String? = null,
     ): String {
         val time = recordTime(sticker, now, zone, recordEpisode, currentEpisode)
-        val parts = recordParts(sticker) ?: return "Записано $time, источник не записан: «${sticker.content}»."
+        val parts = recordParts(sticker, ownerKey) ?: return "Записано $time, источник не записан: «${sticker.content}»."
         return line(parts, time)
     }
 
@@ -112,10 +121,33 @@ object ProvenanceLabels {
     /** Строка записи из частей и подписи времени — одно место на все подписи. */
     fun line(parts: Parts, time: String): String = "${parts.who} $time:${parts.body}"
 
-    /** Части строки записи ([recordForModel]); null — источник не записан, у такой строки своя форма. */
-    fun recordParts(sticker: Sticker): Parts? {
+    /**
+     * Части строки записи ([recordForModel]); null — источник не записан, у
+     * такой строки своя форма.
+     *
+     * [ownerKey] — ключ владельца из канала. Запись другого человека из
+     * канала (ключ не равен ключу владельца) получает подпись «Слова
+     * собеседника (имя)»: имя — из подписи в самом тексте («Пракс: …»), её
+     * ставит дверь записи (gate.TgWords.memoryText); подписи нет — имя
+     * берётся ключом персоны, как есть. «Твои слова» остались бы верны лишь
+     * для владельца: под словами другого они выдавали бы его слова за слова
+     * собеседника, читающего ответ (см. шапку — почему подпись держит
+     * грамматика, а не метка).
+     */
+    fun recordParts(sticker: Sticker, ownerKey: String? = null): Parts? {
+        val speaker = sticker.speaker
+        if (speaker != null && speaker != ownerKey) {
+            return Parts("$FOREIGN_FOR_MODEL (${foreignName(speaker, sticker.content)})", " «${sticker.content}».")
+        }
         val who = forModel(sticker.source)
         return if (who == UNKNOWN_FOR_MODEL) null else Parts(who, " «${sticker.content}».")
+    }
+
+    /** Имя чужого человека из канала: из подписи в тексте записи, иначе — ключ персоны. */
+    private fun foreignName(speaker: String, content: String): String {
+        val signed = ForeignSpeech.ofRecord(content).firstOrNull()
+            ?.takeIf { it.kind == ForeignSpeech.Kind.DIRECT }?.speaker
+        return signed ?: Coordinates.nameOf(PersonKey(speaker))
     }
 
     /** Части строки развёрнутой записи ([retoldForModel]). */
@@ -130,6 +162,9 @@ object ProvenanceLabels {
         "$PAST_EPISODE, ${ageForModel(createdAt, now, zone)}"
 
     const val RETOLD_FOR_MODEL = "С твоих слов"
+
+    /** Подпись слов другого человека из канала — вместо «Твои слов». */
+    const val FOREIGN_FOR_MODEL = "Слова собеседника"
 
     /** Время записи для подписи: возраст и, для прошлого эпизода, приставка [PAST_EPISODE]. */
     private fun recordTime(

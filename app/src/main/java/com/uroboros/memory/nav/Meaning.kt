@@ -112,6 +112,8 @@ object Meaning {
      * Можно ли записи [record] быть в пуле — заборы окон круга (KDoc объекта).
      * [excludedExact] — реплики ленты и текущая, приведённые [normalizeExact];
      * [excludedRaw] — они же как есть; [taken] — номера записей, уже усаженных.
+     * [ownerKey] — ключ владельца из канала: зеркало считает по нему чужие
+     * персоны (nav.MirrorFilter, правило 4).
      */
     fun eligible(
         record: Sticker,
@@ -120,11 +122,12 @@ object Meaning {
         taken: Set<Long>,
         address: Coordinates.Address,
         retell: RetellTable?,
+        ownerKey: String? = null,
     ): Boolean =
         !record.reviewPending && record.rejectedAt == null && record.layer != Layer.RED.name &&
             record.id !in taken && record.content !in excludedRaw && normalizeExact(record.content) !in excludedExact &&
             !RiskTrigger.isOnlyQuestions(record.content) && !RiskTrigger.isOnlyRequests(record.content) &&
-            !RiskTrigger.isOnlySocial(record.content) && MirrorFilter.keeps(record, address, retell)
+            !RiskTrigger.isOnlySocial(record.content) && MirrorFilter.keeps(record, address, retell, ownerKey)
 
     /**
      * Лучшая запись [pool] для реплики [question]. [all] — все записи памяти:
@@ -247,13 +250,14 @@ object Meaning {
         retell: RetellTable?,
         vectors: MeaningVectors?,
         dictionary: LemmaDictionary?,
+        ownerKey: String? = null,
     ): String {
         if (vectors == null || dictionary == null) return offLine(vectors != null, dictionary != null)
         return try {
             val t0 = System.nanoTime()
             val raw = excludedTexts.filter { it.isNotBlank() }.toSet()
             val exact = raw.mapTo(HashSet()) { normalizeExact(it) }
-            val pool = all.filter { eligible(it, raw, exact, taken, address, retell) }
+            val pool = all.filter { eligible(it, raw, exact, taken, address, retell, ownerKey) }
             val result = probe(question, all, pool, vectors, dictionary)
             line(result, free, (System.nanoTime() - t0) / 1_000_000)
         } catch (e: Exception) {

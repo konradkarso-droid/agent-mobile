@@ -165,11 +165,14 @@ class MirrorFilterTest {
     fun `строка прибора на каждый адрес при загруженной таблице`() {
         assertEquals("адрес — агент · снято записей с чужим «я»: 2", MirrorFilter.meterLine(Address.AGENT, 2, 0, ready))
         assertEquals(
-            "адрес — владелец · снято границей (обращения к агенту) и записей агента о себе: 0",
+            // Патч разделения персон (583b5fd8) добавил правило 4 — чужие
+            // персоны снимаются и на этих адресах, — и строка прибора называет
+            // их; строки теста приведены к новой форме прибора.
+            "адрес — владелец · снято границей (обращения к агенту), чужими персонами и записями агента о себе: 0",
             MirrorFilter.meterLine(Address.OWNER, 0, 0, ready),
         )
         assertEquals(
-            "адрес — владелец и агент · снято границей (обращения к агенту): 1",
+            "адрес — владелец и агент · снято границей (обращения к агенту) и чужими персонами: 1",
             MirrorFilter.meterLine(Address.BOTH, 1, 0, ready),
         )
         // Таблица загружена, но разворот смешанных выключен (RetellHolder.MIXED):
@@ -217,5 +220,60 @@ class MirrorFilterTest {
         assertTrue(MirrorFilter.keeps(agentOwn, Address.BOTH))
         assertTrue(MirrorFilter.keeps(agentOwn, Address.UNDEFINED))
         assertTrue(MirrorFilter.keeps(aboutOwner, Address.OWNER))
+    }
+
+    // Правило 4: чужая персона из канала (ключ канала не равен ключу владельца).
+    // Тот же случай, что у портрета и имени (SpeakerKeyTest), — здесь для
+    // границы зеркала: запись чужого человека на вопрос о собеседнике не
+    // приходит, и чужое «я» не читается словами владельца.
+
+    private val ownerKey = "tg:user:1"
+    private val otherKey = "tg:user:2"
+
+    private fun said(id: Long, text: String, speaker: String) =
+        Sticker(id = id, content = text, source = SourceKind.USER_STATED.name, speaker = speaker)
+
+    @Test
+    fun `чужая персона не приходит на вопрос о собеседнике`() {
+        val foreign = said(30, "Я не работаю по субботам", otherKey)
+        for (a in aboutOwnerAddresses) {
+            assertNull(a.name, MirrorFilter.shown(foreign, a, ownerKey = ownerKey))
+            assertFalse(a.name, MirrorFilter.keeps(foreign, a, ownerKey = ownerKey))
+        }
+    }
+
+    @Test
+    fun `чужое я на вопрос к агенту не приходит, чужое о мире приходит`() {
+        val foreignSelf = said(31, "Я не работаю по субботам", otherKey)
+        val foreignWorld = said(32, "Магазин открывается в восемь", otherKey)
+        assertFalse(MirrorFilter.keeps(foreignSelf, Address.AGENT, ownerKey = ownerKey))
+        assertTrue(MirrorFilter.keeps(foreignWorld, Address.AGENT, ownerKey = ownerKey))
+        assertTrue(MirrorFilter.keeps(foreignWorld, Address.UNDEFINED, ownerKey = ownerKey))
+    }
+
+    @Test
+    fun `чужая смешанная не приходит никуда и без разворота`() {
+        val foreignMixed = said(33, "Работаю над твоей памятью", otherKey)
+        for (a in Address.values()) {
+            assertFalse(a.name, MirrorFilter.keeps(foreignMixed, a, table, ownerKey))
+            assertFalse(a.name, MirrorFilter.keeps(foreignMixed, a, ownerKey = ownerKey))
+        }
+    }
+
+    @Test
+    fun `запись отмеченного владельца из канала читается как запись владельца`() {
+        // Граница (правило 0) действует и на неё, как на экранные.
+        assertNull(MirrorFilter.shown(said(34, "У тебя есть сны. Ты не знаешь цвета радуги?", ownerKey), Address.OWNER, ownerKey = ownerKey))
+        assertEquals(
+            "Сегодня отдыхаю.",
+            MirrorFilter.shown(said(35, "Сегодня отдыхаю. Вечером займусь твоими настройками", ownerKey), Address.OWNER, ownerKey = ownerKey)?.text,
+        )
+    }
+
+    @Test
+    fun `владелец не отмечен — его слова из канала числятся чужой персоной`() {
+        val mine = said(36, "Я работаю по субботам", "tg:user:1")
+        assertNull(MirrorFilter.shown(mine, Address.OWNER, ownerKey = null))
+        for (a in aboutOwnerAddresses) assertFalse(a.name, MirrorFilter.keeps(mine, a, ownerKey = null))
     }
 }

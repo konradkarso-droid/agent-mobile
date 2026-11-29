@@ -1,5 +1,7 @@
 package com.uroboros.memory
 
+import com.uroboros.memory.nav.Coordinates
+
 /**
  * Сверка того, что подаётся модели в одном ходе, — записей между собой и
  * записей с репликой человека, — и фраза, которой найденное расхождение
@@ -91,6 +93,9 @@ package com.uroboros.memory
  */
 object DisputeNotice {
 
+    /** Говорящий реплики владельца с экрана — Coordinates.speakerOf по одному source. */
+    private val SCREEN_SPEAKER = Coordinates.speakerOf(SourceKind.USER_STATED.name)
+
     /**
      * Итог сверки. Три значения, а не два, по тому же правилу, что у остальных
      * ступеней проекта: механизм, у которого «нашлось» и «не нашлось» — весь
@@ -125,24 +130,34 @@ object DisputeNotice {
     }
 
     /**
-     * Запись, поданная модели в этом ходе, глазами сверки: текст и
-     * происхождение. Больше сверке знать не нужно, и больше ей не дают.
+     * Запись, поданная модели в этом ходе, глазами сверки: текст,
+     * происхождение и ключ говорящего из канала. Больше сверке знать не
+     * нужно, и больше ей не дают.
      */
-    data class Record(val content: String, val source: String)
+    data class Record(val content: String, val source: String, val speaker: String? = null)
 
     /**
      * Сверяет переданное и собирает блок для реплики.
      *
-     * Принимает [Record], а не Sticker, намеренно: сверке нужны ровно две
-     * вещи — текст и происхождение записи, — и тип говорит, что остальное
-     * (слой, бит, время, счётчики) на находку не влияет и влиять не может.
-     * Чистая функция без базы и без Android, поэтому берётся обычным тестом.
+     * Принимает [Record], а не Sticker, намеренно: сверке нужны ровно три
+     * вещи — текст, происхождение и ключ говорящего, — и тип говорит, что
+     * остальное (слой, бит, время, счётчики) на находку не влияет и влиять
+     * не может. Чистая функция без базы и без Android, поэтому берётся
+     * обычным тестом.
      *
-     * ПРОИСХОЖДЕНИЕ ЧИТАЕТСЯ ТОЛЬКО РАДИ ОДНОГО ЗАПРЕТА: пара, где отчёт
-     * агента стоит с обеих сторон, не сравнивается — см.
-     * [RiskTrigger.bothAgentReports]. Реплика человека этим запретом не
-     * затронута никогда: она по определению не отчёт, и отчёт против слов
-     * человека спорить может.
+     * ПРОИСХОЖДЕНИЕ И КЛЮЧ ЧИТАЮТСЯ ТОЛЬКО РАДИ ДВУХ ЗАПРЕТОВ: пара, где
+     * отчёт агента стоит с обеих сторон, не сравнивается — см.
+     * [RiskTrigger.bothAgentReports]; слова разных людей о себе — тоже
+     * ([RiskTrigger.differentPeopleAboutSelf]): «Я работаю по субботам»
+     * владельца не спорит с «Пракс: Я не работаю по субботам» — они о
+     * разных людях. Реплика человека этими запретами не затронута никогда:
+     * она по определению не отчёт и не слова другого.
+     *
+     * [ownerKey] — ключ владельца из канала (отметка «это я»), тем же
+     * словом, что у зеркала и судьи: разойтись здесь значило бы сверить в
+     * ответе то, что отбор в него не пустил. Умолчание null — владелец не
+     * отмечен, и все записи с ключом канала читаются чужими людьми (ошибка
+     * в сторону молчания сверки, как у зеркала).
      *
      * @param records записи, поданные модели в этом ходе.
      * @param utterance текст реплики человека в этом же ходе. Умолчание `null`
@@ -164,7 +179,7 @@ object DisputeNotice {
      * Пустые и пробельные тексты пропускаются, и реплика тоже: сверять в них
      * нечего, а в цитате они дали бы пустые кавычки.
      */
-    fun of(records: List<Record>, utterance: String? = null): Result {
+    fun of(records: List<Record>, utterance: String? = null, ownerKey: String? = null): Result {
         val fed = records.filter { it.content.isNotBlank() }
         val texts = fed.map { it.content }
         val speech = utterance?.takeIf { it.isNotBlank() }
@@ -179,27 +194,41 @@ object DisputeNotice {
         var found = 0
 
         if (speech != null) {
-            for (text in texts) {
+            for (record in fed) {
                 // Порядок доводов тот же, что в строке: сперва запись, потом
                 // реплика. На саму находку он не влияет — правило сравнивает
                 // множества и симметрично. Влияет он на то, в какое поле
                 // признака (first/second) лягут слова; здесь эти поля не
                 // читаются, но порядок держим согласованным со строкой, чтобы
                 // они означали то же, что видит глаз.
-                val marks = RiskTrigger.contradictionMarks(text, speech)
+                //
+                // Слова другого человека о себе с репликой владельца не
+                // сверяются — о разных людях (RiskTrigger.differentPeopleAboutSelf).
+                if (RiskTrigger.differentPeopleAboutSelf(
+                        Coordinates.speakerOf(record.source, record.speaker, ownerKey), record.content,
+                        SCREEN_SPEAKER, speech,
+                    )
+                ) continue
+                val marks = RiskTrigger.contradictionMarks(record.content, speech)
                 if (marks.isEmpty()) continue
                 found++
                 if (lines.size < MAX_PAIRS) {
-                    lines += speechLine(text, marks)
+                    lines += speechLine(record.content, marks)
                 }
             }
         }
 
         for (i in fed.indices) {
             for (j in i + 1 until fed.size) {
-                // Два отчёта о разных прогонах не спорят. Запрет тот же, что у
-                // проверки при сохранении и у судьи, и живёт он в одном месте.
+                // Два отчёта о разных прогонах не спорят, и слова разных
+                // людей о себе — тоже. Запреты те же, что у проверки при
+                // сохранении и у судьи, и живут они в одном месте.
                 if (RiskTrigger.bothAgentReports(fed[i].source, fed[j].source)) continue
+                if (RiskTrigger.differentPeopleAboutSelf(
+                        Coordinates.speakerOf(fed[i].source, fed[i].speaker, ownerKey), texts[i],
+                        Coordinates.speakerOf(fed[j].source, fed[j].speaker, ownerKey), texts[j],
+                    )
+                ) continue
                 val marks = RiskTrigger.contradictionMarks(texts[i], texts[j])
                 if (marks.isEmpty()) continue
                 found++

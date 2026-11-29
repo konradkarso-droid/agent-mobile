@@ -17,6 +17,12 @@ import java.time.ZoneId
  * разошлась бы молча: одному каналу запись шла бы цитатой, другому —
  * пересказом, и видно этого не было бы нигде.
  *
+ * ЗЕРКАЛО СНЯЛО ЗАПИСЬ — СТРОКИ НЕТ (null). Сборщик не возвращает исходный
+ * текст записи, которую зеркало сняло: до этой границы сборщик получал
+ * запись, уже прошедшую отбор, и путь «снята — вернём как есть» жил бы
+ * только на промахе вызывающего — а именно он и есть дыра. Промах теперь
+ * виден пустотой строки, а не чужим текстом в запросе.
+ *
  * ЧЕГО ЗДЕСЬ НЕТ: отбора (кто из записей идёт в ход — круг,
  * HourglassMemory.getContextWithSummary), портрета собеседника, своей речи
  * агента и снов — у них свои подписи там, где они собираются.
@@ -32,6 +38,10 @@ object RecallLines {
 
     /**
      * Строка записи [sticker] к моменту [now] на вопрос с адресом [address].
+     * [ownerKey] — ключ владельца из канала (отметка «это я»): зеркало без
+     * него читает чужие слова из канала как слова владельца, а подпись —
+     * как «Твои слова». null — запись зеркалом снята, строки нет.
+     *
      * [recordEpisode] и [currentEpisode] — номера разговоров записи и хода
      * (запись из прошлого разговора подписывается так, см.
      * [ProvenanceLabels.recordForModel]); null — разговоры не известны.
@@ -44,20 +54,21 @@ object RecallLines {
         recordEpisode: Int?,
         currentEpisode: Int?,
         zone: ZoneId = ZoneId.systemDefault(),
-    ): Line {
-        val shown = MirrorFilter.shown(sticker, address, retell)
-        if (shown != null && shown.retold) {
+        ownerKey: String? = null,
+    ): Line? {
+        val shown = MirrorFilter.shown(sticker, address, retell, ownerKey) ?: return null
+        if (shown.retold) {
             return Line(
                 ProvenanceLabels.retoldForModel(sticker, shown.text, now, zone, recordEpisode, currentEpisode),
                 retold = true,
                 parts = ProvenanceLabels.retoldParts(shown.text),
             )
         }
-        val record = if (shown == null) sticker else sticker.copy(content = shown.text)
+        val record = sticker.copy(content = shown.text)
         return Line(
-            ProvenanceLabels.recordForModel(record, now, zone, recordEpisode, currentEpisode),
+            ProvenanceLabels.recordForModel(record, now, zone, recordEpisode, currentEpisode, ownerKey),
             retold = false,
-            parts = ProvenanceLabels.recordParts(record),
+            parts = ProvenanceLabels.recordParts(record, ownerKey),
         )
     }
 }

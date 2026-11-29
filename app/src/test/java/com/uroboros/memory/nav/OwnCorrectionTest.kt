@@ -91,6 +91,41 @@ class OwnCorrectionTest {
         )
     }
 
+    // Говорящий — по ключу канала (Coordinates.speakerOf с ключом владельца),
+    // не по `source`: слова другого человека из канала не снимают записей
+    // владельца, и единственное, что раньше держало их за чужой голос, была
+    // подпись в тексте — случайная защита, а не граница.
+
+    private val ownerKey = "tg:user:1"
+    private val otherKey = "tg:user:2"
+
+    @Test
+    fun `слова другого человека из канала не снимают записей владельца`() {
+        val foreign = Sticker(id = 100, content = "Я не работаю по субботам", createdAt = 100, source = SourceKind.USER_STATED.name, speaker = otherKey)
+        assertTrue(OwnCorrection.superseded(foreign, listOf(rec(1, "Я работаю по субботам")), ownerKey).isEmpty())
+    }
+
+    @Test
+    fun `слова одного человека из канала снимают его же прежние`() {
+        val fromChat = Sticker(id = 100, content = "Я не работаю по субботам", createdAt = 100, source = SourceKind.USER_STATED.name, speaker = otherKey)
+        val oldOfHis = Sticker(id = 1, content = "Я работаю по субботам", createdAt = 1, source = SourceKind.USER_STATED.name, speaker = otherKey)
+        assertEquals(listOf(1L), OwnCorrection.superseded(fromChat, listOf(oldOfHis), ownerKey).map { it.id })
+    }
+
+    @Test
+    fun `слова отмеченного владельца из канала снимают его же экранные`() {
+        val fromChat = Sticker(id = 100, content = "Я не работаю по субботам", createdAt = 100, source = SourceKind.USER_STATED.name, speaker = ownerKey)
+        assertEquals(listOf(1L), OwnCorrection.superseded(fromChat, listOf(rec(1, "Я работаю по субботам")), ownerKey).map { it.id })
+    }
+
+    @Test
+    fun `без ключа владельца его слова из канала чужой персоне не спорят`() {
+        val fromChat = Sticker(id = 100, content = "Я не работаю по субботам", createdAt = 100, source = SourceKind.USER_STATED.name, speaker = ownerKey)
+        // Ошибка в безопасную сторону: не отмечен — чужая персона, и записи
+        // владельца она не снимает.
+        assertTrue(OwnCorrection.superseded(fromChat, listOf(rec(1, "Я работаю по субботам")), null).isEmpty())
+    }
+
     @Test
     fun `сохранение снимает прежнюю путём «поправлено» и сообщает номер`() = runBlocking {
         val old = rec(1, "Я работаю по субботам")

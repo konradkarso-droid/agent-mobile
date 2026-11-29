@@ -105,6 +105,12 @@ data class JudgeRunReport(
  * на проект и живёт у RiskTrigger.bothAgentReports, там же и причина; здесь оно
  * только применяется.
  *
+ * Слова разных людей о себе тоже не судятся (RiskTrigger.differentPeopleAboutSelf):
+ * «Пракс: Я не работаю по субботам» против «Я работаю по субботам» владельца —
+ * верны ОБЕ, а промпт судьи не знает, кто сказал, и назвал бы их спором.
+ * Разводятся здесь, до модели, тем же правилом, что и проверка при сохранении.
+ * Пары об одном внешнем факте судятся как раньше.
+ *
  * Какие пары судятся — решает сито ([JudgeSieve]): пара без единого общего
  * значимого слова не судится вовсе. Без сита ночь упиралась в потолок уже при
  * четырёх десятках записей: пар растёт квадратом.
@@ -153,6 +159,8 @@ class JudgeRun internal constructor(
     private val llm: MemoryJudge.Llm,
     private val timeouts: JudgeTimeoutDao,
     private val direct: PairSieve? = null,
+    /** Ключ владельца в канале — для разделения слов разных людей (см. шапку). */
+    private val ownerKey: () -> String? = { null },
 ) {
     constructor(
         engine: LlmEngine,
@@ -161,7 +169,8 @@ class JudgeRun internal constructor(
         llm: MemoryJudge.Llm,
         timeouts: JudgeTimeoutDao,
         direct: PairSieve? = null,
-    ) : this(engine::withDeterministicSampling, stickers, verdicts, llm, timeouts, direct)
+        ownerKey: () -> String? = { null },
+    ) : this(engine::withDeterministicSampling, stickers, verdicts, llm, timeouts, direct, ownerKey)
 
     /**
      * Разобрать, сколько успеется за [budgetMs].
@@ -381,20 +390,22 @@ class JudgeRun internal constructor(
     private class Queue(val pairs: List<Pair<Sticker, Sticker>>, val outsideSieve: Int)
 
     /**
-     * Очередь пар одним обходом пула: кто судится (сито и правило «отчёт
-     * против отчёта») и в каком порядке (см. шапку класса). Одна на прогон и
-     * на подсчёт остатка, чтобы остаток считался по той же очереди, что и
-     * работа, а не по второй, своей.
+     * Очередь пар одним обходом пула: кто судится (сито и правила «отчёт
+     * против отчёта» и «слова разных людей о себе») и в каком порядке (см.
+     * шапку класса). Одна на прогон и на подсчёт остатка, чтобы остаток
+     * считался по той же очереди, что и работа, а не по второй, своей.
      *
      * Основы слов считаются один раз на запись: пар квадрат, записей — нет.
      */
     private fun queue(pool: List<Sticker>): Queue {
         val stems = pool.map { RiskTrigger.significantStems(it.content) }
+        val key = ownerKey()
         val byRing = JudgeRing.entries.associateWith { mutableListOf<Pair<Sticker, Sticker>>() }
         var outside = 0
         for (i in pool.indices) {
             for (k in i + 1 until pool.size) {
                 if (RiskTrigger.bothAgentReports(pool[i].source, pool[k].source)) continue
+                if (RiskTrigger.differentPeopleAboutSelf(pool[i], pool[k], key)) continue
                 val ring = JudgeSieve.ring(stems[i], stems[k])
                 if (ring == null) {
                     outside++

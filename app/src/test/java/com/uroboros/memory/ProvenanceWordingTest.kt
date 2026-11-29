@@ -5,7 +5,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-
 /**
  * Дословные подписи для модели. Остальные тесты берут подписи из
  * [ProvenanceLabels] ссылкой и проверяют устройство строк; здесь закреплён сам
@@ -39,5 +38,37 @@ class ProvenanceWordingTest {
         assertTrue(DreamRecall.isDreamLine("Тебе снилось: «а» → «б»."))
         assertTrue(DreamRecall.isDreamLine("Тебе снилось, что рядом с «а» было: «б»."))
         assertFalse(DreamRecall.isDreamLine("Твои слова вчера: «Тебе снилось, что нет»."))
+    }
+
+    // Слова другого человека из канала подписываются словами собеседника, а
+    // не «Твоими словами»: модель читает подпись дословно, и чужое «я» под
+    // «Твоими словами» выдавало бы его за слова владельца. Имя — из подписи в
+    // самом тексте записи (gate.TgWords.memoryText).
+
+    @Test
+    fun `чужие слова из канала подписаны словами собеседника с именем`() {
+        val foreign = Sticker(
+            id = 1,
+            content = "Пракс: Я не работаю по субботам.",
+            source = SourceKind.USER_STATED.name,
+            speaker = "tg:user:2",
+        )
+        val parts = ProvenanceLabels.recordParts(foreign, "tg:user:1")
+        assertTrue(parts.toString(), parts!!.who.startsWith("${ProvenanceLabels.FOREIGN_FOR_MODEL} (Пракс)"))
+        val line = ProvenanceLabels.recordForModel(foreign, 1_000L, zone = java.time.ZoneId.of("UTC"), ownerKey = "tg:user:1")
+        assertTrue(line, line.startsWith("${ProvenanceLabels.FOREIGN_FOR_MODEL} (Пракс)"))
+        assertFalse(line, line.contains("Твои слова"))
+    }
+
+    @Test
+    fun `слова владельца из канала и с экрана подписаны как его`() {
+        val mineFromChat = Sticker(
+            id = 1,
+            content = "Я работаю по субботам.",
+            source = SourceKind.USER_STATED.name,
+            speaker = "tg:user:1",
+        )
+        assertEquals("Твои слова", ProvenanceLabels.recordParts(mineFromChat, "tg:user:1")!!.who)
+        assertEquals("Твои слова", ProvenanceLabels.recordParts(mineFromChat.copy(speaker = null))!!.who)
     }
 }

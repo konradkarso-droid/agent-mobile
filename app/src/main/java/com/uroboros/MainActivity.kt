@@ -618,7 +618,7 @@ class MainActivity : AppCompatActivity() {
 
     // Судья памяти. Собирается лениво: движок к моменту создания активности
     // ещё не назначен, а раньше первого обращения к разбору он и не нужен.
-    private val judgeLauncher by lazy { JudgeLauncher(this, llmEngine) }
+    private val judgeLauncher by lazy { JudgeLauncher(this, llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id } }
     /** Раздел «Сны» в «Показать». Только чтение, см. DreamView. */
     private val dreamView by lazy {
         DreamView(applicationContext) { DreamPlot.Words.of(LemmaHolder.loaded, ChatPrefs.names(applicationContext)) }
@@ -5364,7 +5364,7 @@ class MainActivity : AppCompatActivity() {
                     val line = if (meaningAll == null) "Смысл (модели не подаётся): записи не прочитались — см. «О собеседнике:»"
                     else Meaning.meter(
                         userText, meaningAll, meaningTaken, meaningFree, meaningExcluded, meaningAddress,
-                        RetellHolder.table, MeaningHolder.loaded, LemmaHolder.loaded,
+                        RetellHolder.table, MeaningHolder.loaded, LemmaHolder.loaded, ownerKey,
                     )
                     withContext(Dispatchers.Main) {
                         if (meaningFor == meaningTurn) {
@@ -5384,7 +5384,7 @@ class MainActivity : AppCompatActivity() {
                 // берётся один раз на ход — для зеркала и для строк модели.
                 val retell = RetellHolder.table
                 val (doorPassed, doorMirrored) =
-                    MirrorFilter.apply(DreamDoor.pick(behindDoor, contextResult.stickers, userText), address, retell)
+                    MirrorFilter.apply(DreamDoor.pick(behindDoor, contextResult.stickers, userText), address, retell, ownerKey)
                 // Дверь и ассоциация берут остаток общего потолка после
                 // портрета и круга (DolmenCircle.circleSeats — порядок и почему).
                 val doorFit = doorPassed.filterNot { it.id in portraitIds }
@@ -5409,7 +5409,7 @@ class MainActivity : AppCompatActivity() {
                 // Принесённое встаёт после записей ответа, как записи двери.
                 val answerIds = answerStickers.map { it.id }.toSet()
                 val dreamOffer = dreamRecall.offer(answerIds)
-                val (associated, associatedMirrored) = MirrorFilter.apply(dreamOffer.brought, address, retell)
+                val (associated, associatedMirrored) = MirrorFilter.apply(dreamOffer.brought, address, retell, ownerKey)
                 val associatedFit = associated.filterNot { it.id in portraitIds }
                 val associatedShown =
                     associatedFit.take(DolmenCircle.left(portraitRetold.size + circleFed + doorRecords.size))
@@ -5461,16 +5461,22 @@ class MainActivity : AppCompatActivity() {
                 // Части строк, ушедших модели, — ночной сборке готовых кусков
                 // (RecordChunks): те же части, из которых собраны строки ниже.
                 val chunkCandidates = ArrayList<RecordChunks.Candidate>()
-                val stickerLines = stickers.map { sticker ->
-                    // Строка — общим правилом с личкой владельца в телеграме (memory.RecallLines).
+                // Строка — общим правилом с личкой владельца в телеграме
+                // (memory.RecallLines), с ключом владельца: чужие персоны на
+                // вопросе о собеседнике сняты отбором и зеркалом ещё до сюда,
+                // и null здесь — не строка, а снятая запись: в ход она не идёт
+                // ни текстом, ни числом.
+                val drawn = stickers.mapNotNull { sticker ->
                     val line = RecallLines.of(
                         sticker, address, retell, recordsAt,
                         recordEpisode = episodeClock.episodeAt(sticker.createdAt), currentEpisode = currentEpisode,
-                    )
+                        ownerKey = ownerKey,
+                    ) ?: return@mapNotNull null
                     RecordChunks.candidate(line.parts, sticker.createdAt)?.let { chunkCandidates += it }
                     if (line.retold) retoldCount++
-                    line.text
+                    sticker to line
                 }
+                val stickerLines = drawn.map { it.second.text }
                 val portraitNotFed: String? = when {
                     portraitReason == Portrait.Reason.NONE -> null
                     portraitTable == null -> "таблица разворота не готова"
@@ -5529,9 +5535,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 // Пометка «кто → о ком» к строке записи — для раскрытого списка хода.
                 val recordMarks = portraitLines.associateWith { "владелец → владелец · портрет" } +
-                    stickers.indices.associate { i ->
-                        val speaker = Coordinates.speakerOf(stickers[i].source)
-                        stickerLines[i] to Coordinates.mark(speaker, Coordinates.aboutOf(stickers[i].content, speaker))
+                    drawn.indices.associate { i ->
+                        val speaker = Coordinates.speakerOf(drawn[i].first, ownerKey)
+                        stickerLines[i] to Coordinates.mark(speaker, Coordinates.aboutOf(drawn[i].first.content, speaker))
                     } + ownSeated.indices.associate { i ->
                     ownLines[i] to Coordinates.mark(
                         PersonKey.AGENT, Coordinates.aboutOf(ownSeated[i].sentence, PersonKey.AGENT),
@@ -5561,8 +5567,9 @@ class MainActivity : AppCompatActivity() {
                 // автозаписи выше — но сверяется всё равно с тем, что нашёл
                 // отбор ДО неё, поэтому реплика не сверяется сама с собой.
                 val notice = DisputeNotice.of(
-                    stickers.map { DisputeNotice.Record(it.content, it.source) },
+                    stickers.map { DisputeNotice.Record(it.content, it.source, it.speaker) },
                     userText,
+                    ownerKey,
                 )
                 disputeNoticeLine = disputeNoticeLabel(notice)
                 // После отсева вопросов в памяти stickers их уже не несёт,
