@@ -106,4 +106,57 @@ class SpeakerKeyTest {
         )
         assertEquals("Конрад", NameClaim.of(records, ownerKey = owner).found?.name)
     }
+
+    // Обратное отображение (speakerQuery) — параметры SQL-предфильтра записей
+    // одной персоны (StickerDao.recordsOf): горячий путь читает только их, а не
+    // всю базу. Предфильтр обязан отбирать те же записи, что считает своими
+    // speakerOf, — это и проверяется: предикат запроса в точности повторяет
+    // WHERE (speaker = :speaker OR (speaker IS NULL AND source = :source)), с
+    // умолчанием «null в параметре — ветка не участвует», как в SQL.
+
+    @Test
+    fun `параметры запроса — обратное к говорящему`() {
+        assertEquals(
+            Coordinates.SpeakerSql(owner, SourceKind.USER_STATED.name),
+            Coordinates.speakerQuery(PersonKey.OWNER, owner),
+        )
+        assertEquals(
+            Coordinates.SpeakerSql(null, SourceKind.USER_STATED.name),
+            Coordinates.speakerQuery(PersonKey.OWNER, null),
+        )
+        assertEquals(
+            Coordinates.SpeakerSql(null, SourceKind.AGENT_INFERRED.name),
+            Coordinates.speakerQuery(PersonKey.AGENT, owner),
+        )
+        assertEquals(
+            Coordinates.SpeakerSql(other, null),
+            Coordinates.speakerQuery(PersonKey(other), owner),
+        )
+    }
+
+    @Test
+    fun `предфильтр персоны отбирает те же записи, что speakerOf, для всякой персоны`() {
+        val records = listOf(
+            record(1, "Я химик."),                                   // владелец с экрана
+            record(2, "Я химик.", owner),                           // владелец из канала
+            record(3, "Я химик.", other),                           // другой человек
+            Sticker(id = 4, content = "Я думаю", source = SourceKind.AGENT_INFERRED.name),
+            Sticker(id = 5, content = "Я на картинке", source = SourceKind.OCR_EXTRACTED.name),
+            record(6, "Я химик.", other).copy(reviewPending = true), // в очереди проверки
+            record(7, "Я химик.", other).copy(rejectedAt = now),    // отвергнутая
+        )
+        val visible = records.filter { !it.reviewPending && it.rejectedAt == null }
+        for (person in listOf(PersonKey.OWNER, PersonKey.AGENT, PersonKey(other))) {
+            val sql = Coordinates.speakerQuery(person, owner)
+            // Предикат запроса (StickerDao.recordsOf) — как SQL: null в параметре
+            // не срабатывает никогда.
+            val byQuery = visible.filter { r ->
+                (sql.speaker != null && r.speaker == sql.speaker) ||
+                    (r.speaker == null && r.source == sql.noSpeakerSource)
+            }
+            // То, что отбирают потребители (Portrait.ownRecords, OwnCorrection).
+            val bySpeaker = visible.filter { Coordinates.speakerOf(it, owner) == person }
+            assertEquals(person.id, bySpeaker, byQuery)
+        }
+    }
 }

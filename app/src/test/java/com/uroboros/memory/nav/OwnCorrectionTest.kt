@@ -126,6 +126,35 @@ class OwnCorrectionTest {
         assertTrue(OwnCorrection.superseded(fromChat, listOf(rec(1, "Я работаю по субботам")), null).isEmpty())
     }
 
+    // Горячий путь (correctOwn) читает пул SQL-предфильтром по говорящему
+    // (StickerDao.recordsOf + Coordinates.speakerQuery), а не dao.getAll():
+    // проверяется, что на предфильтрованном пуле поправка даёт то же
+    // множество, что на всей базе. Предикат пула повторяет WHERE запроса.
+
+    @Test
+    fun `предфильтр по говорящему даёт ту же поправку, что вся база`() {
+        val full = listOf(
+            rec(1, "Я работаю по субботам"),                             // владелец, экран
+            rec(2, "Я работаю по субботам", rejected = true),           // владелец, отвергнутая
+            Sticker(id = 3, content = "Я работаю по субботам", createdAt = 3, source = SourceKind.USER_STATED.name, speaker = otherKey),
+            Sticker(id = 4, content = "Я работаю по субботам", createdAt = 4, source = SourceKind.USER_STATED.name, speaker = ownerKey),
+        )
+        val candidate = rec(100, "Я не работаю по субботам")
+        val sql = Coordinates.speakerQuery(Coordinates.speakerOf(candidate, ownerKey)!!, ownerKey)
+        val pool = full.filter { r ->
+            (sql.speaker != null && r.speaker == sql.speaker) ||
+                (r.speaker == null && r.source == sql.noSpeakerSource)
+        }
+        assertEquals(
+            listOf(1L, 4L),
+            OwnCorrection.superseded(candidate, full, ownerKey).map { it.id },
+        )
+        assertEquals(
+            OwnCorrection.superseded(candidate, full, ownerKey).map { it.id },
+            OwnCorrection.superseded(candidate, pool, ownerKey).map { it.id },
+        )
+    }
+
     @Test
     fun `сохранение снимает прежнюю путём «поправлено» и сообщает номер`() = runBlocking {
         val old = rec(1, "Я работаю по субботам")
@@ -133,7 +162,9 @@ class OwnCorrectionTest {
             onInsert = { 2L }
             onGetExpired = { emptyList() }
             onGetByTagInLayers = { _, _ -> listOf(old) }
-            onGetAll = { listOf(old, rec(2, "Я не работаю по субботам")) }
+            // Поправка читает записи одного говорящего (recordsOf), а не всю
+            // базу: пул те же записи, что раньше давал getAll.
+            onRecordsOf = { _, _ -> listOf(old, rec(2, "Я не работаю по субботам")) }
         }
         val outcome = HourglassMemory(dao).saveEventChecked(
             Sticker(content = "Я не работаю по субботам", source = SourceKind.USER_STATED.name),
@@ -148,7 +179,7 @@ class OwnCorrectionTest {
             onInsert = { 2L }
             onGetExpired = { emptyList() }
             onGetByTagInLayers = { _, _ -> emptyList() }
-            onGetAll = { throw IllegalStateException("база недоступна") }
+            onRecordsOf = { _, _ -> throw IllegalStateException("база недоступна") }
         }
         val outcome = HourglassMemory(dao).saveEventChecked(
             Sticker(content = "Я не работаю по субботам", source = SourceKind.USER_STATED.name),

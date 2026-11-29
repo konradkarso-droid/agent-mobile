@@ -1976,6 +1976,13 @@ class HourglassMemory(
      * записи, а не горячий пул: факт о себе мог остыть, а в портрет он идёт из
      * любого слоя.
      *
+     * ПОПРАВКА ЧИТАЕТ ТОЛЬКО ЗАПИСИ ТОГО ЖЕ ГОВОРЯЩЕГО, а не всю базу
+     * (разбор §2.1: dao.getAll() на каждом сохранении — против ARCHITECTURE
+     * §3.3): SQL по говорящему (StickerDao.recordsOf, параметры —
+     * Coordinates.speakerQuery, обратное к speakerOf). Условия отбора в
+     * OwnCorrection.superseded на этом пуле дают то же множество, что на всей
+     * базе: пул и есть все видимые записи этого говорящего.
+     *
      * Идёт ПОСЛЕ вставки и отдельно от неё: новая запись уже лежит при любом
      * исходе. Сбой поиска или снятия — ничего не снято, обе записи живы, как
      * было без поправки; промах в восстановимую сторону.
@@ -1984,7 +1991,11 @@ class HourglassMemory(
      */
     private suspend fun correctOwn(saved: Sticker): List<Long> =
         try {
-            OwnCorrection.superseded(saved, dao.getAll(), ownerKey())
+            val pool = Coordinates.speakerOf(saved, ownerKey())
+                ?.let { person -> Coordinates.speakerQuery(person, ownerKey()) }
+                ?.let { dao.recordsOf(it.speaker, it.noSpeakerSource) }
+                ?: emptyList()
+            OwnCorrection.superseded(saved, pool, ownerKey())
                 .filter { reject(it.id, RejectPath.CORRECTED) == RejectOutcome.DONE }
                 .map { it.id }
         } catch (e: Exception) {

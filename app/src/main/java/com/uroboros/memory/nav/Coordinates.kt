@@ -56,6 +56,30 @@ object Coordinates {
     }
 
     /**
+     * Обратное к [speakerOf]: какие записи принадлежат персоне [person] —
+     * параметры SQL-предфильтра (StickerDao.recordsOf). Горячий путь — портрет
+     * и имя на экране, поправка о себе — читает только записи одной персоны,
+     * а не всю базу (разбор §2.1: dao.getAll() в горячем пути запрещён), и
+     * предфильтр обязан отбирать те же записи, что считает говорящим
+     * [speakerOf], — иначе записи прочитались бы одни, а числились бы другими.
+     * Поэтому оба отображения живут в одном файле и меняются только вместе.
+     */
+    fun speakerQuery(person: PersonKey, ownerKey: String?): SpeakerSql = when (person) {
+        PersonKey.OWNER -> SpeakerSql(ownerKey, SourceKind.USER_STATED.name)
+        PersonKey.AGENT -> SpeakerSql(null, SourceKind.AGENT_INFERRED.name)
+        else -> SpeakerSql(person.id, null)
+    }
+
+    /**
+     * Параметры запроса записей одной персоны (StickerDao.recordsOf):
+     * [speaker] — точный ключ канала, [noSpeakerSource] — происхождение
+     * записей без ключа (экран). null в параметре — ветка не участвует
+     * (SQL `= NULL` не срабатывает): у чужой персоны экранных записей не
+     * бывает, у владельца без отметки «это я» не бывает своих из канала.
+     */
+    data class SpeakerSql(val speaker: String?, val noSpeakerSource: String?)
+
+    /**
      * Кому сказано. На экране собеседников двое: реплика владельца — агенту,
      * ответ агента — владельцу. В группе адресат — ответ на сообщение или
      * обращение по имени; этого здесь нет (см. Docking).
