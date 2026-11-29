@@ -76,7 +76,7 @@ class AnchorsTest {
 
     @Test
     fun `незнакомое имя после ведущей кавычки — якорь`() {
-        assertEquals(listOf("пракс"), of("«Пракс сказал так."»).map { it.word })
+        assertEquals(listOf("пракс"), of("«Пракс сказал так.»").map { it.word })
         assertEquals(listOf("пракс"), of("\u201eПракс сказал так.\u201c").map { it.word })
     }
 
