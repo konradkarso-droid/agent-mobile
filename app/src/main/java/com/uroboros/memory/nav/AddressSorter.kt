@@ -59,9 +59,12 @@ import com.uroboros.util.TextFold
  *    третье лицо, «об агенте»;
  *  - упоминание учётной записи агента считается обращением, даже если
  *    сообщение — ответ другому: канал сильнее;
- *  - команда боту (`/start@бот`) — признак «не мне», если адрес не агента; что
- *    бы ни было в сообщении, исполнять его команды агент не будет — это не
- *    дело сортировщика, а граница прав (права даёт код).
+ *  - команда боту (`/start@бот`) — признак «не мне», если адрес не агента;
+ *    команда без адреса (`/start`) — отдельный признак «команда без адреса»:
+ *    она может быть любому боту чата, и кольцо то же — общее, — а строка
+ *    прибора называет точную причину, а не догадку о чужом боте. Что бы ни
+ *    было в сообщении, исполнять его команды агент не будет — это не дело
+ *    сортировщика, а граница прав (права даёт код).
  */
 object AddressSorter {
 
@@ -109,6 +112,7 @@ object AddressSorter {
         MENTION("упоминание моей учётной записи"),
         REPLY_TO_OTHER("ответ другому"),
         COMMAND_TO_OTHER("команда боту"),
+        COMMAND_NO_ADDRESS("команда без адреса"),
     }
 
     /** Догадки по тексту. */
@@ -197,14 +201,18 @@ object AddressSorter {
             m.commands.any { c -> commandAddress(c)?.let { fold(it) in mine } == true }
         if (mentioned) channel += Sign.MENTION
         if (m.replyTo != null && m.replyTo != self.key) channel += Sign.REPLY_TO_OTHER
-        if (m.commands.any { c -> commandAddress(c)?.let { fold(it) !in mine } ?: true }) channel += Sign.COMMAND_TO_OTHER
+        // Команда без адреса — «не мне», как и команда чужому боту, но признак
+        // отдельный: без адреса команда может быть любому боту чата, и «другому
+        // боту» было бы догадкой, а не причиной. Кольцо одно — общее.
+        if (m.commands.any { c -> commandAddress(c) == null }) channel += Sign.COMMAND_NO_ADDRESS
+        if (m.commands.any { c -> commandAddress(c)?.let { fold(it) !in mine } == true }) channel += Sign.COMMAND_TO_OTHER
 
         val toMe = channel.filter { it == Sign.REPLY_TO_ME || it == Sign.MENTION }
         if (toMe.isNotEmpty()) return route(Ring.TO_AGENT, toMe.joinToString(", ") { it.label }, channel)
 
         val nameAddress = Guess.NAME_ADDRESS in guesses
         val nameMention = Guess.NAME_MENTION in guesses
-        val notMe = channel.filter { it == Sign.REPLY_TO_OTHER || it == Sign.COMMAND_TO_OTHER }
+        val notMe = channel.filter { it == Sign.REPLY_TO_OTHER || it == Sign.COMMAND_TO_OTHER || it == Sign.COMMAND_NO_ADDRESS }
         if (notMe.isNotEmpty()) {
             val why = notMe.joinToString(", ") { it.label }
             return when {

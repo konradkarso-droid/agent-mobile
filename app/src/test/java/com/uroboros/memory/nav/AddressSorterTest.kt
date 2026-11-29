@@ -87,6 +87,19 @@ class AddressSorterTest {
         assertEquals(Ring.TO_AGENT, ring(group("/help@astra_agent", commands = listOf("/help@astra_agent"))))
     }
 
+    @Test
+    fun `причина снятия названа точно: команда без адреса — не догадка о чужом боте`() {
+        // Кольцо прежнее — общее; строка прибора различает адресованного
+        // чужого бота и команду, которая может быть любому боту чата.
+        val bare = AddressSorter.sort(group("/start", commands = listOf("/start")), self)
+        assertEquals(Ring.GENERAL, bare.ring)
+        assertTrue(bare.reason, bare.reason.contains("команда без адреса"))
+        val addressed = AddressSorter.sort(group("/start@weather_bot", commands = listOf("/start@weather_bot")), self)
+        assertEquals(Ring.GENERAL, addressed.ring)
+        assertTrue(addressed.reason, addressed.reason.contains("команда боту"))
+        assertFalse(addressed.reason, addressed.reason.contains("без адреса"))
+    }
+
     // --- Имя в тексте ---
 
     @Test

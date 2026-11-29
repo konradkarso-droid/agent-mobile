@@ -81,6 +81,29 @@ class ForeignSpeechTest {
         assertTrue(r.all { res -> res.voices.all { it.speaker == "Клод" } })
     }
 
+    // Подпись из двух слов — тоже подпись (isSpeakerName): имена в телеграме
+    // составные («Анна Мария»), и без этого правила чужие слова с ними лежали
+    // бы без подписи — чужое «я» шло бы своими словами.
+
+    @Test
+    fun `подпись из двух слов — говорящий на всю запись, как однословная`() {
+        val r = ForeignSpeech.ofRecord("Анна Мария: Я приду в субботу. Я привезу пирог.")
+        assertTrue(r.all { it.kind == Kind.DIRECT && it.speaker == "Анна Мария" })
+        assertTrue(r.all { res -> res.voices.all { it.speaker == "Анна Мария" } })
+    }
+
+    @Test
+    fun `двухсловный заголовок без имени — не подпись, слова владельца`() {
+        // «тихий» — прилагательное, не говорящий: подписью пара не становится.
+        assertEquals(Kind.OWN, ForeignSpeech.of("Тихий Омут: в нём тихо.").kind)
+        assertEquals(Kind.OWN, ForeignSpeech.of("Вопрос Дня: ты умеешь считать?").kind)
+    }
+
+    @Test
+    fun `подпись из трёх слов — не подпись, заголовок вставленного текста`() {
+        assertEquals(Kind.OWN, ForeignSpeech.ofRecord("Сводка обсуждения за март: итоги спора.").first().kind)
+    }
+
     @Test
     fun `пересказ без кавычек — «я» владельца`() {
         val r = ForeignSpeech.of("Мама говорит, что я похудел.")

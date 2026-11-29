@@ -56,11 +56,15 @@ import com.uroboros.util.TextFold
  *    слово просьбы рассказать ([TELL_WORDS]): «А что помнишь о жёлтом,
  *    расскажи», «Расскажи, что ты помнишь», «Мне интересно, что ты помнишь»;
  *  - в любом предложении — повелительное «вспомни(те)», «припомни(те)»
- *    ([ORDER_WORDS]), а «вспомнить» — после «попробуй», «постарайся»
- *    ([TRY_WORDS]): «Попробуй вспомнить».
+ *    ([ORDER_WORDS]) ГОЛОСОМ ВЛАДЕЛЬЦА И БЕЗ ОТРИЦАНИЯ ([orderWord]: чужая
+ *    речь в кавычках и «не»/«ни» перед словом просьбой не считается), а
+ *    «вспомнить» — после «попробуй», «постарайся» ([TRY_WORDS]): «Попробуй
+ *    вспомнить».
  * Не просьбы: «Ты помнишь неправильно», «Помнишь что было и видишь сны.»,
  * «Вспомнишь в процессе», «Хорошо, что помнишь сны» (здесь «что» — союз),
- * «Дай-ка вспомнить» (вспоминает сам владелец), «потом не можешь вспомнить».
+ * «Дай-ка вспомнить» (вспоминает сам владелец), «потом не можешь вспомнить»,
+ * «Не вспомни это» (отрицание повелительного), «Он сказал: «вспомни»»
+ * (повелительное в чужой речи в кавычках).
  * «Чем раньше, тем лучше?» и «раньше времени» — не о прошлом разговоре
  * ([NOT_PAST]).
  *
@@ -173,7 +177,7 @@ object RecallRequest {
         for (sentence in Sentences.split(text)) {
             val folded = TextFold.fold(sentence)
             val words = folded.split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
-            words.firstOrNull { it in ORDER_WORDS }?.let { return Request(it) }
+            orderWord(words, sentence)?.let { return Request(it) }
             val inf = words.indexOfFirst { it in INFINITIVE_WORDS }
             if (inf > 0 && words[inf - 1] in TRY_WORDS) return Request(words[inf])
             val ask = words.indexOfFirst { it in ASK_WORDS }
@@ -190,6 +194,28 @@ object RecallRequest {
         }
         return null
     }
+
+    /**
+     * Повелительное «вспомни» ([ORDER_WORDS]) — просьба, только если оно
+     * голосом владельца и без «не»/«ни» перед собой. В чужой речи в кавычках
+     * («Он сказал: „вспомни“») и в отрицании («Не вспомни это») слово то же, а
+     * просьба — нет: ложная просьба поднимала холод не по той реплике. Чужая
+     * речь отсекается разбором (ForeignSpeech): ищется только голос без
+     * говорящего — рамка владельца; отрицание — по слову перед повелительным.
+     * [words] — слова предложения приведённые, как в [of].
+     */
+    private fun orderWord(words: List<String>, sentence: String): String? {
+        if (words.none { it in ORDER_WORDS }) return null
+        val own = ForeignSpeech.of(sentence).voices.filter { it.speaker == null }.joinToString(" ") { it.text }
+        val ownWords = TextFold.fold(own).split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
+        for (i in ownWords.indices) {
+            if (ownWords[i] in ORDER_WORDS && (i == 0 || ownWords[i - 1] !in NEGATION)) return ownWords[i]
+        }
+        return null
+    }
+
+    /** Отрицание перед повелительным — не просьба: «Не вспомни это». */
+    private val NEGATION = setOf("не", "ни")
 
     /**
      * План на реплику [query]; null — просьбы нет, отбор прежний.

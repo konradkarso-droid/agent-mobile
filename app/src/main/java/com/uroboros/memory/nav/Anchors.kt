@@ -99,11 +99,17 @@ object Anchors {
     fun of(query: String, dictionary: LemmaDictionary?): List<Anchor> {
         val out = LinkedHashMap<String, Anchor>()
         for (sentence in Sentences.split(query)) {
-            for ((i, m) in TOKEN.findAll(sentence).withIndex()) {
+            // «Первое в предложении» — по позиции слова, а не по номеру токена:
+            // ведущая кавычка или эмодзи («„Пракс сказал…“») токенами не
+            // являются — имя после них первым токеном было, а первым словом не
+            // является, и заглавная в нём не объясняется началом предложения.
+            // По индексу токена оно терялось — молча, в сторону пропуска.
+            val firstChar = sentence.indexOfFirst { !it.isWhitespace() }
+            for (m in TOKEN.findAll(sentence)) {
                 val raw = m.value
                 val word = TextFold.fold(raw)
                 if (word in out) continue
-                anchorOf(raw, word, firstInSentence = i == 0, dictionary)?.let { out[word] = it }
+                anchorOf(raw, word, firstInSentence = m.range.first == firstChar, dictionary)?.let { out[word] = it }
             }
         }
         return out.values.toList()
