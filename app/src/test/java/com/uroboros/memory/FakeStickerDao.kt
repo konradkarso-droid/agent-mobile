@@ -312,6 +312,11 @@ class FakeStickerDao : StickerDao {
         unprepared("settledIdentityBasedOn")
     override suspend fun saidBy(speaker: String, limit: Int): List<Sticker> = unprepared("saidBy")
     override suspend fun saidIn(chat: String, limit: Int): List<Sticker> = unprepared("saidIn")
+    // Горячий путь (портрет/имя на экране, поправка о себе) читает записи
+    // одного говорящего. Неподготовлен как saidBy: поправка о себе глотает
+    // сбой чтения (HourglassMemory.correctOwn), и тесты сохранения проходят
+    // без неё — как проходили с getAll, который она читала прежде.
+    override suspend fun recordsOf(speaker: String?, source: String?): List<Sticker> = unprepared("recordsOf")
     override suspend fun passportWall(): List<String> = unprepared("passportWall")
     override suspend fun passportAll(): List<Sticker> = unprepared("passportAll")
     override suspend fun acceptPendingPassport(): Int = unprepared("acceptPendingPassport")
