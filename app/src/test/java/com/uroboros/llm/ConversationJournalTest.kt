@@ -106,6 +106,17 @@ class ConversationJournalTest {
     }
 
     @Test
+    fun `вложение — материалом перед вопросом, без вложения реплика прежняя`() {
+        val content = ConversationJournal().composeUserContent(
+            "Что в файле?",
+            document = "[Вложение: текст документа]",
+        )
+        assertEquals("[Вложение: текст документа]\n\nЧто в файле?", content)
+        assertEquals("Вопрос?", ConversationJournal().composeUserContent("Вопрос?", document = null))
+        assertEquals("Вопрос?", ConversationJournal().composeUserContent("Вопрос?", document = " "))
+    }
+
+    @Test
     fun `без строки прочности реплика прежняя`() {
         assertEquals("Вопрос?", ConversationJournal().composeUserContent("Вопрос?", prochnost = null))
         assertEquals("Вопрос?", ConversationJournal().composeUserContent("Вопрос?", prochnost = "  "))

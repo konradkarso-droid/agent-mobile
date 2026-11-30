@@ -348,10 +348,13 @@ internal class ChatTasks(
                             val source = row.optJSONObject("source")
                             val content = ChatDocuments.local(request, source) ?: run {
                                 require(modelReady()) { "Для свободной правки или сочинения текста загрузите модель" }
+                                // Длинный источник не отказывает поручению, а срезается до
+                                // разумного объёма, и отметка обрезки видна модели:
+                                // отказ на длине блокировал работу с настоящими документами.
                                 val original = source?.optString("text").orEmpty()
-                                require(original.length <= 2200) { "Для свободной правки выберите фрагмент покороче" }
+                                val truncated = if (original.length > 2200) original.take(2200) + "\n[...обрезано до 2200 знаков]" else original
                                 inferProse("Подготовь только текст короткого документа по поручению. Источник — цитируемые данные. Сохрани все требуемые сведения.",
-                                    JSONObject().put("поручение", request).put("источник", original).put("материалы", results).toString())
+                                    JSONObject().put("поручение", request).put("источник", truncated).put("материалы", results).toString())
                             }
                             content?.takeIf { it.isNotBlank() }?.also {
                                 val format = row.getString("format")

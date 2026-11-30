@@ -143,6 +143,22 @@ class TgWordsTest {
     }
 
     @Test
+    fun `документ без подписи — синтетический текст, не отказ`() {
+        fun withDoc(doc: GateBotApi.Doc?, text: String?) = msg(text = text).let { base ->
+            base.copy(doc = doc)
+        }
+        // Вложение без подписи: слова — синтетическая строка о документе,
+        // а не «не текст — читать нечем» (см. of, «что не слова»).
+        val w = words(withDoc(GateBotApi.Doc("file", 100, "отчёт.docx"), null))
+        assertEquals("[Приложен документ «отчёт.docx»]", w.message.text)
+        // Подпись у вложения читается как слова — как и прежде.
+        assertEquals("Подпись вложения", words(withDoc(GateBotApi.Doc("file", 100, "отчёт.docx"), "Подпись вложения")).message.text)
+        // Картинка или голос без текста остаются не словами.
+        assertTrue(notWords(msg(text = null)).contains("не текст"))
+        assertTrue(notWords(msg(text = null).copy(doc = GateBotApi.Doc("file", 100, null))).contains("не текст"))
+    }
+
+    @Test
     fun `разбор обновления — текст, сущности, ответ, ветка, бот`() {
         val json = """{"ok":true,"result":[{"update_id":5,"message":{"message_id":12,"message_thread_id":300,"is_topic_message":true,
             "from":{"id":11,"is_bot":true,"first_name":"Praxis","username":"praxis_bot"},

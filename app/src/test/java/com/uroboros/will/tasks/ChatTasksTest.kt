@@ -84,6 +84,34 @@ class ChatTasksTest {
         assertEquals(listOf(originalKey), selectedKeys)
     }
 
+    @Test fun longDocumentIsCutForTheModelInsteadOfRefusing() = runBlocking {
+        val materials = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val agent = ChatTasks(this, guard, store, { true }, { true },
+            { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("телеграм") },
+            { error("суд") }, { _, material -> materials.add(material); "Пересказ" }, { true },
+            { JSONObject().put("format", "txt").put("text", "а".repeat(3000)) })
+        agent.submit("Напиши краткий пересказ документа", "")
+        until { state() == "done" }
+        val source = JSONObject(materials.single()).getString("источник")
+        assertTrue("источник срезан до 2200 знаков с отметкой",
+            source.startsWith("а".repeat(2200)) && source.endsWith("\n[...обрезано до 2200 знаков]"))
+        assertEquals("Пересказ", com.uroboros.documents.DocumentText.read("txt", requireNotNull(agent.appFile()).second))
+    }
+
+    @Test fun freeRetellReadsTheAttachmentWithoutTheModel() = runBlocking {
+        val text = "Первый абзац.\nВторой абзац.\n" + "а".repeat(4000)
+        val agent = ChatTasks(this, guard, store, { true }, { false },
+            { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("телеграм") },
+            { error("суд") }, { _, _ -> error("модель") }, { true },
+            { JSONObject().put("format", "txt").put("text", text) })
+        assertTrue("свободная просьба о вложении запускает поручение", agent.accepts("Прочитай"))
+        agent.submit("Прочитай", "")
+        until { state() == "done" }
+        val file = requireNotNull(agent.appFile())
+        assertEquals(com.uroboros.gate.TgWords.cut(text, 3000),
+            com.uroboros.documents.DocumentText.read("txt", file.second))
+    }
+
     @Test fun interruptedProcessResumesAtFirstUnconfirmedStep() = runBlocking {
         val first = CoroutineScope(Job())
         val executing = CompletableDeferred<Unit>()

@@ -119,6 +119,7 @@ import com.uroboros.gate.ChatFeed
 import com.uroboros.gate.ChatOwnSpeech
 import com.uroboros.gate.ChatPromises
 import com.uroboros.gate.CrossChannel
+import com.uroboros.gate.TgWords
 import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.gate.link.LinkFollow
 import com.uroboros.llm.ChatDatabase
@@ -5822,6 +5823,12 @@ class MainActivity : AppCompatActivity() {
                         SelfClaim.meter(null, "сверка сорвалась (${claimFound?.exceptionOrNull()?.javaClass?.simpleName})")
                     else -> SelfClaim.meter(claimFound.getOrThrow())
                 }
+                // Текст вложения экрана — в ход: ключ «app», тем же которым его
+                // подбирает кнопка (pickDocument, ChatDocuments.attach). Без
+                // блока модель не видела содержимого файла — только имя на
+                // панели; срез 1500 знаков — объявленное число, не подобранное.
+                val documentText = ChatDocuments.latest(applicationContext, "app")?.optString("text")
+                val documentBlock = documentText?.takeIf { it.isNotBlank() }?.let { "[Вложение: ${TgWords.cut(it, 1500)}]" }
                 val userContent = journal.composeUserContent(
                     userText, disputeText,
                     selfClaims = claimFound?.getOrNull()?.let { SelfClaim.note(it) },
@@ -5835,6 +5842,7 @@ class MainActivity : AppCompatActivity() {
                         ?: promiseFollowUp?.let(CuriosityFollowUp::promiseLine)
                         ?: toldTeller?.let { CuriosityAsk.tellLine(it) }
                         ?: askedLeader?.let { CuriosityAsk.line(it) },
+                    document = documentBlock,
                 )
                 // Записи — не в реплике, а сообщением агента перед ней (см.
                 // ConversationJournal.recallOf).
