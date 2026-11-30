@@ -4407,6 +4407,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val pickDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        presenceLock.endExternalPicker()
         if (uri != null) lifecycleScope.launch {
             try {
                 val name = withContext(Dispatchers.IO) {
@@ -4424,6 +4425,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val exportDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        presenceLock.endExternalPicker()
         val pending = java.io.File(cacheDir, "document-export")
         if (uri == null) pending.delete()
         else lifecycleScope.launch {
@@ -4934,6 +4936,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.buttonDocument.setOnClickListener {
+            presenceLock.beginExternalPicker()
             pickDocument.launch(arrayOf("text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
         }
         ChatDocuments.latest(this, "app")?.let {
@@ -4941,6 +4944,7 @@ class MainActivity : AppCompatActivity() {
             binding.attachedDocument.visibility = View.VISIBLE
         }
         binding.saveChatDocument.setOnClickListener {
+            presenceLock.beginExternalPicker()
             lifecycleScope.launch {
                 try {
                     val name = withContext(Dispatchers.IO) {
@@ -4949,7 +4953,10 @@ class MainActivity : AppCompatActivity() {
                         output.first
                     }
                     exportDocument.launch(name)
-                } catch (e: Exception) { Toast.makeText(this@MainActivity, e.message, Toast.LENGTH_LONG).show() }
+                } catch (e: Exception) {
+                    presenceLock.endExternalPicker()
+                    Toast.makeText(this@MainActivity, e.message, Toast.LENGTH_LONG).show()
+                }
             }
         }
 

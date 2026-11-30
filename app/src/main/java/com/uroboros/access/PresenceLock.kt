@@ -93,12 +93,22 @@ class PresenceLock(
     private var messageView: TextView? = null
     private var settingsButton: Button? = null
 
+    /**
+     * Открыт внешний выборщик файлов. ActivityResultContracts.OpenDocument() и
+     * CreateDocument() запускают другое приложение, и наш экран при этом
+     * получает onStop/onStart — без этого признака замок вставал бы посреди
+     * выбора файла и требовал PIN при каждом возврате из выборщика.
+     */
+    private var externalPickerPending = false
+
     init {
         if (Build.VERSION.SDK_INT >= 33) activity.setRecentsScreenshotEnabled(false)
     }
 
     /** Экран появился. Вызывать из onStart. */
     fun onScreenShown() {
+        // Ждём возврата из внешнего выборщика — не блокируем.
+        if (externalPickerPending) return
         if (!locked) return
         showCover()
         if (!asking) ask()
@@ -110,6 +120,8 @@ class PresenceLock(
      */
     fun onScreenLeft() {
         if (asking) return
+        // Уход во внешний выборщик — не блокируем.
+        if (externalPickerPending) return
         locked = true
         showCover()
     }
@@ -120,6 +132,22 @@ class PresenceLock(
         cancelSignal = null
         cover?.dismiss()
         cover = null
+    }
+
+    /**
+     * Открыть внешний выборщик файлов без блокировки при возврате.
+     * Вызывать ПЕРЕД pickDocument.launch() или exportDocument.launch().
+     */
+    fun beginExternalPicker() {
+        externalPickerPending = true
+    }
+
+    /**
+     * Завершить внешний выборщик. Вызывать в колбэке ActivityResult.
+     * После этого замок работает как обычно.
+     */
+    fun endExternalPicker() {
+        externalPickerPending = false
     }
 
     private fun ask() {
