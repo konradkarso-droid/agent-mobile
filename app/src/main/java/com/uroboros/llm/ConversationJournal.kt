@@ -459,6 +459,7 @@ class ConversationJournal {
         recallAsk: String? = null,
         crossChannel: String? = null,
         selfClaims: String? = null,
+        document: String? = null,
     ): String {
         val blocks = ArrayList<String>(8)
         if (turns.lastOrNull()?.records?.isEmpty() == true) blocks += ANSWER_WITHOUT_SUPPORT
@@ -498,6 +499,10 @@ class ConversationJournal {
         // Пустая строка отбрасывается наравне с null: блок из одних пробелов
         // стоил бы двух переводов строки и не сказал бы ничего.
         if (!disputeNotice.isNullOrBlank()) blocks += disputeNotice
+        // Вложение экрана (documents.ChatDocuments) — материал к вопросу, а не
+        // система: блоком перед вопросом, чтобы модель читала его рядом с тем,
+        // о чём спрашивают. null — вложения нет, блока нет.
+        if (!document.isNullOrBlank()) blocks += document
         blocks += question
         return blocks.joinToString("\n\n")
     }

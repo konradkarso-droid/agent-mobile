@@ -320,13 +320,13 @@ object GateLink {
             sender != null && !m.fromIsBot && m.senderChatId == null && !EmergencyStop.isActive() &&
             (m.chatType in setOf("group", "supergroup") || (m.privateChat && ChatPrefs.owner(app)?.key == GateTelegram.userKey(sender)))
         if (ordinary) {
+            val documentKey = ChatDocuments.scope(s.me.id, m.chatId, m.threadId.takeIf { m.topicMessage })
             val bytes = try {
                 require((doc.size ?: 0) <= DocumentText.MAX_BYTES) { "Файл слишком велик" }
                 val contents = fetch(s, doc.fileId, DocumentText.MAX_BYTES)
                 if (com.uroboros.gate.GateWire.formOf(contents) == null) {
                     check(!EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null) { "Работа с файлами остановлена" }
-                    val key = ChatDocuments.scope(s.me.id, m.chatId, m.threadId.takeIf { m.topicMessage })
-                    ChatDocuments.attach(app, key, requireNotNull(name), contents, "tg:user:$sender", m.messageId)
+                    ChatDocuments.attach(app, documentKey, requireNotNull(name), contents, "tg:user:$sender", m.messageId)
                     null
                 } else contents
             } catch (c: kotlinx.coroutines.CancellationException) {
@@ -337,7 +337,15 @@ object GateLink {
             }
             if (bytes == null) {
                 note("Документ принят: $name")
-                if (!m.text.isNullOrBlank()) ChatLink.heard(app, m.copy(doc = null), s.me)
+                // Сообщение с документом БЕЗ подписи прежде выпадало из ленты:
+                // слова чата не берут сообщение без текста, и ход терялся целиком
+                // (ARCHITECTURE.md §5: тихих потерь не бывает). Подпись есть —
+                // идёт как была; нет — идёт синтетический текст о вложении,
+                // чтобы лента и память знали, что документ пришёл.
+                val documentText = ChatDocuments.latest(app, documentKey)?.optString("text") ?: ""
+                val text = m.text?.takeIf { it.isNotBlank() }
+                    ?: "[Приложен документ «$name», ${documentText.length} знаков]"
+                ChatLink.heard(app, m.copy(doc = null, text = text), s.me)
                 return
             }
             fetched = bytes

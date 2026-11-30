@@ -326,7 +326,10 @@ object ChatLink {
             if (first.trimEnd(',', ':').equals("@${me.username}", true)) text.drop(first.length).trimStart() else text
         }
         val documentScope = taskTarget?.let { ChatDocuments.scope(me.id, m.chatId, it.threadId) }
-        val attached = documentScope != null && ChatDocuments.has(app, documentScope)
+        // Последний приложенный документ диалога: без него сообщение без слов
+        // нечем дополнить, с ним — текст вложения входит в ход (ниже).
+        val document = documentScope?.let { ChatDocuments.latest(app, it) }
+        val attached = document != null
         if (attached) loadCuriosityLexicon(app)
         val replyToDocument = m.replyToMessageId?.takeIf { m.replyToDocument }
         val documentRequest = m.documentCaption || replyToDocument != null ||
@@ -345,7 +348,17 @@ object ChatLink {
             searchCommand(app, m, me, command)
             return
         }
-        val w = when (val read = TgWords.of(m, me)) {
+        // Сообщение без текста, но с приложенным документом, не должно
+        // выпадать из хода: вместо пустого текста в сортировщик идёт текст
+        // документа срезом (ARCHITECTURE.md §5: тихих потерь не бывает).
+        // Врата зовут heard с синтетическим текстом сами (GateLink, «Документ
+        // принят»); эта ветка держит сообщение, пришедшее без текста напрямую.
+        val documentText = document?.optString("text")
+        val effectiveMessage = if (m.text.isNullOrBlank() && !documentText.isNullOrBlank()) {
+            val documentName = document.optString("name").ifBlank { "вложение" }
+            m.copy(text = "[документ «$documentName»]:\n${TgWords.cut(documentText, 1500)}")
+        } else m
+        val w = when (val read = TgWords.of(effectiveMessage, me)) {
             is TgWords.Read.NotWords -> {
                 GateLink.note("Слова: ${read.why}")
                 refresh(app)

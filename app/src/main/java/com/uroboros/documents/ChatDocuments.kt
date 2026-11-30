@@ -1,6 +1,7 @@
 package com.uroboros.documents
 
 import android.content.Context
+import com.uroboros.gate.TgWords
 import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.nav.SemanticFeatures
 import org.json.JSONObject
@@ -31,10 +32,26 @@ internal object ChatDocuments {
 
     private val tokens = Regex("""[\p{L}]+""")
     private val references = setOf("файл", "файла", "файле", "документ", "документа", "документе", "вложение", "docx", "txt", "word")
+
+    /**
+     * Свободные просьбы о приложенном документе: без слов о документе и без
+     * жёстких шаблонов — пересказ или чтение. Проверяются раньше вида
+     * предложения: «что там?» может не нести ни вопросительного знака, ни
+     * повелительной формы.
+     */
+    private val freeRequests = setOf("прочитай", "перескажи", "расскажи", "что там", "о чём")
+
+    /** Свободная просьба из [freeRequests]: слово целиком или фраза подряд в тексте. */
+    private fun asksFreeRequest(text: String, forms: List<String>): Boolean {
+        val folded = text.lowercase()
+        return freeRequests.any { request -> if (' ' in request) request in folded else request in forms }
+    }
+
     fun requested(text: String, attached: Boolean = false): Boolean {
         if (text.isBlank() || text.length > 1600 || text.lineSequence().first().trimStart().startsWith(">")) return false
         val forms = tokens.findAll(text.lowercase()).map { it.value }.toList()
         if (forms.firstOrNull() == "не") return false
+        if (attached && asksFreeRequest(text, forms)) return true
         val sem = SemanticFeatures.available()
         val words = sem?.words(forms).orEmpty()
         val asks = SentenceKind.of(text).kind == SentenceKind.Kind.REQUEST || words.any { it.imperative }
@@ -102,6 +119,11 @@ internal object ChatDocuments {
         }
         if (Regex("""(?:пришли|отправь|перешли|верни|сохрани)\s+(?:этот\s+)?(?:файл|документ)(?:\s+(?:в|как)\s+(?:txt|word|docx))?[.!]?""", RegexOption.IGNORE_CASE).matches(request.trim()))
             return requireNotNull(text) { "Сначала приложите документ" }
+        // Свободный пересказ («прочитай», «что там») — без шаблона: сам текст
+        // документа срезом, пересказывает чтение, а не модель.
+        if (source != null && asksFreeRequest(request, tokens.findAll(request.lowercase()).map { it.value }.toList())) {
+            return TgWords.cut(text.orEmpty(), 3000)
+        }
         return null
     }
 }

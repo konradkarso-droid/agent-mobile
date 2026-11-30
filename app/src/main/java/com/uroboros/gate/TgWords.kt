@@ -15,7 +15,10 @@ import com.uroboros.memory.nav.Place
  *  - от имени чата (`sender_chat`): отправитель тогда — общий служебный
  *    аккаунт на всех анонимов (см. [GateTelegram]), ключа персоны нет;
  *  - без отправителя, своё сообщение бота, канал (`channel`);
- *  - не текст (картинка, голос, стикер): читать нечем;
+ *  - не текст (картинка, голос, стикер): читать нечем. Документ без подписи —
+ *    не потеря: врата зовут слова с синтетическим текстом о вложении
+ *    (GateLink, «Документ принят»), а сообщение с документом без текста
+ *    читается по имени вложения — синтетическим текстом, а не отказом;
  *  - пересланное: слова другого человека, а отправитель — пересылающий;
  *  - одна команда (`/start`): не речь — ни модели, ни в память.
  *
@@ -83,7 +86,8 @@ object TgWords {
             "group", "supergroup" -> Place.GROUP
             else -> return Read.NotWords("не личка и не группа (${m.chatType ?: "вид чата не назван"}) — не читаю")
         }
-        val text = m.text?.takeIf { it.isNotBlank() } ?: return Read.NotWords("не текст — читать нечем")
+        val text = m.text?.takeIf { it.isNotBlank() } ?: m.doc?.name?.let { "[Приложен документ «$it»]" }
+            ?: return Read.NotWords("не текст — читать нечем")
         if (m.forwarded) return Read.NotWords("пересланное — это слова другого, не читаю")
         val commands = slices(text, m.entities, "bot_command")
         if (commands.size == 1 && commands[0] == text.trim()) return Read.NotWords("команда «${commands[0]}» — не речь")
