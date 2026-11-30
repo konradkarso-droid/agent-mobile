@@ -171,6 +171,20 @@ class BuildSelfDescriptionTest {
         assertTrue(BibleSoftWall.TEXT.lines().any { it.trim() == BuildSelfDescription.NAME_LATER_LINE })
     }
 
+    /**
+     * Восьмой принцип стены и строка сборки называют одну форму ответа на
+     * просьбу о действии — разойтись они не должны, иначе стена говорила бы
+     * две разные формы одним голосом.
+     */
+    @Test
+    fun `форма шагов — одна в принципе стены и в строке сборки`() {
+        assertTrue("Выполню это так" in BibleSoftWall.TEXT)
+        assertTrue("Выполню это так" in BuildSelfDescription.ACTION_LINE)
+        for (telegram in listOf(false, true)) {
+            assertTrue(BuildSelfDescription.ACTION_LINE in BuildSelfDescription.lines(1, telegram))
+        }
+    }
+
     @Test
     fun `имя в паспорте — строки «имя появится позже» нет, паспорт сразу за стеной человека`() {
         val passport = BuildSelfDescription.PassportWall(listOf("Меня зовут Александр. Это имя я выбрал себе сам."), hasName = true)
