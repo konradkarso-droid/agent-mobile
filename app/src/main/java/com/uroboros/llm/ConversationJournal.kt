@@ -211,6 +211,13 @@ class ConversationJournal {
         val taskId: String? = null,
     ) : ScreenTurn
 
+    data class DocumentReply(
+        override val afterTurn: Int,
+        override val question: String,
+        val answer: String,
+        val attachmentName: String?,
+    ) : ScreenTurn
+
     /** Один отброшенный текст скрытого хода: [label] — какая попытка («первый», «вариант 2 (повтор)»). */
     data class Rejected(val label: String, val text: String)
 
@@ -329,6 +336,16 @@ class ConversationJournal {
         if (_screenTurns.value.lastOrNull() === turn && turn.afterTurn == turns.size) {
             _screenTurns.value = _screenTurns.value.dropLast(1)
         }
+    }
+
+    fun showDocumentReply(question: String, answer: String, attachmentName: String?) {
+        _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName)
+    }
+
+    fun dropLastDocumentReply(turn: DocumentReply): Boolean {
+        if (_screenTurns.value.lastOrNull() !== turn || turn.afterTurn != turns.size) return false
+        _screenTurns.value = _screenTurns.value.dropLast(1)
+        return true
     }
 
     /**

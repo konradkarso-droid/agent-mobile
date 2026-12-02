@@ -4,6 +4,7 @@ import com.uroboros.will.tasks.ChatTasks
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import android.content.Context
+import com.uroboros.documents.ChatDocuments
 import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.gate.store.GateTokenStore
 import com.uroboros.llm.BuildSelfDescription
@@ -21,6 +22,7 @@ import com.uroboros.search.SearchPlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -66,6 +68,9 @@ object ProcessObjects {
         internal val search: SearchPlatform,
         internal val tasks: ChatTasks,
     ) {
+        internal val documentDraft = MutableStateFlow<ChatDocuments.Attachment?>(null)
+        internal var lastSentDocument: ChatDocuments.SentAttachment? = null
+
         /** Имя модели в [llmEngine] для экрана; null — не загружена (LlmEngine.loadedModelName, почему там). */
         val loadedModelName: String? get() = llmEngine.loadedModelName
     }

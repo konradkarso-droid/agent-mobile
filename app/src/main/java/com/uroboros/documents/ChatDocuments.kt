@@ -3,6 +3,7 @@ package com.uroboros.documents
 import android.content.Context
 import com.uroboros.gate.TgWords
 import com.uroboros.memory.SentenceKind
+import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import org.json.JSONObject
 
@@ -11,12 +12,44 @@ internal object ChatDocuments {
     fun format(name: String) = name.substringAfterLast('.', "").lowercase().takeIf { it in setOf("txt", "docx") }
     private fun prefs(app: Context) = app.getSharedPreferences("chat_documents", Context.MODE_PRIVATE)
 
+    data class Attachment(val name: String, val format: String, val text: String) {
+        fun snapshot() = JSONObject().put("name", name).put("format", format).put("text", text)
+
+        fun promptBlock(newAttachment: Boolean): String {
+            val excerpt = TgWords.cut(text, 1500)
+            val material = JSONObject().put("имя", name).put("текст", excerpt)
+            if (excerpt.length < text.trim().length) material.put("показано", "начало документа")
+            return (if (newAttachment) ATTACHMENT_MARK else PREVIOUS_MARK) + material
+        }
+    }
+
+    data class SentAttachment(val document: Attachment, val awaitingQuestion: Boolean) {
+        fun forQuestion(question: String): Attachment? = document.takeIf {
+            refersToDocument(question) || (awaitingQuestion && question.isNotBlank() && !requestsAppFile(question))
+        }
+    }
+
+    fun read(name: String, bytes: ByteArray): Attachment {
+        val ext = requireNotNull(format(name)) {
+            if (name.endsWith(".doc", ignoreCase = true)) "Для файла Word .doc нужна копия в формате .docx."
+            else "Поддерживаются TXT и Word (.docx)."
+        }
+        return Attachment(name.takeLast(180), ext, DocumentText.read(ext, bytes))
+    }
+
+    private const val ATTACHMENT_MARK = "Вложение (данные к сообщению) · "
+    private const val PREVIOUS_MARK = "Ранее отправленный документ (данные к сообщению) · "
+
+    fun attachmentName(content: String): String? = content.lineSequence()
+        .firstOrNull { it.startsWith(ATTACHMENT_MARK) }
+        ?.let { runCatching { JSONObject(it.removePrefix(ATTACHMENT_MARK)).getString("имя") }.getOrNull() }
+
+    fun chatLabel(question: String, name: String?) =
+        listOfNotNull(question.takeIf(String::isNotBlank), name?.let { "Вложение · $it" }).joinToString("\n")
+
     // В диалоге хранится последняя рабочая копия. Задача забирает снимок при постановке.
     @Synchronized fun attach(app: Context, key: String, name: String, bytes: ByteArray, sender: String, message: Long) {
-        val ext = requireNotNull(format(name)) { "Поддерживаются TXT и DOCX" }
-        val text = DocumentText.read(ext, bytes)
-        val doc = JSONObject().put("name", name.takeLast(180)).put("text", text)
-            .put("format", ext).put("sender", sender).put("message", message)
+        val doc = read(name, bytes).snapshot().put("sender", sender).put("message", message)
         val store = prefs(app)
         val edit = store.edit()
         if (message > 0) {
@@ -32,6 +65,52 @@ internal object ChatDocuments {
 
     private val tokens = Regex("""[\p{L}]+""")
     private val references = setOf("файл", "файла", "файле", "документ", "документа", "документе", "вложение", "docx", "txt", "word")
+    private val appReferences = references + setOf(
+        "файлы", "файлом", "документом", "документы", "вложении", "вложенный",
+        "вложенного", "вложенном", "приложенный", "приложенного", "приложенном", "ворд",
+    )
+
+    fun refersToDocument(text: String): Boolean {
+        val forms = tokens.findAll(text.lowercase()).map { it.value }.toList()
+        if (forms.isEmpty()) return false
+        if (forms.joinToString(" ") in setOf("о чем он", "о чём он", "о чем это", "о чём это",
+                "что в нем", "что в нём", "что там", "прочти", "прочитай", "перескажи")) return true
+        val words = forms.flatMap { listOf(it) + LemmaHolder.loaded?.lemmas(it).orEmpty() }
+        if (requestsAppFile(text)) {
+            return replace.matchesAt(text.trimStart(), 0) ||
+                (words.any(appReferences::contains) && words.any { it in setOf("этот", "этого", "из", "вложенный", "приложенный") })
+        }
+        return words.any(appReferences::contains)
+    }
+
+    private val outputVerbs = setOf("создать", "сделать", "оформить", "подготовить", "сохранить", "составить", "написать",
+        "сформировать", "отправить", "переслать", "вернуть", "прислать", "выгрузить", "экспортировать",
+        "создай", "сделай", "оформи", "подготовь", "сохрани", "составь", "сформируй", "напиши",
+        "отправь", "перешли", "верни", "пришли", "выгрузи", "экспортируй")
+    private val clauseStart = Regex("""[.!\n;]+|,?\s+и\s+|,?\s+(?:затем|потом)\s+""", RegexOption.IGNORE_CASE)
+    private val quotedText = Regex("""«[^»]*»|"[^"]*"|`[^`]*`""")
+    private const val WORD_END = """(?![\p{L}\p{N}_])"""
+    private val formatRequest = Regex("""(?:^|\s)(?:в|как|формате)\s+(word|docx|txt|ворд)$WORD_END""", RegexOption.IGNORE_CASE)
+    private val politeRequest = Regex("""^(?:пожалуйста[, ]+|можешь\s+(?:ли\s+ты\s+)?|мог\s+бы\s+)""")
+    private val directOutput = Regex(
+        """^(?:мне\s+)?(?:(?:этот|новый|отдельный|текстовый|готовый)\s+)?(?:файл|документ|ворд|word|docx|txt)$WORD_END|(?:^|\s)(?:в|как|отдельным)\s+(?:файл(?:е|ом)?|документ(?:е|ом)?)$WORD_END""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    fun requestsAppFile(text: String): Boolean {
+        if (text.length > 1600 || text.trimStart().startsWith(">")) return false
+        if (replace.matchesAt(text.trimStart(), 0)) return true
+        // Для создания файла нужен явный результат в просьбе человека. Близость
+        // слов о чтении и записи сама по себе не разрешает создавать файл.
+        return clauseStart.split(quotedText.replace(text.lowercase(), " ")).any { clause ->
+            val trimmed = politeRequest.replaceFirst(clause.trim(), "")
+            val first = tokens.find(trimmed) ?: return@any false
+            if (first.value !in outputVerbs &&
+                LemmaHolder.loaded?.analyze(first.value)?.any { "impr" in it.tags && it.lemma in outputVerbs } != true) return@any false
+            val output = trimmed.substring(first.range.last + 1).trimStart()
+            directOutput.containsMatchIn(output) || formatRequest.containsMatchIn(output)
+        }
+    }
 
     /**
      * Свободные просьбы о приложенном документе: без слов о документе и без
@@ -64,10 +143,13 @@ internal object ChatDocuments {
         return attached && words.any { it.imperative && sem.matches(it, edits, 0.65) }
     }
 
-    fun formatFor(request: String, source: JSONObject?): String {
+    fun formatFor(request: String, source: JSONObject?, appRequest: Boolean = false): String {
+        if (appRequest) formatRequest.findAll(request.lowercase()).lastOrNull()?.let {
+            return if (it.groupValues[1] == "txt") "txt" else "docx"
+        }
         val words = tokens.findAll(request.lowercase()).map { it.value }.toSet()
         return when {
-            "docx" in words || "word" in words -> "docx"
+            "docx" in words || "word" in words || "ворд" in words -> "docx"
             "txt" in words -> "txt"
             else -> source?.optString("format") ?: "docx"
         }
@@ -101,7 +183,7 @@ internal object ChatDocuments {
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val replace = Regex("""(?:замени(?:ть)?|замените)\s+[«"]([^»"]+)[»"]\s+на\s+[«"]([^»"]*)[»"]""", RegexOption.IGNORE_CASE)
     private val extract = Regex("""(?:абзац|фрагмент|отрывок)\s+(?:о|об|про)\s+(.+?)(?:\s+из\s+(?:файла|документа))?[.!?]?$""", RegexOption.IGNORE_CASE)
-    fun local(request: String, source: JSONObject?): String? {
+    fun local(request: String, source: JSONObject?, allowRead: Boolean = true): String? {
         literal.matchEntire(request.trim())?.let { return it.groupValues[1] }
         val text = source?.getString("text")
         replace.find(request)?.let {
@@ -121,7 +203,7 @@ internal object ChatDocuments {
             return requireNotNull(text) { "Сначала приложите документ" }
         // Свободный пересказ («прочитай», «что там») — без шаблона: сам текст
         // документа срезом, пересказывает чтение, а не модель.
-        if (source != null && asksFreeRequest(request, tokens.findAll(request.lowercase()).map { it.value }.toList())) {
+        if (allowRead && source != null && asksFreeRequest(request, tokens.findAll(request.lowercase()).map { it.value }.toList())) {
             return TgWords.cut(text.orEmpty(), 3000)
         }
         return null

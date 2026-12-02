@@ -2,6 +2,7 @@ package com.uroboros.documents;
 
 import java.io.*;
 import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.zip.*;
 import javax.xml.parsers.SAXParserFactory;
@@ -45,6 +46,25 @@ public final class DocumentText {
         return WORD.equals(ns) || "http://purl.oclc.org/ooxml/wordprocessingml/main".equals(ns);
     }
 
+    private static String wordXml(byte[] content) throws IOException {
+        Charset encoding = StandardCharsets.UTF_8;
+        if (content.length >= 2) {
+            int first = content[0] & 0xff;
+            int second = content[1] & 0xff;
+            if ((first == 0xff && second == 0xfe) || (first == 0xfe && second == 0xff)) {
+                encoding = StandardCharsets.UTF_16;
+            } else if (first == '<' && second == 0) {
+                encoding = StandardCharsets.UTF_16LE;
+            } else if (first == 0 && second == '<') {
+                encoding = StandardCharsets.UTF_16BE;
+            }
+        }
+        String xml = encoding.newDecoder().decode(ByteBuffer.wrap(content)).toString();
+        if (xml.startsWith("\uFEFF")) xml = xml.substring(1);
+        if (xml.contains("<!DOCTYPE")) throw new IOException("DTD в документе");
+        return xml;
+    }
+
     private static String readWord(byte[] bytes) throws Exception {
         try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
             int remaining = MAX_BYTES * 2;
@@ -54,13 +74,12 @@ public final class DocumentText {
                 byte[] content = bounded(zip, remaining);
                 remaining -= content.length;
                 if (!entry.getName().equals("word/document.xml")) continue;
+                // Декодирование и запрет DTD действуют до входа в XML-парсер.
+                String xml = wordXml(content);
                 SAXParserFactory factory = SAXParserFactory.newInstance();
                 factory.setNamespaceAware(true);
                 factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
                 factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-                // Разбираем только UTF-8 XML. Запрет DTD действует и на Android SAX.
-                String xml = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
-                if (xml.contains("<!DOCTYPE")) throw new IOException("DTD в документе");
                 StringBuilder out = new StringBuilder();
                 factory.newSAXParser().parse(new InputSource(new StringReader(xml)), new DefaultHandler() {
                     boolean inText;
