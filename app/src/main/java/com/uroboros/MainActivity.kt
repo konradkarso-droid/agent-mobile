@@ -27,6 +27,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
+import com.uroboros.stand.PhoneStand
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -4449,6 +4450,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var computerTxtRunning = false
+
+    private fun showComputerTxt(draft: ChatDocuments.Attachment) {
+        if (computerTxtRunning) {
+            Toast.makeText(this, "Компьютер уже обрабатывает TXT", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val fields = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        fun field(hint: String) = android.widget.EditText(this).apply {
+            this.hint = hint
+            setSingleLine()
+            fields.addView(this)
+        }
+        val address = field("Адрес компьютера и порт")
+        val pin = field("Отпечаток TLS")
+        val token = field("Ключ телефона").apply {
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Отправить TXT на компьютер")
+            .setMessage("На стенд уйдёт текст файла «${draft.name}». Проверьте отпечаток по терминалу компьютера.")
+            .setView(fields)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сделать сводку") { _, _ ->
+                val rawAddress = address.text.toString()
+                val rawPin = pin.text.toString()
+                val rawToken = token.text.toString()
+                computerTxtRunning = true
+                Toast.makeText(this, "Отправляю TXT на компьютер", Toast.LENGTH_SHORT).show()
+                lifecycleScope.launch {
+                    try {
+                        val summary = withContext(Dispatchers.IO) {
+                            check(!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null &&
+                                    watchdog.zone.value != SafetyZone.CRITICAL) { "Работа устройства остановлена" }
+                            val pair = PhoneStand.pairing(rawAddress, rawPin, rawToken)
+                            val fingerprint = PhoneStand.fingerprint(pair, draft.text)
+                            val state = getSharedPreferences("computer_txt_pilot", MODE_PRIVATE)
+                            val requestId = state.getString(fingerprint, null)
+                                ?: java.util.UUID.randomUUID().toString().also {
+                                    check(state.edit().putString(fingerprint, it).commit()) {
+                                        "Номер поручения не удалось сохранить"
+                                    }
+                                }
+                            ChatDocuments.read("computer-summary.txt",
+                                PhoneStand.send(pair, requestId, draft.text).toByteArray())
+                        }
+                        if (EmergencyStop.isActive() || MoveState.holdReason(this@MainActivity) != null ||
+                            watchdog.zone.value == SafetyZone.CRITICAL) return@launch
+                        AlertDialog.Builder(this@MainActivity).setTitle("Сводка компьютера").setMessage(summary.text)
+                            .setNegativeButton("Закрыть", null)
+                            .setPositiveButton("Приложить как TXT") { _, _ ->
+                                if (!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null &&
+                                    watchdog.zone.value != SafetyZone.CRITICAL &&
+                                    processObjects.documentDraft.value == draft) {
+                                    processObjects.documentDraft.value = summary
+                                } else {
+                                    Toast.makeText(this@MainActivity, "Вложение изменилось или работа остановлена", Toast.LENGTH_LONG).show()
+                                }
+                            }.show()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Toast.makeText(this@MainActivity,
+                            e.localizedMessage ?: "Связь прервана. Повторите с тем же TXT.",
+                            Toast.LENGTH_LONG).show()
+                    } finally {
+                        computerTxtRunning = false
+                    }
+                }
+            }.show()
+    }
+
     private fun documentFor(question: String): ChatDocuments.Attachment? =
         processObjects.documentDraft.value ?: processObjects.lastSentDocument?.forQuestion(question)
 
@@ -4977,10 +5050,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.buttonDocument.setOnClickListener {
-            presenceLock.beginExternalPicker()
-            // Некоторые файловые менеджеры Android помечают .docx как ZIP
-            // или произвольный файл. Формат проверяется после выбора по имени и содержимому.
-            pickDocument.launch(arrayOf("*/*"))
+            fun chooseFile() {
+                presenceLock.beginExternalPicker()
+                // Формат проверяется после выбора по имени и содержимому.
+                pickDocument.launch(arrayOf("*/*"))
+            }
+            val draft = processObjects.documentDraft.value
+            if (draft == null || draft.format != "txt") {
+                chooseFile()
+            } else {
+                AlertDialog.Builder(this).setItems(arrayOf("Выбрать файл", "Сводка на компьютере")) { _, item ->
+                    if (item == 0) chooseFile() else showComputerTxt(draft)
+                }.show()
+            }
         }
         binding.removeDocument.setOnClickListener { processObjects.documentDraft.value = null }
         lifecycleScope.launch {
