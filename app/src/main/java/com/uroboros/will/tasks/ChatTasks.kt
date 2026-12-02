@@ -38,14 +38,21 @@ internal class ChatTasks(
     private val sendFile: suspend (DeferredSearchTelegram, String, ByteArray, () -> Boolean) -> Boolean = { _, _, _, _ -> false },
     private val inferProse: suspend (String, String) -> String? = infer,
 ) {
-    @Synchronized fun hasAppFile() = "app-file" in storage.keys()
+    @Synchronized fun hasAppFile() = completedAppFile() != null
 
     @Synchronized fun appFile(): Pair<String, ByteArray>? {
-        val row = read("app")?.takeIf { it.has("format") && it.optString("state") == "done" } ?: read("app-file") ?: return null
-        if (!row.has("format") || row.optString("state") != "done") return null
+        val row = completedAppFile() ?: return null
         val ext = row.getString("format")
         return "result.$ext" to DocumentText.write(ext, row.getJSONArray("results").let { it.getString(it.length() - 1) })
     }
+
+    private fun completedAppFile() =
+        sequenceOf(read("app"), read("app-file")).filterNotNull().firstOrNull {
+            it.has("format") && it.optString("state") == "done" && appTask(it)
+        }
+
+    private fun appTask(row: JSONObject) =
+        !row.has("format") || row.optBoolean("fileRequested") || ChatDocuments.requestsAppFile(row.optString("request"))
 
     internal interface Storage {
         fun keys(): Set<String>
@@ -55,7 +62,9 @@ internal class ChatTasks(
     private val active = mutableSetOf<String>()
     data class Display(val id: String, val question: String, val answer: String)
     val appStatus = MutableStateFlow<Display?>(null)
-    private fun display(row: JSONObject) = Display(row.getString("id"), row.getString("request"), status(row))
+    private fun display(row: JSONObject) = Display(
+        row.getString("id"), ChatDocuments.chatLabel(row.getString("request"), row.optString("attachmentName").ifBlank { null }), status(row),
+    )
     private var cut = 0L
 
     private fun key(target: DeferredSearchTelegram?) = target?.let { "tg:${it.botId}:${it.chatId}" + (it.threadId?.let { thread -> "/$thread" } ?: "") } ?: "app"
@@ -67,14 +76,17 @@ internal class ChatTasks(
     @Synchronized private fun read(key: String) = storage.read(key)?.let(::JSONObject)
     @Synchronized private fun save(key: String, row: JSONObject) {
         storage.write(key, row.toString())
-        if (key == "app") {
-            if (row.has("format") && row.optString("state") == "done") {
-                val result = row.getJSONArray("results")
-                storage.write("app-file", JSONObject().put("format", row.getString("format")).put("state", "done")
-                    .put("results", JSONArray().put(result.getString(result.length() - 1))).toString())
-            }
-            appStatus.value = display(row)
+        if (key == "app") publishApp(row)
+    }
+
+    private fun publishApp(row: JSONObject) {
+        if (!appTask(row)) return
+        if (row.has("format") && row.optString("state") == "done") {
+            val result = row.getJSONArray("results")
+            storage.write("app-file", JSONObject().put("format", row.getString("format")).put("state", "done")
+                .put("fileRequested", true).put("results", JSONArray().put(result.getString(result.length() - 1))).toString())
         }
+        appStatus.value = display(row)
     }
 
     private fun record(row: JSONObject, tool: String, outcome: String) {
@@ -108,17 +120,22 @@ internal class ChatTasks(
         }
 
     @Synchronized fun accepts(text: String, target: DeferredSearchTelegram? = null): Boolean {
-        val row = read(key(target))
-        return (row != null && control(text, row) != null) || ChatDocuments.requested(text, hasAttachment(key(target))) || ChatTaskPlan.accepts(text)
+        val key = key(target)
+        val row = read(key)?.takeIf { target != null || appTask(it) }
+        val document = if (target == null) ChatDocuments.requestsAppFile(text) else ChatDocuments.requested(text, hasAttachment(key))
+        return (row != null && control(text, row) != null) || document || ChatTaskPlan.accepts(text)
     }
 
     private fun control(text: String, row: JSONObject) = ChatTaskPlan.control(
         text, row.getString("state") !in setOf("done", "cancelled", "sending"), row.optBoolean("ask"),
     )
 
-    @Synchronized fun submit(text: String, context: String, target: DeferredSearchTelegram? = null, lineId: Long? = null, sourceKey: String? = null): String {
+    @Synchronized fun submit(
+        text: String, context: String, target: DeferredSearchTelegram? = null, lineId: Long? = null, sourceKey: String? = null,
+        appDocument: ChatDocuments.Attachment? = null, newAppAttachment: Boolean = false,
+    ): String {
         val key = key(target)
-        val old = read(key)
+        val old = read(key)?.takeIf { target != null || appTask(it) }
         if (old != null && target != null && old.optLong("message") == target.messageId) return status(old)
         if (old != null) {
             val action = control(text, old)
@@ -156,11 +173,18 @@ internal class ChatTasks(
         val row = JSONObject().put("request", text).put("context", context.takeLast(2200))
             .put("events", old?.optJSONArray("events") ?: JSONArray())
             .put("id", UUID.randomUUID().toString()).put("state", "work").put("results", JSONArray())
-        val hasSource = sourceKey?.let { !it.endsWith(":empty") } ?: hasAttachment(key)
-        if (ChatDocuments.requested(text, hasSource)) {
-            val source = attachment(sourceKey ?: key)
+        val document = if (target == null) ChatDocuments.requestsAppFile(text) else {
+            val hasSource = sourceKey?.let { !it.endsWith(":empty") } ?: hasAttachment(key)
+            ChatDocuments.requested(text, hasSource)
+        }
+        if (document) {
+            val source = if (target == null) appDocument?.snapshot() else attachment(sourceKey ?: key)
             if (sourceKey != null && !sourceKey.endsWith(":empty") && source == null) return "Исходное вложение недоступно. Приложите файл заново."
-            row.put("source", source).put("format", ChatDocuments.formatFor(text, source))
+            row.put("source", source).put("format", ChatDocuments.formatFor(text, source, appRequest = target == null))
+            if (target == null) {
+                row.put("fileRequested", true)
+                if (newAppAttachment) row.put("attachmentName", appDocument?.name)
+            }
         }
         lineId?.let { row.put("line", it) }
         target?.let { row.put("bot", it.botId).put("chat", it.chatId).put("message", it.messageId).put("grant", it.consentId).put("owner", it.ownerId).put("thread", it.threadId) }
@@ -174,13 +198,9 @@ internal class ChatTasks(
         for (key in storage.keys().filterNot { it == "app-file" }) {
             val row = read(key) ?: continue
             if (key == "app") {
-            if (row.has("format") && row.optString("state") == "done") {
-                val result = row.getJSONArray("results")
-                storage.write("app-file", JSONObject().put("format", row.getString("format")).put("state", "done")
-                    .put("results", JSONArray().put(result.getString(result.length() - 1))).toString())
+                if (!appTask(row)) continue
+                publishApp(row)
             }
-            appStatus.value = display(row)
-        }
             if (row.getString("state") in listOf("work", "ready") ||
                 (row.optString("state") == "paused" && row.optBoolean("retry"))) start(key)
         }
@@ -346,7 +366,7 @@ internal class ChatTasks(
                         "document" -> {
                             if (!cooled()) return@StepOperate null
                             val source = row.optJSONObject("source")
-                            val content = ChatDocuments.local(request, source) ?: run {
+                            val content = ChatDocuments.local(request, source, allowRead = recipient != null) ?: run {
                                 require(modelReady()) { "Для свободной правки или сочинения текста загрузите модель" }
                                 // Длинный источник не отказывает поручению, а срезается до
                                 // разумного объёма, и отметка обрезки видна модели:

@@ -1118,12 +1118,13 @@ class MainActivity : AppCompatActivity() {
                 when (row) {
                     is ConversationJournal.Hidden -> addTurn(row.question, ConversationJournal.STUB, null, -1)
                     is ConversationJournal.Web -> addTurn(row.question, row.answer, null, -1, row.sourceUrls)
+                    is ConversationJournal.DocumentReply -> addTurn(row.question, row.answer, null, -1)
                 }
             }
         }
         journal.history().forEachIndexed { index, turn ->
             addScreenTurns(index)
-            addTurn(turn.question, turn.agentContent, turn, index)
+            addTurn(ChatDocuments.chatLabel(turn.question, ChatDocuments.attachmentName(turn.userContent)), turn.agentContent, turn, index)
         }
         addScreenTurns(journal.turnCount)
         // У начатого хода записей ещё нет: они помечаются уложенными только
@@ -2909,6 +2910,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun closeConversation() {
         journal.clear()
+        processObjects.lastSentDocument = null
         expandedTurns.clear()
         // Счёт автозаписи ведётся по разговору, значит кончается
         // вместе с ним. Записи из памяти при этом никуда не деваются —
@@ -4207,7 +4209,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Начать заново") { _, _ ->
                 // Спрашивается ещё раз: пока диалог висел, мог начаться ход.
                 if (restartBlocked()) return@setPositiveButton
-                if (journal.isEmpty) archiveSavedConversation() else closeConversation()
+                if (journal.isEmpty && journal.screenTurns.value.isEmpty()) archiveSavedConversation() else closeConversation()
             }
             .setNegativeButton("Отмена", null)
             .show()
@@ -4270,7 +4272,7 @@ class MainActivity : AppCompatActivity() {
      * в этот момент значит отрезать не тот ход.
      */
     private fun showDropTurnDialog() {
-        if (!binding.buttonSend.isEnabled || journal.pendingWeb != null) return
+        if (turns.busy.value || (llmEngine.isLoaded && !binding.buttonSend.isEnabled) || journal.pendingWeb != null) return
         // Последним на экране стоит скрытый ход — убирается он, а не ход
         // ленты перед ним.
         val screenTurn = journal.screenTurns.value.lastOrNull()
@@ -4284,6 +4286,21 @@ class MainActivity : AppCompatActivity() {
                 AlertDialog.Builder(this)
                     .setTitle("Убрать результат поиска из ленты?")
                     .setPositiveButton("Убрать") { _, _ -> journal.dropLastWeb(screenTurn) }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+                return
+            }
+            is ConversationJournal.DocumentReply -> {
+                AlertDialog.Builder(this)
+                    .setTitle("Убрать сообщение из ленты?")
+                    .setPositiveButton("Убрать") { _, _ ->
+                        if (journal.dropLastDocumentReply(screenTurn) && screenTurn.attachmentName != null &&
+                            screenTurn.attachmentName == processObjects.lastSentDocument?.document?.name) {
+                            processObjects.lastSentDocument = null
+                        }
+                        backToConversation()
+                        refreshSendWithoutModel()
+                    }
                     .setNegativeButton("Отмена", null)
                     .show()
                 return
@@ -4316,6 +4333,9 @@ class MainActivity : AppCompatActivity() {
                             // чинится тем, что лента становится короче, а не
                             // тем, что лишний ход остаётся на экране.
                             journal.dropLastTurn()
+                            if (ChatDocuments.attachmentName(last.userContent) == processObjects.lastSentDocument?.document?.name) {
+                                processObjects.lastSentDocument = null
+                            }
                             navTurnIndex = -1
                             journalRestoreLine =
                                 if (result is JournalStore.DropResult.Empty) {
@@ -4409,19 +4429,40 @@ class MainActivity : AppCompatActivity() {
     private val pickDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         presenceLock.endExternalPicker()
         if (uri != null) lifecycleScope.launch {
+            binding.buttonDocument.isEnabled = false
             try {
-                val name = withContext(Dispatchers.IO) {
+                val document = withContext(Dispatchers.IO) {
                     check(!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null) { "Работа с файлами остановлена" }
-                    val file = androidx.documentfile.provider.DocumentFile.fromSingleUri(this@MainActivity, uri)
-                    val name = requireNotNull(file?.name) { "Имя файла недоступно" }
-                    val bytes = requireNotNull(contentResolver.openInputStream(uri)).use { DocumentText.bounded(it, DocumentText.MAX_BYTES) }
-                    ChatDocuments.attach(this@MainActivity, "app", name, bytes, "app:owner", 0)
-                    name
+                    val name = requireNotNull(DocumentFile.fromSingleUri(this@MainActivity, uri)?.name) { "Имя файла недоступно" }
+                    val bytes = requireNotNull(contentResolver.openInputStream(uri)) { "Файл недоступен" }
+                        .use { DocumentText.bounded(it, DocumentText.MAX_BYTES) }
+                    ChatDocuments.read(name, bytes)
                 }
-                binding.attachedDocument.text = "Вложение · $name"
-                binding.attachedDocument.visibility = View.VISIBLE
-            } catch (e: Exception) { Toast.makeText(this@MainActivity, e.message, Toast.LENGTH_LONG).show() }
+                processObjects.documentDraft.value = document
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Не удалось приложить файл. ${e.message.orEmpty()}", Toast.LENGTH_LONG).show()
+            } finally {
+                binding.buttonDocument.isEnabled = true
+            }
         }
+    }
+
+    private fun documentFor(question: String): ChatDocuments.Attachment? =
+        processObjects.documentDraft.value ?: processObjects.lastSentDocument?.forQuestion(question)
+
+    private fun markDocumentSent(document: ChatDocuments.Attachment, awaitingQuestion: Boolean = false) {
+        processObjects.lastSentDocument = ChatDocuments.SentAttachment(document, awaitingQuestion)
+        processObjects.documentDraft.compareAndSet(document, null)
+    }
+
+    private fun refreshSendWithoutModel() {
+        if (llmEngine.isLoaded || turns.busy.value) return
+        val phrase = binding.editTextInput.text.toString()
+        binding.buttonSend.isEnabled = documentFor(phrase) != null || processObjects.tasks.accepts(phrase) ||
+            SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
+            (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null))
     }
 
     private val exportDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -4937,11 +4978,17 @@ class MainActivity : AppCompatActivity() {
 
         binding.buttonDocument.setOnClickListener {
             presenceLock.beginExternalPicker()
-            pickDocument.launch(arrayOf("text/plain", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+            // Некоторые файловые менеджеры Android помечают .docx как ZIP
+            // или произвольный файл. Формат проверяется после выбора по имени и содержимому.
+            pickDocument.launch(arrayOf("*/*"))
         }
-        ChatDocuments.latest(this, "app")?.let {
-            binding.attachedDocument.text = "Вложение · ${it.getString("name")}"
-            binding.attachedDocument.visibility = View.VISIBLE
+        binding.removeDocument.setOnClickListener { processObjects.documentDraft.value = null }
+        lifecycleScope.launch {
+            processObjects.documentDraft.collect { draft ->
+                binding.attachedDocument.text = draft?.name.orEmpty()
+                binding.documentDraft.visibility = if (draft == null) View.GONE else View.VISIBLE
+                refreshSendWithoutModel()
+            }
         }
         binding.saveChatDocument.setOnClickListener {
             presenceLock.beginExternalPicker()
@@ -4986,13 +5033,7 @@ class MainActivity : AppCompatActivity() {
             true
         }
 
-        binding.editTextInput.doAfterTextChanged { text ->
-            if (!llmEngine.isLoaded && !turns.busy.value) {
-                val phrase = text?.toString().orEmpty()
-                binding.buttonSend.isEnabled = processObjects.tasks.accepts(phrase) || SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
-                    (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null))
-            }
-        }
+        binding.editTextInput.doAfterTextChanged { refreshSendWithoutModel() }
 
         // Короткое нажатие — обычный текстовый разговор. Аварийный стоп его НЕ
         // глушит намеренно: этот путь не проходит через ActionGate и вообще
@@ -5010,7 +5051,10 @@ class MainActivity : AppCompatActivity() {
             clearRunMetrics()
 
             val userText = binding.editTextInput.text.toString()
-            if (userText.isBlank()) {
+            val draft = processObjects.documentDraft.value
+            val document = documentFor(userText)
+            val documentQuestion = ChatDocuments.chatLabel(userText, draft?.name)
+            if (userText.isBlank() && draft == null) {
                 val hint = if (isToteRunning) "Введите вопрос" else "Введите запрос для генерации"
                 Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -5019,32 +5063,54 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Поиск уже идёт", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val attached = ChatDocuments.has(applicationContext, "app")
-            val attachmentRequest = attached && ChatDocuments.requested(userText, attached = true)
-            val repositoryUrl = if (!attachmentRequest && !SearchIntent.forbidsSearch(userText))
+            val outputFile = ChatDocuments.requestsAppFile(userText)
+            if (document != null && isToteRunning && !outputFile) {
+                Toast.makeText(this, "Дождитесь завершения прогона, чтобы отправить документ", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val repositoryUrl = if (document == null && !SearchIntent.forbidsSearch(userText))
                 processObjects.search.repositoryFile("app", userText) else null
             if (repositoryUrl != null) {
                 submitLinkOpen(repositoryUrl, userText)
                 binding.editTextInput.text.clear()
                 return@setOnClickListener
             }
-            if (processObjects.tasks.accepts(userText)) {
+            if (outputFile || (document == null && processObjects.tasks.accepts(userText))) {
                 val context = journal.history().takeLast(4).joinToString("\n") { it.question + "\n" + it.agentContent }
                 lifecycleScope.launch {
                     val desk = try { withContext(Dispatchers.IO) { deskView.forAgent() } }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { listOf("Доска обещаний и пробелов сейчас недоступна.") }
                     val initiative = InitiativeHolder.meter(InitiativeHolder.read(journal.history()))
-                    val reply = processObjects.tasks.submit(userText, (desk + initiative + context).joinToString("\n"))
+                    val previousId = processObjects.tasks.appStatus.value?.id
+                    val reply = processObjects.tasks.submit(userText, (desk + initiative + context).joinToString("\n"),
+                        appDocument = document, newAppAttachment = draft != null)
+                    if (outputFile && previousId != processObjects.tasks.appStatus.value?.id) {
+                        draft?.let { markDocumentSent(it) }
+                        if (binding.editTextInput.text.toString() == userText) binding.editTextInput.text.clear()
+                    }
                     if (reply != processObjects.tasks.appStatus.value?.answer) {
                         Toast.makeText(this@MainActivity, reply, Toast.LENGTH_LONG).show()
                     }
                 }
+                if (!outputFile) binding.editTextInput.text.clear()
+                backToConversation()
+                return@setOnClickListener
+            }
+            if (document != null && (userText.isBlank() || !llmEngine.isLoaded)) {
+                val answer = if (userText.isBlank()) "Документ получен. Можете задать вопрос о его содержимом."
+                else {
+                    val excerpt = TgWords.cut(document.text, 1500)
+                    "Вижу файл «${document.name}». Для ответа по содержимому загрузите модель.\n\nФрагмент текста\n$excerpt"
+                }
+                journal.showDocumentReply(documentQuestion, answer, draft?.name)
+                markDocumentSent(document, awaitingQuestion = userText.isBlank())
                 binding.editTextInput.text.clear()
                 backToConversation()
                 return@setOnClickListener
             }
-            SearchCommand.fromOwnerWords(userText, journal.recentWebQuery)?.let { command ->
+            val searchCommand = if (document == null) SearchCommand.fromOwnerWords(userText, journal.recentWebQuery) else null
+            searchCommand?.let { command ->
                 submitWebSearch(command, userText)
                 if (command !is SearchCommand.Find || command.query.length <= MAX_QUERY_LENGTH) {
                     binding.editTextInput.text.clear()
@@ -5053,7 +5119,7 @@ class MainActivity : AppCompatActivity() {
             }
             // Ссылка в тексте — ход «открываю и пересказываю», как у веб-поиска:
             // она не идёт ни в разговор с моделью, ни в очередь вопросов цикла.
-            LinkFollow.plainTextUrl(userText)?.takeUnless { SearchIntent.forbidsSearch(userText) }?.let { url ->
+            LinkFollow.plainTextUrl(userText)?.takeIf { document == null && !SearchIntent.forbidsSearch(userText) }?.let { url ->
                 submitLinkOpen(url, userText)
                 binding.editTextInput.text.clear()
                 return@setOnClickListener
@@ -5830,12 +5896,7 @@ class MainActivity : AppCompatActivity() {
                         SelfClaim.meter(null, "сверка сорвалась (${claimFound?.exceptionOrNull()?.javaClass?.simpleName})")
                     else -> SelfClaim.meter(claimFound.getOrThrow())
                 }
-                // Текст вложения экрана — в ход: ключ «app», тем же которым его
-                // подбирает кнопка (pickDocument, ChatDocuments.attach). Без
-                // блока модель не видела содержимого файла — только имя на
-                // панели; срез 1500 знаков — объявленное число, не подобранное.
-                val documentText = ChatDocuments.latest(applicationContext, "app")?.optString("text")
-                val documentBlock = documentText?.takeIf { it.isNotBlank() }?.let { "[Вложение: ${TgWords.cut(it, 1500)}]" }
+                val documentBlock = document?.promptBlock(newAttachment = draft != null)
                 val userContent = journal.composeUserContent(
                     userText, disputeText,
                     selfClaims = claimFound?.getOrNull()?.let { SelfClaim.note(it) },
@@ -6088,7 +6149,8 @@ class MainActivity : AppCompatActivity() {
                         // очищается: разговор копится, а не заменяется. Токены ниже
                         // дописываются в конец, поэтому последней строкой стоит
                         // пустой "Агент: ".
-                        binding.textResults.text = renderJournal(pendingQuestion = userText)
+                        binding.textResults.text = renderJournal(pendingQuestion = documentQuestion)
+                        document?.let { markDocumentSent(it) }
 
                         // Поле стирается здесь, когда реплика прошла все проверки и
                         // уходит в движок, а не по нажатию: на отказе выше («не
@@ -6139,7 +6201,7 @@ class MainActivity : AppCompatActivity() {
                         // с пустым «Агент: », как при начале хода, — иначе два
                         // ответа слились бы в один. Отброшенный виден в
                         // «Подробно» (строка «Перехват:»).
-                        binding.textResults.text = renderJournal(pendingQuestion = userText)
+                        binding.textResults.text = renderJournal(pendingQuestion = documentQuestion)
                         firstTokenShown = false
                         showProgress(
                             when (cause) {
@@ -6153,11 +6215,12 @@ class MainActivity : AppCompatActivity() {
                     },
                     // Доска — выжимка на момент взгляда.
                     desk = { deskSummary() },
+                    questionForScreen = documentQuestion,
                     onGlance = {
                         // Агент позвал приборы: вызов на экран не выводился, но
                         // текст до вызова мог успеть. Ответ допишется вторым
                         // проходом. Служебного в ленте нет — только строка хода.
-                        binding.textResults.text = renderJournal(pendingQuestion = userText)
+                        binding.textResults.text = renderJournal(pendingQuestion = documentQuestion)
                         firstTokenShown = false
                         showProgress("Смотрю на приборы")
                         autoScrollIfAtBottom()
@@ -6167,7 +6230,7 @@ class MainActivity : AppCompatActivity() {
                         // варианта на экран не идут — ход покажется закрытым,
                         // когда код выберет вариант. Что выбрано и почему —
                         // в «Подробно» (строка «Перехват:»).
-                        binding.textResults.text = renderJournal(pendingQuestion = userText)
+                        binding.textResults.text = renderJournal(pendingQuestion = documentQuestion)
                         firstTokenShown = false
                         showProgress("Подбираю ответ без повтора — три варианта")
                         autoScrollIfAtBottom()
@@ -6309,7 +6372,7 @@ class MainActivity : AppCompatActivity() {
                     // модели не подаётся и записи не помечает уложенными —
                     // ровно то, что нужно ходу с нулём; убирается он кнопкой
                     // «Убрать ход».
-                    journal.hideTurn(userText, "модель не выдала ни одного знака", emptyList())
+                    journal.hideTurn(documentQuestion, "модель не выдала ни одного знака", emptyList())
                     // Первый шаг модели различает «модель уверенно закончила»
                     // и «модель посчитала мусор» — см. first_step_report в
                     // gguf_lib.cpp. Движок не ждёт: занятый — так и скажет.

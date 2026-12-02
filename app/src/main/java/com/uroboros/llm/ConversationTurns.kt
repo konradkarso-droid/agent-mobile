@@ -358,10 +358,11 @@ class ConversationTurns(
         desk: (suspend () -> String)? = null,
         onGlance: () -> Unit = {},
         liveRead: LiveReadOrder? = null,
+        questionForScreen: String = question,
     ): Outcome {
         var closedIndex: Int? = null
         val outcome = locked {
-            runLocked(content, question, records, selfNote, recordMarks, dreamNote, recall, onAccepted, onStarted, onEvent, afterSend, onRetry, onThird, desk, onGlance, liveRead) { closedIndex = it }
+            runLocked(content, question, records, selfNote, recordMarks, dreamNote, recall, onAccepted, onStarted, onEvent, afterSend, onRetry, onThird, desk, onGlance, liveRead, questionForScreen) { closedIndex = it }
         }
         // Замок уже отпущен — затем событие и шлётся здесь (см. [closedEvents]).
         closedIndex?.let {
@@ -388,6 +389,7 @@ class ConversationTurns(
         desk: (suspend () -> String)?,
         onGlance: () -> Unit,
         liveRead: LiveReadOrder?,
+        questionForScreen: String,
         onClosed: (Int) -> Unit,
     ): Outcome {
         gate(journal, content, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall)?.let { return it }
@@ -450,7 +452,7 @@ class ConversationTurns(
                 onClosed(journal.history().lastIndex)
             }
             override fun hide(reason: String, first: String, rejected: List<ConversationJournal.Rejected>) {
-                journal.hideTurn(question, reason, rejected)
+                journal.hideTurn(questionForScreen, reason, rejected)
             }
         }
         val ran = ladder(recall, liveRead).run(

@@ -1,5 +1,6 @@
 package com.uroboros.will.tasks
 
+import com.uroboros.documents.ChatDocuments
 import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.safety.SafetyZone
 import com.uroboros.search.DeferredSearchTelegram
@@ -54,15 +55,16 @@ class ChatTasksTest {
     @Test fun editsAndExportsWordWithoutModelOrJudge() = runBlocking {
         val agent = ChatTasks(this, guard, store, { true }, { false },
             { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("телеграм") },
-            { error("суд") }, { _, _ -> error("модель") }, { true },
-            { JSONObject().put("format", "docx").put("text", "Срок завтра") })
+            { error("суд") }, { _, _ -> error("модель") })
         val task = "Замени «завтра» на «сегодня» в документе"
         assertTrue(agent.accepts(task))
-        agent.submit(task, "")
+        agent.submit(task, "", appDocument = ChatDocuments.Attachment("Срок.docx", "docx", "Срок завтра"),
+            newAppAttachment = true)
         until { state() == "done" }
         val file = requireNotNull(agent.appFile())
         assertEquals("result.docx", file.first)
         assertEquals("Срок сегодня", com.uroboros.documents.DocumentText.read("docx", file.second))
+        assertTrue(agent.appStatus.value!!.question.endsWith("Вложение · Срок.docx"))
     }
 
     @Test fun documentTaskUsesTheSelectedAttachmentWhenLatestIsUnavailable() = runBlocking {
@@ -88,9 +90,9 @@ class ChatTasksTest {
         val materials = java.util.concurrent.CopyOnWriteArrayList<String>()
         val agent = ChatTasks(this, guard, store, { true }, { true },
             { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("телеграм") },
-            { error("суд") }, { _, material -> materials.add(material); "Пересказ" }, { true },
-            { JSONObject().put("format", "txt").put("text", "а".repeat(3000)) })
-        agent.submit("Напиши краткий пересказ документа", "")
+            { error("суд") }, { _, material -> materials.add(material); "Пересказ" })
+        agent.submit("Прочти документ и сохрани краткий пересказ в TXT", "",
+            appDocument = ChatDocuments.Attachment("Длинный.txt", "txt", "а".repeat(3000)))
         until { state() == "done" }
         val source = JSONObject(materials.single()).getString("источник")
         assertTrue("источник срезан до 2200 знаков с отметкой",
@@ -98,18 +100,19 @@ class ChatTasksTest {
         assertEquals("Пересказ", com.uroboros.documents.DocumentText.read("txt", requireNotNull(agent.appFile()).second))
     }
 
-    @Test fun freeRetellReadsTheAttachmentWithoutTheModel() = runBlocking {
-        val text = "Первый абзац.\nВторой абзац.\n" + "а".repeat(4000)
+    @Test fun aResultFromAnOldAppReadRequestIsNotOfferedForExport() = runBlocking {
+        val oldResult = JSONObject().put("format", "docx").put("results", JSONArray().put("Текст документа"))
+            .put("state", "done")
+        store.write("app-file", oldResult.toString())
+        store.write("app", oldResult.put("request", "прочти вложенный документ и скажи, о чём он").toString())
         val agent = ChatTasks(this, guard, store, { true }, { false },
             { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("телеграм") },
-            { error("суд") }, { _, _ -> error("модель") }, { true },
-            { JSONObject().put("format", "txt").put("text", text) })
-        assertTrue("свободная просьба о вложении запускает поручение", agent.accepts("Прочитай"))
-        agent.submit("Прочитай", "")
-        until { state() == "done" }
-        val file = requireNotNull(agent.appFile())
-        assertEquals(com.uroboros.gate.TgWords.cut(text, 3000),
-            com.uroboros.documents.DocumentText.read("txt", file.second))
+            { error("суд") }, { _, _ -> error("модель") }, { true })
+        agent.recover()
+        assertFalse(agent.accepts("Прочитай"))
+        assertFalse(agent.hasAppFile())
+        assertNull(agent.appFile())
+        assertNull(agent.appStatus.value)
     }
 
     @Test fun interruptedProcessResumesAtFirstUnconfirmedStep() = runBlocking {

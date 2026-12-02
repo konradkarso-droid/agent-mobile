@@ -498,19 +498,11 @@
         android:textColor="#7FA3AE"
         android:text="Долгое нажатие: Показать — лог · Сохранить — экспорт · Модель — папка · Разбор — запуск"/>
 
-    <TextView
-        android:id="@+id/attachedDocument"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:ellipsize="middle"
-        android:maxLines="1"
-        android:visibility="gone"/>
-
     <Button
         android:id="@+id/saveChatDocument"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Сохранить готовый файл"
+        android:text="Сохранить созданный файл"
         android:visibility="gone"/>
 
     <!-- Поле ввода — в самом низу, как в чате, и растёт по высоте с текстом.
@@ -519,6 +511,41 @@
 
          Цвет стрелки меняется в MainActivity (setToteRunningState), бледный —
          у погашенной: пока идёт ответ, она недоступна и так и выглядит. -->
+    <LinearLayout
+        android:id="@+id/documentDraft"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:background="#FFFFFF"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/attachedDocument"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="middle"
+            android:maxLines="1"
+            android:textColor="#123540"
+            android:textSize="14sp"/>
+
+        <TextView
+            android:id="@+id/removeDocument"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackground"
+            android:clickable="true"
+            android:contentDescription="Убрать вложение"
+            android:focusable="true"
+            android:gravity="center"
+            android:text="×"
+            android:textColor="#123540"
+            android:textSize="24sp"/>
+    </LinearLayout>
+
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
