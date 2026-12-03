@@ -43,8 +43,50 @@ jobs:
         with:
           node-version: '20'
 
+      - name: Debug environment
+        run: |
+          echo "=== Environment Debug ==="
+          echo "Node version: $(node --version)"
+          echo "NPM version: $(npm --version)"
+          echo "Git version: $(git --version)"
+          echo "Current directory: $(pwd)"
+          echo "Repository contents:"
+          ls -la
+
+      - name: Check secrets
+        env:
+          AGENT_TOKEN: ${{ secrets.AGENT_TOKEN }}
+        run: |
+          echo "=== Checking Secrets ==="
+          if [ -z "$AGENT_TOKEN" ]; then
+            echo "❌ КРИТИЧЕСКАЯ ОШИБКА: Секрет AGENT_TOKEN не найден!"
+            echo ""
+            echo "Как исправить:"
+            echo "1. Перейдите в Settings → Secrets and variables → Actions"
+            echo "2. Нажмите 'New repository secret'"
+            echo "3. Name: AGENT_TOKEN"
+            echo "4. Value: [ваш API ключ от proxyapi.ru]"
+            echo "5. Нажмите 'Add secret'"
+            exit 1
+          fi
+          echo "✅ Секрет AGENT_TOKEN найден (длина: ${#AGENT_TOKEN} символов)"
+
       - name: Install Qwen Code
-        run: npm install -g @qwen-code/qwen-code
+        run: |
+          echo "=== Installing Qwen Code ==="
+          npm install -g @qwen-code/qwen-code || {
+            echo "❌ Ошибка установки qwen-code"
+            npm install -g @qwen-code/qwen-code@latest
+          }
+          echo "Qwen Code version: $(qwen --version || echo 'unknown')"
+
+      - name: Configure Git
+        run: |
+          echo "=== Configuring Git ==="
+          git config --global user.name "Qwen Bot"
+          git config --global user.email "qwen-bot@github.com"
+          echo "Git user configured"
+          git config --list | grep user
 
       - name: Run Qwen Code and Create PR
         env:
@@ -54,36 +96,34 @@ jobs:
           TASK_PROMPT: ${{ inputs.task }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          set -e # Останавливать скрипт при первой ошибке
-
-          # Проверка наличия API ключа
-          if [ -z "$OPENAI_API_KEY" ]; then
-            echo "❌ ОШИБКА: Секрет AGENT_TOKEN не найден или пуст!"
-            echo "Перейдите в Settings → Secrets and variables → Actions и добавьте AGENT_TOKEN"
-            exit 1
-          fi
-
-          # Настройка git с валидным email
-          git config user.name "Qwen Bot"
-          git config user.email "qwen-bot@github.com"
+          set -e
+          
+          echo "=== Starting Qwen Code Execution ==="
+          echo "📋 Task: $TASK_PROMPT"
+          echo "🤖 Model: $OPENAI_MODEL"
+          echo "🌐 Base URL: $OPENAI_BASE_URL"
           
           BRANCH="qwen/task-${{ github.run_number }}"
+          echo "🔀 Creating branch: $BRANCH"
           git checkout -b "$BRANCH"
           
-          echo "🚀 Запуск Qwen Code"
-          echo "📋 Задача: $TASK_PROMPT"
-          echo "🤖 Модель: $OPENAI_MODEL"
-          echo "🌐 Endpoint: $OPENAI_BASE_URL"
-          
+          echo "🚀 Running qwen-code..."
           qwen -p "$TASK_PROMPT" --auth-type openai --yolo
           
+          echo "=== Checking for Changes ==="
           if [ -n "$(git status --porcelain)" ]; then
-            echo "📝 Найдены изменения, создаю коммит и PR..."
+            echo "📝 Changes detected"
             git add -A
             git commit -m "feat: $TASK_PROMPT"
+            echo "💾 Pushing changes..."
             git push origin "$BRANCH"
-            gh pr create --title "Qwen: $TASK_PROMPT" --body "Автоматически создано моделью \`$OPENAI_MODEL\` по задаче: $TASK_PROMPT" --base main --head "$BRANCH"
+            echo "📤 Creating Pull Request..."
+            gh pr create \
+              --title "Qwen: $TASK_PROMPT" \
+              --body "Автоматически создано моделью \`$OPENAI_MODEL\` по задаче: $TASK_PROMPT" \
+              --base main \
+              --head "$BRANCH"
             echo "✅ PR успешно создан!"
           else
-            echo "ℹ️ Изменений в файлах не было, PR не создан."
+            echo "ℹ️ Изменений в файлах не было"
           fi
