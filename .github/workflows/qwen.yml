@@ -54,16 +54,36 @@ jobs:
           TASK_PROMPT: ${{ inputs.task }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -e # Останавливать скрипт при первой ошибке
+
+          # Проверка наличия API ключа
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "❌ ОШИБКА: Секрет AGENT_TOKEN не найден или пуст!"
+            echo "Перейдите в Settings → Secrets and variables → Actions и добавьте AGENT_TOKEN"
+            exit 1
+          fi
+
+          # Настройка git с валидным email
           git config user.name "Qwen Bot"
-          git config user.email "qwen-bot@://github.com"
+          git config user.email "qwen-bot@github.com"
+          
           BRANCH="qwen/task-${{ github.run_number }}"
           git checkout -b "$BRANCH"
+          
+          echo "🚀 Запуск Qwen Code"
+          echo "📋 Задача: $TASK_PROMPT"
+          echo "🤖 Модель: $OPENAI_MODEL"
+          echo "🌐 Endpoint: $OPENAI_BASE_URL"
+          
           qwen -p "$TASK_PROMPT" --auth-type openai --yolo
+          
           if [ -n "$(git status --porcelain)" ]; then
+            echo "📝 Найдены изменения, создаю коммит и PR..."
             git add -A
             git commit -m "feat: $TASK_PROMPT"
             git push origin "$BRANCH"
             gh pr create --title "Qwen: $TASK_PROMPT" --body "Автоматически создано моделью \`$OPENAI_MODEL\` по задаче: $TASK_PROMPT" --base main --head "$BRANCH"
+            echo "✅ PR успешно создан!"
           else
-            echo "Изменений в файлах не было"
+            echo "ℹ️ Изменений в файлах не было, PR не создан."
           fi
