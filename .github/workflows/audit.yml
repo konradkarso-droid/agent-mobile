@@ -1,19 +1,26 @@
 name: Repo Audit (free, no LLM)
 
-# CHECKLIST шаг 0.5. Слой объявлен ЯВНО в MAP (одно место, рядом с механизмом проверки, п.3/п.8);
-# нет дефолта и угадывания по имени/пакету. Необъявленный файл и рассогласование N/M = громкий
-# сигнал (п.4 оговорка, п.6, п.5: накопитель промахивается в сторону лишнего). Карта предварительна (п.6).
+# CHECKLIST шаг 0.5 + правка regex. Слой объявлен ЯВНО в MAP (одно место, рядом с
+# механизмом проверки, п.3/п.8); нет дефолта и угадывания по имени/пакету.
+# Необъявленный файл и рассогласование N/M = громкий сигнал (п.4 оговорка, п.6,
+# п.5: накопитель промахивается в сторону лишнего). Карта предварительна (п.6).
 #
 # Границы прибора (п.8), читаются рядом с механизмом, а не в переписке:
 #  - слой берётся из ЯВНОЙ карты MAP, не выводится по имени/пакету;
-#  - канал A (android-импорт в мозге) и канал C (мозг конструирует строку из чужого файла) —
-#    РАЗНЫЕ блокировщики переноса, не сведены в один балл (п.7); файл может быть в обоих;
+#  - канал A (android-импорт в мозге) и канал C (мозг конструирует/ест строку из
+#    чужого файла) — РАЗНЫЕ блокировщики, не сведены в один балл (п.7); файл может
+#    быть в обоих;
+#  - список строк строится СНИЗУ из признака @Entity в файле (п.4), не руками;
+#    пустой счётчик K при живом Room = красный (п.6: молчание отличимо от поломки);
+#  - regex @Entity ловит многострочные аргументы (tableName/primaryKeys на своих
+#    строках) и все формы модификаторов class, чтобы НЕ пропустить настоящий entity
+#    (п.5: накопитель признака промахивается только в лишнее); class-имя внутри
+#    строкового литерала может дать ложное определение = лишнее, терпимо;
 #  - прибор НЕ видит reflection и динамические импорты;
-#  - вырезание комментариев/строк для канала C может пропустить ссылку внутри строкового литерала;
-#  - строки, объявленные L0 в карте, физически лежат в L3-папках (dream/...): при переносе их
-#    надо вынести в отдельный L0-модуль, иначе канал C чист, а компиляция L3 всё равно требует Room;
-#  - список строк строится СНИЗУ из признака @Entity в файле (п.4), не руками; пустой счётчик
-#    при живом Room = красный (п.6: молчание отличимо от поломки).
+#  - канал C не различает «конструирует vs читает поля» (это решает чтение, п.5);
+#  - строки, объявленные L0 в карте, физически лежат в L3-папках (dream/...): при
+#    переносе их надо вынести в отдельный L0-модуль, иначе канал C чист, а
+#    компиляция L3 всё равно требует Room.
 
 on:
   workflow_dispatch
@@ -143,91 +150,4 @@ jobs:
                       p = os.path.join(dp, fn); rel = p[len(root)+1:]
                       found[rel] = open(p, encoding="utf-8").read()
 
-          # Список строк СНИЗУ из признака @Entity (п.4), не руками.
-          entity_def = {}
-          for rel, txt in found.items():
-              for m in re.finditer(r'@Entity[^\n]*\n\s*(?:@[^\n]*\n\s*)*(?:data\s+|internal\s+|private\s+|public\s+|sealed\s+|value\s+|abstract\s+)*class\s+(\w+)', txt):
-                  entity_def.setdefault(m.group(1), rel)
-
-          declared = set(MAP); foundset = set(found)
-          undeclared = sorted(foundset - declared)
-          missing = sorted(declared - foundset)
-
-          rows = []
-          n_brain = n_dataui = n_debt = n_coupling = 0
-          blocked = set()
-          for rel in sorted(foundset):
-              txt = found[rel]; L = MAP.get(rel)
-              hits = sorted(set(imp.findall(txt)))
-              if thr.search(txt): hits.append("Thread()")
-              if L is None:
-                  rows.append((rel, "?", [], [], "⚠️ слой не объявлен в карте")); continue
-              pure_bad = hits if L in ("L1","L3") else []
-              ui_bad = [h for h in hits if ui.search(h)] if L != "L5" else []
-              l0_bad = [h for h in hits if not ok0(h)] if L == "L0" else []
-              io_bad = [h for h in hits if h in io] if L in ("L0","L1","L2","L3") else []
-              # канал C: мозг (L1/L3) конструирует/ссылается на строку из ЧУЖОГО файла
-              coupling = []
-              if L in ("L1","L3"):
-                  code = strip(txt)
-                  for e, defrel in entity_def.items():
-                      if defrel != rel and re.search(r'\b' + re.escape(e) + r'\b', code):
-                          coupling.append(e)
-                  coupling = sorted(coupling)
-              chanA = bool(pure_bad); chanC = bool(coupling)
-              if chanA or chanC: blocked.add(rel)
-              if chanA: n_brain += 1
-              if chanC: n_coupling += 1
-              if pure_bad: bad=pure_bad; vA="нарушение мозга (android-импорт): требуется адаптер"
-              elif ui_bad: bad=ui_bad; vA="нарушение: UI только в L5"; n_dataui+=1
-              elif l0_bad: bad=l0_bad; vA="нарушение: в L0 только Room/Context"; n_dataui+=1
-              elif io_bad: bad=io_bad; vA="долг шва: File/Thread/Handler в адаптер"; n_debt+=1
-              elif not hits and not coupling: bad=[]; vA="чисто"
-              else: bad=[]; vA="ОК для Android-слоя"
-              v = vA + (" + 🔗 coupling мозга к строке: " + ", ".join(coupling) if coupling else "")
-              rows.append((rel, L, hits, bad, v))
-
-          out = ["## 📊 Аудит слоёв (без LLM, 0 ₽)", "",
-                 "> **Границы прибора (CHECKLIST п.8):** слой из ЯВНОЙ карты `MAP`; канал A (android-импорт в мозге) и канал C (мозг конструирует строку из чужого файла) — РАЗНЫЕ блокировщики, не сведены в один балл (п.7). Список строк построен СНИЗУ из `@Entity` (п.4). Прибор НЕ видит reflection; вырезание комментариев может пропустить ссылку в строковом литерале; строки, объявленные L0, физически в L3-папках — при переносе вынести в отдельный L0-модуль. Карта предварительна (п.6).", "",
-                 f"📡 **Прибор:** объявлено M={len(declared)}, найдено N={len(foundset)}, строк в Room (🧱 @Entity): K={len(entity_def)}. " + ("✅ N=M" if not undeclared and not missing else "❌ **РАССОГЛАСОВАНИЕ N/M**") + (" | ✅ K>0" if entity_def else " | ❌ **K=0 при живом Room — сканер сломан**"), ""]
-          if undeclared:
-              out += ["### ⚠️ Не объявлены в карте:", ""] + [f"- {p}" for p in undeclared] + [""]
-          if missing:
-              out += ["### ⚠️ В карте, но нет на диске:", ""] + [f"- {p}" for p in missing] + [""]
-          out += ["| Путь к файлу | Слой | Нарушения (импорты) | Вердикт |", "|---|---|---|---|"]
-          for rel, L, hits, bad, v in rows:
-              out.append(f"| {rel} | {L} | {', '.join(bad) if bad else ('—' if not hits else ', '.join(hits))} | {v} |")
-          out += ["", f"Всего файлов: {len(rows)}. Чисто: {sum(1 for r in rows if r[4]=='чисто')}. ОК для Android-слоя: {sum(1 for r in rows if r[4]=='ОК для Android-слоя')}.", "",
-                  "Каналы проблем (п.7, не сведены в один балл):",
-                  f"- 🧠 Канал A — android-импорт в мозге L1/L3: **{n_brain}**",
-                  f"- 🔗 Канал C — мозг конструирует строку из чужого файла (NEW, раньше молчал): **{n_coupling}**",
-                  f"- 🚫 Всего блокировщиков переноса мозга (A ∪ C): **{len(blocked)}**",
-                  f"- 🗄 Нарушений слоёв данных/UI (L0/L5): **{n_dataui}**",
-                  f"- 🔧 Долгов шва (File/Thread/Log в L2, перенос не блокируют): **{n_debt}**",
-                  f"- ⚠️ Необъявленных слоёв: **{len(undeclared)}**", "",
-                  "### Блокировщики переноса мозга (A ∪ C) — приоритет шага 2", ""]
-          for rel, L, hits, bad, v in rows:
-              if rel in blocked: out.append(f"- {rel} ({L}): {v}")
-          out += ["", "| Пакет | Файлов | 🧠 A | 🔗 C | 🚫 A∪C | 🗄 Данные/UI | 🔧 Долг | ⚠️ Необъявл. |", "|---|---|---|---|---|---|---|---|"]
-          def pkg(rel): return rel.split("/")[0] if "/" in rel else "(root)"
-          c = Counter(pkg(r[0]) for r in rows)
-          ca = Counter(pkg(r[0]) for r in rows if r[4].startswith("нарушение мозга (android"))
-          cc = Counter(pkg(r[0]) for r in rows if "coupling мозга" in r[4])
-          cu_ = Counter(pkg(r[0]) for r in rows if r[0] in blocked)
-          cd = Counter(pkg(r[0]) for r in rows if r[4].startswith("нарушение:") and not r[4].startswith("нарушение мозга"))
-          cg = Counter(pkg(r[0]) for r in rows if r[4].startswith("долг шва"))
-          cx = Counter(pkg(r[0]) for r in rows if r[4].startswith("⚠️"))
-          for k in sorted(c): out.append(f"| {k} | {c[k]} | {ca.get(k,0)} | {cc.get(k,0)} | {cu_.get(k,0)} | {cd.get(k,0)} | {cg.get(k,0)} | {cx.get(k,0)} |")
-          open("/tmp/audit.md","w").write("\n".join(out))
-          PY
-          cat /tmp/audit.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Publish report
-        run: |
-          cp /tmp/audit.md AUDIT.md
-          git checkout -B audit/report
-          git config user.name "Audit Bot"
-          git config user.email "audit-bot@github.com"
-          git add AUDIT.md
-          git commit -m "audit: report [skip ci]" || exit 0
-          git push --force origin audit/report
+          # Список строк СНИЗУ из признака @Entity
