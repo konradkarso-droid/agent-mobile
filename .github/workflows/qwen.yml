@@ -49,7 +49,6 @@ jobs:
       - name: Run Qwen Code and Create PR
         env:
           OPENAI_API_KEY: ${{ secrets.AGENT_TOKEN }}
-          # ИСПРАВЛЕНО: правильный адрес API ProxyAPI (поддомен api. + /v1)
           OPENAI_BASE_URL: https://api.proxyapi.ru/v1
           OPENAI_MODEL: ${{ inputs.custom_model || inputs.model || 'qwen/qwen3-coder' }}
           TASK_PROMPT: ${{ inputs.task }}
@@ -57,23 +56,24 @@ jobs:
         run: |
           set -e
 
-          if [ -z "$OPENAI_API_KEY" ]; then
-            echo "❌ ОШИБКА: Секрет AGENT_TOKEN не найден или пуст!"
-            exit 1
-          fi
-
           git config user.name "Qwen Bot"
           git config user.email "qwen-bot@github.com"
+
+          # Игнор для агента: живёт только в раннере, в коммит не попадает
+          printf '%s\n' build/ .gradle/ app/build/ gguf_lib/build/ '*.gguf' '*.bin' '*.so' '*.aar' '*.png' '*.jpg' '*.webp' '*.mp3' '*.wav' .idea/ .devcontainer/ > .qwenignore
+          echo ".qwenignore" >> .git/info/exclude
 
           BRANCH="qwen/task-${{ github.run_number }}"
           git checkout -b "$BRANCH"
 
-          echo "🚀 Запуск Qwen Code"
+          echo "🚀 Запуск Qwen Code (предохранитель 10 минут)"
           echo "📋 Задача: $TASK_PROMPT"
           echo "🤖 Модель: $OPENAI_MODEL"
-          echo "🌐 Endpoint: $OPENAI_BASE_URL"
 
-          qwen -p "$TASK_PROMPT" --auth-type openai --yolo
+          if ! timeout 600 qwen -p "$TASK_PROMPT" --auth-type openai --yolo; then
+            echo "❌ qwen-code упал или упёрся в лимит 10 минут"
+            exit 1
+          fi
 
           if [ -n "$(git status --porcelain)" ]; then
             echo "📝 Найдены изменения, создаю коммит и PR..."
