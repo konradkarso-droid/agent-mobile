@@ -1,0 +1,48 @@
+name: Repo Audit (free, no LLM)
+
+on:
+  workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Facts table
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from collections import Counter
+          root = "app/src/main/java/com/uroboros"
+          pat = re.compile(r'^\s*import\s+(android\.[\w.]+|androidx\.[\w.]+|java\.io\.File)\s*$', re.M)
+          thr = re.compile(r'\bThread\s*\(')
+          rows = []
+          for dp, _, fns in os.walk(root):
+              for fn in sorted(fns):
+                  if not fn.endswith((".kt", ".java")): continue
+                  p = os.path.join(dp, fn)
+                  txt = open(p, encoding="utf-8").read()
+                  hits = sorted(set(pat.findall(txt)))
+                  if thr.search(txt): hits.append("Thread()")
+                  rel = p[len(root)+1:]
+                  pkg = rel.split("/")[0] if "/" in rel else "(root)"
+                  rows.append((rel, pkg, hits))
+          out = ["## 📊 Факты: Android-зависимости по файлам (без LLM, 0 ₽)", "",
+                 "| Путь | Пакет | Android-импорты / File / Thread |", "|---|---|---|"]
+          n = 0
+          for p, pkg, h in sorted(rows):
+              if h: n += 1
+              out.append(f"| {p} | {pkg} | {', '.join(h) if h else '—'} |")
+          out += ["", f"Всего файлов: {len(rows)}. С Android-зависимостями: {n}. Чистых: {len(rows)-n}.", "",
+                  "| Пакет | Файлов | С Android |", "|---|---|---|"]
+          c = Counter(pkg for _, pkg, _ in rows)
+          ca = Counter(pkg for _, pkg, h in rows if h)
+          for k in sorted(c): out.append(f"| {k} | {c[k]} | {ca.get(k,0)} |")
+          open("/tmp/facts.md", "w").write("\n".join(out))
+          PY
+          cat /tmp/facts.md >> "$GITHUB_STEP_SUMMARY"
