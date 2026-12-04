@@ -13,36 +13,74 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Facts table
+      - name: Audit table with verdicts
         run: |
           python3 - <<'PY'
           import os, re
           from collections import Counter
           root = "app/src/main/java/com/uroboros"
-          pat = re.compile(r'^\s*import\s+(android\.[\w.]+|androidx\.[\w.]+|java\.io\.File)\s*$', re.M)
+          imp = re.compile(r'^\s*import\s+(android\.[\w.]+|androidx\.[\w.]+|java\.io\.File)\s*$', re.M)
           thr = re.compile(r'\bThread\s*\(')
+          ui = re.compile(r'android\.(widget|view)\.|androidx\.appcompat|databinding')
+          io = {"java.io.File", "android.os.Handler", "Thread()"}
+          ok0 = lambda h: h.startswith("androidx.room") or h == "android.content.Context" or h.startswith("androidx.annotation")
+          L5 = {"MainActivity","CourtScreenActivity","GateActivity","EngineActivity","DeskView","DreamView","MirrorView","ConclusionView","JudgeUi","CourtScreen","JudgePrint"}
+          L0 = {"Sticker","ActionEvidence","LastStableSnapshot","GateRows","GateStore","GateTokenStore","JournalStore","RecordChunkStore","CuriosityFollowUpStore","InitiativeTallyStore","HomeEventStore","PrefsReviewWitnessStore","ConclusionRow","FactMarkRow","FactPairRow","JudgeSieveRow","JudgeRunStatus","RecordChunks","RecordNumber","MovePrefs"}
+          L4 = {"AgentService","BootReceiver","AgentLife","ProcessObjects","SelfState","ComaCause","HangPlace","UroborosApp","ModelPrefs","TrustedMediator","JudgeLauncher","JudgeTimeout","GenerationThreads","MoveRunner","MoveSession","MoveState","WebRefreshJobService","TermuxResultService"}
+          L2 = {"MoveAndroid","TermuxKotlinCompiler","GateKeystoreOpener","GateKeystoreSigner","ThermalStatus","MemoryPressure","MemoryWatch","StallMeter","StallWatch","BodyLine","ZoneWitness","HomeEvents","SafetyZoneSource","PhoneStand","PresenceLock","HourglassMemory","DatabaseExporter"}
+          def layer(rel, n):
+              if n in L5 or n.endswith("Activity"): return "L5"
+              if n in L0 or n.endswith("Dao") or n.endswith("Database"): return "L0"
+              if n in L4: return "L4"
+              if n in L2: return "L2"
+              p = rel.split("/"); pkg = p[0]; sub = p[1] if len(p) > 2 else ""
+              if pkg == "memory":
+                  if sub == "nav": return "L1"
+                  if sub in ("judge", "dream", "desk"): return "L3"
+                  return "L1"
+              if pkg == "gate":
+                  if sub == "store": return "L0"
+                  return "L2"
+              if pkg in ("initiative", "will", "move"): return "L3"
+              if pkg == "safety": return "L1"
+              if pkg in ("util", "access"): return "L1"
+              if pkg in ("search", "llm", "documents", "stand"): return "L2"
+              return "L4"
           rows = []
           for dp, _, fns in os.walk(root):
               for fn in sorted(fns):
                   if not fn.endswith((".kt", ".java")): continue
-                  p = os.path.join(dp, fn)
+                  p = os.path.join(dp, fn); rel = p[len(root)+1:]; n = fn[:-3]
                   txt = open(p, encoding="utf-8").read()
-                  hits = sorted(set(pat.findall(txt)))
+                  hits = sorted(set(imp.findall(txt)))
                   if thr.search(txt): hits.append("Thread()")
-                  rel = p[len(root)+1:]
-                  pkg = rel.split("/")[0] if "/" in rel else "(root)"
-                  rows.append((rel, pkg, hits))
-          out = ["## 📊 Факты: Android-зависимости по файлам (без LLM, 0 ₽)", "",
-                 "| Путь | Пакет | Android-импорты / File / Thread |", "|---|---|---|"]
-          n = 0
-          for p, pkg, h in sorted(rows):
-              if h: n += 1
-              out.append(f"| {p} | {pkg} | {', '.join(h) if h else '—'} |")
-          out += ["", f"Всего файлов: {len(rows)}. С Android-зависимостями: {n}. Чистых: {len(rows)-n}.", "",
-                  "| Пакет | Файлов | С Android |", "|---|---|---|"]
-          c = Counter(pkg for _, pkg, _ in rows)
-          ca = Counter(pkg for _, pkg, h in rows if h)
-          for k in sorted(c): out.append(f"| {k} | {c[k]} | {ca.get(k,0)} |")
-          open("/tmp/facts.md", "w").write("\n".join(out))
+                  L = layer(rel, n)
+                  pure_bad = hits if L in ("L1", "L3") else []
+                  ui_bad = [h for h in hits if ui.search(h)] if L != "L5" else []
+                  l0_bad = [h for h in hits if not ok0(h)] if L == "L0" else []
+                  io_bad = [h for h in hits if h in io] if L in ("L0", "L1", "L2", "L3") else []
+                  bad = sorted(set(pure_bad + ui_bad + l0_bad + io_bad))
+                  if not hits: v = "чисто"
+                  elif pure_bad: v = "нарушение: требуется адаптер"
+                  elif ui_bad: v = "нарушение: UI только в L5"
+                  elif l0_bad: v = "нарушение: в L0 только Room/Context"
+                  elif io_bad: v = "долг: File/Thread/Handler вынести в адаптер"
+                  else: v = "ОК для Android-слоя"
+                  rows.append((rel, L, hits, bad, v))
+          out = ["## 📊 Аудит слоёв (без LLM, 0 ₽). Карта слоёв зашита по ARCHITECTURE.md и списку классов", "",
+                 "| Путь к файлу | Слой | Нарушения (импорты) | Вердикт |", "|---|---|---|---|"]
+          for rel, L, hits, bad, v in sorted(rows):
+              out.append(f"| {rel} | {L} | {', '.join(bad) if bad else ('—' if not hits else ', '.join(hits))} | {v} |")
+          nv = sum(1 for r in rows if r[3])
+          out += ["", f"Всего файлов: {len(rows)}. Чисто: {sum(1 for r in rows if r[4]=='чисто')}. "
+                      f"ОК для Android-слоя: {sum(1 for r in rows if r[4]=='ОК для Android-слоя')}. Нарушений/долгов: {nv}.", "",
+                  "### Топ-3 проблемных файла", ""]
+          for rel, L, hits, bad, v in sorted(rows, key=lambda r: -len(r[3]))[:3]:
+              out.append(f"- {rel} ({L}): {len(bad)} — {', '.join(bad)}")
+          out += ["", "| Пакет | Файлов | Нарушений/долгов |", "|---|---|---|"]
+          c = Counter(r[0].split("/")[0] for r in rows)
+          cb = Counter(r[0].split("/")[0] for r in rows if r[3])
+          for k in sorted(c): out.append(f"| {k} | {c[k]} | {cb.get(k,0)} |")
+          open("/tmp/audit.md","w").write("\n".join(out))
           PY
-          cat /tmp/facts.md >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/audit.md >> "$GITHUB_STEP_SUMMARY"
