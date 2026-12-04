@@ -88,8 +88,9 @@ jobs:
       - name: Publish report
         run: |
           cp /tmp/audit.md AUDIT.md
+          git checkout -B audit/report
           git config user.name "Audit Bot"
           git config user.email "audit-bot@github.com"
           git add AUDIT.md
           git commit -m "audit: report [skip ci]" || exit 0
-          git push
+          git push --force origin audit/report
