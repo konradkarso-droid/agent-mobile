@@ -4,7 +4,7 @@ on:
   workflow_dispatch
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   audit:
@@ -84,3 +84,12 @@ jobs:
           open("/tmp/audit.md","w").write("\n".join(out))
           PY
           cat /tmp/audit.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish report
+        run: |
+          cp /tmp/audit.md AUDIT.md
+          git config user.name "Audit Bot"
+          git config user.email "audit-bot@github.com"
+          git add AUDIT.md
+          git commit -m "audit: report [skip ci]" || exit 0
+          git push
