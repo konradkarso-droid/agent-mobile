@@ -1,5 +1,9 @@
 name: Repo Audit (free, no LLM)
 
+# CHECKLIST шаг 0. Слой объявлен ЯВНО в MAP (одно место, рядом с механизмом проверки, п.3/п.8);
+# нет дефолта и угадывания по имени/пакету. Необъявленный файл и рассогласование N/M = громкий
+# сигнал (п.4 оговорка, п.6, п.5: накопитель промахивается в сторону лишнего). Карта предварительна (п.6).
+
 on:
   workflow_dispatch
 
@@ -24,63 +28,172 @@ jobs:
           ui = re.compile(r'android\.(widget|view)\.|androidx\.appcompat|databinding')
           io = {"java.io.File", "android.os.Handler", "Thread()"}
           ok0 = lambda h: h.startswith("androidx.room") or h == "android.content.Context" or h.startswith("androidx.annotation")
-          L5 = {"MainActivity","CourtScreenActivity","GateActivity","EngineActivity","DeskView","DreamView","MirrorView","ConclusionView","JudgeUi","CourtScreen","JudgePrint"}
-          L0 = {"Sticker","ActionEvidence","LastStableSnapshot","GateRows","GateStore","GateTokenStore","JournalStore","RecordChunkStore","CuriosityFollowUpStore","InitiativeTallyStore","HomeEventStore","PrefsReviewWitnessStore","ConclusionRow","FactMarkRow","FactPairRow","JudgeSieveRow","JudgeRunStatus","RecordChunks","RecordNumber","MovePrefs"}
-          L4 = {"AgentService","BootReceiver","AgentLife","ProcessObjects","SelfState","ComaCause","HangPlace","UroborosApp","ModelPrefs","TrustedMediator","JudgeLauncher","JudgeTimeout","GenerationThreads","MoveRunner","MoveSession","MoveState","WebRefreshJobService","TermuxResultService"}
-          L2 = {"MoveAndroid","TermuxKotlinCompiler","GateKeystoreOpener","GateKeystoreSigner","ThermalStatus","MemoryPressure","MemoryWatch","StallMeter","StallWatch","BodyLine","ZoneWitness","HomeEvents","SafetyZoneSource","PhoneStand","PresenceLock","HourglassMemory","DatabaseExporter"}
-          def layer(rel, n):
-              if n in L5 or n.endswith("Activity"): return "L5"
-              if n in L0 or n.endswith("Dao") or n.endswith("Database"): return "L0"
-              if n in L4: return "L4"
-              if n in L2: return "L2"
-              p = rel.split("/"); pkg = p[0]; sub = p[1] if len(p) > 2 else ""
-              if pkg == "memory":
-                  if sub == "nav": return "L1"
-                  if sub in ("judge", "dream", "desk"): return "L3"
-                  return "L1"
-              if pkg == "gate":
-                  if sub == "store": return "L0"
-                  return "L2"
-              if pkg in ("initiative", "will", "move"): return "L3"
-              if pkg == "safety": return "L1"
-              if pkg in ("util", "access"): return "L1"
-              if pkg in ("search", "llm", "documents", "stand"): return "L2"
-              return "L4"
-          rows = []
+
+          # Явная карта слой-файл (п.4: граница объявлена руками, в одном месте). Предварительна (п.6).
+          MAP = {
+          # (root)
+          "AgentLife.kt":"L4","AgentService.kt":"L4","BootReceiver.kt":"L4","ComaCause.kt":"L4",
+          "CourtScreenActivity.kt":"L5","HangPlace.kt":"L4","MainActivity.kt":"L5","ModelPrefs.kt":"L4",
+          "ProcessObjects.kt":"L4","SelfState.kt":"L4","UroborosApp.kt":"L4",
+          # access
+          "access/PresenceLock.kt":"L2",
+          # documents
+          "documents/ChatDocuments.kt":"L2","documents/DocumentText.java":"L2",
+          # gate (root)
+          "gate/ChatFeed.kt":"L2","gate/ChatOwnSpeech.kt":"L2","gate/ChatPortrait.kt":"L2","gate/ChatPromises.kt":"L2",
+          "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatRevive.kt":"L2",
+          "gate/ChatThread.kt":"L2","gate/ChatTurnMeter.kt":"L2","gate/CrossChannel.kt":"L2","gate/GateAck.kt":"L2",
+          "gate/GateBotApi.kt":"L2","gate/GateBox.kt":"L2","gate/GateCard.kt":"L2","gate/GateClock.kt":"L2",
+          "gate/GateIntake.kt":"L2","gate/GateJson.kt":"L2","gate/GateKeys.kt":"L2","gate/GateOutbox.kt":"L2",
+          "gate/GatePacket.kt":"L2","gate/GatePost.kt":"L2","gate/GateSign.kt":"L2","gate/GateTelegram.kt":"L2",
+          "gate/GateTurns.kt":"L2","gate/GateUnfold.kt":"L2","gate/GateVouch.kt":"L2","gate/GateWho.kt":"L2",
+          "gate/GateWire.kt":"L2","gate/NameCases.kt":"L2","gate/TgJson.kt":"L2","gate/TgWords.kt":"L2",
+          # gate/link
+          "gate/link/ChatLink.kt":"L2","gate/link/ChatPrefs.kt":"L2","gate/link/GateActivity.kt":"L5",
+          "gate/link/GateLink.kt":"L2","gate/link/LinkFollow.kt":"L2","gate/link/TgHttp.kt":"L2",
+          # gate/store
+          "gate/store/GateDao.kt":"L0","gate/store/GateDatabase.kt":"L0","gate/store/GateKeystoreOpener.kt":"L2",
+          "gate/store/GateKeystoreSigner.kt":"L2","gate/store/GateRows.kt":"L0","gate/store/GateStore.kt":"L0",
+          "gate/store/GateTokenStore.kt":"L0",
+          # initiative
+          "initiative/CuriositySource.kt":"L3","initiative/FirstOfSources.kt":"L3","initiative/GapCuriosity.kt":"L3",
+          "initiative/GapSource.kt":"L3","initiative/HomeSource.kt":"L3","initiative/InitiativeDecision.kt":"L3",
+          "initiative/InitiativeHolder.kt":"L3","initiative/InitiativeSource.kt":"L3","initiative/InitiativeTally.kt":"L3",
+          "initiative/InitiativeTallyStore.kt":"L0","initiative/NightSource.kt":"L3","initiative/SelfGapSource.kt":"L3",
+          "initiative/TellSource.kt":"L3",
+          # llm
+          "llm/AdapterFile.kt":"L2","llm/AnswerLadder.kt":"L2","llm/BibleSoftWall.kt":"L2","llm/BuildSelfDescription.kt":"L2",
+          "llm/CeilingLine.kt":"L2","llm/ChatDatabase.kt":"L0","llm/ChatLine.kt":"L2","llm/ChatPoint.kt":"L2",
+          "llm/ChatTemplates.kt":"L2","llm/ConversationJournal.kt":"L2","llm/ConversationTimes.kt":"L2","llm/ConversationTurns.kt":"L2",
+          "llm/EchoCheck.kt":"L2","llm/EchoIntercept.kt":"L2","llm/EngineActivity.kt":"L5","llm/EngineLines.kt":"L2",
+          "llm/EvalCores.kt":"L2","llm/ForeignSelf.kt":"L2","llm/GenerationEnd.kt":"L2","llm/GenerationThreads.kt":"L4",
+          "llm/Glance.kt":"L2","llm/GlanceDesk.kt":"L2","llm/JournalArchiveTurn.kt":"L2","llm/JournalDatabase.kt":"L0",
+          "llm/JournalOverwrite.kt":"L2","llm/JournalStore.kt":"L0","llm/JournalTurn.kt":"L2","llm/LlmEngine.kt":"L2",
+          "llm/ModelFolder.kt":"L2","llm/RecordChunkStore.kt":"L0","llm/RecordSplit.kt":"L2","llm/ResidentMemory.kt":"L2",
+          "llm/Silence.kt":"L2","llm/TemplateCheck.kt":"L2","llm/WordDamage.kt":"L2",
+          # memory (root)
+          "memory/ActionEvidence.kt":"L0","memory/ActionEvidenceDao.kt":"L0","memory/ActionGate.kt":"L1","memory/DatabaseExporter.kt":"L2",
+          "memory/DisputeClusters.kt":"L1","memory/DisputeNotice.kt":"L1","memory/DolmenCircle.kt":"L1","memory/EmergencyStop.kt":"L1",
+          "memory/GatedAction.kt":"L1","memory/HourglassMemory.kt":"L2","memory/LastStableSnapshot.kt":"L0","memory/LastStableSnapshotDao.kt":"L0",
+          "memory/MemoryCanary.kt":"L1","memory/MemoryDatabase.kt":"L0","memory/PrefsReviewWitnessStore.kt":"L0","memory/Prism.kt":"L1",
+          "memory/ProvenanceLabels.kt":"L1","memory/RecallLines.kt":"L1","memory/RecordChunks.kt":"L0","memory/RecordNumber.kt":"L0",
+          "memory/RequestCensus.kt":"L1","memory/ReviewWitness.kt":"L1","memory/RiskTrigger.kt":"L1","memory/SentenceKind.kt":"L1",
+          "memory/Sentences.kt":"L1","memory/StandingConsent.kt":"L1","memory/Sticker.kt":"L0","memory/StickerDao.kt":"L0",
+          "memory/TaskAuthorization.kt":"L1","memory/TrustedMediator.kt":"L4",
+          # memory/desk
+          "memory/desk/Desk.kt":"L3","memory/desk/DeskView.kt":"L5","memory/desk/Promises.kt":"L3",
+          # memory/dream
+          "memory/dream/AgentRecall.kt":"L3","memory/dream/AgentRecallDao.kt":"L0","memory/dream/Conclusion.kt":"L3","memory/dream/ConclusionDao.kt":"L0",
+          "memory/dream/ConclusionRow.kt":"L0","memory/dream/ConclusionStep.kt":"L3","memory/dream/ConclusionView.kt":"L5","memory/dream/CuriosityAsk.kt":"L3",
+          "memory/dream/CuriosityAskMarker.kt":"L3","memory/dream/CuriosityFollowUp.kt":"L3","memory/dream/CuriosityFollowUpStore.kt":"L0","memory/dream/CuriosityGauge.kt":"L3",
+          "memory/dream/CuriosityPressure.kt":"L3","memory/dream/Dream.kt":"L3","memory/dream/DreamDao.kt":"L0","memory/dream/DreamDoor.kt":"L3",
+          "memory/dream/DreamNight.kt":"L3","memory/dream/DreamPickup.kt":"L3","memory/dream/DreamPlot.kt":"L3","memory/dream/DreamRecall.kt":"L3",
+          "memory/dream/DreamRiver.kt":"L3","memory/dream/DreamRunner.kt":"L3","memory/dream/DreamServedDao.kt":"L0","memory/dream/DreamTopic.kt":"L3",
+          "memory/dream/DreamTopicStep.kt":"L3","memory/dream/DreamView.kt":"L5","memory/dream/DreamWeaver.kt":"L3","memory/dream/FactAgingStep.kt":"L3",
+          "memory/dream/FactMarkRow.kt":"L0","memory/dream/FactMarkStep.kt":"L3","memory/dream/FactPairRow.kt":"L0","memory/dream/FactsReader.kt":"L3",
+          "memory/dream/Gaps.kt":"L3","memory/dream/Mirror.kt":"L3","memory/dream/MirrorChecker.kt":"L3","memory/dream/MirrorDao.kt":"L0",
+          "memory/dream/MirrorStep.kt":"L3","memory/dream/MirrorVariant.kt":"L3","memory/dream/MirrorView.kt":"L5","memory/dream/NightSteps.kt":"L3",
+          "memory/dream/Passport.kt":"L3","memory/dream/PassportReader.kt":"L3","memory/dream/RecordChunkStep.kt":"L3","memory/dream/SelfClaim.kt":"L3",
+          "memory/dream/SelfClaimReader.kt":"L3","memory/dream/SelfGap.kt":"L3","memory/dream/SelfGapReader.kt":"L3","memory/dream/SelfLine.kt":"L3",
+          "memory/dream/SelfLineStep.kt":"L3","memory/dream/SleepDecision.kt":"L3","memory/dream/SleepPressure.kt":"L3","memory/dream/UnpromptedLeader.kt":"L3",
+          "memory/dream/UnpromptedLeaderGauge.kt":"L3",
+          # memory/judge
+          "memory/judge/CourtScreen.kt":"L5","memory/judge/DirectJudge.kt":"L3","memory/judge/DirectSieve.kt":"L3","memory/judge/EngineJudgeLlm.kt":"L3",
+          "memory/judge/JudgeLauncher.kt":"L4","memory/judge/JudgePrint.kt":"L5","memory/judge/JudgeRun.kt":"L3","memory/judge/JudgeRunStatus.kt":"L0",
+          "memory/judge/JudgeSieve.kt":"L3","memory/judge/JudgeSieveRow.kt":"L0","memory/judge/JudgeTimeout.kt":"L4","memory/judge/JudgeUi.kt":"L5",
+          "memory/judge/JudgeVerdict.kt":"L3","memory/judge/JudgeVerdictDao.kt":"L0","memory/judge/MemoryJudge.kt":"L3","memory/judge/SelfJudgeDecision.kt":"L3",
+          # memory/nav
+          "memory/nav/AddressSorter.kt":"L1","memory/nav/Anchors.kt":"L1","memory/nav/Clouds.kt":"L1","memory/nav/ConversationEdges.kt":"L1",
+          "memory/nav/Coordinates.kt":"L1","memory/nav/Docking.kt":"L1","memory/nav/Drift.kt":"L1","memory/nav/Episodes.kt":"L1",
+          "memory/nav/FactAging.kt":"L1","memory/nav/ForeignSpeech.kt":"L1","memory/nav/LemmaDictionary.kt":"L1","memory/nav/Meaning.kt":"L1",
+          "memory/nav/MeaningVectors.kt":"L1","memory/nav/MirrorFilter.kt":"L1","memory/nav/NameClaim.kt":"L1","memory/nav/OwnCorrection.kt":"L1",
+          "memory/nav/OwnSpeech.kt":"L1","memory/nav/PersonFacts.kt":"L1","memory/nav/PersonForm.kt":"L1","memory/nav/Portrait.kt":"L1",
+          "memory/nav/Prochnost.kt":"L1","memory/nav/Razvilka.kt":"L1","memory/nav/RecallRequest.kt":"L1","memory/nav/RetellTable.kt":"L1",
+          "memory/nav/Retelling.kt":"L1","memory/nav/SemanticFeatures.kt":"L1","memory/nav/SubjectWords.kt":"L1","memory/nav/TalkRemark.kt":"L1",
+          "memory/nav/WindowMap.kt":"L1",
+          # move
+          "move/Move.kt":"L3","move/MoveAndroid.kt":"L2","move/MoveApply.kt":"L3","move/MoveCheck.kt":"L3",
+          "move/MoveCode.kt":"L3","move/MoveKeys.kt":"L3","move/MoveManifest.kt":"L3","move/MovePrefs.kt":"L0",
+          "move/MoveRunner.kt":"L4","move/MoveSession.kt":"L4","move/MoveState.kt":"L4",
+          # safety
+          "safety/BodyLine.kt":"L2","safety/DeviceSafetyWatchdog.kt":"L1","safety/HomeEventStore.kt":"L0","safety/HomeEvents.kt":"L2",
+          "safety/MemoryPressure.kt":"L2","safety/MemoryWatch.kt":"L2","safety/SafetyZoneSource.kt":"L2","safety/StallMeter.kt":"L2",
+          "safety/StallWatch.kt":"L2","safety/ThermalStatus.kt":"L2","safety/ZoneWitness.kt":"L2",
+          # search
+          "search/CrawlTransport.kt":"L2","search/DeferredSearch.kt":"L2","search/GitHubRepository.kt":"L2","search/LinkOpener.kt":"L2",
+          "search/LocalWebIndex.kt":"L2","search/NewsSearch.kt":"L2","search/PageReader.kt":"L2","search/PublicationWindow.kt":"L2",
+          "search/RepositoryIndex.kt":"L2","search/SearchCommand.kt":"L2","search/SearchHistory.kt":"L2","search/SearchIntent.kt":"L2",
+          "search/SearchPlatform.kt":"L2","search/SearchWords.kt":"L2","search/WebCrawler.kt":"L2","search/WebFeeds.kt":"L2",
+          "search/WebRefreshJobService.kt":"L4","search/WebRefreshSchedule.kt":"L2","search/WebSearch.kt":"L2","search/WebSemantics.kt":"L2",
+          "search/WebSitemap.kt":"L2",
+          # stand
+          "stand/PhoneStand.kt":"L2",
+          # util
+          "util/DataSieve.kt":"L1","util/EnvironmentNoise.kt":"L1","util/ErrorSignature.kt":"L1","util/ImperativeForm.kt":"L1",
+          "util/PromptBudget.kt":"L1","util/StructuralBoundary.kt":"L1","util/TextFold.kt":"L1","util/WordSpots.kt":"L1",
+          # will
+          "will/BytecodeShrinkEscalator.kt":"L3","will/EnergyBudget.kt":"L3","will/PendingQuerySource.kt":"L3","will/QueryUrgencyClassifier.kt":"L3",
+          "will/TermuxKotlinCompiler.kt":"L2","will/TermuxResultService.kt":"L4","will/ToteEngine.kt":"L3",
+          "will/tasks/ChatTaskPlan.kt":"L3","will/tasks/ChatTasks.kt":"L3","will/tasks/KotlinCodingTask.kt":"L3","will/tasks/TaskReview.kt":"L3",
+          }
+
+          found = {}
           for dp, _, fns in os.walk(root):
-              for fn in sorted(fns):
-                  if not fn.endswith((".kt", ".java")): continue
-                  p = os.path.join(dp, fn); rel = p[len(root)+1:]; n = fn[:-3]
-                  txt = open(p, encoding="utf-8").read()
-                  hits = sorted(set(imp.findall(txt)))
-                  if thr.search(txt): hits.append("Thread()")
-                  L = layer(rel, n)
-                  pure_bad = hits if L in ("L1", "L3") else []
-                  ui_bad = [h for h in hits if ui.search(h)] if L != "L5" else []
-                  l0_bad = [h for h in hits if not ok0(h)] if L == "L0" else []
-                  io_bad = [h for h in hits if h in io] if L in ("L0", "L1", "L2", "L3") else []
-                  bad = sorted(set(pure_bad + ui_bad + l0_bad + io_bad))
-                  if not hits: v = "чисто"
-                  elif pure_bad: v = "нарушение: требуется адаптер"
-                  elif ui_bad: v = "нарушение: UI только в L5"
-                  elif l0_bad: v = "нарушение: в L0 только Room/Context"
-                  elif io_bad: v = "долг: File/Thread/Handler вынести в адаптер"
-                  else: v = "ОК для Android-слоя"
-                  rows.append((rel, L, hits, bad, v))
-          out = ["## 📊 Аудит слоёв (без LLM, 0 ₽). Карта слоёв зашита по ARCHITECTURE.md и списку классов", "",
-                 "| Путь к файлу | Слой | Нарушения (импорты) | Вердикт |", "|---|---|---|---|"]
-          for rel, L, hits, bad, v in sorted(rows):
+              for fn in fns:
+                  if fn.endswith((".kt", ".java")):
+                      p = os.path.join(dp, fn); rel = p[len(root)+1:]
+                      found[rel] = open(p, encoding="utf-8").read()
+          declared = set(MAP); foundset = set(found)
+          undeclared = sorted(foundset - declared)
+          missing = sorted(declared - foundset)
+
+          rows = []
+          n_brain = n_dataui = n_debt = 0
+          for rel in sorted(foundset):
+              txt = found[rel]; L = MAP.get(rel)
+              hits = sorted(set(imp.findall(txt)))
+              if thr.search(txt): hits.append("Thread()")
+              if L is None:
+                  rows.append((rel, "?", [], [], "⚠️ слой не объявлен в карте")); continue
+              pure_bad = hits if L in ("L1","L3") else []
+              ui_bad = [h for h in hits if ui.search(h)] if L != "L5" else []
+              l0_bad = [h for h in hits if not ok0(h)] if L == "L0" else []
+              io_bad = [h for h in hits if h in io] if L in ("L0","L1","L2","L3") else []
+              if pure_bad: bad=pure_bad; v="нарушение мозга: требуется адаптер"; n_brain+=1
+              elif ui_bad: bad=ui_bad; v="нарушение: UI только в L5"; n_dataui+=1
+              elif l0_bad: bad=l0_bad; v="нарушение: в L0 только Room/Context"; n_dataui+=1
+              elif io_bad: bad=io_bad; v="долг шва: File/Thread/Handler в адаптер"; n_debt+=1
+              elif not hits: bad=[]; v="чисто"
+              else: bad=[]; v="ОК для Android-слоя"
+              rows.append((rel, L, hits, bad, v))
+
+          out = ["## 📊 Аудит слоёв (без LLM, 0 ₽)", "",
+                 "> **Границы прибора (CHECKLIST п.8):** слой берётся из ЯВНОЙ карты `MAP` в этом же `audit.yml`, не выводится по имени/пакету; файл вне карты = красный сигнал, не молчание. Карта **предварительна** (п.6): составлена по эвристике имён, каждая правка, меняющая имя/пакет/назначение файла, обязана обновить `MAP`, иначе прибор закричит. Скрипт **не различает** захват vs передачу `Context` (это решает разбор по 10 строкам, шаг 2); **не видит** динамические/reflection-импорты; **не запускает** код — только статический разбор текстов `.kt`/`.java`.", "",
+                 f"📡 **Прибор:** объявлено в карте M={len(declared)}, найдено на диске N={len(foundset)}. " + ("✅ совпадает" if not undeclared and not missing else "❌ **РАССОГЛАСОВАНИЕ**"), ""]
+          if undeclared:
+              out += ["### ⚠️ Не объявлены в карте (новый/переименованный файл — добавь строку в `MAP`):", ""] + [f"- {p}" for p in undeclared] + [""]
+          if missing:
+              out += ["### ⚠️ В карте, но нет на диске (файл удалён/переименован — убери/поправь строку в `MAP`):", ""] + [f"- {p}" for p in missing] + [""]
+          out += ["| Путь к файлу | Слой | Нарушения (импорты) | Вердикт |", "|---|---|---|---|"]
+          for rel, L, hits, bad, v in rows:
               out.append(f"| {rel} | {L} | {', '.join(bad) if bad else ('—' if not hits else ', '.join(hits))} | {v} |")
-          nv = sum(1 for r in rows if r[3])
-          out += ["", f"Всего файлов: {len(rows)}. Чисто: {sum(1 for r in rows if r[4]=='чисто')}. "
-                      f"ОК для Android-слоя: {sum(1 for r in rows if r[4]=='ОК для Android-слоя')}. Нарушений/долгов: {nv}.", "",
+          out += ["", f"Всего файлов: {len(rows)}. Чисто: {sum(1 for r in rows if r[4]=='чисто')}. ОК для Android-слоя: {sum(1 for r in rows if r[4]=='ОК для Android-слоя')}.", "",
+                  "Каналы проблем (п.7, не сведены в один балл):",
+                  f"- 🧠 Нарушений мозга L1/L3 (блокируют перенос): **{n_brain}**",
+                  f"- 🗄 Нарушений слоёв данных/UI (L0/L5): **{n_dataui}**",
+                  f"- 🔧 Долгов шва (File/Thread/Log в L2, перенос не блокируют): **{n_debt}**",
+                  f"- ⚠️ Необъявленных слоёв: **{len(undeclared)}**", "",
                   "### Топ-3 проблемных файла", ""]
           for rel, L, hits, bad, v in sorted(rows, key=lambda r: -len(r[3]))[:3]:
               out.append(f"- {rel} ({L}): {len(bad)} — {', '.join(bad)}")
-          out += ["", "| Пакет | Файлов | Нарушений/долгов |", "|---|---|---|"]
-          c = Counter(r[0].split("/")[0] for r in rows)
-          cb = Counter(r[0].split("/")[0] for r in rows if r[3])
-          for k in sorted(c): out.append(f"| {k} | {c[k]} | {cb.get(k,0)} |")
+          out += ["", "| Пакет | Файлов | 🧠 Мозг | 🗄 Данные/UI | 🔧 Долг | ⚠️ Необъявл. |", "|---|---|---|---|---|---|"]
+          def pkg(rel): return rel.split("/")[0] if "/" in rel else "(root)"
+          c = Counter(pkg(r[0]) for r in rows)
+          cb = Counter(pkg(r[0]) for r in rows if r[4].startswith("нарушение мозга"))
+          cd = Counter(pkg(r[0]) for r in rows if r[4].startswith("нарушение:") )
+          cg = Counter(pkg(r[0]) for r in rows if r[4].startswith("долг шва"))
+          cu = Counter(pkg(r[0]) for r in rows if r[4].startswith("⚠️"))
+          for k in sorted(c): out.append(f"| {k} | {c[k]} | {cb.get(k,0)} | {cd.get(k,0)} | {cg.get(k,0)} | {cu.get(k,0)} |")
           open("/tmp/audit.md","w").write("\n".join(out))
           PY
           cat /tmp/audit.md >> "$GITHUB_STEP_SUMMARY"
