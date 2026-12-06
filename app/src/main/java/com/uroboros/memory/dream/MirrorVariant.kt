@@ -1,8 +1,17 @@
 package com.uroboros.memory.dream
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
+/**
+ * Слой: L3 (объявлен в MAP audit.yml, не выведен по имени).
+ * Android-зависимость [@Entity/@PrimaryKey] вынесена в строку [MirrorVariantRow]
+ * слоя L0, потому что мозг переносим на десктоп; ARCHITECTURE §0: память выше
+ * полезности. Маппинг мозг<->строка живёт в [MirrorDao] (L0): мозг НЕ конструирует
+ * строку, Dao отдаёт доменный MirrorVariant. (Направление построено впервые в
+ * задаче Dream, здесь повторяется.)
+ * Не покрыто: reflection-ссылки на MirrorVariant; динамические импорты.
+ * Граница закреплена: канал A по MirrorVariant в audit.yml = 0 после правки (плашка
+ * «нарушение мозга (android-импорт)» исчезает); coupling к Sticker через
+ * потребителей MirrorVariant остаётся — лечится этапом Sticker, не этим (CHECKLIST п.7).
+ */
 /**
  * Один вариант зеркала одной ночи (правило — в [Mirror]).
  *
@@ -13,12 +22,11 @@ import androidx.room.PrimaryKey
  * это исключено устройством: таблицу снов читает подача модели, эту — только
  * показ владельцу ([MirrorView]) и сверка ([MirrorChecker]).
  *
- * Строки копятся по ночам и сами не удаляются: не больше [Mirror.MAX_VARIANTS]
+ * Строки копятся по ночам и сами не удалятся: не больше [Mirror.MAX_VARIANTS]
  * за ночь.
  */
-@Entity(tableName = "mirror")
 data class MirrorVariant(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val id: Long = 0,
 
     /** Ночь, в которую зеркало смотрело; то же значение, что у [DreamNight.nightAt]. */
     val nightAt: Long,
