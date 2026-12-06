@@ -180,7 +180,9 @@ class DreamViewTest {
         // Запись не используется: сны подделке задаёт конструктор, показ только читает
         // (см. KDoc выше). insertRows нужен как реализация абстрактного члена DreamDao (L0).
         override suspend fun insertRows(rows: List<DreamRow>) { /* no-op: подделка хранит сны через конструктор, запись не используется */ }
-        override suspend fun insertNight(night: DreamNight) = error("показ не пишет")
+        // Итог ночи не пишется по тем же причинам (см. insertRows): подделке его
+        // задаёт конструктор. insertNightRow — реализация абстрактного члена DreamDao (L0).
+        override suspend fun insertNightRow(row: DreamNightRow) { /* no-op: подделка хранит итоги через конструктор, запись не используется */ }
         override suspend fun lastNight(): DreamNight? = night
         override suspend fun ofNight(nightAt: Long): List<Dream> = rows
         // Прошлых ночей в этих тестах нет: показ и давление считают их пустыми.
