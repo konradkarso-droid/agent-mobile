@@ -14,8 +14,24 @@ import androidx.room.Query
 interface MirrorDao {
 
     /** Варианты одной ночи — одной вставкой. */
+    suspend fun insertAll(variants: List<MirrorVariant>) = insertRows(variants.map {
+        MirrorVariantRow(
+            id = it.id,
+            nightAt = it.nightAt,
+            kind = it.kind,
+            text = it.text,
+            fromTurn = it.fromTurn,
+            toTurn = it.toTurn,
+            excludedStems = it.excludedStems,
+            repliesSeen = it.repliesSeen,
+            fulfilledAt = it.fulfilledAt,
+            fulfilledWords = it.fulfilledWords,
+            fulfilledReply = it.fulfilledReply,
+        )
+    })
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insertAll(variants: List<MirrorVariant>)
+    suspend fun insertRows(rows: List<MirrorVariantRow>)
 
     /**
      * Варианты, с которыми сверяется реплика в момент [at]: не сбывшиеся, с
