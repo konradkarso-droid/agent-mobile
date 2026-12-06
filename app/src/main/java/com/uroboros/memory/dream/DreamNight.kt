@@ -1,8 +1,17 @@
 package com.uroboros.memory.dream
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
+/**
+ * Слой: L3 (объявлен в MAP audit.yml, не выведен по имени).
+ * Android-зависимость [@Entity/@PrimaryKey] вынесена в строку [DreamNightRow]
+ * слоя L0, потому что мозг переносим на десктоп; ARCHITECTURE §0: память выше
+ * полезности. Маппинг мозг<->строка живёт в [DreamDao] (L0): мозг НЕ конструирует
+ * строку, Dao отдаёт доменный DreamNight. (Направление построено впервые в
+ * задаче Dream, здесь повторяется.)
+ * Не покрыто: reflection-ссылки на DreamNight; динамические импорты.
+ * Граница закреплена: канал A по DreamNight в audit.yml = 0 после правки (плашка
+ * «нарушение мозга (android-импорт)» исчезает); coupling к Sticker через
+ * потребителей DreamNight остаётся — лечится этапом Sticker, не этим (CHECKLIST п.7).
+ */
 /**
  * Итог одной ночи сна: что проход увидел, кого пропустил, упёрся ли в потолок.
  *
@@ -32,10 +41,9 @@ import androidx.room.PrimaryKey
  * считается из плетения, а кто её начал, знает только проход (см.
  * [DreamRunner.run]).
  */
-@Entity(tableName = "nights")
 data class DreamNight(
     /** Начало прохода, мс. То же значение, что у снов этой ночи ([Dream.nightAt]). */
-    @PrimaryKey val nightAt: Long,
+    val nightAt: Long,
     /** Сколько снов вошло в ночь. */
     val dreams: Int,
     val dreamers: Int,

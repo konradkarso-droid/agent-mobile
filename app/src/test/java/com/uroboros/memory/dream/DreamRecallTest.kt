@@ -238,7 +238,9 @@ class DreamRecallTest {
         // Запись не используется: сны подделке задаёт конструктор, чтение — единственный
         // путь тестов. insertRows нужен как реализация абстрактного члена DreamDao (L0).
         override suspend fun insertRows(rows: List<DreamRow>) { /* no-op: подделка хранит сны через конструктор, запись не используется */ }
-        override suspend fun insertNight(night: DreamNight) = error("отбор не пишет")
+        // Итог ночи не пишется по тем же причинам (см. insertRows): подделке его
+        // задаёт конструктор. insertNightRow — реализация абстрактного члена DreamDao (L0).
+        override suspend fun insertNightRow(row: DreamNightRow) { /* no-op: подделка хранит итоги через конструктор, запись не используется */ }
         override suspend fun lastNight(): DreamNight? = night
         override suspend fun ofNight(nightAt: Long): List<Dream> = rows
         override suspend fun ofRecentNights(count: Int, skip: Int): List<Dream> = error("отбор не читает прошлые ночи")

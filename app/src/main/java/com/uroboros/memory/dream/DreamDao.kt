@@ -28,9 +28,23 @@ interface DreamDao {
     /**
      * Итог ночи. Повтор ключа — ошибка, а не пропуск: два прохода с одним
      * началом слили бы сны двух ночей в одну.
+     *
+     * Принимает доменный [DreamNight], вставляет [DreamNightRow]: маппинг здесь,
+     * в L0, а не в мозге (CHECKLIST п.2/п.7). Потребитель в L3 зовёт [insertNight]
+     * и не знает [DreamNightRow] — поэтому волна потребителей этой правки = 0.
      */
+    suspend fun insertNight(night: DreamNight) = insertNightRow(DreamNightRow(
+        night.nightAt, night.dreams, night.dreamers, night.dreamersCold,
+        night.dreamersArchive, night.coldDreams, night.archiveDreams,
+        night.skippedHidden, night.skippedQuestions, night.skippedAgentReports,
+        night.ceilingHit, night.startedBy, night.riverTributaries, night.riverDreams,
+        night.skippedRequests, night.skippedSocial, night.unpromptedLeaderId,
+        night.selfLineOutcome, night.mirrorOutcome, night.conclusionsOutcome,
+        night.dreamTopics,
+    ))
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insertNight(night: DreamNight)
+    suspend fun insertNightRow(row: DreamNightRow)
 
     /**
      * Последняя ночь — или null, если прохода не было ни разу. Берётся по
