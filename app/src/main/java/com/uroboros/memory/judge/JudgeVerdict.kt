@@ -1,7 +1,5 @@
 package com.uroboros.memory.judge
 
-import androidx.room.Entity
-
 /** Что сказал человек, посмотрев на спорную пару. */
 enum class HumanVerdict {
     /** Не смотрел. Начальное состояние всякой строки. */
@@ -14,6 +12,19 @@ enum class HumanVerdict {
     MISS,
 }
 
+/**
+ * Слой: L3 (объявлен в MAP audit.yml, не выведен по имени).
+ * Android-зависимость [@Entity] вынесена в строку [JudgeVerdictRow] слоя L0,
+ * потому что мозг переносим на десктоп; ARCHITECTURE §0: память выше полезности.
+ * Маппинг мозг<->строка живёт в [JudgeVerdictDao] (L0): мозг НЕ конструирует
+ * строку, Dao отдаёт доменный JudgeVerdict. (Направление построено впервые в
+ * задаче Dream, здесь повторяется.)
+ * Не покрыто: reflection-ссылки на JudgeVerdict; динамические импорты.
+ * Граница закреплена: канал A по JudgeVerdict в audit.yml = 0 после правки
+ * (плашка «нарушение мозга (android-импорт)» исчезает); coupling к Sticker
+ * через потребителей JudgeVerdict остаётся — лечится этапом Sticker, не этим
+ * (CHECKLIST п.7).
+ */
 /**
  * Разобранная пара записей: что ответила модель, чем это кончилось и что об
  * этом сказал человек.
@@ -45,10 +56,6 @@ enum class HumanVerdict {
  * величин, где и один комплект тяжёл, — сужать придётся круг сравниваемых пар,
  * а не чистить хранилище.
  */
-@Entity(
-    tableName = "judge_verdicts",
-    primaryKeys = ["firstId", "secondId", "loadFingerprint"],
-)
 data class JudgeVerdict(
     /** Номер записи с меньшим id — см. про неупорядоченность пары выше. */
     val firstId: Long,
