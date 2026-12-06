@@ -10,9 +10,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.uroboros.memory.dream.AgentRecallDao
 import com.uroboros.memory.dream.ConclusionDao
 import com.uroboros.memory.dream.ConclusionRow
-import com.uroboros.memory.dream.Dream
 import com.uroboros.memory.dream.DreamDao
 import com.uroboros.memory.dream.DreamNight
+import com.uroboros.memory.dream.DreamRow
 import com.uroboros.memory.dream.DreamServedDao
 import com.uroboros.memory.dream.FactMarkDao
 import com.uroboros.memory.dream.FactMarkRow
@@ -31,7 +31,7 @@ import com.uroboros.util.TextFold
 @Database(
     entities = [
         Sticker::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdict::class,
-        Dream::class, DreamNight::class, MirrorVariant::class, ConclusionRow::class, JudgeSieveRow::class,
+        DreamRow::class, DreamNight::class, MirrorVariant::class, ConclusionRow::class, JudgeSieveRow::class,
         FactMarkRow::class, FactPairRow::class, JudgeTimeout::class,
     ],
     version = 34,

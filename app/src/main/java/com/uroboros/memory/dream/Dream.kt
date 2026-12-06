@@ -1,9 +1,20 @@
 package com.uroboros.memory.dream
 
-import androidx.room.Entity
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
 
+/**
+ * Слой: L3 (объявлен в MAP audit.yml, не выведен по имени).
+ * Android-зависимость [@Entity/Room] вынесена в строку [DreamRow] слоя L0,
+ * потому что мозг переносим на десктоп; ARCHITECTURE §0: память выше полезности.
+ * Маппинг мозг<->строка живёт в [DreamDao] (L0): мозг НЕ конструирует строку,
+ * Dao отдаёт доменный Dream. (Направление строим впервые — эталона в проекте нет:
+ * [ConclusionRow] проверен, там мозг конструирует строку.)
+ * Не покрыто: reflection-ссылки на Dream; динамические импорты.
+ * Граница закреплена: канал A по Dream в audit.yml = 0 после правки (плашка
+ * «нарушение мозга (android-импорт)» исчезает); канал C по Sticker через
+ * [silences] остаётся — лечится этапом Sticker, не этим (CHECKLIST п.7).
+ */
 /**
  * Один сон одной ночи: цепочка номеров записей, связанных ночным проходом.
  *
@@ -54,10 +65,6 @@ import com.uroboros.memory.Sticker
  * Строки копятся по ночам и сами не удаляются; при нынешнем потолке снов за
  * ночь это десятки тысяч коротких строк за год.
  */
-@Entity(
-    tableName = "dreams",
-    primaryKeys = ["nightAt", "recordIds"],
-)
 data class Dream(
     /** Начало ночного прохода, мс. Все сны одной ночи несут одно значение. */
     val nightAt: Long,

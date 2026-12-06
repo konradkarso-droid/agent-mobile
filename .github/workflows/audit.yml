@@ -92,7 +92,7 @@ jobs:
           "memory/dream/AgentRecall.kt":"L3","memory/dream/AgentRecallDao.kt":"L0","memory/dream/Conclusion.kt":"L3","memory/dream/ConclusionDao.kt":"L0",
           "memory/dream/ConclusionRow.kt":"L0","memory/dream/ConclusionStep.kt":"L3","memory/dream/ConclusionView.kt":"L5","memory/dream/CuriosityAsk.kt":"L3",
           "memory/dream/CuriosityAskMarker.kt":"L3","memory/dream/CuriosityFollowUp.kt":"L3","memory/dream/CuriosityFollowUpStore.kt":"L0","memory/dream/CuriosityGauge.kt":"L3",
-          "memory/dream/CuriosityPressure.kt":"L3","memory/dream/Dream.kt":"L3","memory/dream/DreamDao.kt":"L0","memory/dream/DreamDoor.kt":"L3",
+          "memory/dream/CuriosityPressure.kt":"L3","memory/dream/Dream.kt":"L3","memory/dream/DreamRow.kt":"L0","memory/dream/DreamDao.kt":"L0","memory/dream/DreamDoor.kt":"L3",
           "memory/dream/DreamNight.kt":"L3","memory/dream/DreamPickup.kt":"L3","memory/dream/DreamPlot.kt":"L3","memory/dream/DreamRecall.kt":"L3",
           "memory/dream/DreamRiver.kt":"L3","memory/dream/DreamRunner.kt":"L3","memory/dream/DreamServedDao.kt":"L0","memory/dream/DreamTopic.kt":"L3",
           "memory/dream/DreamTopicStep.kt":"L3","memory/dream/DreamView.kt":"L5","memory/dream/DreamWeaver.kt":"L3","memory/dream/FactAgingStep.kt":"L3",

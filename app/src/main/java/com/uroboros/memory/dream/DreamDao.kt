@@ -11,9 +11,19 @@ interface DreamDao {
     /**
      * Сны одной ночи. Повтор ключа молча пропускается: одна цепочка в одну ночь
      * снится один раз (см. [Dream]).
+     *
+     * Принимает доменный [Dream], вставляет [DreamRow]: маппинг здесь, в L0, а
+     * не в мозге (CHECKLIST п.2/п.7). Потребитель в L3 зовёт [insertAll] и не
+     * знает [DreamRow] — поэтому волна потребителей этой правки = 0.
      */
+    suspend fun insertAll(dreams: List<Dream>) = insertRows(dreams.map {
+        DreamRow(it.nightAt, it.recordIds, it.kind, it.servedCount, it.lastServedAt,
+                 it.recalledCount, it.lastRecalledAt, it.pickedUpCount, it.lastPickedUpAt,
+                 it.askedAt, it.answeredCount, it.lastAnsweredAt)
+    })
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertAll(dreams: List<Dream>)
+    suspend fun insertRows(rows: List<DreamRow>)
 
     /**
      * Итог ночи. Повтор ключа — ошибка, а не пропуск: два прохода с одним
