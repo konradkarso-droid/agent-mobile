@@ -131,6 +131,15 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
+      - name: Java 21 для прибора
+        # kotlinc 2.0.21 не парсит строки версий новых JDK (на раннере по
+        # умолчанию Java 25 — падение IllegalArgumentException: 25.0.5.1);
+        # Java 21 LTS проверена и локально, и здесь.
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
       - name: Компилятор Kotlin (кэшируется)
         uses: actions/cache@v4
         with:
