@@ -1,8 +1,5 @@
 package com.uroboros.memory
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
 enum class Layer { RED, ORANGE, YELLOW, GREEN, BLUE, PURPLE }
 enum class Importance { LOW, MEDIUM, HIGH }
 
@@ -53,9 +50,19 @@ enum class RejectPath {
     CORRECTED,
 }
 
-@Entity(tableName = "stickers")
+/**
+ * Слой: L3 (объявлен в MAP audit.yml, не выведен по имени).
+ * Android-зависимость [@Entity/@PrimaryKey] вынесена в строку [StickerRow]
+ * слоя L0, потому что мозг переносим на десктоп; ARCHITECTURE §0: память выше
+ * полезности. Маппинг мозг<->строка живёт в [StickerDao] (L0): мозг НЕ
+ * конструирует строку, Dao отдаёт доменный Sticker. (Направление построено в
+ * задачах Dream/DreamNight, здесь повторяется.)
+ * Не покрыто: reflection-ссылки на Sticker; динамические импорты.
+ * Граница закреплена: канал A по Sticker.kt в audit.yml = 0 после правки (плашка
+ * «нарушение мозга (android-импорт)» исчезает); coupling мозга к строкам Dream и
+ * DreamNight остаётся — лечится их этапами, не этим (CHECKLIST п.7).
+ */
 data class Sticker(
-    @PrimaryKey(autoGenerate = true)
     val id: Long = 0,
     val content: String,
     val createdAt: Long = System.currentTimeMillis(),

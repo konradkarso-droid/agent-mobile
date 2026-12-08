@@ -2,6 +2,7 @@ package com.uroboros.memory
 
 import androidx.room.Dao
 import androidx.room.Insert
+import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 
@@ -56,8 +57,43 @@ data class UnpromptedTouch(
  */
 @Dao
 interface StickerDao {
-    @Insert
-    suspend fun insert(sticker: Sticker): Long
+    /**
+     * Вставка доменной записи. Маппинг в строку [StickerRow] — здесь, в L0, а не
+     * в мозге (CHECKLIST п.2/п.7): мозг не знает строки, потребители зовут
+     * [insert] как прежде, поэтому волна правок у потребителей = 0. Конфликт
+     * ключа — ошибка, а не пропуск: дубликат записи не должен молча теряться.
+     */
+    suspend fun insert(sticker: Sticker): Long = insertRow(
+        StickerRow(
+            id = sticker.id,
+            content = sticker.content,
+            createdAt = sticker.createdAt,
+            lastAccessedAt = sticker.lastAccessedAt,
+            accessCount = sticker.accessCount,
+            tag = sticker.tag,
+            layer = sticker.layer,
+            expiryTime = sticker.expiryTime,
+            importance = sticker.importance,
+            reviewPending = sticker.reviewPending,
+            source = sticker.source,
+            confidence = sticker.confidence,
+            userMatchCount = sticker.userMatchCount,
+            userMatchUnpromptedCount = sticker.userMatchUnpromptedCount,
+            rejectedAt = sticker.rejectedAt,
+            rejectedVia = sticker.rejectedVia,
+            agentRecallCount = sticker.agentRecallCount,
+            lastAgentRecallAt = sticker.lastAgentRecallAt,
+            basedOnId = sticker.basedOnId,
+            contentFolded = sticker.contentFolded,
+            speaker = sticker.speaker,
+            place = sticker.place,
+            chat = sticker.chat,
+            addressRing = sticker.addressRing,
+        )
+    )
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertRow(row: StickerRow): Long
 
     @Query("SELECT * FROM stickers WHERE id = :id")
     suspend fun getById(id: Long): Sticker?
@@ -424,8 +460,11 @@ interface StickerDao {
      * Полная перезапись строки. Оставлена для RiskTrigger в saveEvent() — там строка
      * только что вставлена и никто другой её ещё не видит. В путях чтения НЕ
      * использовать: см. KDoc интерфейса.
+     *
+     * Строка — [StickerRow]: entity= в аннотации направляет Room на строку L0,
+     * а сигнатура остаётся доменной, поэтому потребители не меняются.
      */
-    @Update
+    @Update(entity = StickerRow::class)
     suspend fun update(sticker: Sticker)
 
     @Query("SELECT COUNT(*) FROM stickers")

@@ -86,7 +86,7 @@ jobs:
           "memory/MemoryCanary.kt":"L1","memory/MemoryDatabase.kt":"L0","memory/PrefsReviewWitnessStore.kt":"L0","memory/Prism.kt":"L1",
           "memory/ProvenanceLabels.kt":"L1","memory/RecallLines.kt":"L1","memory/RecordChunks.kt":"L0","memory/RecordNumber.kt":"L0",
           "memory/RequestCensus.kt":"L1","memory/ReviewWitness.kt":"L1","memory/RiskTrigger.kt":"L1","memory/SentenceKind.kt":"L1",
-          "memory/Sentences.kt":"L1","memory/StandingConsent.kt":"L1","memory/Sticker.kt":"L0","memory/StickerDao.kt":"L0",
+          "memory/Sentences.kt":"L1","memory/StandingConsent.kt":"L1","memory/Sticker.kt":"L3","memory/StickerRow.kt":"L0","memory/StickerDao.kt":"L0",
           "memory/TaskAuthorization.kt":"L1","memory/TrustedMediator.kt":"L4",
           "memory/desk/Desk.kt":"L3","memory/desk/DeskView.kt":"L5","memory/desk/Promises.kt":"L3",
           "memory/dream/AgentRecall.kt":"L3","memory/dream/AgentRecallDao.kt":"L0","memory/dream/Conclusion.kt":"L3","memory/dream/ConclusionDao.kt":"L0",
