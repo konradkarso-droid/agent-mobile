@@ -24,13 +24,13 @@ import com.uroboros.memory.judge.JudgeSieveDao
 import com.uroboros.memory.judge.JudgeSieveRow
 import com.uroboros.memory.judge.JudgeTimeout
 import com.uroboros.memory.judge.JudgeTimeoutDao
-import com.uroboros.memory.judge.JudgeVerdict
 import com.uroboros.memory.judge.JudgeVerdictDao
+import com.uroboros.memory.judge.JudgeVerdictRow
 import com.uroboros.util.TextFold
 
 @Database(
     entities = [
-        StickerRow::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdict::class,
+        StickerRow::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdictRow::class,
         DreamRow::class, DreamNightRow::class, MirrorVariant::class, ConclusionRow::class, JudgeSieveRow::class,
         FactMarkRow::class, FactPairRow::class, JudgeTimeout::class,
     ],

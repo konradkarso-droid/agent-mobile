@@ -24,9 +24,29 @@ interface JudgeVerdictDao {
      * кладётся целиком. Прогон до разобранных пар не доходит — он их
      * пропускает, — так что сегодня этого не случается; появится другой
      * писатель, и отметку придётся сохранять отдельно.
+     *
+     * Сам метод — default-маппер (приём Dream/DreamNight): доменный [JudgeVerdict]
+     * маппится в строку [JudgeVerdictRow] здесь, в L0, а физическая вставка —
+     * в [putRow], с тем же REPLACE. Потребители (JudgeRun) зовут [put] как
+     * прежде — волна правок у потребителей = 0.
      */
+    suspend fun put(verdict: JudgeVerdict) = putRow(
+        JudgeVerdictRow(
+            verdict.firstId,
+            verdict.secondId,
+            verdict.loadFingerprint,
+            verdict.forward,
+            verdict.backward,
+            verdict.verdict,
+            verdict.judgedAt,
+            verdict.spentMs,
+            verdict.humanVerdict,
+            verdict.reviewedAt,
+        )
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun put(verdict: JudgeVerdict)
+    suspend fun putRow(row: JudgeVerdictRow)
 
     /**
      * Разобрана ли пара этим судьёй. Ноль означает «нет», и пара идёт в работу.
