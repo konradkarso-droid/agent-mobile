@@ -159,26 +159,32 @@ jobs:
           FAIL=0
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
+          # диагностика среды: видна в логе до первого прогона (защита от
+          # невидимых падений — повторением усечения 3a8a140 не считается)
+          echo "diag: kotlinc=$(command -v kotlinc || echo НЕТ), java=$(command -v java || echo НЕТ)"
+          echo "diag: cwd=$(pwd)"
+          ls -ld tools/audit ../before 2>&1 || true
+          if bash -n tools/audit/run.sh 2>/dev/null; then echo "diag: run.sh синтаксически валиден"; else echo "diag: run.sh СИНТАКСИЧЕСКИ СЛОМАН"; fi
+
           run_audit() {
             TAG="$1"; LABEL="$2"; shift 2
             LOG="/tmp/audit-$TAG.txt"
-            bash tools/audit/run.sh "$@" > "$LOG" 2>&1
-            RC=$?
             echo "==================== ПРИБОР: $LABEL ===================="
-            cat "$LOG"
+            set +e
+            bash tools/audit/run.sh "$@" 2>&1 | tee "$LOG"
+            RC=${PIPESTATUS[0]}
+            set -e
             echo "-------------------- выход прибора: $RC --------------------"
-            return $RC
+            return "$RC"
           }
 
+          BEFORE_RC=0
+          AFTER_RC=0
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            run_audit before "до (merge-base)"               --map ../before/.github/workflows/audit.yml               --root ../before/app/src/main/java/com/uroboros
-            BEFORE_RC=$?
-            run_audit after "после (голова PR)"
-            AFTER_RC=$?
+            if run_audit before "до (merge-base)" --map ../before/.github/workflows/audit.yml --root ../before/app/src/main/java/com/uroboros; then :; else BEFORE_RC=$?; fi
+            if run_audit after "после (голова PR)"; then :; else AFTER_RC=$?; fi
           else
-            run_audit current "текущий checkout"
-            BEFORE_RC=0
-            AFTER_RC=$?
+            if run_audit current "текущий checkout"; then :; else AFTER_RC=$?; fi
           fi
 
           if [ -f /tmp/audit-after.txt ]; then
