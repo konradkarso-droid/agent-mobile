@@ -262,6 +262,11 @@ class FakeStickerDao : StickerDao {
         return answer(sticker)
     }
 
+    // Новый абстрактный член StickerDao (L0). Подделка не пишет в базу: ей нужен
+    // сам доменный объект (inserted выше), а не строка. Этот метод не вызывается
+    // никогда — insert здесь переопределён и перехватывает обращение целиком.
+    override suspend fun insertRow(row: StickerRow): Long { /* no-op: строка подделке не нужна */ return 0L }
+
     override suspend fun getByTagInLayers(tag: String, layers: List<String>): List<Sticker> {
         val answer = onGetByTagInLayers ?: unprepared("getByTagInLayers")
         return answer(tag, layers)

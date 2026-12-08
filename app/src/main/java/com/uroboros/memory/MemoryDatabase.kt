@@ -30,7 +30,7 @@ import com.uroboros.util.TextFold
 
 @Database(
     entities = [
-        Sticker::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdict::class,
+        StickerRow::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdict::class,
         DreamRow::class, DreamNightRow::class, MirrorVariant::class, ConclusionRow::class, JudgeSieveRow::class,
         FactMarkRow::class, FactPairRow::class, JudgeTimeout::class,
     ],
