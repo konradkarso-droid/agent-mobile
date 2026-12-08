@@ -106,7 +106,7 @@ jobs:
           "memory/judge/CourtScreen.kt":"L5","memory/judge/DirectJudge.kt":"L3","memory/judge/DirectSieve.kt":"L3","memory/judge/EngineJudgeLlm.kt":"L3",
           "memory/judge/JudgeLauncher.kt":"L4","memory/judge/JudgePrint.kt":"L5","memory/judge/JudgeRun.kt":"L3","memory/judge/JudgeRunStatus.kt":"L0",
           "memory/judge/JudgeSieve.kt":"L3","memory/judge/JudgeSieveRow.kt":"L0","memory/judge/JudgeTimeout.kt":"L4","memory/judge/JudgeUi.kt":"L5",
-          "memory/judge/JudgeVerdict.kt":"L3","memory/judge/JudgeVerdictDao.kt":"L0","memory/judge/MemoryJudge.kt":"L3","memory/judge/SelfJudgeDecision.kt":"L3",
+          "memory/judge/JudgeVerdict.kt":"L3","memory/judge/JudgeVerdictDao.kt":"L0","memory/judge/JudgeVerdictRow.kt":"L0","memory/judge/MemoryJudge.kt":"L3","memory/judge/SelfJudgeDecision.kt":"L3",
           "memory/nav/AddressSorter.kt":"L1","memory/nav/Anchors.kt":"L1","memory/nav/Clouds.kt":"L1","memory/nav/ConversationEdges.kt":"L1",
           "memory/nav/Coordinates.kt":"L1","memory/nav/Docking.kt":"L1","memory/nav/Drift.kt":"L1","memory/nav/Episodes.kt":"L1",
           "memory/nav/FactAging.kt":"L1","memory/nav/ForeignSpeech.kt":"L1","memory/nav/LemmaDictionary.kt":"L1","memory/nav/Meaning.kt":"L1",
