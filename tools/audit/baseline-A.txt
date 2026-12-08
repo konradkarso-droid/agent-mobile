@@ -1,0 +1,25 @@
+# Базлайн канала A (android-импорт в мозге L1/L3).
+# Снят прибором ./tools/audit/run.sh --emit-baseline на main в момент снимка.
+# Уменьшение — правка этого файла в диффе PR; это существующий долг, не регрессия.
+# Новые файлы вне этого списка = регрессия канала A = красный CI.
+initiative/CuriositySource.kt
+initiative/HomeSource.kt
+initiative/NightSource.kt
+initiative/TellSource.kt
+memory/GatedAction.kt
+memory/RequestCensus.kt
+memory/dream/AgentRecall.kt
+memory/dream/CuriosityAskMarker.kt
+memory/dream/CuriosityGauge.kt
+memory/dream/DreamPickup.kt
+memory/dream/DreamRecall.kt
+memory/dream/DreamRunner.kt
+memory/dream/MirrorChecker.kt
+memory/dream/MirrorVariant.kt
+memory/dream/PassportReader.kt
+memory/dream/SelfClaimReader.kt
+memory/dream/SelfGapReader.kt
+memory/dream/UnpromptedLeaderGauge.kt
+move/MoveApply.kt
+safety/DeviceSafetyWatchdog.kt
+will/tasks/ChatTasks.kt
