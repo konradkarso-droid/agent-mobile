@@ -20,7 +20,6 @@ memory/dream/PassportReader.kt
 memory/dream/SelfClaimReader.kt
 memory/dream/SelfGapReader.kt
 memory/dream/UnpromptedLeaderGauge.kt
-memory/judge/JudgeVerdict.kt
 move/MoveApply.kt
 safety/DeviceSafetyWatchdog.kt
 will/tasks/ChatTasks.kt
