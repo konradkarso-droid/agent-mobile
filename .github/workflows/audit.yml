@@ -1,153 +1,230 @@
 name: Repo Audit (free, no LLM)
 
-# CHECKLIST шаг 0.5 + правка regex. Слой объявлен ЯВНО в MAP (одно место, рядом с
-# механизмом проверки, п.3/п.8); нет дефолта и угадывания по имени/пакету.
-# Необъявленный файл и рассогласование N/M = громкий сигнал (п.4 оговорка, п.6,
-# п.5: накопитель промахивается в сторону лишнего). Карта предварительна (п.6).
+# ============================================================================
+# Архитектурный прибор (восстановлен из полной версии a23bb86 после усечения
+# 3a8a140). Прибор живёт в tools/audit/ (чистый Kotlin на JVM + run.sh),
+# документация и границы — tools/audit/README.md и заголовок Audit.kt.
+# Здесь прибор только ЗАПУСКАЕТСЯ; MAP ниже — по-прежнему единственное место
+# истины о слоях (CHECKLIST шаг 0.5): слой берётся из этой карты, не выводится
+# по имени/пакету. Правки MAP видны в диффе PR и проверяются паритетом N/M.
 #
-# Границы прибора (п.8), читаются рядом с механизмом, а не в переписке:
-#  - слой берётся из ЯВНОЙ карты MAP, не выводится по имени/пакету;
-#  - канал A (android-импорт в мозге) и канал C (мозг конструирует/ест строку из
-#    чужого файла) — РАЗНЫЕ блокировщики, не сведены в один балл (п.7); файл может
-#    быть в обоих;
-#  - список строк строится СНИЗУ из признака @Entity в файле (п.4), не руками;
-#    пустой счётчик K при живом Room = красный (п.6: молчание отличимо от поломки);
-#  - regex @Entity ловит многострочные аргументы (tableName/primaryKeys на своих
-#    строках) и все формы модификаторов class, чтобы НЕ пропустить настоящий entity
-#    (п.5: накопитель признака промахивается только в лишнее); class-имя внутри
-#    строкового литерала может дать ложное определение = лишнее, терпимо;
-#  - прибор НЕ видит reflection и динамические импорты;
-#  - канал C не различает «конструирует vs читает поля» (это решает чтение, п.5);
-#  - строки, объявленные L0 в карте, физически лежат в L3-папках (dream/...): при
-#    переносе их надо вынести в отдельный L0-модуль, иначе канал C чист, а
-#    компиляция L3 всё равно требует Room.
+# УСЕЧЕНИЕ 3a8a140 (2026-12-04): правка «Update audit.yml» из веб-интерфейса
+# несла починку regex @Entity и обновлённый заголовок, но тело прибора
+# потеряла — файл оборвался на комментарии, скрипт молча выходил с кодом 0 и
+# печатал пустоту. Причины усечения (лимит CI/зависимость/секреты) не было:
+# восстановление безопасно, починка regex воплощена в tools/audit/Audit.kt.
+#
+# КАК РАБОТАЕТ CI (на каждый PR в main):
+#   прогон «до» = merge-base с main, прогон «после» = голова PR;
+#   красный ТОЛЬКО за: (а) файл канала A вне базлайна tools/audit/baseline-A.txt,
+#   (б) сломанный паритет N/M (правило из полной версии), (в) прибор упал
+#   или промолчал (нет сигнатуры/таблиц в выводе — защита от повторения
+#   3a8a140). Канал C и K печатаются в лог, но CI НЕ валят (CHECKLIST п.7:
+#   каналы не сводятся в один балл; K легитимно растёт от новых таблиц).
+# ============================================================================
 
 on:
-  workflow_dispatch
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   audit:
     runs-on: ubuntu-latest
+    env:
+      # КАРТА СЛОЁВ (MAP) — единственное место истины. Прибор читает её
+      # ТОЛЬКО отсюда. Формат строки: «путь/Файл.kt»:«слой».
+      MAP: |
+        "AgentLife.kt":"L4","AgentService.kt":"L4","BootReceiver.kt":"L4","ComaCause.kt":"L4",
+        "CourtScreenActivity.kt":"L5","HangPlace.kt":"L4","MainActivity.kt":"L5","ModelPrefs.kt":"L4",
+        "ProcessObjects.kt":"L4","SelfState.kt":"L4","UroborosApp.kt":"L4",
+        "access/PresenceLock.kt":"L2",
+        "documents/ChatDocuments.kt":"L2","documents/DocumentText.java":"L2",
+        "gate/ChatFeed.kt":"L2","gate/ChatOwnSpeech.kt":"L2","gate/ChatPortrait.kt":"L2","gate/ChatPromises.kt":"L2",
+        "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatRevive.kt":"L2",
+        "gate/ChatThread.kt":"L2","gate/ChatTurnMeter.kt":"L2","gate/CrossChannel.kt":"L2","gate/GateAck.kt":"L2",
+        "gate/GateBotApi.kt":"L2","gate/GateBox.kt":"L2","gate/GateCard.kt":"L2","gate/GateClock.kt":"L2",
+        "gate/GateIntake.kt":"L2","gate/GateJson.kt":"L2","gate/GateKeys.kt":"L2","gate/GateOutbox.kt":"L2",
+        "gate/GatePacket.kt":"L2","gate/GatePost.kt":"L2","gate/GateSign.kt":"L2","gate/GateTelegram.kt":"L2",
+        "gate/GateTurns.kt":"L2","gate/GateUnfold.kt":"L2","gate/GateVouch.kt":"L2","gate/GateWho.kt":"L2",
+        "gate/GateWire.kt":"L2","gate/NameCases.kt":"L2","gate/TgJson.kt":"L2","gate/TgWords.kt":"L2",
+        "gate/link/ChatLink.kt":"L2","gate/link/ChatPrefs.kt":"L2","gate/link/GateActivity.kt":"L5",
+        "gate/link/GateLink.kt":"L2","gate/link/LinkFollow.kt":"L2","gate/link/TgHttp.kt":"L2",
+        "gate/store/GateDao.kt":"L0","gate/store/GateDatabase.kt":"L0","gate/store/GateKeystoreOpener.kt":"L2",
+        "gate/store/GateKeystoreSigner.kt":"L2","gate/store/GateRows.kt":"L0","gate/store/GateStore.kt":"L0",
+        "gate/store/GateTokenStore.kt":"L0",
+        "initiative/CuriositySource.kt":"L3","initiative/FirstOfSources.kt":"L3","initiative/GapCuriosity.kt":"L3",
+        "initiative/GapSource.kt":"L3","initiative/HomeSource.kt":"L3","initiative/InitiativeDecision.kt":"L3",
+        "initiative/InitiativeHolder.kt":"L3","initiative/InitiativeSource.kt":"L3","initiative/InitiativeTally.kt":"L3",
+        "initiative/InitiativeTallyStore.kt":"L0","initiative/NightSource.kt":"L3","initiative/SelfGapSource.kt":"L3",
+        "initiative/TellSource.kt":"L3",
+        "llm/AdapterFile.kt":"L2","llm/AnswerLadder.kt":"L2","llm/BibleSoftWall.kt":"L2","llm/BuildSelfDescription.kt":"L2",
+        "llm/CeilingLine.kt":"L2","llm/ChatDatabase.kt":"L0","llm/ChatLine.kt":"L2","llm/ChatPoint.kt":"L2",
+        "llm/ChatTemplates.kt":"L2","llm/ConversationJournal.kt":"L2","llm/ConversationTimes.kt":"L2","llm/ConversationTurns.kt":"L2",
+        "llm/EchoCheck.kt":"L2","llm/EchoIntercept.kt":"L2","llm/EngineActivity.kt":"L5","llm/EngineLines.kt":"L2",
+        "llm/EvalCores.kt":"L2","llm/ForeignSelf.kt":"L2","llm/GenerationEnd.kt":"L2","llm/GenerationThreads.kt":"L4",
+        "llm/Glance.kt":"L2","llm/GlanceDesk.kt":"L2","llm/JournalArchiveTurn.kt":"L2","llm/JournalDatabase.kt":"L0",
+        "llm/JournalOverwrite.kt":"L2","llm/JournalStore.kt":"L0","llm/JournalTurn.kt":"L2","llm/LlmEngine.kt":"L2",
+        "llm/ModelFolder.kt":"L2","llm/RecordChunkStore.kt":"L0","llm/RecordSplit.kt":"L2","llm/ResidentMemory.kt":"L2",
+        "llm/Silence.kt":"L2","llm/TemplateCheck.kt":"L2","llm/WordDamage.kt":"L2",
+        "memory/ActionEvidence.kt":"L0","memory/ActionEvidenceDao.kt":"L0","memory/ActionGate.kt":"L1","memory/DatabaseExporter.kt":"L2",
+        "memory/DisputeClusters.kt":"L1","memory/DisputeNotice.kt":"L1","memory/DolmenCircle.kt":"L1","memory/EmergencyStop.kt":"L1",
+        "memory/GatedAction.kt":"L1","memory/HourglassMemory.kt":"L2","memory/LastStableSnapshot.kt":"L0","memory/LastStableSnapshotDao.kt":"L0",
+        "memory/MemoryCanary.kt":"L1","memory/MemoryDatabase.kt":"L0","memory/PrefsReviewWitnessStore.kt":"L0","memory/Prism.kt":"L1",
+        "memory/ProvenanceLabels.kt":"L1","memory/RecallLines.kt":"L1","memory/RecordChunks.kt":"L0","memory/RecordNumber.kt":"L0",
+        "memory/RequestCensus.kt":"L1","memory/ReviewWitness.kt":"L1","memory/RiskTrigger.kt":"L1","memory/SentenceKind.kt":"L1",
+        "memory/Sentences.kt":"L1","memory/StandingConsent.kt":"L1","memory/Sticker.kt":"L3","memory/StickerRow.kt":"L0","memory/StickerDao.kt":"L0",
+        "memory/TaskAuthorization.kt":"L1","memory/TrustedMediator.kt":"L4",
+        "memory/desk/Desk.kt":"L3","memory/desk/DeskView.kt":"L5","memory/desk/Promises.kt":"L3",
+        "memory/dream/AgentRecall.kt":"L3","memory/dream/AgentRecallDao.kt":"L0","memory/dream/Conclusion.kt":"L3","memory/dream/ConclusionDao.kt":"L0",
+        "memory/dream/ConclusionRow.kt":"L0","memory/dream/ConclusionStep.kt":"L3","memory/dream/ConclusionView.kt":"L5","memory/dream/CuriosityAsk.kt":"L3",
+        "memory/dream/CuriosityAskMarker.kt":"L3","memory/dream/CuriosityFollowUp.kt":"L3","memory/dream/CuriosityFollowUpStore.kt":"L0","memory/dream/CuriosityGauge.kt":"L3",
+        "memory/dream/CuriosityPressure.kt":"L3","memory/dream/Dream.kt":"L3","memory/dream/DreamRow.kt":"L0","memory/dream/DreamDao.kt":"L0","memory/dream/DreamDoor.kt":"L3",
+        "memory/dream/DreamNight.kt":"L3","memory/dream/DreamNightRow.kt":"L0","memory/dream/DreamPickup.kt":"L3","memory/dream/DreamPlot.kt":"L3","memory/dream/DreamRecall.kt":"L3",
+        "memory/dream/DreamRiver.kt":"L3","memory/dream/DreamRunner.kt":"L3","memory/dream/DreamServedDao.kt":"L0","memory/dream/DreamTopic.kt":"L3",
+        "memory/dream/DreamTopicStep.kt":"L3","memory/dream/DreamView.kt":"L5","memory/dream/DreamWeaver.kt":"L3","memory/dream/FactAgingStep.kt":"L3",
+        "memory/dream/FactMarkRow.kt":"L0","memory/dream/FactMarkStep.kt":"L3","memory/dream/FactPairRow.kt":"L0","memory/dream/FactsReader.kt":"L3",
+        "memory/dream/Gaps.kt":"L3","memory/dream/Mirror.kt":"L3","memory/dream/MirrorChecker.kt":"L3","memory/dream/MirrorDao.kt":"L0",
+        "memory/dream/MirrorStep.kt":"L3","memory/dream/MirrorVariant.kt":"L3","memory/dream/MirrorView.kt":"L5","memory/dream/NightSteps.kt":"L3",
+        "memory/dream/Passport.kt":"L3","memory/dream/PassportReader.kt":"L3","memory/dream/RecordChunkStep.kt":"L3","memory/dream/SelfClaim.kt":"L3",
+        "memory/dream/SelfClaimReader.kt":"L3","memory/dream/SelfGap.kt":"L3","memory/dream/SelfGapReader.kt":"L3","memory/dream/SelfLine.kt":"L3",
+        "memory/dream/SelfLineStep.kt":"L3","memory/dream/SleepDecision.kt":"L3","memory/dream/SleepPressure.kt":"L3","memory/dream/UnpromptedLeader.kt":"L3",
+        "memory/dream/UnpromptedLeaderGauge.kt":"L3",
+        "memory/judge/CourtScreen.kt":"L5","memory/judge/DirectJudge.kt":"L3","memory/judge/DirectSieve.kt":"L3","memory/judge/EngineJudgeLlm.kt":"L3",
+        "memory/judge/JudgeLauncher.kt":"L4","memory/judge/JudgePrint.kt":"L5","memory/judge/JudgeRun.kt":"L3","memory/judge/JudgeRunStatus.kt":"L0",
+        "memory/judge/JudgeSieve.kt":"L3","memory/judge/JudgeSieveRow.kt":"L0","memory/judge/JudgeTimeout.kt":"L4","memory/judge/JudgeUi.kt":"L5",
+        "memory/judge/JudgeVerdict.kt":"L3","memory/judge/JudgeVerdictDao.kt":"L0","memory/judge/JudgeVerdictRow.kt":"L0","memory/judge/MemoryJudge.kt":"L3","memory/judge/SelfJudgeDecision.kt":"L3",
+        "memory/nav/AddressSorter.kt":"L1","memory/nav/Anchors.kt":"L1","memory/nav/Clouds.kt":"L1","memory/nav/ConversationEdges.kt":"L1",
+        "memory/nav/Coordinates.kt":"L1","memory/nav/Docking.kt":"L1","memory/nav/Drift.kt":"L1","memory/nav/Episodes.kt":"L1",
+        "memory/nav/FactAging.kt":"L1","memory/nav/ForeignSpeech.kt":"L1","memory/nav/LemmaDictionary.kt":"L1","memory/nav/Meaning.kt":"L1",
+        "memory/nav/MeaningVectors.kt":"L1","memory/nav/MirrorFilter.kt":"L1","memory/nav/NameClaim.kt":"L1","memory/nav/OwnCorrection.kt":"L1",
+        "memory/nav/OwnSpeech.kt":"L1","memory/nav/PersonFacts.kt":"L1","memory/nav/PersonForm.kt":"L1","memory/nav/Portrait.kt":"L1",
+        "memory/nav/Prochnost.kt":"L1","memory/nav/Razvilka.kt":"L1","memory/nav/RecallRequest.kt":"L1","memory/nav/RetellTable.kt":"L1",
+        "memory/nav/Retelling.kt":"L1","memory/nav/SemanticFeatures.kt":"L1","memory/nav/SubjectWords.kt":"L1","memory/nav/TalkRemark.kt":"L1",
+        "memory/nav/WindowMap.kt":"L1",
+        "move/Move.kt":"L3","move/MoveAndroid.kt":"L2","move/MoveApply.kt":"L3","move/MoveCheck.kt":"L3",
+        "move/MoveCode.kt":"L3","move/MoveKeys.kt":"L3","move/MoveManifest.kt":"L3","move/MovePrefs.kt":"L0",
+        "move/MoveRunner.kt":"L4","move/MoveSession.kt":"L4","move/MoveState.kt":"L4",
+        "safety/BodyLine.kt":"L2","safety/DeviceSafetyWatchdog.kt":"L1","safety/HomeEventStore.kt":"L0","safety/HomeEvents.kt":"L2",
+        "safety/MemoryPressure.kt":"L2","safety/MemoryWatch.kt":"L2","safety/SafetyZoneSource.kt":"L2","safety/StallMeter.kt":"L2",
+        "safety/StallWatch.kt":"L2","safety/ThermalStatus.kt":"L2","safety/ZoneWitness.kt":"L2",
+        "search/CrawlTransport.kt":"L2","search/DeferredSearch.kt":"L2","search/GitHubRepository.kt":"L2","search/LinkOpener.kt":"L2",
+        "search/LocalWebIndex.kt":"L2","search/NewsSearch.kt":"L2","search/PageReader.kt":"L2","search/PublicationWindow.kt":"L2",
+        "search/RepositoryIndex.kt":"L2","search/SearchCommand.kt":"L2","search/SearchHistory.kt":"L2","search/SearchIntent.kt":"L2",
+        "search/SearchPlatform.kt":"L2","search/SearchWords.kt":"L2","search/WebCrawler.kt":"L2","search/WebFeeds.kt":"L2",
+        "search/WebRefreshJobService.kt":"L4","search/WebRefreshSchedule.kt":"L2","search/WebSearch.kt":"L2","search/WebSemantics.kt":"L2",
+        "search/WebSitemap.kt":"L2",
+        "stand/PhoneStand.kt":"L2",
+        "util/DataSieve.kt":"L1","util/EnvironmentNoise.kt":"L1","util/ErrorSignature.kt":"L1","util/ImperativeForm.kt":"L1",
+        "util/PromptBudget.kt":"L1","util/StructuralBoundary.kt":"L1","util/TextFold.kt":"L1","util/WordSpots.kt":"L1",
+        "will/BytecodeShrinkEscalator.kt":"L3","will/EnergyBudget.kt":"L3","will/PendingQuerySource.kt":"L3","will/QueryUrgencyClassifier.kt":"L3",
+        "will/TermuxKotlinCompiler.kt":"L2","will/TermuxResultService.kt":"L4","will/ToteEngine.kt":"L3",
+        "will/tasks/ChatTaskPlan.kt":"L3","will/tasks/ChatTasks.kt":"L3","will/tasks/KotlinCodingTask.kt":"L3","will/tasks/TaskReview.kt":"L3",
+
     steps:
-      - name: Checkout repository
+      - name: Checkout (голова PR)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.ref }}
 
-      - name: Audit table with verdicts
+      - name: Компилятор Kotlin (кэшируется)
+        uses: actions/cache@v4
+        with:
+          path: ~/kotlinc
+          key: kotlinc-2.0.21-v1
+
+      - name: Установка kotlinc, если нет в кэше
         run: |
-          python3 - <<'PY'
-          import os, re
-          from collections import Counter
-          root = "app/src/main/java/com/uroboros"
-          imp = re.compile(r'^\s*import\s+(android\.[\w.]+|androidx\.[\w.]+|java\.io\.File)\s*$', re.M)
-          thr = re.compile(r'\bThread\s*\(')
-          ui = re.compile(r'android\.(widget|view)\.|androidx\.appcompat|databinding')
-          io = {"java.io.File", "android.os.Handler", "Thread()"}
-          ok0 = lambda h: h.startswith("androidx.room") or h == "android.content.Context" or h.startswith("androidx.annotation")
+          if [ ! -x "$HOME/kotlinc/kotlinc/bin/kotlinc" ]; then
+            curl -sSL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+            unzip -q -o /tmp/kotlin.zip -d "$HOME/kotlinc"
+          fi
+          echo "$HOME/kotlinc/kotlinc/bin" >> "$GITHUB_PATH"
 
-          MAP = {
-          "AgentLife.kt":"L4","AgentService.kt":"L4","BootReceiver.kt":"L4","ComaCause.kt":"L4",
-          "CourtScreenActivity.kt":"L5","HangPlace.kt":"L4","MainActivity.kt":"L5","ModelPrefs.kt":"L4",
-          "ProcessObjects.kt":"L4","SelfState.kt":"L4","UroborosApp.kt":"L4",
-          "access/PresenceLock.kt":"L2",
-          "documents/ChatDocuments.kt":"L2","documents/DocumentText.java":"L2",
-          "gate/ChatFeed.kt":"L2","gate/ChatOwnSpeech.kt":"L2","gate/ChatPortrait.kt":"L2","gate/ChatPromises.kt":"L2",
-          "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatRevive.kt":"L2",
-          "gate/ChatThread.kt":"L2","gate/ChatTurnMeter.kt":"L2","gate/CrossChannel.kt":"L2","gate/GateAck.kt":"L2",
-          "gate/GateBotApi.kt":"L2","gate/GateBox.kt":"L2","gate/GateCard.kt":"L2","gate/GateClock.kt":"L2",
-          "gate/GateIntake.kt":"L2","gate/GateJson.kt":"L2","gate/GateKeys.kt":"L2","gate/GateOutbox.kt":"L2",
-          "gate/GatePacket.kt":"L2","gate/GatePost.kt":"L2","gate/GateSign.kt":"L2","gate/GateTelegram.kt":"L2",
-          "gate/GateTurns.kt":"L2","gate/GateUnfold.kt":"L2","gate/GateVouch.kt":"L2","gate/GateWho.kt":"L2",
-          "gate/GateWire.kt":"L2","gate/NameCases.kt":"L2","gate/TgJson.kt":"L2","gate/TgWords.kt":"L2",
-          "gate/link/ChatLink.kt":"L2","gate/link/ChatPrefs.kt":"L2","gate/link/GateActivity.kt":"L5",
-          "gate/link/GateLink.kt":"L2","gate/link/LinkFollow.kt":"L2","gate/link/TgHttp.kt":"L2",
-          "gate/store/GateDao.kt":"L0","gate/store/GateDatabase.kt":"L0","gate/store/GateKeystoreOpener.kt":"L2",
-          "gate/store/GateKeystoreSigner.kt":"L2","gate/store/GateRows.kt":"L0","gate/store/GateStore.kt":"L0",
-          "gate/store/GateTokenStore.kt":"L0",
-          "initiative/CuriositySource.kt":"L3","initiative/FirstOfSources.kt":"L3","initiative/GapCuriosity.kt":"L3",
-          "initiative/GapSource.kt":"L3","initiative/HomeSource.kt":"L3","initiative/InitiativeDecision.kt":"L3",
-          "initiative/InitiativeHolder.kt":"L3","initiative/InitiativeSource.kt":"L3","initiative/InitiativeTally.kt":"L3",
-          "initiative/InitiativeTallyStore.kt":"L0","initiative/NightSource.kt":"L3","initiative/SelfGapSource.kt":"L3",
-          "initiative/TellSource.kt":"L3",
-          "llm/AdapterFile.kt":"L2","llm/AnswerLadder.kt":"L2","llm/BibleSoftWall.kt":"L2","llm/BuildSelfDescription.kt":"L2",
-          "llm/CeilingLine.kt":"L2","llm/ChatDatabase.kt":"L0","llm/ChatLine.kt":"L2","llm/ChatPoint.kt":"L2",
-          "llm/ChatTemplates.kt":"L2","llm/ConversationJournal.kt":"L2","llm/ConversationTimes.kt":"L2","llm/ConversationTurns.kt":"L2",
-          "llm/EchoCheck.kt":"L2","llm/EchoIntercept.kt":"L2","llm/EngineActivity.kt":"L5","llm/EngineLines.kt":"L2",
-          "llm/EvalCores.kt":"L2","llm/ForeignSelf.kt":"L2","llm/GenerationEnd.kt":"L2","llm/GenerationThreads.kt":"L4",
-          "llm/Glance.kt":"L2","llm/GlanceDesk.kt":"L2","llm/JournalArchiveTurn.kt":"L2","llm/JournalDatabase.kt":"L0",
-          "llm/JournalOverwrite.kt":"L2","llm/JournalStore.kt":"L0","llm/JournalTurn.kt":"L2","llm/LlmEngine.kt":"L2",
-          "llm/ModelFolder.kt":"L2","llm/RecordChunkStore.kt":"L0","llm/RecordSplit.kt":"L2","llm/ResidentMemory.kt":"L2",
-          "llm/Silence.kt":"L2","llm/TemplateCheck.kt":"L2","llm/WordDamage.kt":"L2",
-          "memory/ActionEvidence.kt":"L0","memory/ActionEvidenceDao.kt":"L0","memory/ActionGate.kt":"L1","memory/DatabaseExporter.kt":"L2",
-          "memory/DisputeClusters.kt":"L1","memory/DisputeNotice.kt":"L1","memory/DolmenCircle.kt":"L1","memory/EmergencyStop.kt":"L1",
-          "memory/GatedAction.kt":"L1","memory/HourglassMemory.kt":"L2","memory/LastStableSnapshot.kt":"L0","memory/LastStableSnapshotDao.kt":"L0",
-          "memory/MemoryCanary.kt":"L1","memory/MemoryDatabase.kt":"L0","memory/PrefsReviewWitnessStore.kt":"L0","memory/Prism.kt":"L1",
-          "memory/ProvenanceLabels.kt":"L1","memory/RecallLines.kt":"L1","memory/RecordChunks.kt":"L0","memory/RecordNumber.kt":"L0",
-          "memory/RequestCensus.kt":"L1","memory/ReviewWitness.kt":"L1","memory/RiskTrigger.kt":"L1","memory/SentenceKind.kt":"L1",
-          "memory/Sentences.kt":"L1","memory/StandingConsent.kt":"L1","memory/Sticker.kt":"L3","memory/StickerRow.kt":"L0","memory/StickerDao.kt":"L0",
-          "memory/TaskAuthorization.kt":"L1","memory/TrustedMediator.kt":"L4",
-          "memory/desk/Desk.kt":"L3","memory/desk/DeskView.kt":"L5","memory/desk/Promises.kt":"L3",
-          "memory/dream/AgentRecall.kt":"L3","memory/dream/AgentRecallDao.kt":"L0","memory/dream/Conclusion.kt":"L3","memory/dream/ConclusionDao.kt":"L0",
-          "memory/dream/ConclusionRow.kt":"L0","memory/dream/ConclusionStep.kt":"L3","memory/dream/ConclusionView.kt":"L5","memory/dream/CuriosityAsk.kt":"L3",
-          "memory/dream/CuriosityAskMarker.kt":"L3","memory/dream/CuriosityFollowUp.kt":"L3","memory/dream/CuriosityFollowUpStore.kt":"L0","memory/dream/CuriosityGauge.kt":"L3",
-          "memory/dream/CuriosityPressure.kt":"L3","memory/dream/Dream.kt":"L3","memory/dream/DreamRow.kt":"L0","memory/dream/DreamDao.kt":"L0","memory/dream/DreamDoor.kt":"L3",
-          "memory/dream/DreamNight.kt":"L3","memory/dream/DreamNightRow.kt":"L0","memory/dream/DreamPickup.kt":"L3","memory/dream/DreamPlot.kt":"L3","memory/dream/DreamRecall.kt":"L3",
-          "memory/dream/DreamRiver.kt":"L3","memory/dream/DreamRunner.kt":"L3","memory/dream/DreamServedDao.kt":"L0","memory/dream/DreamTopic.kt":"L3",
-          "memory/dream/DreamTopicStep.kt":"L3","memory/dream/DreamView.kt":"L5","memory/dream/DreamWeaver.kt":"L3","memory/dream/FactAgingStep.kt":"L3",
-          "memory/dream/FactMarkRow.kt":"L0","memory/dream/FactMarkStep.kt":"L3","memory/dream/FactPairRow.kt":"L0","memory/dream/FactsReader.kt":"L3",
-          "memory/dream/Gaps.kt":"L3","memory/dream/Mirror.kt":"L3","memory/dream/MirrorChecker.kt":"L3","memory/dream/MirrorDao.kt":"L0",
-          "memory/dream/MirrorStep.kt":"L3","memory/dream/MirrorVariant.kt":"L3","memory/dream/MirrorView.kt":"L5","memory/dream/NightSteps.kt":"L3",
-          "memory/dream/Passport.kt":"L3","memory/dream/PassportReader.kt":"L3","memory/dream/RecordChunkStep.kt":"L3","memory/dream/SelfClaim.kt":"L3",
-          "memory/dream/SelfClaimReader.kt":"L3","memory/dream/SelfGap.kt":"L3","memory/dream/SelfGapReader.kt":"L3","memory/dream/SelfLine.kt":"L3",
-          "memory/dream/SelfLineStep.kt":"L3","memory/dream/SleepDecision.kt":"L3","memory/dream/SleepPressure.kt":"L3","memory/dream/UnpromptedLeader.kt":"L3",
-          "memory/dream/UnpromptedLeaderGauge.kt":"L3",
-          "memory/judge/CourtScreen.kt":"L5","memory/judge/DirectJudge.kt":"L3","memory/judge/DirectSieve.kt":"L3","memory/judge/EngineJudgeLlm.kt":"L3",
-          "memory/judge/JudgeLauncher.kt":"L4","memory/judge/JudgePrint.kt":"L5","memory/judge/JudgeRun.kt":"L3","memory/judge/JudgeRunStatus.kt":"L0",
-          "memory/judge/JudgeSieve.kt":"L3","memory/judge/JudgeSieveRow.kt":"L0","memory/judge/JudgeTimeout.kt":"L4","memory/judge/JudgeUi.kt":"L5",
-          "memory/judge/JudgeVerdict.kt":"L3","memory/judge/JudgeVerdictDao.kt":"L0","memory/judge/JudgeVerdictRow.kt":"L0","memory/judge/MemoryJudge.kt":"L3","memory/judge/SelfJudgeDecision.kt":"L3",
-          "memory/nav/AddressSorter.kt":"L1","memory/nav/Anchors.kt":"L1","memory/nav/Clouds.kt":"L1","memory/nav/ConversationEdges.kt":"L1",
-          "memory/nav/Coordinates.kt":"L1","memory/nav/Docking.kt":"L1","memory/nav/Drift.kt":"L1","memory/nav/Episodes.kt":"L1",
-          "memory/nav/FactAging.kt":"L1","memory/nav/ForeignSpeech.kt":"L1","memory/nav/LemmaDictionary.kt":"L1","memory/nav/Meaning.kt":"L1",
-          "memory/nav/MeaningVectors.kt":"L1","memory/nav/MirrorFilter.kt":"L1","memory/nav/NameClaim.kt":"L1","memory/nav/OwnCorrection.kt":"L1",
-          "memory/nav/OwnSpeech.kt":"L1","memory/nav/PersonFacts.kt":"L1","memory/nav/PersonForm.kt":"L1","memory/nav/Portrait.kt":"L1",
-          "memory/nav/Prochnost.kt":"L1","memory/nav/Razvilka.kt":"L1","memory/nav/RecallRequest.kt":"L1","memory/nav/RetellTable.kt":"L1",
-          "memory/nav/Retelling.kt":"L1","memory/nav/SemanticFeatures.kt":"L1","memory/nav/SubjectWords.kt":"L1","memory/nav/TalkRemark.kt":"L1",
-          "memory/nav/WindowMap.kt":"L1",
-          "move/Move.kt":"L3","move/MoveAndroid.kt":"L2","move/MoveApply.kt":"L3","move/MoveCheck.kt":"L3",
-          "move/MoveCode.kt":"L3","move/MoveKeys.kt":"L3","move/MoveManifest.kt":"L3","move/MovePrefs.kt":"L0",
-          "move/MoveRunner.kt":"L4","move/MoveSession.kt":"L4","move/MoveState.kt":"L4",
-          "safety/BodyLine.kt":"L2","safety/DeviceSafetyWatchdog.kt":"L1","safety/HomeEventStore.kt":"L0","safety/HomeEvents.kt":"L2",
-          "safety/MemoryPressure.kt":"L2","safety/MemoryWatch.kt":"L2","safety/SafetyZoneSource.kt":"L2","safety/StallMeter.kt":"L2",
-          "safety/StallWatch.kt":"L2","safety/ThermalStatus.kt":"L2","safety/ZoneWitness.kt":"L2",
-          "search/CrawlTransport.kt":"L2","search/DeferredSearch.kt":"L2","search/GitHubRepository.kt":"L2","search/LinkOpener.kt":"L2",
-          "search/LocalWebIndex.kt":"L2","search/NewsSearch.kt":"L2","search/PageReader.kt":"L2","search/PublicationWindow.kt":"L2",
-          "search/RepositoryIndex.kt":"L2","search/SearchCommand.kt":"L2","search/SearchHistory.kt":"L2","search/SearchIntent.kt":"L2",
-          "search/SearchPlatform.kt":"L2","search/SearchWords.kt":"L2","search/WebCrawler.kt":"L2","search/WebFeeds.kt":"L2",
-          "search/WebRefreshJobService.kt":"L4","search/WebRefreshSchedule.kt":"L2","search/WebSearch.kt":"L2","search/WebSemantics.kt":"L2",
-          "search/WebSitemap.kt":"L2",
-          "stand/PhoneStand.kt":"L2",
-          "util/DataSieve.kt":"L1","util/EnvironmentNoise.kt":"L1","util/ErrorSignature.kt":"L1","util/ImperativeForm.kt":"L1",
-          "util/PromptBudget.kt":"L1","util/StructuralBoundary.kt":"L1","util/TextFold.kt":"L1","util/WordSpots.kt":"L1",
-          "will/BytecodeShrinkEscalator.kt":"L3","will/EnergyBudget.kt":"L3","will/PendingQuerySource.kt":"L3","will/QueryUrgencyClassifier.kt":"L3",
-          "will/TermuxKotlinCompiler.kt":"L2","will/TermuxResultService.kt":"L4","will/ToteEngine.kt":"L3",
-          "will/tasks/ChatTaskPlan.kt":"L3","will/tasks/ChatTasks.kt":"L3","will/tasks/KotlinCodingTask.kt":"L3","will/tasks/TaskReview.kt":"L3",
+      - name: Подготовка прогона «до» (merge-base с main)
+        if: github.event_name == 'pull_request'
+        run: |
+          git fetch --quiet origin main
+          BASE=$(git merge-base origin/main HEAD)
+          echo "BASE_SHA=$BASE" >> "$GITHUB_ENV"
+          git worktree add --quiet ../before "$BASE"
+
+      - name: Прогон прибора — до и после, три условия провала
+        run: |
+          set -uo pipefail
+          FAIL=0
+          SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          run_audit() {
+            TAG="$1"; LABEL="$2"; shift 2
+            LOG="/tmp/audit-$TAG.txt"
+            bash tools/audit/run.sh "$@" > "$LOG" 2>&1
+            RC=$?
+            echo "==================== ПРИБОР: $LABEL ===================="
+            cat "$LOG"
+            echo "-------------------- выход прибора: $RC --------------------"
+            return $RC
           }
 
-          def strip(s):
-              s = re.sub(r'/\*[\s\S]*?\*/', '', s)
-              s = re.sub(r'//[^\n]*', '', s)
-              s = re.sub(r'"""[\s\S]*?"""', '""', s)
-              s = re.sub(r'"(?:\\.|[^"\\])*"', '""', s)
-              s = re.sub(r"'(?:\\.|[^'\\])*'", "''", s)
-              return s
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            run_audit before "до (merge-base)"               --map ../before/.github/workflows/audit.yml               --root ../before/app/src/main/java/com/uroboros
+            BEFORE_RC=$?
+            run_audit after "после (голова PR)"
+            AFTER_RC=$?
+          else
+            run_audit current "текущий checkout"
+            BEFORE_RC=0
+            AFTER_RC=$?
+          fi
 
-          found = {}
-          for dp, _, fns in os.walk(root):
-              for fn in fns:
-                  if fn.endswith((".kt", ".java")):
-                      p = os.path.join(dp, fn); rel = p[len(root)+1:]
-                      found[rel] = open(p, encoding="utf-8").read()
+          if [ -f /tmp/audit-after.txt ]; then
+            AFTER_LOG=/tmp/audit-after.txt
+          else
+            AFTER_LOG=/tmp/audit-current.txt
+          fi
+          BEFORE_LOG=/tmp/audit-before.txt
+          if [ ! -f "$BEFORE_LOG" ]; then BEFORE_LOG=""; fi
 
-          # Список строк СНИЗУ из признака @Entity
+          # ---- (в) прибор упал: код выхода вне {0,1,6} — не паритет и не
+          # регрессия, именно падение (MAP не читается, источники не найдены,
+          # компиляция прибора сломана и т.п.) ----
+          case "$AFTER_RC" in
+            0|1|6) ;;
+            *) echo "::error title=Прибор упал::код выхода $AFTER_RC — причина в логе выше"; FAIL=1 ;;
+          esac
+
+          # ---- (в) прибор промолчал: сигнатура и все таблицы обязаны быть ----
+          for MARKER in "ПРИБОР: N=" "КАНАЛ A" "КАНАЛ C" "K — строки Room"; do
+            if ! grep -qF "$MARKER" "$AFTER_LOG"; then
+              echo "::error title=Прибор промолчал::в выводе нет маркера «$MARKER» — защита от повторения усечения 3a8a140"; FAIL=1
+            fi
+          done
+
+          # ---- (б) паритет N/M (правило из полной версии) ----
+          if grep -qF "ПАРИТЕТ N/M: ❌" "$AFTER_LOG"; then
+            if [ -n "$BEFORE_LOG" ] && grep -qF "ПАРИТЕТ N/M: ❌" "$BEFORE_LOG"; then
+              echo "::warning::паритет N/M сломан ещё ДО этого PR (база тоже ❌) — не регрессия, но main требует починки"
+            else
+              echo "::error title=Паритет N/M сломан::найденные файлы и объявленные в MAP не совпадают — детали в таблице выше"; FAIL=1
+            fi
+          fi
+
+          # ---- (а) регрессия канала A: файл в канале A вне базлайна ----
+          if grep -qF "РЕГРЕССИЯ КАНАЛА A" "$AFTER_LOG"; then
+            echo "::error title=Регрессия канала A::в канале A появился файл вне базлайна tools/audit/baseline-A.txt — детали выше"; FAIL=1
+          fi
+
+          # ---- оба прогона в step summary ----
+          {
+            echo "## 📊 Аудит слоёв: до и после"
+            if [ -n "$BEFORE_LOG" ]; then
+              echo "### ДО (merge-base ${BASE_SHA:-?})"; echo '```'; cat "$BEFORE_LOG"; echo '```'
+            fi
+            echo; echo "### ПОСЛЕ (голова PR)"; echo '```'; cat "$AFTER_LOG"; echo '```'
+          } >> "$SUMMARY"
+
+          exit $FAIL
