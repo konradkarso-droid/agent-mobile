@@ -2,7 +2,7 @@ package com.uroboros.memory.judge
 
 /**
  * Отпечатки судей — чем судим: печатного ([JudgeVerdict.loadFingerprint]) и
- * прямого ([JudgeSieveRow], «ОТПЕЧАТОК»). Зачем отпечаток вообще и почему в
+ * прямого ([SieveReading], «ОТПЕЧАТОК»). Зачем отпечаток вообще и почему в
  * нём промпт — у [JudgeVerdict.loadFingerprint]; здесь — что в нём значит
  * «модель». Чистый объект: имя и размер файла читает JudgeLauncher.
  *

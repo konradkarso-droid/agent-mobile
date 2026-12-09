@@ -48,7 +48,7 @@ interface PairSieve {
 class DirectSieve(
     private val parsed: DirectJudgeDirections.Parsed,
     private val store: JudgeSieveDao,
-    /** Отпечаток модели и направления вместе, см. [JudgeSieveRow]. */
+    /** Отпечаток модели и направления вместе, см. [SieveReading]. */
     private val fingerprint: String,
     private val read: suspend (wall: String, head: String, tail: String, layer: Int) -> LayerRead,
 ) : PairSieve {
@@ -102,7 +102,7 @@ class DirectSieve(
         val spent = System.currentTimeMillis() - startedAt
         val kept = DirectJudge.keep(forward, backward)
         store.put(
-            JudgeSieveRow(
+            SieveReading(
                 firstId = first.id,
                 secondId = second.id,
                 sieveFingerprint = fingerprint,

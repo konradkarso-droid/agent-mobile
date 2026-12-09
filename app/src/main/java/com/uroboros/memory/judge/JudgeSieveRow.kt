@@ -7,22 +7,14 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 
 /**
- * Пара, прочитанная прямым судьёй ([DirectJudge]): доли «спорят» в двух
- * порядках и решение сита.
+ * Строка таблицы judge_sieve (L0). Схема 1:1: тот же составной ключ
+ * firstId+secondId+sieveFingerprint, те же поля и типы — колонки на диске не
+ * меняются, миграция не нужна. Что значит каждое поле и почему таблица
+ * отдельна от вердиктов — в [SieveReading].
  *
- * ОТДЕЛЬНО ОТ ВЕРДИКТОВ ПЕЧАТНОГО СУДЬИ ([JudgeVerdict]), и это не две копии
- * одного. Строка вердикта — «модель сказала цифру», по ней считаются
- * разобранные, спорные и доля промахов по отметкам человека, в том числе по
- * кольцам сита слов (JudgeLauncher.counters). Строки сита в той же таблице
- * вошли бы в эти числа как «разобрано, спора нет», и по счёту колец уже нельзя
- * было бы понять, находит ли внешнее кольцо хоть что-то.
- *
- * ОТПЕЧАТОК — модель и направление вместе ([sieveFingerprint]): доля зависит от
- * обоих. При смене любого прежние строки сита сносятся в начале прогона,
- * вердикты печатного судьи при этом не трогаются — они от направления не
- * зависят.
- *
- * Пара неупорядочена, меньший номер в [firstId] — как у [JudgeVerdict].
+ * Android-зависимость Room живёт здесь, а не в домене [SieveReading] (L3) и не
+ * в мозге [DirectSieve] (L3): перевод делает [JudgeSieveDao] (L0), мозг строку
+ * не конструирует.
  */
 @Entity(
     tableName = "judge_sieve",
@@ -32,25 +24,35 @@ data class JudgeSieveRow(
     val firstId: Long,
     val secondId: Long,
     val sieveFingerprint: String,
-    /** Доля «спорят», когда первой подана запись [firstId]. */
     val pForward: Double,
-    /** Доля «спорят», когда первой подана запись [secondId]. */
     val pBackward: Double,
-    /** Пошла ли пара печатному судье ([DirectJudge.keep]). */
     val kept: Boolean,
     val readAt: Long,
-    /** Сколько заняли оба чтения пары — цена сита на этом устройстве. */
     val spentMs: Long,
 )
 
 @Dao
 interface JudgeSieveDao {
 
+    /** Принимает домен, переводит его в строку здесь, в L0, не в мозге. */
+    suspend fun put(reading: SieveReading) = putRow(
+        JudgeSieveRow(
+            firstId = reading.firstId,
+            secondId = reading.secondId,
+            sieveFingerprint = reading.sieveFingerprint,
+            pForward = reading.pForward,
+            pBackward = reading.pBackward,
+            kept = reading.kept,
+            readAt = reading.readAt,
+            spentMs = reading.spentMs,
+        )
+    )
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun put(row: JudgeSieveRow)
+    suspend fun putRow(row: JudgeSieveRow)
 
     @Query("SELECT * FROM judge_sieve WHERE firstId = :firstId AND secondId = :secondId AND sieveFingerprint = :fingerprint")
-    suspend fun get(firstId: Long, secondId: Long, fingerprint: String): JudgeSieveRow?
+    suspend fun get(firstId: Long, secondId: Long, fingerprint: String): SieveReading?
 
     /** Сколько пар прочитано ситом с этим отпечатком и сколько из них отброшено. */
     @Query("SELECT COUNT(*) FROM judge_sieve WHERE sieveFingerprint = :fingerprint")
@@ -59,7 +61,7 @@ interface JudgeSieveDao {
     @Query("SELECT COUNT(*) FROM judge_sieve WHERE sieveFingerprint = :fingerprint AND kept = 0")
     suspend fun countDropped(fingerprint: String): Int
 
-    /** Строки другой модели или другого направления — см. «ОТПЕЧАТОК» у [JudgeSieveRow]. */
+    /** Строки другой модели или другого направления — см. «ОТПЕЧАТОК» у [SieveReading]. */
     @Query("DELETE FROM judge_sieve WHERE sieveFingerprint != :fingerprint")
     suspend fun forgetOtherSieves(fingerprint: String): Int
 
