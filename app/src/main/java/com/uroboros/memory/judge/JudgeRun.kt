@@ -221,8 +221,8 @@ class JudgeRun internal constructor(
         var sentToManual = 0
 
         suspend fun noteTimeout(firstId: Long, secondId: Long, stage: JudgeStage) {
-            val row = JudgeTimeout(firstId, secondId, stage, System.currentTimeMillis())
-            if (timeouts.record(row)) {
+            val timeout = JudgeTimeout(firstId, secondId, stage, System.currentTimeMillis())
+            if (timeouts.record(timeout)) {
                 sentToManual++
             } else {
                 deferredByTimeout += firstId to secondId

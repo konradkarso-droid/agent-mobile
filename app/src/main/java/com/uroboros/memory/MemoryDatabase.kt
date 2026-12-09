@@ -22,7 +22,7 @@ import com.uroboros.memory.dream.MirrorDao
 import com.uroboros.memory.dream.MirrorVariantRow
 import com.uroboros.memory.judge.JudgeSieveDao
 import com.uroboros.memory.judge.JudgeSieveRow
-import com.uroboros.memory.judge.JudgeTimeout
+import com.uroboros.memory.judge.JudgeTimeoutRow
 import com.uroboros.memory.judge.JudgeTimeoutDao
 import com.uroboros.memory.judge.JudgeVerdictDao
 import com.uroboros.memory.judge.JudgeVerdictRow
@@ -32,7 +32,7 @@ import com.uroboros.util.TextFold
     entities = [
         StickerRow::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdictRow::class,
         DreamRow::class, DreamNightRow::class, MirrorVariantRow::class, ConclusionRow::class, JudgeSieveRow::class,
-        FactMarkRow::class, FactPairRow::class, JudgeTimeout::class,
+        FactMarkRow::class, FactPairRow::class, JudgeTimeoutRow::class,
     ],
     version = 34,
     exportSchema = false
