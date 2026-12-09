@@ -7,13 +7,20 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 
 /**
- * Ночная отметка у предложения записи: факт это о собеседнике или реплика
- * момента. Что отмечается, зачем и чего отметка не умеет — у
- * nav.PersonFacts; ставит её [FactMarkStep].
+ * Строка таблицы «ночные отметки» fact_marks (L0). Схема 1:1 с прежним
+ * состоянием: та же таблица, тот же составной ключ recordId+sentence
+ * (миграция 31_32), те же поля — колонки на диске не меняются и миграция не
+ * нужна (ARCHITECTURE §0: память цела).
  *
- * Запись памяти отметка не меняет: ни текст, ни слой, ни касания. Отвергнутая
- * или удалённая запись своих отметок не теряет, но и в портрет не идёт —
- * портрет её не берёт.
+ * Слой: L0 (объявлен в MAP audit.yml). Android-зависимость [@Entity/Room]
+ * живёт здесь, а не в домене [FactMark] (L3) и не в мозге [FactMarkStep] (L3),
+ * потому что мозг переносим на десктоп; §0: память выше полезности. Мозг НЕ
+ * конструирует строку: маппинг делает [FactMarkDao] (L0), приём
+ * Dream/DreamNight/Sticker/Conclusion (#216, #223). При переносе на десктоп
+ * этот файл уедет в L0-модуль вместе с dao.
+ *
+ * Смысл отметки — что отмечается, зачем и чего она не умеет — в домене
+ * [FactMark] и у nav.PersonFacts.
  */
 @Entity(tableName = "fact_marks", primaryKeys = ["recordId", "sentence"])
 data class FactMarkRow(
@@ -27,9 +34,23 @@ data class FactMarkRow(
 @Dao
 interface FactMarkDao {
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun put(row: FactMarkRow)
+    /**
+     * Вставка доменной отметки. Маппинг в строку [FactMarkRow] — здесь, в L0,
+     * а не в мозге (канал C, пункт 2): мозг не знает строки, потребитель зовёт
+     * [put] как прежде, поэтому волна правок у потребителей = 0. Повтор ключа —
+     * замена прежней отметки, как до правки.
+     */
+    suspend fun put(mark: FactMark) = insertRow(
+        FactMarkRow(mark.recordId, mark.sentence, mark.verdict, mark.markedAt)
+    )
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRow(row: FactMarkRow)
+
+    /**
+     * Все отметки — доменом: Room маппит SELECT * в POJO без @Entity (приём
+     * #216). Читают шаг разметки ([FactMarkStep]) и портрет ([FactsReader]).
+     */
     @Query("SELECT * FROM fact_marks")
-    suspend fun all(): List<FactMarkRow>
+    suspend fun all(): List<FactMark>
 }
