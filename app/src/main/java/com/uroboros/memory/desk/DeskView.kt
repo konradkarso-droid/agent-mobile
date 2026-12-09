@@ -48,7 +48,7 @@ class DeskView(
             val accepted = conclusionView.items(rows.filter { it.accepted })
             Desk.NightConclusions(
                 tried = rows.size,
-                accepted = accepted.filter { !it.silent }.map { it.row.text },
+                accepted = accepted.filter { !it.silent }.map { it.conclusion.text },
                 acceptedSilent = accepted.count { it.silent },
             )
         }
