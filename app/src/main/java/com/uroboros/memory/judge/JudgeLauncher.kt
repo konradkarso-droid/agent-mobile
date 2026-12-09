@@ -40,7 +40,7 @@ data class JudgeCounters(
      * посчитаны ни в одном кольце — кольцо без текста не определить.
      */
     val byRing: RingCounters = RingCounters(),
-    /** Сколько пар прочитал прямой судья этой модели и сколько отбросил ([JudgeSieveRow]). */
+    /** Сколько пар прочитал прямой судья этой модели и сколько отбросил ([SieveReading]). */
     val directRead: Int = 0,
     val directDropped: Int = 0,
 )
@@ -105,7 +105,7 @@ class JudgeLauncher(
     /** Версия направления прямого судьи; 0 — направления нет. */
     private fun directVersion(): Int = (directions as? DirectJudgeDirections.Parsed.Ok)?.directions?.version ?: 0
 
-    /** Отпечаток прямого судьи: модель и версия направления вместе, см. [JudgeSieveRow] и [JudgePrint]. */
+    /** Отпечаток прямого судьи: модель и версия направления вместе, см. [SieveReading] и [JudgePrint]. */
     private suspend fun directFingerprint(modelIdentity: String): String = JudgePrint.direct(modelOf(modelIdentity), directVersion())
 
     /** Имя и размер файла модели; null — не прочитались. */

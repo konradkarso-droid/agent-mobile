@@ -31,8 +31,9 @@ class DirectSieveTest {
     )
 
     private class Store : JudgeSieveDao {
-        val rows = mutableMapOf<Pair<Long, Long>, JudgeSieveRow>()
-        override suspend fun put(row: JudgeSieveRow) { rows[row.firstId to row.secondId] = row }
+        val rows = mutableMapOf<Pair<Long, Long>, SieveReading>()
+        override suspend fun put(reading: SieveReading) { rows[reading.firstId to reading.secondId] = reading }
+        override suspend fun putRow(row: JudgeSieveRow) = error("двойник принимает домен через put")
         override suspend fun get(firstId: Long, secondId: Long, fingerprint: String) =
             rows[firstId to secondId]?.takeIf { it.sieveFingerprint == fingerprint }
         override suspend fun countFor(fingerprint: String) = rows.values.count { it.sieveFingerprint == fingerprint }
