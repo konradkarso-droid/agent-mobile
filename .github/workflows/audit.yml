@@ -1,5 +1,4 @@
 name: Repo Audit (free, no LLM)
-
 # ============================================================================
 # Архитектурный прибор (восстановлен из полной версии a23bb86 после усечения
 # 3a8a140). Прибор живёт в tools/audit/ (чистый Kotlin на JVM + run.sh),
@@ -27,7 +26,6 @@ name: Repo Audit (free, no LLM)
 #   и гоняет прибор локально (до/после) — конфликты строк MAP и регрессии
 #   всплывают у исполнителя, а не у кнопки мерджа владельца.
 # ============================================================================
-
 on:
   pull_request:
     branches: [main]
@@ -91,7 +89,8 @@ jobs:
         "memory/dream/DreamNight.kt":"L3","memory/dream/DreamNightRow.kt":"L0","memory/dream/DreamPickup.kt":"L3","memory/dream/DreamPlot.kt":"L3","memory/dream/DreamRecall.kt":"L3",
         "memory/dream/DreamRiver.kt":"L3","memory/dream/DreamRunner.kt":"L3","memory/dream/DreamServedDao.kt":"L0","memory/dream/DreamTopic.kt":"L3",
         "memory/dream/DreamTopicStep.kt":"L3","memory/dream/DreamView.kt":"L5","memory/dream/DreamWeaver.kt":"L3","memory/dream/FactAgingStep.kt":"L3",
-        "memory/dream/FactMark.kt":"L3","memory/dream/FactMarkRow.kt":"L0","memory/dream/FactMarkStep.kt":"L3","memory/dream/FactPairRow.kt":"L0","memory/dream/FactsReader.kt":"L3",
+        "memory/dream/FactMark.kt":"L3","memory/dream/FactMarkRow.kt":"L0","memory/dream/FactMarkStep.kt":"L3","memory/dream/FactPair.kt":"L3",
+        "memory/dream/FactPairRow.kt":"L0","memory/dream/FactsReader.kt":"L3",
         "memory/dream/Gaps.kt":"L3","memory/dream/Mirror.kt":"L3","memory/dream/MirrorChecker.kt":"L3","memory/dream/MirrorDao.kt":"L0",
         "memory/dream/MirrorStep.kt":"L3","memory/dream/MirrorVariant.kt":"L3","memory/dream/MirrorView.kt":"L5","memory/dream/NightSteps.kt":"L3",
         "memory/dream/Passport.kt":"L3","memory/dream/PassportReader.kt":"L3","memory/dream/RecordChunkStep.kt":"L3","memory/dream/SelfClaim.kt":"L3",
@@ -128,7 +127,6 @@ jobs:
         "will/BytecodeShrinkEscalator.kt":"L3","will/EnergyBudget.kt":"L3","will/PendingQuerySource.kt":"L3","will/QueryUrgencyClassifier.kt":"L3",
         "will/TermuxKotlinCompiler.kt":"L2","will/TermuxResultService.kt":"L4","will/ToteEngine.kt":"L3",
         "will/tasks/ChatTaskPlan.kt":"L3","will/tasks/ChatTasks.kt":"L3","will/tasks/KotlinCodingTask.kt":"L3","will/tasks/TaskReview.kt":"L3",
-
     steps:
       - name: Checkout (голова PR)
         uses: actions/checkout@v4
@@ -172,14 +170,14 @@ jobs:
           set -uo pipefail
           FAIL=0
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
-
+          
           # диагностика среды: видна в логе до первого прогона (защита от
           # невидимых падений — повторением усечения 3a8a140 не считается)
           echo "diag: kotlinc=$(command -v kotlinc || echo НЕТ), java=$(command -v java || echo НЕТ)"
           echo "diag: cwd=$(pwd)"
           ls -ld tools/audit ../before 2>&1 || true
           if bash -n tools/audit/run.sh 2>/dev/null; then echo "diag: run.sh синтаксически валиден"; else echo "diag: run.sh СИНТАКСИЧЕСКИ СЛОМАН"; fi
-
+          
           run_audit() {
             TAG="$1"; LABEL="$2"; shift 2
             LOG="/tmp/audit-$TAG.txt"
@@ -191,7 +189,7 @@ jobs:
             echo "-------------------- выход прибора: $RC --------------------"
             return "$RC"
           }
-
+          
           BEFORE_RC=0
           AFTER_RC=0
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -200,7 +198,7 @@ jobs:
           else
             if run_audit current "текущий checkout"; then :; else AFTER_RC=$?; fi
           fi
-
+          
           if [ -f /tmp/audit-after.txt ]; then
             AFTER_LOG=/tmp/audit-after.txt
           else
@@ -208,7 +206,7 @@ jobs:
           fi
           BEFORE_LOG=/tmp/audit-before.txt
           if [ ! -f "$BEFORE_LOG" ]; then BEFORE_LOG=""; fi
-
+          
           # ---- (в) прибор упал: код выхода вне {0,1,6} — не паритет и не
           # регрессия, именно падение (MAP не читается, источники не найдены,
           # компиляция прибора сломана и т.п.) ----
@@ -216,14 +214,14 @@ jobs:
             0|1|6) ;;
             *) echo "::error title=Прибор упал::код выхода $AFTER_RC — причина в логе выше"; FAIL=1 ;;
           esac
-
+          
           # ---- (в) прибор промолчал: сигнатура и все таблицы обязаны быть ----
           for MARKER in "ПРИБОР: N=" "КАНАЛ A" "КАНАЛ C" "K — строки Room"; do
             if ! grep -qF "$MARKER" "$AFTER_LOG"; then
               echo "::error title=Прибор промолчал::в выводе нет маркера «$MARKER» — защита от повторения усечения 3a8a140"; FAIL=1
             fi
           done
-
+          
           # ---- (б) паритет N/M (правило из полной версии) ----
           if grep -qF "ПАРИТЕТ N/M: ❌" "$AFTER_LOG"; then
             if [ -n "$BEFORE_LOG" ] && grep -qF "ПАРИТЕТ N/M: ❌" "$BEFORE_LOG"; then
@@ -232,12 +230,12 @@ jobs:
               echo "::error title=Паритет N/M сломан::найденные файлы и объявленные в MAP не совпадают — детали в таблице выше"; FAIL=1
             fi
           fi
-
+          
           # ---- (а) регрессия канала A: файл в канале A вне базлайна ----
           if grep -qF "РЕГРЕССИЯ КАНАЛА A" "$AFTER_LOG"; then
             echo "::error title=Регрессия канала A::в канале A появился файл вне базлайна tools/audit/baseline-A.txt — детали выше"; FAIL=1
           fi
-
+          
           # ---- оба прогона в step summary ----
           {
             echo "## 📊 Аудит слоёв: до и после"
@@ -246,5 +244,5 @@ jobs:
             fi
             echo; echo "### ПОСЛЕ (голова PR)"; echo '```'; cat "$AFTER_LOG"; echo '```'
           } >> "$SUMMARY"
-
+          
           exit $FAIL
