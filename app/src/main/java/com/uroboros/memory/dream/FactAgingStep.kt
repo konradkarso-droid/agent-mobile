@@ -92,7 +92,7 @@ object FactAgingStep {
             currentCoroutineContext().ensureActive()
             val verdict = FactAging.parse(answer)
             db.factPairDao().put(
-                FactPairRow(
+                FactPair(
                     pair.old.recordId, pair.old.sentence, pair.new.recordId, pair.new.sentence,
                     verdict.name, System.currentTimeMillis(),
                 )
@@ -103,8 +103,8 @@ object FactAgingStep {
         return FactAging.outcome(count, outdatedNow, pending.total - count, stoppedBy)
     }
 
-    private fun pairOf(row: FactPairRow) = FactAging.Pair(
-        PersonFacts.Key(row.oldRecordId, row.oldSentence),
-        PersonFacts.Key(row.newRecordId, row.newSentence),
+    private fun pairOf(pair: FactPair) = FactAging.Pair(
+        PersonFacts.Key(pair.oldRecordId, pair.oldSentence),
+        PersonFacts.Key(pair.newRecordId, pair.newSentence),
     )
 }
