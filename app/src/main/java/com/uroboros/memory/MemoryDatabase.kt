@@ -19,7 +19,7 @@ import com.uroboros.memory.dream.FactMarkRow
 import com.uroboros.memory.dream.FactPairDao
 import com.uroboros.memory.dream.FactPairRow
 import com.uroboros.memory.dream.MirrorDao
-import com.uroboros.memory.dream.MirrorVariant
+import com.uroboros.memory.dream.MirrorVariantRow
 import com.uroboros.memory.judge.JudgeSieveDao
 import com.uroboros.memory.judge.JudgeSieveRow
 import com.uroboros.memory.judge.JudgeTimeout
@@ -31,7 +31,7 @@ import com.uroboros.util.TextFold
 @Database(
     entities = [
         StickerRow::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdictRow::class,
-        DreamRow::class, DreamNightRow::class, MirrorVariant::class, ConclusionRow::class, JudgeSieveRow::class,
+        DreamRow::class, DreamNightRow::class, MirrorVariantRow::class, ConclusionRow::class, JudgeSieveRow::class,
         FactMarkRow::class, FactPairRow::class, JudgeTimeout::class,
     ],
     version = 34,
@@ -308,7 +308,7 @@ abstract class MemoryDatabase : RoomDatabase() {
             }
         }
 
-        // Зеркало (см. dream.MirrorVariant) — новая таблица, и итог зеркала в
+        // Зеркало (см. dream.MirrorVariantRow) — новая таблица, и итог зеркала в
         // строку ночи (DreamNight.mirrorOutcome). Таблица пустая, и это правда:
         // прежним ночам вариантов не выдумывается — на что смотрело бы зеркало
         // тогда, уже не восстановить. У прежних ночей итог NULL — зеркала не было.

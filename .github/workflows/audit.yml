@@ -93,7 +93,7 @@ jobs:
         "memory/dream/DreamTopicStep.kt":"L3","memory/dream/DreamView.kt":"L5","memory/dream/DreamWeaver.kt":"L3","memory/dream/FactAgingStep.kt":"L3",
         "memory/dream/FactMark.kt":"L3","memory/dream/FactMarkRow.kt":"L0","memory/dream/FactMarkStep.kt":"L3","memory/dream/FactPair.kt":"L3","memory/dream/FactPairRow.kt":"L0","memory/dream/FactsReader.kt":"L3",
         "memory/dream/Gaps.kt":"L3","memory/dream/Mirror.kt":"L3","memory/dream/MirrorChecker.kt":"L3","memory/dream/MirrorDao.kt":"L0",
-        "memory/dream/MirrorStep.kt":"L3","memory/dream/MirrorVariant.kt":"L3","memory/dream/MirrorView.kt":"L5","memory/dream/NightSteps.kt":"L3",
+        "memory/dream/MirrorStep.kt":"L3","memory/dream/MirrorVariant.kt":"L3","memory/dream/MirrorVariantRow.kt":"L0","memory/dream/MirrorView.kt":"L5","memory/dream/NightSteps.kt":"L3",
         "memory/dream/Passport.kt":"L3","memory/dream/PassportReader.kt":"L3","memory/dream/RecordChunkStep.kt":"L3","memory/dream/SelfClaim.kt":"L3",
         "memory/dream/SelfClaimReader.kt":"L3","memory/dream/SelfGap.kt":"L3","memory/dream/SelfGapReader.kt":"L3","memory/dream/SelfLine.kt":"L3",
         "memory/dream/SelfLineStep.kt":"L3","memory/dream/SleepDecision.kt":"L3","memory/dream/SleepPressure.kt":"L3","memory/dream/UnpromptedLeader.kt":"L3",

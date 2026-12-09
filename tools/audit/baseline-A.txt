@@ -15,7 +15,6 @@ memory/dream/DreamPickup.kt
 memory/dream/DreamRecall.kt
 memory/dream/DreamRunner.kt
 memory/dream/MirrorChecker.kt
-memory/dream/MirrorVariant.kt
 memory/dream/PassportReader.kt
 memory/dream/SelfClaimReader.kt
 memory/dream/SelfGapReader.kt

@@ -6,16 +6,38 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 
 /**
- * Таблица зеркала ([MirrorVariant]). Пишут её только шаг ночи ([MirrorStep])
+ * Таблица зеркала ([MirrorVariantRow]). Пишут её только шаг ночи ([MirrorStep])
  * и сверка в ходе ([MirrorChecker]); показ ([MirrorView]) и прибор только
  * читают.
+ *
+ * Вставка принимает домен [MirrorVariant] и переводит его в строку здесь, в L0;
+ * чтения отдают домен, Room собирает его из SELECT * по именам колонок. Поэтому
+ * потребители зовут методы как прежде.
  */
 @Dao
 interface MirrorDao {
 
     /** Варианты одной ночи — одной вставкой. */
+    suspend fun insertAll(variants: List<MirrorVariant>) = insertRows(
+        variants.map {
+            MirrorVariantRow(
+                id = it.id,
+                nightAt = it.nightAt,
+                kind = it.kind,
+                text = it.text,
+                fromTurn = it.fromTurn,
+                toTurn = it.toTurn,
+                excludedStems = it.excludedStems,
+                repliesSeen = it.repliesSeen,
+                fulfilledAt = it.fulfilledAt,
+                fulfilledWords = it.fulfilledWords,
+                fulfilledReply = it.fulfilledReply,
+            )
+        }
+    )
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insertAll(variants: List<MirrorVariant>)
+    suspend fun insertRows(rows: List<MirrorVariantRow>)
 
     /**
      * Варианты, с которыми сверяется реплика в момент [at]: не сбывшиеся, с
