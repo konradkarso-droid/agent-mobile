@@ -70,8 +70,8 @@ jobs:
           echo "📋 Задача: $TASK_PROMPT"
           echo "🤖 Модель: $OPENAI_MODEL"
 
-          if ! timeout 600 qwen -p "$TASK_PROMPT" --auth-type openai --yolo; then
-            echo "❌ qwen-code упал или упёрся в лимит 10 минут"
+          if ! timeout 3600 qwen -p "$TASK_PROMPT" --auth-type openai --yolo; then
+            echo "❌ qwen-code упал или упёрся в лимит 60 минут"
             exit 1
           fi
 
