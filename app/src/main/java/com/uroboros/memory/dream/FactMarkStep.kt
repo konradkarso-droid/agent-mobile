@@ -77,7 +77,7 @@ object FactMarkStep {
             // Отмена, пришедшая за время ответа, не должна успеть оставить отметку.
             currentCoroutineContext().ensureActive()
             val verdict = PersonFacts.parse(answer)
-            dao.put(FactMarkRow(key.recordId, key.sentence, verdict.name, System.currentTimeMillis()))
+            dao.put(FactMark(key.recordId, key.sentence, verdict.name, System.currentTimeMillis()))
             when (verdict) {
                 PersonFacts.Verdict.FACT -> facts++
                 PersonFacts.Verdict.MOMENT -> moments++
