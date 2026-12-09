@@ -1,8 +1,5 @@
 package com.uroboros.memory.dream
 
-import androidx.room.Entity
-import androidx.room.PrimaryKey
-
 /**
  * Один вариант зеркала одной ночи (правило — в [Mirror]).
  *
@@ -15,10 +12,13 @@ import androidx.room.PrimaryKey
  *
  * Строки копятся по ночам и сами не удаляются: не больше [Mirror.MAX_VARIANTS]
  * за ночь.
+ *
+ * Это домен без Room (L3, объявлен в MAP audit.yml). Строка таблицы mirror —
+ * [MirrorVariantRow] (L0); перевод домена в строку и чтение таблицы делает
+ * [MirrorDao], а мозг ([MirrorStep], [MirrorChecker]) строки не видит.
  */
-@Entity(tableName = "mirror")
 data class MirrorVariant(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val id: Long = 0,
 
     /** Ночь, в которую зеркало смотрело; то же значение, что у [DreamNight.nightAt]. */
     val nightAt: Long,
