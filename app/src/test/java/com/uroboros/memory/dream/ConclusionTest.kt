@@ -253,7 +253,7 @@ class ConclusionTest {
 
     private val dream = Dream(nightAt = 5, recordIds = "1,2", kind = DreamWeaver.Kind.TIME.name)
 
-    private fun row(accepted: Boolean, text: String, reason: String? = null) = ConclusionRow(
+    private fun row(accepted: Boolean, text: String, reason: String? = null) = Conclusion(
         nightAt = 1_789_923_154_023L,
         dreamNightAt = dream.nightAt,
         dreamRecordIds = dream.recordIds,
@@ -429,7 +429,7 @@ class ConclusionTest {
 
     @Test
     fun `перепроверка берёт словарь — прежний отказ проходит`() {
-        val row = ConclusionRow(
+        val row = Conclusion(
             nightAt = 1, dreamNightAt = 1, dreamRecordIds = "1,2",
             text = "записи связаны с радугой и мнемоническим правилом", accepted = false, reason = "одна запись",
         )
@@ -437,6 +437,64 @@ class ConclusionTest {
         assertTrue(without.passed.isEmpty())
         val with = Conclusion.recheck(listOf(row), emptySet(), mapOf("1,2" to rainbow), nightAt = 9, dictionary = dictionary)
         assertEquals(1, with.passed.size)
+    }
+
+    // ---- Граница мозг/строка ----
+
+    /**
+     * Мозг не ссылается на тип строки вывода — ни импортом, ни конструктором,
+     * ни именем в сигнатуре. Комментарии и строки сняты, как у прибора
+     * (tools/audit, канал C): ссылка в KDoc — не ссылка кода. Случайная
+     * «починка» границы сломает этот тест заметно; постоянную держит прибор
+     * в CI (audit на каждый PR).
+     */
+    @Test
+    fun `мозг не ссылается на тип строки вывода`() {
+        for (name in listOf("Conclusion.kt", "ConclusionStep.kt")) {
+            val code = brainCode(name)
+            assertFalse("в $name код ссылается на ConclusionRow", code.contains("ConclusionRow"))
+        }
+    }
+
+    private fun brainCode(name: String): String {
+        val candidates = listOf(
+            "src/main/java/com/uroboros/memory/dream/$name",
+            "app/src/main/java/com/uroboros/memory/dream/$name",
+        )
+        val source = candidates.map { java.io.File(it) }.firstOrNull { it.isFile }
+            ?.readText(Charsets.UTF_8)
+            ?: error("не найден исходник $name — запуск из app/ или из корня репозитория")
+        return withoutCommentsAndStrings(source)
+    }
+
+    /** Срезка комментариев и строк, как у прибора (канал C); остаётся только код. */
+    private fun withoutCommentsAndStrings(source: String): String = buildString {
+        var i = 0
+        var inString = false
+        while (i < source.length) {
+            val c = source[i]
+            val next = source.getOrNull(i + 1)
+            when {
+                inString -> when {
+                    c == '\\' && next != null -> { append("  "); i += 2 }
+                    c == '"' -> { append(' '); inString = false; i++ }
+                    else -> { append(' '); i++ }
+                }
+                c == '"' -> { inString = true; append(' '); i++ }
+                c == '\'' -> {
+                    // Литера-символ: 'a', '\n', '«' — пропускается целиком.
+                    val length = (if (next == '\\') 4 else 3).coerceAtMost(source.length - i)
+                    append(" ".repeat(length)); i += length
+                }
+                c == '/' && next == '/' -> while (i < source.length && source[i] != '\n') { append(' '); i++ }
+                c == '/' && next == '*' -> {
+                    append(' '); i += 2
+                    while (i < source.length && !(source[i] == '*' && source.getOrNull(i + 1) == '/')) { append(' '); i++ }
+                    i += 2
+                }
+                else -> { append(c); i++ }
+            }
+        }
     }
 
     companion object {

@@ -13,12 +13,38 @@ import androidx.room.Query
  *
  * Итог ночи живёт здесь, а не в [DreamDao], чтобы у того и его подделок в
  * тестах ничего не менялось.
+ *
+ * Маппинг домен<->строка — здесь, в L0 (приём DreamDao.insertAll из #216 и
+ * JudgeVerdictDao.put из #222): мозг конструирует доменный [Conclusion],
+ * строку не знает; чтения тоже отдают домен, Room маппит SELECT * в POJO
+ * без @Entity. Потребители зовут [insert] и читения как прежде — волна правок
+ * у потребителей = 0.
  */
 @Dao
 interface ConclusionDao {
 
+    /**
+     * Вставка доменного вывода. Маппинг в строку [ConclusionRow] — здесь, в L0,
+     * а не в мозге (CHECKLIST п.2/п.7): мозг не знает строки, потребители зовут
+     * [insert] как прежде, поэтому волна правок у потребителей = 0. Конфликт
+     * ключа — ошибка, а не пропуск (ABORT), как до правки.
+     */
+    suspend fun insert(conclusion: Conclusion): Long = insertRow(
+        ConclusionRow(
+            id = conclusion.id,
+            nightAt = conclusion.nightAt,
+            dreamNightAt = conclusion.dreamNightAt,
+            dreamRecordIds = conclusion.dreamRecordIds,
+            text = conclusion.text,
+            accepted = conclusion.accepted,
+            reason = conclusion.reason,
+            askPrint = conclusion.askPrint,
+            rechecked = conclusion.rechecked,
+        )
+    )
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
-    suspend fun insert(row: ConclusionRow): Long
+    suspend fun insertRow(row: ConclusionRow): Long
 
     /** Строки последних [nights] ночей с выводами: от новых ночей к старым, внутри ночи по порядку. */
     @Query(
@@ -26,7 +52,7 @@ interface ConclusionDao {
             "(SELECT DISTINCT nightAt FROM conclusions ORDER BY nightAt DESC LIMIT :nights) " +
             "ORDER BY nightAt DESC, id"
     )
-    suspend fun lastNights(nights: Int): List<ConclusionRow>
+    suspend fun lastNights(nights: Int): List<Conclusion>
 
     /** Ключи всех снов, по которым вывод пробовался, — принятый или отброшенный. */
     @Query("SELECT DISTINCT dreamNightAt, dreamRecordIds FROM conclusions")
@@ -39,9 +65,9 @@ interface ConclusionDao {
     @Query("SELECT DISTINCT dreamNightAt, dreamRecordIds FROM conclusions WHERE askPrint = :askPrint")
     suspend fun triedKeysUnder(askPrint: String): List<ConclusionKey>
 
-    /** Отброшенные строки — для перепроверки кодом ([Conclusion.recheck]). */
+    /** Отброшенные выводы — для перепроверки кодом ([Conclusion.recheck]). */
     @Query("SELECT * FROM conclusions WHERE accepted = 0 ORDER BY id")
-    suspend fun rejected(): List<ConclusionRow>
+    suspend fun rejected(): List<Conclusion>
 
     /** Ключи снов с принятым выводом — они разряжены (см. [CuriosityPressure]). */
     @Query("SELECT DISTINCT dreamNightAt, dreamRecordIds FROM conclusions WHERE accepted = 1")
@@ -59,7 +85,7 @@ interface ConclusionDao {
 
     /** Принятые выводы — для облака агента (memory.nav.Clouds). */
     @Query("SELECT * FROM conclusions WHERE accepted = 1")
-    suspend fun accepted(): List<ConclusionRow>
+    suspend fun accepted(): List<Conclusion>
 
     /**
      * Дописать итог шага выводов в ночь [nightAt]. Ноль тронутых строк —

@@ -33,28 +33,28 @@ class ConclusionView(
 
     suspend fun section(): String = render(conclusions.lastOutcome(), items(conclusions.lastNights(NIGHTS)))
 
-    /** Выводы [rows] с их снами и записями звеньев — для показа и для доски (memory.desk). */
-    suspend fun items(rows: List<ConclusionRow>): List<Item> {
+    /** Выводы [given] с их снами и записями звеньев — для показа и для доски (memory.desk). */
+    suspend fun items(given: List<Conclusion>): List<Item> {
         val nights = HashMap<Long, Map<String, Dream>>()
-        return rows.map { row ->
-            val ofNight = nights.getOrPut(row.dreamNightAt) {
-                dreams.ofNight(row.dreamNightAt).associateBy { it.recordIds }
+        return given.map { conclusion ->
+            val ofNight = nights.getOrPut(conclusion.dreamNightAt) {
+                dreams.ofNight(conclusion.dreamNightAt).associateBy { it.recordIds }
             }
-            val dream = ofNight[row.dreamRecordIds]
-            Item(row, dream, dream?.ids().orEmpty().map { stickers.getById(it) })
+            val dream = ofNight[conclusion.dreamRecordIds]
+            Item(conclusion, dream, dream?.ids().orEmpty().map { stickers.getById(it) })
         }
     }
 
     suspend fun meter(): String = meter(conclusions.lastOutcome(), conclusions.countAccepted())
 
     /**
-     * Строка вывода с тем, что нужно для показа сна.
+     * Вывод с тем, что нужно для показа сна.
      *
      * @property dream сон вывода; null — сна в таблице снов нет (тогда вывод
      *   молчит: проверить звенья нечем).
      * @property records записи звеньев по порядку; null — записи нет.
      */
-    data class Item(val row: ConclusionRow, val dream: Dream?, val records: List<Sticker?>) {
+    data class Item(val conclusion: Conclusion, val dream: Dream?, val records: List<Sticker?>) {
         /**
          * Вывод молчит: сна нет, записей нет или звено молчит. Правило одно —
          * для раздела и для доски.
@@ -75,7 +75,7 @@ class ConclusionView(
 
         const val SILENT = "вывод по сну молчит — звено на проверке или удалено"
 
-        /** Пометка вывода, прошедшего перепроверку без модели ([ConclusionRow.rechecked]). */
+        /** Пометка вывода, прошедшего перепроверку без модели ([Conclusion.rechecked]). */
         const val RECHECKED = "прежний ответ, прошёл перепроверку без модели"
 
         /**
@@ -94,10 +94,10 @@ class ConclusionView(
             append("\nМысли агента о связи записей сна. Пока никуда не подаются — только здесь.")
             var night: Long? = null
             for (item in items) {
-                val row = item.row
-                if (row.nightAt != night) {
-                    night = row.nightAt
-                    append("\n\nНочь: ").append(DreamView.moment(row.nightAt))
+                val conclusion = item.conclusion
+                if (conclusion.nightAt != night) {
+                    night = conclusion.nightAt
+                    append("\n\nНочь: ").append(DreamView.moment(conclusion.nightAt))
                 }
                 append("\n")
                 val dream = item.dream
@@ -105,12 +105,12 @@ class ConclusionView(
                     append(SILENT)
                     continue
                 }
-                if (row.accepted) {
-                    append(Conclusion.shown(row.text))
+                if (conclusion.accepted) {
+                    append(Conclusion.shown(conclusion.text))
                     // Без пометки прежний ответ выглядел бы новой мыслью этой ночи.
-                    if (row.rechecked) append(" — ").append(RECHECKED)
+                    if (conclusion.rechecked) append(" — ").append(RECHECKED)
                 } else {
-                    append("отброшено: «").append(row.text).append("» — ").append(row.reason.orEmpty())
+                    append("отброшено: «").append(conclusion.text).append("» — ").append(conclusion.reason.orEmpty())
                 }
                 append("\n    ")
                 append(DreamView.brief(dream.kind, item.records.map { it!!.content }))

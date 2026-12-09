@@ -13,7 +13,7 @@ import kotlinx.coroutines.ensureActive
 
 /**
  * Шаг ночи «выводы»: выбрать сны, дающие давление любопытству,
- * спросить модель, что связывает записи каждого, проверить и сохранить строку
+ * спросить модель, что связывает записи каждого, проверить и сохранить вывод
  * в таблицу выводов. Правило целиком — в [Conclusion]; здесь база, модель и
  * порядок.
  *
@@ -131,7 +131,7 @@ object ConclusionStep {
             // Отмена, пришедшая за время ответа, не должна успеть оставить строку.
             currentCoroutineContext().ensureActive()
             conclusions.insert(
-                ConclusionRow(
+                Conclusion(
                     nightAt = nightAt,
                     dreamNightAt = candidate.dream.nightAt,
                     dreamRecordIds = candidate.dream.recordIds,
