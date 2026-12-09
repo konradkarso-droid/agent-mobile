@@ -143,8 +143,12 @@ class JudgeRunTimeoutTest {
     private class MemoryTimeouts : JudgeTimeoutDao {
         private val rows = mutableMapOf<JudgePairIds, JudgeTimeout>()
 
-        override suspend fun insert(row: JudgeTimeout): Long =
-            if (rows.putIfAbsent(JudgePairIds(row.firstId, row.secondId), row) == null) 1L else -1L
+        override suspend fun insertRow(row: JudgeTimeoutRow): Long {
+            val timeout = JudgeTimeout(
+                row.firstId, row.secondId, JudgeStage.valueOf(row.stage), row.lastAt, row.repeated, row.humanDispute,
+            )
+            return if (rows.putIfAbsent(JudgePairIds(row.firstId, row.secondId), timeout) == null) 1L else -1L
+        }
 
         override suspend fun repeat(first: Long, second: Long, stage: JudgeStage, at: Long): Int {
             val key = JudgePairIds(first, second)
