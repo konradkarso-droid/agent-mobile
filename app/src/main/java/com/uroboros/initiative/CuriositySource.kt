@@ -1,6 +1,5 @@
 package com.uroboros.initiative
 
-import android.content.Context
 import com.uroboros.memory.dream.CuriosityAsk
 import com.uroboros.memory.dream.CuriosityAskMarker
 import com.uroboros.memory.dream.CuriosityGauge
@@ -22,10 +21,10 @@ import com.uroboros.memory.dream.DreamView
  *    (см. DreamPickup, «СПРОШЕННЫЙ СОН»);
  *  - реплики владельца нет, поэтому ожидание ответа ею не снимается.
  */
-class CuriositySource(context: Context) : InitiativeSource {
-
-    private val gauge = CuriosityGauge(context)
-    private val marker = CuriosityAskMarker(context)
+class CuriositySource(
+    private val gauge: CuriosityGauge,
+    private val marker: CuriosityAskMarker,
+) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
         val decision = CuriosityAsk.decide(gauge.read(), marker.awaiting())

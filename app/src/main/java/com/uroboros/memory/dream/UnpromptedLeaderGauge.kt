@@ -1,7 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.Prism
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
@@ -18,11 +16,6 @@ class UnpromptedLeaderGauge(
     private val dreams: DreamDao,
     private val stickers: StickerDao,
 ) {
-
-    constructor(context: Context) : this(
-        MemoryDatabase.getInstance(context).dreamDao(),
-        MemoryDatabase.getInstance(context).stickerDao(),
-    )
 
     suspend fun line(): String {
         val standing = UnpromptedLeader.standing(stickers.unpromptedTouches())

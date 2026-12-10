@@ -1,6 +1,5 @@
 package com.uroboros.initiative
 
-import android.content.Context
 import com.uroboros.safety.HomeEventStore
 import com.uroboros.safety.HomeEvents
 import java.text.SimpleDateFormat
@@ -15,9 +14,7 @@ import java.util.Locale
  *
  * События отмечаются рассказанными, когда строка ушла в движок.
  */
-class HomeSource(context: Context) : InitiativeSource {
-
-    private val store = HomeEventStore(context)
+class HomeSource(private val store: HomeEventStore) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
         val tell = HomeEvents.tell(store.read(), store.toldUpTo(), ::moment)

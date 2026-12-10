@@ -1,6 +1,5 @@
 package com.uroboros.memory
 
-import android.content.Context
 
 /**
  * Перепись просьб: сколько записей памяти признак [RiskTrigger.isOnlyRequests]
@@ -33,9 +32,8 @@ object RequestCensus {
     const val MAX_LISTED = 20
     const val MAX_TEXT = 70
 
-    /** Вход с экрана: вся память одним чтением. */
-    suspend fun section(context: Context): String =
-        render(MemoryDatabase.getInstance(context).stickerDao().getAll())
+    /** Вся память одним чтением. */
+    suspend fun section(stickers: StickerDao): String = render(stickers.getAll())
 
     /** Слова раздела. Отдельно от чтения базы, чтобы проверяться без Android. */
     fun render(records: List<Sticker>): String = buildString {
