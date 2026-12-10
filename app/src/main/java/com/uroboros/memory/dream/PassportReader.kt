@@ -1,10 +1,8 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.gate.link.ChatPrefs
+import com.uroboros.memory.StickerDao
 import com.uroboros.llm.ConversationJournal
 import com.uroboros.llm.JournalArchiveTurn
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.TrustedMediator
 import com.uroboros.memory.nav.Coordinates
@@ -22,7 +20,11 @@ import kotlinx.coroutines.sync.withLock
  *
  * Ничего не хранит: читает при каждом вызове.
  */
-class PassportReader(private val context: Context, private val mediator: TrustedMediator) {
+class PassportReader(
+    private val stickers: StickerDao,
+    private val identity: ChatIdentity,
+    private val mediator: TrustedMediator,
+) {
 
     /** Строка прибора и сколько строк встало в стену на этом вызове (тогда стену надо перечитать). */
     data class Outcome(val line: String, val changed: Int)
@@ -36,7 +38,7 @@ class PassportReader(private val context: Context, private val mediator: Trusted
         lock.withLock { placeLocked(archive, ribbon) }
 
     private suspend fun placeLocked(archive: List<JournalArchiveTurn>?, ribbon: List<ConversationJournal.Turn>): Outcome {
-        val dao = MemoryDatabase.getInstance(context).stickerDao()
+        val dao = stickers
         // Строки, ждавшие решения человека с прежнего порядка, — принять: иначе
         // они держали бы свой вид паспорта занятым и в стену не вставали.
         val woke = mediator.acceptWaitingPassport()
@@ -44,7 +46,7 @@ class PassportReader(private val context: Context, private val mediator: Trusted
             ribbon.map { Passport.Said(it.agentContent, it.question) }
         val namings = Passport.namings(said)
         val records = dao.getAll()
-        val ownerKey = ChatPrefs.owner(context)?.key?.id
+        val ownerKey = identity.ownerKeyId()
         val owner = NameClaim.of(records, ownerKey = ownerKey).found?.name
         val nickname = Passport.nickname(ownerSentences(records, ownerKey))
         val existing = dao.passportAll().map {
