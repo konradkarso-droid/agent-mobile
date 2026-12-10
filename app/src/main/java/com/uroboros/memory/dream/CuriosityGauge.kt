@@ -1,6 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.StickerDao
 
@@ -13,8 +12,6 @@ class CuriosityGauge(
     private val stickers: StickerDao,
     private val conclusions: ConclusionDao,
 ) {
-
-    constructor(context: Context) : this(MemoryDatabase.getInstance(context))
 
     constructor(db: MemoryDatabase) : this(db.dreamDao(), db.stickerDao(), db.conclusionDao())
 

@@ -1,10 +1,10 @@
 package com.uroboros.initiative
 
-import android.content.Context
 import com.uroboros.llm.ConversationTurns
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.dream.CuriosityAskMarker
+import com.uroboros.memory.dream.ConclusionDao
 import com.uroboros.memory.dream.CuriosityGauge
+import com.uroboros.memory.dream.DreamDao
 import com.uroboros.memory.dream.DreamTopic
 
 /**
@@ -21,17 +21,18 @@ import com.uroboros.memory.dream.DreamTopic
  * отмечается рассказанной, когда строка ушла в движок, — как в ответе на
  * реплику.
  */
-class NightSource(context: Context, private val turns: ConversationTurns) : InitiativeSource {
-
-    private val db = MemoryDatabase.getInstance(context.applicationContext)
-    private val gauge = CuriosityGauge(context)
-    private val marker = CuriosityAskMarker(context)
+class NightSource(
+    private val dreams: DreamDao,
+    private val conclusions: ConclusionDao,
+    private val gauge: CuriosityGauge,
+    private val marker: CuriosityAskMarker,
+    private val turns: ConversationTurns,
+) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
-        val dreams = db.dreamDao()
         val night = dreams.lastNight() ?: return InitiativeSource.Offer.Silent("ночь — ночей не было")
         val topics = DreamTopic.load(night.dreamTopics)
-        val thought = db.conclusionDao().lastAcceptedText(night.nightAt)
+        val thought = conclusions.lastAcceptedText(night.nightAt)
         val line = DreamTopic.line(topics, thought)
         val ribbon = turns.journal.history()
         val archive = turns.store.readArchive()

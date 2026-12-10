@@ -1,9 +1,7 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
 import com.uroboros.memory.HourglassMemory
 import com.uroboros.memory.Layer
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.Prism
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
@@ -124,11 +122,6 @@ class AgentRecaller(
     private val stickers: StickerDao,
     private val recall: AgentRecallDao,
 ) {
-
-    constructor(context: Context) : this(
-        MemoryDatabase.getInstance(context).stickerDao(),
-        MemoryDatabase.getInstance(context).agentRecallDao(),
-    )
 
     suspend fun recall(ids: Collection<Long>, now: Long = System.currentTimeMillis()): AgentRecall.Outcome {
         if (ids.isEmpty()) return AgentRecall.Outcome(0, 0)

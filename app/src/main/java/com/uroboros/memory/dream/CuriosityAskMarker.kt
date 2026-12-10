@@ -1,8 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.llm.ConversationTimes
-import com.uroboros.memory.MemoryDatabase
 
 /**
  * Исполнение выхода в базе: когда спрошено в последний раз и отметка
@@ -16,12 +13,6 @@ class CuriosityAskMarker(
     private val served: DreamServedDao,
     private val ownerReplyAt: suspend () -> Long?,
 ) {
-
-    constructor(context: Context) : this(
-        MemoryDatabase.getInstance(context).dreamDao(),
-        MemoryDatabase.getInstance(context).dreamServedDao(),
-        ConversationTimes(context).let { times -> suspend { times.ownerReplyAt() } },
-    )
 
     /** Ждёт ли прошлый вопрос ответа — см. [CuriosityAsk.awaiting]. Бросает, если не прочиталось. */
     suspend fun awaiting(): Boolean =

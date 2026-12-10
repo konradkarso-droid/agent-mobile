@@ -1,7 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.memory.MemoryDatabase
 
 /**
  * Сверка «сбылось» в ходе разговора: реплика владельца сверяется с вариантами
@@ -10,8 +8,6 @@ import com.uroboros.memory.MemoryDatabase
  * прогрева записей, ни веса любопытства.
  */
 class MirrorChecker(private val mirror: MirrorDao) {
-
-    constructor(context: Context) : this(MemoryDatabase.getInstance(context).mirrorDao())
 
     /**
      * Сверить реплику [reply], сказанную в момент [at]. Каждому сверенному

@@ -1,7 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.ProvenanceLabels
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
@@ -69,13 +67,6 @@ class DreamRecall(
     private val served: DreamServedDao,
     private val stickers: StickerDao,
 ) {
-
-    /** Вход с экрана; отдельный конструктор выше — для подделок в тестах. */
-    constructor(context: Context) : this(
-        MemoryDatabase.getInstance(context).dreamDao(),
-        MemoryDatabase.getInstance(context).dreamServedDao(),
-        MemoryDatabase.getInstance(context).stickerDao(),
-    )
 
     /**
      * Отбор к ответу, в котором стоят записи [answerIds]. Базу не меняет.

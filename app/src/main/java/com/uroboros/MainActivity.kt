@@ -1860,7 +1860,7 @@ class MainActivity : AppCompatActivity() {
                 section(cloudsSection(), headed = true)
                 // Просьбы — отдельным разделом: это память, а не сны. Зачем тексты,
                 // а не число, — в шапке RequestCensus.
-                section(RequestCensus.section(applicationContext), headed = true)
+                section(RequestCensus.section(MemoryDatabase.getInstance(applicationContext).stickerDao()), headed = true)
                 if (lookupId != null) {
                     appendLookedUpRecord(out, lookupId, blocks, rules)
                 } else if (shown == null || shown.stickers.isEmpty()) {
