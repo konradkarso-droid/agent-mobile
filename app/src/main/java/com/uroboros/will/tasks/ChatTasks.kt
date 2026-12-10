@@ -2,17 +2,8 @@ package com.uroboros.will.tasks
 
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
-import com.uroboros.gate.TgWords
-import com.uroboros.gate.GateTelegram
 import com.uroboros.safety.SafetyZone
 import kotlinx.coroutines.flow.first
-import android.content.Context
-import com.uroboros.gate.ChatRecall
-import com.uroboros.gate.link.ChatLink
-import com.uroboros.memory.MemoryDatabase
-import com.uroboros.memory.Prism
-import com.uroboros.memory.nav.LemmaHolder
-import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.search.*
 import com.uroboros.will.*
 import kotlinx.coroutines.*
@@ -467,38 +458,6 @@ internal class ChatTasks(
         synchronized(this) { if (current()) save(key, row.put("state", "done")) }
     }
 
-    companion object {
-        fun forProcess(app: Context, scope: CoroutineScope, watchdog: DeviceSafetyWatchdog,
-                       search: SearchPlatform, ready: () -> Boolean, infer: suspend (String, String) -> String?,
-                       inferProse: suspend (String, String) -> String?,
-                       judge: suspend (String) -> String?): ChatTasks {
-            val prefs = app.getSharedPreferences("chat_task_plans", Context.MODE_PRIVATE)
-            val storage = object : Storage {
-                override fun keys() = prefs.all.keys
-                override fun read(key: String) = prefs.getString(key, null)
-                override fun write(key: String, value: String) {
-                    check(prefs.edit().putString(key, value).commit()) { "Не удалось сохранить задачу" }
-                }
-            }
-            return ChatTasks(scope, watchdog, storage, { target ->
-                watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null &&
-                    search.deferredSearchAllowed() && (target == null || ChatLink.deferredSearchAllowed(app, target))
-            }, ready, { request, recipient ->
-                val dao = MemoryDatabase.getInstance(app).stickerDao()
-                val pool = if (recipient != null && recipient.chatId != recipient.ownerId) {
-                    val chat = TgWords.chatRefOf(GateTelegram.chatKey(recipient.chatId), recipient.threadId)
-                    dao.saidIn(chat, ChatRecall.POOL)
-                } else dao.getRanked(Prism.ALL_LAYERS, ChatRecall.POOL)
-                ChatRecall.forTask(request, pool, LemmaHolder.loaded)
-                    .joinToString("\n") { it.content }.take(2400).ifBlank { null }
-            }, search::taskEvidence, { recipient, text, safe ->
-                val sent = ChatLink.sendTaskReply(app, recipient, text, safe)
-                sent.failure == null && sent.messageId != null
-            }, judge, infer, hasAttachment = { key -> ChatDocuments.has(app, key) },
-                attachment = { key -> ChatDocuments.latest(app, key) }, sendFile = { target, name, bytes, safe ->
-                    val sent = ChatLink.sendTaskFile(app, target, name, bytes, safe)
-                    sent.failure == null && sent.messageId != null
-                }, inferProse = inferProse)
-        }
-    }
+    /** Сборка для процесса из Context — в ChatTasksWiring.kt (L4); здесь она тянула бы Android в мозг. */
+    companion object
 }

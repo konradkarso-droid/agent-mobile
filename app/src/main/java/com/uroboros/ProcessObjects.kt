@@ -1,6 +1,7 @@
 package com.uroboros
 
 import com.uroboros.will.tasks.ChatTasks
+import com.uroboros.will.tasks.forProcess
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import android.content.Context
