@@ -1,8 +1,6 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.gate.link.ChatPrefs
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.memory.StickerDao
 import com.uroboros.memory.nav.LemmaHolder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -18,15 +16,14 @@ import kotlinx.coroutines.withContext
  */
 object SelfClaimReader {
 
-    suspend fun checker(context: Context): SelfClaim.Checker? {
-        val words = DreamPlot.Words.of(LemmaHolder.loaded, ChatPrefs.names(context)) ?: return null
-        val db = MemoryDatabase.getInstance(context)
+    suspend fun checker(identity: ChatIdentity, stickers: StickerDao, dreams: DreamDao): SelfClaim.Checker? {
+        val words = DreamPlot.Words.of(LemmaHolder.loaded, identity.names()) ?: return null
         return withContext(Dispatchers.IO) {
             SelfClaim.Checker(
-                db.stickerDao().getAll(),
-                db.dreamDao().ofRecentNights(DreamWeaver.QUEUE_NIGHTS, 0),
+                stickers.getAll(),
+                dreams.ofRecentNights(DreamWeaver.QUEUE_NIGHTS, 0),
                 words,
-                ChatPrefs.owner(context)?.key?.id,
+                identity.ownerKeyId(),
             )
         }
     }

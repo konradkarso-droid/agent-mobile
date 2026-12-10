@@ -1,7 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
@@ -55,14 +53,13 @@ object DreamPickup {
     data class Previous(val question: String, val dreams: List<Dream>)
 
     private var previous: Previous? = null
-    private var prefs: android.content.SharedPreferences? = null
+    private var disk: PickupDisk? = null
 
     @Synchronized
-    fun restore(context: Context) {
-        val disk = context.getSharedPreferences("screen_dream_pickup", Context.MODE_PRIVATE)
-        prefs = disk
+    fun restore(disk: PickupDisk) {
+        this.disk = disk
         previous = runCatching {
-            val row = org.json.JSONObject(disk.getString("pending", null) ?: return)
+            val row = org.json.JSONObject(disk.read() ?: return)
             val list = row.getJSONArray("dreams")
             Previous(row.getString("question"), (0 until list.length()).map { i ->
                 val key = list.getJSONArray(i)
@@ -78,11 +75,10 @@ object DreamPickup {
             forget()
             return
         }
-        if (prefs != null) {
+        disk?.let { target ->
             val keys = org.json.JSONArray()
             served.forEach { keys.put(org.json.JSONArray().put(it.nightAt).put(it.recordIds).put(it.kind)) }
-            prefs?.edit()?.putString("pending", org.json.JSONObject().put("question", question)
-                .put("dreams", keys).toString())?.apply()
+            target.write(org.json.JSONObject().put("question", question).put("dreams", keys).toString())
         }
         previous = Previous(question, served)
     }
@@ -95,7 +91,7 @@ object DreamPickup {
     @Synchronized
     fun forget() {
         previous = null
-        prefs?.edit()?.remove("pending")?.apply()
+        disk?.clear()
     }
 
     /**
@@ -138,11 +134,6 @@ class DreamPickupMarker(
     private val served: DreamServedDao,
     private val stickers: StickerDao,
 ) {
-
-    constructor(context: Context) : this(
-        MemoryDatabase.getInstance(context).dreamServedDao(),
-        MemoryDatabase.getInstance(context).stickerDao(),
-    )
 
     /**
      * Что поймала реплика: подхваченные сны и спрошенные сны, о которых она

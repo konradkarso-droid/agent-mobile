@@ -1,11 +1,9 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.gate.link.ChatPrefs
+import com.uroboros.memory.StickerDao
 import com.uroboros.llm.ConversationJournal
 import com.uroboros.llm.JournalArchiveTurn
 import com.uroboros.llm.JournalStore
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.nav.Clouds
 import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.LemmaHolder
@@ -19,7 +17,15 @@ import com.uroboros.memory.nav.PersonKey
  *
  * Ничего не хранит: лента, архив и записи читаются при каждом вызове.
  */
-class SelfGapReader(private val context: Context, private val store: JournalStore) {
+class SelfGapReader(
+    private val stickers: StickerDao,
+    private val conclusions: ConclusionDao,
+    private val dreams: DreamDao,
+    private val identity: ChatIdentity,
+    private val store: JournalStore,
+    /** Сверка заявок о себе; бросает или даёт null — облако строится без неё. */
+    private val claimChecker: suspend () -> SelfClaim.Checker?,
+) {
 
     /** Ходы для [SelfGap.of]: архив, затем открытая лента. */
     fun turns(archive: List<JournalArchiveTurn>, ribbon: List<ConversationJournal.Turn>): List<SelfGap.Turn> =
@@ -33,15 +39,14 @@ class SelfGapReader(private val context: Context, private val store: JournalStor
      * описании [Clouds].
      */
     suspend fun cloudSources(archive: List<JournalArchiveTurn>?): Clouds.Gathered {
-        val db = MemoryDatabase.getInstance(context)
         val out = ArrayList<Clouds.Source>()
-        val (kept, assertsNothing) = db.stickerDao().getAll()
+        val (kept, assertsNothing) = stickers.getAll()
             .filter { !it.reviewPending && it.rejectedAt == null }
             .partition { Clouds.keepsRecord(it.content) }
-        val ownerKey = ChatPrefs.owner(context)?.key?.id
+        val ownerKey = identity.ownerKeyId()
         kept.mapTo(out) { Clouds.fromRecord(it, ownerKey) }
-        db.conclusionDao().accepted().mapTo(out) { Clouds.ofAgent(it.text, it.nightAt) }
-        for (night in db.dreamDao().nightsWithTopics()) {
+        conclusions.accepted().mapTo(out) { Clouds.ofAgent(it.text, it.nightAt) }
+        for (night in dreams.nightsWithTopics()) {
             DreamTopic.load(night.dreamTopics).mapTo(out) { Clouds.ofAgent(it, night.nightAt) }
         }
         val turns = archive.orEmpty().map { row ->
@@ -56,7 +61,7 @@ class SelfGapReader(private val context: Context, private val store: JournalStor
         }
         // Выдумка о себе в облако агента не идёт (SelfClaim); сверка не
         // прочиталась — облако как прежде.
-        val checker = runCatching { SelfClaimReader.checker(context) }.getOrNull()
+        val checker = runCatching { claimChecker() }.getOrNull()
         val own = OwnSpeech.said(checker?.mark(turns) ?: turns)
         val (aboutSelf, notAboutSelf) = own.partition { Clouds.keepsOwn(it.sentence) }
         aboutSelf.mapNotNullTo(out) { said -> said.at?.let { Clouds.ofAgent(said.sentence, it) } }

@@ -51,6 +51,7 @@ import com.uroboros.memory.dream.Gaps
 import com.uroboros.memory.dream.DreamTopic
 import com.uroboros.memory.dream.SelfClaim
 import com.uroboros.memory.dream.SelfClaimReader
+import com.uroboros.memory.dream.checker
 import com.uroboros.memory.dream.FactsReader
 import com.uroboros.memory.Heard
 import com.uroboros.memory.MemoryDatabase

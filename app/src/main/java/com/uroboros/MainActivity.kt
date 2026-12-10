@@ -112,6 +112,7 @@ import com.uroboros.memory.dream.DreamView
 import com.uroboros.memory.dream.DreamPlot
 import com.uroboros.memory.dream.SelfClaim
 import com.uroboros.memory.dream.SelfClaimReader
+import com.uroboros.memory.dream.checker
 import com.uroboros.memory.dream.FactsReader
 import com.uroboros.memory.dream.ConclusionView
 import com.uroboros.memory.desk.DeskView

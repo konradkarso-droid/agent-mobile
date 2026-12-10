@@ -1,8 +1,11 @@
 package com.uroboros.memory.dream
 
 import android.content.Context
+import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.llm.ConversationTimes
+import com.uroboros.llm.JournalStore
 import com.uroboros.memory.MemoryDatabase
+import com.uroboros.memory.TrustedMediator
 
 /**
  * Сборка классов памяти сна из Context (L4). Сами классы (L3) Context не знают:
@@ -38,4 +41,44 @@ fun AgentRecaller(context: Context): AgentRecaller {
 fun DreamRecall(context: Context): DreamRecall {
     val db = MemoryDatabase.getInstance(context)
     return DreamRecall(db.dreamDao(), db.dreamServedDao(), db.stickerDao())
+}
+
+/** Платформенная сторона [ChatIdentity]: ключ владельца и имена лежат в предпочтениях чата. */
+class ChatPrefsIdentity(private val context: Context) : ChatIdentity {
+    override fun ownerKeyId(): String? = ChatPrefs.owner(context)?.key?.id
+    override fun names(): List<String> = ChatPrefs.names(context)
+}
+
+/** Платформенная сторона [PickupDisk]: одна строка в SharedPreferences. */
+class PrefsPickupDisk(context: Context) : PickupDisk {
+    private val prefs = context.getSharedPreferences("screen_dream_pickup", Context.MODE_PRIVATE)
+    override fun read(): String? = prefs.getString("pending", null)
+    override fun write(value: String) { prefs.edit().putString("pending", value).apply() }
+    override fun clear() { prefs.edit().remove("pending").apply() }
+}
+
+/** Вход с экрана и из службы; вызывающему нужен `import com.uroboros.memory.dream.checker`. */
+suspend fun SelfClaimReader.checker(context: Context): SelfClaim.Checker? {
+    val db = MemoryDatabase.getInstance(context)
+    return checker(ChatPrefsIdentity(context), db.stickerDao(), db.dreamDao())
+}
+
+/** Вход с экрана и из службы; вызывающему нужен `import com.uroboros.memory.dream.restore`. */
+fun DreamPickup.restore(context: Context) {
+    restore(PrefsPickupDisk(context))
+}
+
+fun DreamPickupMarker(context: Context): DreamPickupMarker {
+    val db = MemoryDatabase.getInstance(context)
+    return DreamPickupMarker(db.dreamServedDao(), db.stickerDao())
+}
+
+fun PassportReader(context: Context, mediator: TrustedMediator): PassportReader =
+    PassportReader(MemoryDatabase.getInstance(context).stickerDao(), ChatPrefsIdentity(context), mediator)
+
+fun SelfGapReader(context: Context, store: JournalStore): SelfGapReader {
+    val db = MemoryDatabase.getInstance(context)
+    return SelfGapReader(
+        db.stickerDao(), db.conclusionDao(), db.dreamDao(), ChatPrefsIdentity(context), store,
+    ) { SelfClaimReader.checker(context) }
 }
