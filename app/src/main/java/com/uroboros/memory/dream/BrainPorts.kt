@@ -26,3 +26,12 @@ interface PickupDisk {
     fun write(value: String)
     fun clear()
 }
+
+/**
+ * Выполнить несколько записей одной транзакцией: либо все, либо ни одной.
+ * Результата не возвращает — пока нужна только запись; понадобится ответ,
+ * порт придётся расширить.
+ */
+interface Transactor {
+    suspend fun inTransaction(block: suspend () -> Unit)
+}

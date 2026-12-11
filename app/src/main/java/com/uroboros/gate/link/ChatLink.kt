@@ -43,6 +43,7 @@ import com.uroboros.memory.DolmenCircle
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.GateResult
 import com.uroboros.memory.GatedAction
+import com.uroboros.memory.evaluate
 import com.uroboros.memory.desk.Promises
 import com.uroboros.memory.dream.CuriosityAsk
 import com.uroboros.memory.dream.CuriosityFollowUp

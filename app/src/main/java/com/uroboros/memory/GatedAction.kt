@@ -1,8 +1,5 @@
 package com.uroboros.memory
 
-import android.content.Context
-import android.util.Log
-
 /**
  * Единственная точка прохода для действий, требующих разрешения (item 1 + дыра №3).
  * Оборачивает ActionGate.evaluate() и ОБЯЗАТЕЛЬНО записывает ActionEvidence —
@@ -11,7 +8,8 @@ import android.util.Log
  * нечего было бы пересматривать — контрмера против "нарезки салями" не работала.
  *
  * Сам ActionGate остаётся чистым Kotlin без Android-зависимостей (юнит-тестируемым);
- * вся работа с Context/Room живёт здесь.
+ * след пишется через [ActionEvidenceDao], а Context и журнал Android подставляет
+ * GatedActionWiring.kt (L4).
  *
  * Fail-closed при сбое записи следа: если действие невозможно зафиксировать,
  * оно не выполняется. Состояние "действие произошло, но записи о нём нет" —
@@ -23,17 +21,26 @@ import android.util.Log
  */
 object GatedAction {
 
-    /** [consent] — согласие владельца на срок, если действие идёт под ним (см. [StandingConsent]). */
-    suspend fun evaluate(context: Context, request: ActionRequest, consent: StandingConsent? = null): ActionVerdict {
+    /**
+     * [consent] — согласие владельца на срок, если действие идёт под ним (см. [StandingConsent]).
+     *
+     * [onWriteFailed] сообщает о сбое записи следа для диагностики; без значения по
+     * умолчанию намеренно: путь, не подавший его, молча терял бы причину. Отказ
+     * действию это не заменяет: он следует из самого вердикта ниже.
+     */
+    suspend fun evaluate(
+        evidence: ActionEvidenceDao,
+        request: ActionRequest,
+        consent: StandingConsent? = null,
+        onWriteFailed: (ActionRequest, Exception) -> Unit,
+    ): ActionVerdict {
         val verdict = ActionGate.evaluate(request, consent = consent)
 
         return try {
-            MemoryDatabase.getInstance(context)
-                .actionEvidenceDao()
-                .insert(verdict.toEvidence(request))
+            evidence.insert(verdict.toEvidence(request))
             verdict
         } catch (e: Exception) {
-            Log.e("GatedAction", "не удалось записать ActionEvidence для ${request.type}", e)
+            onWriteFailed(request, e)
             ActionVerdict(
                 result = GateResult.DENY,
                 riskWeight = verdict.riskWeight,

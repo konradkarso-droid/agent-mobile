@@ -1,8 +1,7 @@
 package com.uroboros.memory.dream
 
-import androidx.room.withTransaction
 import com.uroboros.memory.HourglassMemory
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.memory.StickerDao
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,23 +54,24 @@ object DreamRunner {
      * словарь, остался бы без сюжетов, и отчёт ночи так и скажет.
      */
     suspend fun run(
-        db: MemoryDatabase,
+        stickers: StickerDao,
+        dreams: DreamDao,
+        transactor: Transactor,
         startedBy: NightStart,
         plotWords: DreamPlot.Words?,
         nightAt: Long = System.currentTimeMillis(),
     ): String = withContext(Dispatchers.Default) {
         try {
-            val stickers = db.stickerDao()
             HourglassMemory(stickers).migrateExpired()
             val records = stickers.getAll()
             // Недавние — ночи перед этой; сама она ещё не записана, пропускать
             // нечего. Давление сна берёт ночи на одну дальше, см. SleepPressure.measure.
-            val recent = DreamWeaver.chainsOf(db.dreamDao().ofRecentNights(DreamWeaver.FRESH_NIGHTS, 0))
-            val queue = DreamWeaver.lastDreamtOf(db.dreamDao().ofRecentNights(DreamWeaver.QUEUE_NIGHTS, 0))
+            val recent = DreamWeaver.chainsOf(dreams.ofRecentNights(DreamWeaver.FRESH_NIGHTS, 0))
+            val queue = DreamWeaver.lastDreamtOf(dreams.ofRecentNights(DreamWeaver.QUEUE_NIGHTS, 0))
             val night = DreamWeaver.weave(records, recent, queue, plotWords)
             // Притоки реки — вспомненные сны прошлой ночи (см. DreamRiver).
-            val previous = db.dreamDao().lastNight()
-            val tributaries = previous?.let { db.dreamDao().ofNight(it.nightAt) }
+            val previous = dreams.lastNight()
+            val tributaries = previous?.let { dreams.ofNight(it.nightAt) }
                 ?.filter { it.lastRecalledAt != null }
                 .orEmpty()
             val river = DreamRiver.weave(tributaries, night.dreams, records.associateBy { it.id })
@@ -102,9 +102,9 @@ object DreamRunner {
             } + river.map {
                 Dream(nightAt = nightAt, recordIds = it.joinToString(","), kind = DreamRiver.KIND)
             }
-            db.withTransaction {
-                db.dreamDao().insertNight(row)
-                db.dreamDao().insertAll(rows)
+            transactor.inTransaction {
+                dreams.insertNight(row)
+                dreams.insertAll(rows)
             }
             val plots = night.dreams.filter { it.kind == DreamWeaver.Kind.PLOT }
             val plotsLine = DreamWeaver.plotsLine(plots.map { it.recordIds.size }, plots.mapNotNull { it.core }, DreamWeaver.plotsWhy(night))

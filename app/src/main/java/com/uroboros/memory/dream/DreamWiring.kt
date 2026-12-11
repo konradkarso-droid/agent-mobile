@@ -1,6 +1,7 @@
 package com.uroboros.memory.dream
 
 import android.content.Context
+import androidx.room.withTransaction
 import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.llm.ConversationTimes
 import com.uroboros.llm.JournalStore
@@ -81,4 +82,11 @@ fun SelfGapReader(context: Context, store: JournalStore): SelfGapReader {
     return SelfGapReader(
         db.stickerDao(), db.conclusionDao(), db.dreamDao(), ChatPrefsIdentity(context), store,
     ) { SelfClaimReader.checker(context) }
+}
+
+/** Платформенная сторона [Transactor]: транзакция Room. */
+class RoomTransactor(private val db: MemoryDatabase) : Transactor {
+    override suspend fun inTransaction(block: suspend () -> Unit) {
+        db.withTransaction { block() }
+    }
 }
