@@ -11,6 +11,7 @@ import com.uroboros.memory.ActionType
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.GateResult
 import com.uroboros.memory.GatedAction
+import com.uroboros.memory.evaluate
 import com.uroboros.memory.StandingConsent
 import com.uroboros.memory.dream.CuriosityFollowUp
 import com.uroboros.memory.nav.LemmaHolder

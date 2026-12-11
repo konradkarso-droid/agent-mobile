@@ -77,7 +77,7 @@ jobs:
         "llm/Silence.kt":"L2","llm/TemplateCheck.kt":"L2","llm/WordDamage.kt":"L2",
         "memory/ActionEvidence.kt":"L0","memory/ActionEvidenceDao.kt":"L0","memory/ActionGate.kt":"L1","memory/DatabaseExporter.kt":"L2",
         "memory/DisputeClusters.kt":"L1","memory/DisputeNotice.kt":"L1","memory/DolmenCircle.kt":"L1","memory/EmergencyStop.kt":"L1",
-        "memory/GatedAction.kt":"L1","memory/HourglassMemory.kt":"L2","memory/LastStableSnapshot.kt":"L0","memory/LastStableSnapshotDao.kt":"L0",
+        "memory/GatedAction.kt":"L1","memory/GatedActionWiring.kt":"L4","memory/HourglassMemory.kt":"L2","memory/LastStableSnapshot.kt":"L0","memory/LastStableSnapshotDao.kt":"L0",
         "memory/MemoryCanary.kt":"L1","memory/MemoryDatabase.kt":"L0","memory/PrefsReviewWitnessStore.kt":"L0","memory/Prism.kt":"L1",
         "memory/ProvenanceLabels.kt":"L1","memory/RecallLines.kt":"L1","memory/RecordChunks.kt":"L0","memory/RecordNumber.kt":"L0",
         "memory/RequestCensus.kt":"L1","memory/ReviewWitness.kt":"L1","memory/RiskTrigger.kt":"L1","memory/SentenceKind.kt":"L1",

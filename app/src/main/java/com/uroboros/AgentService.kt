@@ -39,9 +39,11 @@ import com.uroboros.memory.ActionType
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.GateResult
 import com.uroboros.memory.GatedAction
+import com.uroboros.memory.evaluate
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.dream.DreamPlot
 import com.uroboros.memory.dream.DreamRunner
+import com.uroboros.memory.dream.RoomTransactor
 import com.uroboros.memory.dream.Conclusion
 import com.uroboros.memory.dream.ConclusionStep
 import com.uroboros.memory.nav.LemmaHolder
@@ -923,7 +925,7 @@ class AgentService : Service() {
             return
         }
 
-        val report = nightLock.withLock { DreamRunner.run(db, NightStart.SELF, plotWords) }
+        val report = nightLock.withLock { DreamRunner.run(db.stickerDao(), db.dreamDao(), RoomTransactor(db), NightStart.SELF, plotWords) }
         lastSelfSleep = "Уснул сам в ${clock(now)}: " + report.lineSequence().first()
         showSleepLine("Выспался.")
     }
@@ -1027,7 +1029,7 @@ class AgentService : Service() {
             // счёт без модели, а не прогон, который надо сторожить. С главного
             // потока проход уходит сам (DreamRunner, «НЕ НА ГЛАВНОМ ПОТОКЕ»).
             val dreamed = if (dreamFirst) {
-                nightLock.withLock { DreamRunner.run(db, NightStart.BUTTON, plotWords(), nightAt) }
+                nightLock.withLock { DreamRunner.run(db.stickerDao(), db.dreamDao(), RoomTransactor(db), NightStart.BUTTON, plotWords(), nightAt) }
             } else {
                 null
             }

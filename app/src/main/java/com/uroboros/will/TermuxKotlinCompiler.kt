@@ -9,6 +9,7 @@ import com.uroboros.memory.ActionRequest
 import com.uroboros.memory.ActionType
 import com.uroboros.memory.GateResult
 import com.uroboros.memory.GatedAction
+import com.uroboros.memory.evaluate
 import com.uroboros.util.DataSieve
 import com.uroboros.util.EnvironmentNoise
 import kotlinx.coroutines.withTimeoutOrNull
