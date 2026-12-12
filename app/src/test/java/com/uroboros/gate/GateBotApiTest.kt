@@ -171,4 +171,42 @@ class GateBotApiTest {
         assertEquals(222L, GateTelegram.userId(GateTelegram.userKey(222)))
         assertNull(GateTelegram.userId(GateTelegram.chatKey(222)))
     }
+
+    @Test
+    fun `голосовое разбирается - file_id и размер, в врата не идёт`() {
+        val raw = """[{"update_id":21,"message":{"message_id":9,"from":{"id":333},"chat":{"id":333,"type":"private"},"date":1760947210,
+            "voice":{"duration":12,"mime_type":"audio/ogg","file_id":"VQ1","file_unique_id":"u","file_size":20480}}}]"""
+        val m = GateBotApi.updates(TgJson.parse(raw)).single().message!!
+        assertEquals(GateBotApi.Doc("VQ1", 20480), m.voice)
+        assertNull("голосовое — не документ", m.doc)
+        assertNull(m.audio)
+        assertNull("без подписи текста нет — строку ленты соберут приборы", m.text)
+        assertFalse("голосовое — не пакет врат, needsFile про документы", GateBotApi.needsFile(m))
+    }
+
+    @Test
+    fun `голосовое с подписью несёт слова человека`() {
+        val raw = """[{"update_id":22,"message":{"message_id":10,"from":{"id":333},"chat":{"id":333,"type":"private"},"date":1760947211,
+            "caption":"Послушай, что было утром","voice":{"duration":5,"file_id":"VQ2","file_size":8192}}}]"""
+        val m = GateBotApi.updates(TgJson.parse(raw)).single().message!!
+        assertEquals("Послушай, что было утром", m.text)
+        assertEquals("VQ2", m.voice?.fileId)
+    }
+
+    @Test
+    fun `аудио разбирается - performer и title телеграма не читаются, теги снимет прибор`() {
+        val raw = """[{"update_id":23,"message":{"message_id":11,"from":{"id":333},"chat":{"id":333,"type":"private"},"date":1760947212,
+            "audio":{"duration":214,"performer":"Татьяна","title":"Боярд","mime_type":"audio/mpeg","file_id":"AQ1","file_size":8571528}}}]"""
+        val m = GateBotApi.updates(TgJson.parse(raw)).single().message!!
+        assertEquals(GateBotApi.Doc("AQ1", 8571528), m.audio)
+        assertNull(m.voice)
+        assertNull(m.doc)
+        assertFalse(GateBotApi.needsFile(m))
+    }
+
+    @Test
+    fun `сообщение без звука не притворяется звуком`() {
+        val u = parsed() // фикстура: документ, правка, группа, локация, большой файл
+        assertTrue(u.all { it.message?.voice == null && it.message?.audio == null })
+    }
 }
