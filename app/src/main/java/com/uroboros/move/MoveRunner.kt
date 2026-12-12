@@ -227,7 +227,7 @@ object MoveRunner {
                 return note("Переезд не начат: опрос телеграма не остановился за ${GATE_WAIT_MS / 1000} с")
             }
             note("Переезд: снимаю базы (разговор и ответы в телеграме ждут)")
-            val source = ProcessObjects.get(app).turns.aside { MoveAndroid.source(app, moved) }
+            val source = ProcessObjects.get(app).turns.aside("перенос на этот телефон") { MoveAndroid.source(app, moved) }
             val m = source.manifest
             val models = m.entries.count { it.kind == MoveManifest.Kind.MODEL }
             note(

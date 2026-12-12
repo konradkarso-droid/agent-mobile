@@ -125,15 +125,28 @@ class ConversationTurns(
      */
     val busy: StateFlow<Boolean> = _busy
 
-    /** Под замком хода, с отметкой [busy]. */
-    private suspend inline fun <T> locked(block: () -> T): T = lock.withLock {
+    private val _holder = MutableStateFlow<TurnHolder?>(null)
+
+    /** Кто держит замок хода сейчас; null — замок свободен. См. [TurnHolder]. */
+    val holder: StateFlow<TurnHolder?> = _holder
+
+    /**
+     * Под замком хода, с отметками [busy] и [holder]. Единственное место, где
+     * замок берётся и отпускается: отметки снимаются в `finally` вместе с ним.
+     */
+    private suspend inline fun <T> held(who: String, block: () -> T): T = lock.withLock {
+        _holder.value = TurnHolder(who, System.currentTimeMillis())
         _busy.value = true
         try {
             block()
         } finally {
             _busy.value = false
+            _holder.value = null
         }
     }
+
+    /** Ход экрана или подъём ленты. */
+    private suspend inline fun <T> locked(block: () -> T): T = held(TurnHolder.SCREEN, block)
 
     /**
      * Чужой ход под тем же замком: ход чата телеграма (gate.link.ChatLink). Ленты
@@ -144,15 +157,11 @@ class ConversationTurns(
      *
      * Возврат движка к разговору экрана — не здесь: его делает следующий ход
      * экрана (см. LlmEngine.conversationDisplaced).
+     *
+     * [who] — имя хода для экрана (см. [TurnHolder]). Значения по умолчанию
+     * нет: забытое место не соберётся.
      */
-    suspend fun <T> aside(block: suspend () -> T): T = lock.withLock {
-        _busy.value = true
-        try {
-            block()
-        } finally {
-            _busy.value = false
-        }
-    }
+    suspend fun <T> aside(who: String, block: suspend () -> T): T = held(who) { block() }
 
     init {
         // Запись уходит в отдельную корутину: хранилище ходит в базу, а держать
