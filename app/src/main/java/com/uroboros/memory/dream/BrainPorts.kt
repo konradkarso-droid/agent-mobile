@@ -1,5 +1,7 @@
 package com.uroboros.memory.dream
 
+import com.uroboros.llm.JournalArchiveTurn
+
 /**
  * Что мозгу нужно от платформы, кроме данных памяти. Мозг (L3) знает только
  * эти интерфейсы; реализации на Android лежат в L4 (DreamWiring.kt).
@@ -34,4 +36,32 @@ interface PickupDisk {
  */
 interface Transactor {
     suspend fun inTransaction(block: suspend () -> Unit)
+}
+
+/**
+ * Что мозг берёт из хода архива ленты, кроме самих полей: тексты записей
+ * памяти, поданных в ход, и служебные блоки его реплики. Как записи лежат в
+ * строке, знает хранилище ленты, а мозгу нужны готовые тексты. Строка,
+ * которую не удалось разобрать, даёт пустой список, а не отказ.
+ */
+interface ArchiveTexts {
+    /** Тексты записей, поданных в ход (RecordUse.text). */
+    fun recordTexts(row: JournalArchiveTurn): List<String>
+
+    /** Служебные блоки реплики хода (EchoCheck.serviceBlocks). */
+    fun serviceBlocks(row: JournalArchiveTurn): List<String>
+}
+
+/**
+ * Что читателю паспорта позволено делать с памятью: положить строку
+ * паспорта и принять те, что ждали решения. Читать записи, отвергать и
+ * принимать чужие строки через этот порт нельзя, и расширять его без
+ * нужды не следует: чем шире порт, тем больше власти у читателя.
+ */
+interface PassportWriter {
+    /** Положить строку паспорта; возвращает номер записи. */
+    suspend fun placePassportLine(text: String): Long
+
+    /** Принять строки паспорта, ждавшие решения; возвращает, сколько принято. */
+    suspend fun acceptWaitingPassport(): Int
 }

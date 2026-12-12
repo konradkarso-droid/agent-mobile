@@ -1,6 +1,7 @@
 package com.uroboros.llm
 
 import android.content.Context
+import com.uroboros.memory.dream.ArchiveTexts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,7 +43,7 @@ import org.json.JSONObject
  * ввода-вывода, он упорядочил бы не вызовы, а их случайное прибытие в пул
  * потоков: очередь была бы честной и бессмысленной.
  */
-class JournalStore(context: Context) {
+class JournalStore(context: Context) : ArchiveTexts {
 
     /**
      * Сама база, а не только DAO: [archive] переносит ходы и очищает
@@ -350,7 +351,7 @@ class JournalStore(context: Context) {
         val archivedAt = System.currentTimeMillis()
         archiveDao.insertAll(
             rows.map { row ->
-                JournalArchiveTurn(
+                JournalArchiveTurnRow(
                     archiveIndex = archiveIndex,
                     turnIndex = row.turnIndex,
                     userContent = row.userContent,
@@ -506,11 +507,11 @@ class JournalStore(context: Context) {
      * список — пустой: своей речи он нужен только чтобы отличить пересказ
      * записи от своих слов, и порча одного хода не должна ронять поиск.
      */
-    fun recordTexts(row: JournalArchiveTurn): List<String> =
+    override fun recordTexts(row: JournalArchiveTurn): List<String> =
         parseRecords(row.recordsJson)?.map { it.text }.orEmpty()
 
     /** Служебные блоки реплики хода архива (EchoCheck.serviceBlocks). */
-    fun serviceBlocks(row: JournalArchiveTurn): List<String> =
+    override fun serviceBlocks(row: JournalArchiveTurn): List<String> =
         EchoCheck.serviceBlocks(row.userContent, row.question, recordTexts(row))
 
     /**
