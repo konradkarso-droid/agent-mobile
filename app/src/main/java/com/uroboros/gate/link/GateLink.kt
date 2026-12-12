@@ -13,6 +13,7 @@ import com.uroboros.gate.store.GateStore
 import com.uroboros.gate.store.GateTokenStore
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
+import com.uroboros.audio.Heard
 import com.uroboros.memory.EmergencyStop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -310,6 +311,15 @@ object GateLink {
         GateClock.selfCheck(m.dateSec * 1000, System.currentTimeMillis(), GateTelegram.SERVER)?.let { note(it) }
         val doc = m.doc
         if (doc == null) {
+            // Звук без подписи слова чата не берут (gate.TgWords — «не текст»),
+            // и ход тонул целиком. Строку ленте собирают приборы по байтам
+            // (audio.Heard): измеренное, не заявленное — длительность голосового
+            // и теги музыки. Слова в записи не читаются — ASR ещё нет.
+            val sound = m.voice ?: m.audio
+            if (sound != null) {
+                heardSound(app, s, m, sound)
+                return
+            }
             ChatLink.heard(app, m, s.me)
             return
         }
@@ -375,6 +385,33 @@ object GateLink {
                 got.reply?.let { deliver(s, it, chat = m.chatId.toString()) }
             }
         }
+    }
+
+    /**
+     * Звуковое вложение (голосовое или аудио): скачать в пределах конвертных
+     * пределов, померить приборами (audio.Heard) и пустить в ленту строкой —
+     * тем же порядком, что документ без подписи (ARCHITECTURE.md §5: тихих
+     * потерь не бывает). Подпись, если человек оставил её при записи, идёт
+     * следом за строкой приборов — его слова не тонут.
+     */
+    private suspend fun heardSound(app: Context, s: Session, m: GateBotApi.Message, sound: GateBotApi.Doc) {
+        val kind = if (m.voice != null) "Голосовое" else "Аудио"
+        if (!GateTelegram.worthFetching(sound.size, KONVERT_LIMITS)) {
+            note("$kind не принято: ${sound.size} Б больше предела врат")
+            return
+        }
+        val bytes = try {
+            fetch(s, sound.fileId)
+        } catch (e: IOException) {
+            note("$kind не принято: ${GateBotApi.scrub(e.message.orEmpty(), s.token)}")
+            return
+        }
+        val measured = if (m.voice != null) Heard.voiceLine(bytes) else Heard.audioLine(bytes)
+        val text = if (m.text.isNullOrBlank()) measured else "$measured\n${m.text}"
+        note("$kind принято: ${measured.removePrefix("[").removeSuffix("]")}")
+        ChatLink.heard(
+            app, m.copy(doc = null, voice = null, audio = null, text = text), s.me,
+        )
     }
 
     private fun fetch(s: Session, fileId: String, limit: Int = KONVERT_LIMITS.maxBytes): ByteArray {

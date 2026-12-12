@@ -63,6 +63,19 @@ class BuildSelfDescriptionTest {
         assertFalse(BuildSelfDescription.DREAMS_LINE.contains("в разговоре"))
     }
 
+    /**
+     * Строка о слухе едет только с ботом: приём звука — механизм телеграма
+     * (gate.link.GateLink). Без ключа бота строка была бы ложью о себе.
+     * Граница про ASR обязана стоять в самой строке: без неё модель обещала
+     * бы понять слова.
+     */
+    @Test
+    fun `слух едет с телеграмом и честно молчит про слова`() {
+        assertTrue(BuildSelfDescription.HEARING_LINE in BuildSelfDescription.lines(1, telegram = true))
+        assertFalse(BuildSelfDescription.HEARING_LINE in BuildSelfDescription.lines(1, telegram = false))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("не слышу"))
+    }
+
     @Test
     fun `стена — текст человека, за ним строки сборки`() {
         assertEquals("стена\nа\nб", BuildSelfDescription.compose("стена", listOf("а", "б")))

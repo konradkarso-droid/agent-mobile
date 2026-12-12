@@ -110,6 +110,11 @@ object GateBotApi {
      * [replyToTopicRoot] — сообщение, на которое «ответ», — служебное создание
      * ветки форума (`forum_topic_created`): так телеграм помечает каждое
      * сообщение ветки, и ответом оно не является (см. [TgWords]).
+     *
+     * ВЛОЖЕНИЯ ЗВУКА. Голосовое ([voice]) и аудио ([audio]) — не документы:
+     * телеграм присылает их отдельными полями, у голосового нет имени файла.
+     * В врата (пакеты) они не идут — [needsFile] остаётся про документы; их
+     * скачивает и меряет гейт отдельно (gate.link.GateLink + audio.Heard).
      */
     data class Message(
         val chatId: Long,
@@ -120,6 +125,8 @@ object GateBotApi {
         val edited: Boolean,
         val dateSec: Long,
         val doc: Doc?,
+        val voice: Doc? = null,
+        val audio: Doc? = null,
         val messageId: Long = 0,
         val chatType: String? = null,
         val chatTitle: String? = null,
@@ -156,6 +163,11 @@ object GateBotApi {
         val chatId = TgJson.long(chat["id"]) ?: return null
         val from = TgJson.obj(m["from"])
         val doc = TgJson.obj(m["document"])?.let { d -> TgJson.str(d["file_id"])?.let { Doc(it, TgJson.long(d["file_size"]), TgJson.str(d["file_name"])) } }
+        // Голосовое и аудио: поля телеграма (file_id/размер); длительность в
+        // JSON телеграма объявлена, а не измерена — в строку ленты идёт своя
+        // мера приборов (audio.Heard), это поле не читается.
+        val voice = TgJson.obj(m["voice"])?.let { v -> TgJson.str(v["file_id"])?.let { Doc(it, TgJson.long(v["file_size"])) } }
+        val audio = TgJson.obj(m["audio"])?.let { a -> TgJson.str(a["file_id"])?.let { Doc(it, TgJson.long(a["file_size"])) } }
         val reply = TgJson.obj(m["reply_to_message"])
         return Message(
             chatId = chatId,
@@ -166,6 +178,8 @@ object GateBotApi {
             edited = edited,
             dateSec = TgJson.long(m["date"]) ?: 0L,
             doc = doc,
+            voice = voice,
+            audio = audio,
             messageId = TgJson.long(m["message_id"]) ?: 0L,
             chatType = TgJson.str(chat["type"]),
             chatTitle = TgJson.str(chat["title"]),
@@ -174,7 +188,10 @@ object GateBotApi {
             fromIsBot = from?.let { TgJson.bool(it["is_bot"]) } == true,
             fromFirstName = from?.let { TgJson.str(it["first_name"]) },
             fromLastName = from?.let { TgJson.str(it["last_name"]) },
-            text = TgJson.str(m["text"]) ?: doc?.let { TgJson.str(m["caption"]) },
+            // Подпись (caption) — слова человека при любом вложении: документ,
+            // голосовое, аудио. Без подписи текста нет — строку ленты соберёт
+            // гейт по вложению (gate.link.GateLink).
+            text = TgJson.str(m["text"]) ?: (doc ?: voice ?: audio)?.let { TgJson.str(m["caption"]) },
             entities = TgJson.list(m["entities"] ?: m["caption_entities"]).orEmpty().mapNotNull { e -> entity(TgJson.obj(e)) },
             replyToFromId = reply?.let { TgJson.obj(it["from"]) }?.let { TgJson.long(it["id"]) },
             replyToMessageId = reply?.let { TgJson.long(it["message_id"]) },
