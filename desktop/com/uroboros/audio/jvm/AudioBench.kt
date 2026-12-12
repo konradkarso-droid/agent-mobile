@@ -25,8 +25,14 @@ object AudioBench {
 
     @JvmStatic
     fun main(args: Array<String>) {
+        val measureIdx = args.indexOf("--замер")
+        if (measureIdx >= 0) {
+            val dir = args.getOrNull(measureIdx + 1) ?: run { println("замер: не назван каталог (AudioBench --замер каталог)"); return }
+            Measure.run(dir)
+            return
+        }
         val path = args.firstOrNull { !it.startsWith("--") }
-            ?: run { println("путь к файлу: AudioBench файл.{wav,ogg,opus} [--играть]"); return }
+            ?: run { println("путь к файлу: AudioBench файл.{wav,ogg,opus} [--играть] · или --замер каталог"); return }
         val bytes = File(path).readBytes()
         val parsed = Wav.read(bytes)
         val (pcm, sr) = when {
