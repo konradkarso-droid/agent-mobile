@@ -4,7 +4,6 @@ import com.uroboros.memory.StickerDao
 import com.uroboros.llm.ConversationJournal
 import com.uroboros.llm.JournalArchiveTurn
 import com.uroboros.memory.Sticker
-import com.uroboros.memory.TrustedMediator
 import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.memory.nav.NameClaim
@@ -23,7 +22,7 @@ import kotlinx.coroutines.sync.withLock
 class PassportReader(
     private val stickers: StickerDao,
     private val identity: ChatIdentity,
-    private val mediator: TrustedMediator,
+    private val writer: PassportWriter,
 ) {
 
     /** Строка прибора и сколько строк встало в стену на этом вызове (тогда стену надо перечитать). */
@@ -41,7 +40,7 @@ class PassportReader(
         val dao = stickers
         // Строки, ждавшие решения человека с прежнего порядка, — принять: иначе
         // они держали бы свой вид паспорта занятым и в стену не вставали.
-        val woke = mediator.acceptWaitingPassport()
+        val woke = writer.acceptWaitingPassport()
         val said = archive.orEmpty().map { Passport.Said(it.agentContent, it.question) } +
             ribbon.map { Passport.Said(it.agentContent, it.question) }
         val namings = Passport.namings(said)
@@ -53,7 +52,7 @@ class PassportReader(
             Passport.Existing(it.content, pending = it.reviewPending, rejected = it.rejectedAt != null)
         }
         val proposed = Passport.proposals(Passport.chosenName(namings), owner, nickname, existing)
-        val placed = proposed.map { text -> mediator.placePassportLine(text) to text }
+        val placed = proposed.map { text -> writer.placePassportLine(text) to text }
         val after = existing + proposed.map { Passport.Existing(it, pending = false, rejected = false) }
         val line = Passport.meterLine(namings, owner, nickname, after) + Passport.placedNote(placed, woke) +
             (if (archive == null) " · архив ленты не прочитался — имя искалось только в открытой ленте" else "")

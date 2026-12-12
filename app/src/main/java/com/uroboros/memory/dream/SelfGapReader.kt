@@ -3,7 +3,6 @@ package com.uroboros.memory.dream
 import com.uroboros.memory.StickerDao
 import com.uroboros.llm.ConversationJournal
 import com.uroboros.llm.JournalArchiveTurn
-import com.uroboros.llm.JournalStore
 import com.uroboros.memory.nav.Clouds
 import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.LemmaHolder
@@ -22,7 +21,7 @@ class SelfGapReader(
     private val conclusions: ConclusionDao,
     private val dreams: DreamDao,
     private val identity: ChatIdentity,
-    private val store: JournalStore,
+    private val texts: ArchiveTexts,
     /** Сверка заявок о себе; бросает или даёт null — облако строится без неё. */
     private val claimChecker: suspend () -> SelfClaim.Checker?,
 ) {
@@ -53,9 +52,9 @@ class SelfGapReader(
             OwnSpeech.Turn(
                 answer = row.agentContent,
                 question = row.question,
-                records = store.recordTexts(row),
+                records = texts.recordTexts(row),
                 at = Coordinates.turnTime(row.at, row.question, row.archivedAt) { null }.at,
-                serviceBlocks = store.serviceBlocks(row),
+                serviceBlocks = texts.serviceBlocks(row),
                 dreamNote = row.dreamNote,
             )
         }

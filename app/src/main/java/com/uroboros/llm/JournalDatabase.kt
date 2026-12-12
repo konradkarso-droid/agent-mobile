@@ -11,7 +11,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * База под разговор — отдельный файл, не тот, в котором память.
  *
  * Таблиц здесь две: активная лента ([JournalTurn]) и архив закрытых
- * разговоров ([JournalArchiveTurn]). Они в ОДНОЙ базе намеренно: закрытие
+ * разговоров ([JournalArchiveTurnRow]). Они в ОДНОЙ базе намеренно: закрытие
  * разговора переносит ходы из первой во вторую и очищает первую, и эти два
  * действия обязаны быть неделимы. Через два файла атомарности нет — там
  * понадобился бы собственный журнал переноса, чтобы отличить «перенесено» от
@@ -50,7 +50,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * файл не нужно.
  */
 @Database(
-    entities = [JournalTurn::class, JournalArchiveTurn::class],
+    entities = [JournalTurn::class, JournalArchiveTurnRow::class],
     version = JournalDatabase.SCHEMA_VERSION,
     exportSchema = false
 )
@@ -111,7 +111,7 @@ abstract class JournalDatabase : RoomDatabase() {
 
         /**
          * Версия 3: таблица `journal_archive_turns` — архив закрытых
-         * разговоров ([JournalArchiveTurn]).
+         * разговоров ([JournalArchiveTurnRow]).
          *
          * Понадобилась, когда закрытие разговора человеком перестало быть
          * удалением. Раньше нажатие стирало строки ленты, и ответы агента
@@ -123,7 +123,7 @@ abstract class JournalDatabase : RoomDatabase() {
          * не потеря: до появления таблицы закрытые разговоры не хранились
          * нигде, восстанавливать нечего.
          *
-         * Текст запроса должен слово в слово отвечать [JournalArchiveTurn]:
+         * Текст запроса должен слово в слово отвечать [JournalArchiveTurnRow]:
          * Room при открытии сверяет настоящую схему с ожидаемой и при
          * расхождении отказывается открывать базу. Отсюда обратные кавычки,
          * `NOT NULL` у каждого столбца (в сущности нет ни одного

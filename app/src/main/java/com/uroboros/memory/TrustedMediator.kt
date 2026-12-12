@@ -1,6 +1,7 @@
 package com.uroboros.memory
 
 import android.content.Context
+import com.uroboros.memory.dream.PassportWriter
 import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.RecallRequest
 
@@ -118,7 +119,7 @@ class TrustedMediator(
      * сторону), а не наоборот.
      */
     private val ownerKey: () -> String? = { null },
-) {
+) : PassportWriter {
     private val dao = MemoryDatabase.getInstance(context).stickerDao()
 
     /**
@@ -288,7 +289,7 @@ class TrustedMediator(
      *
      * @return номер записи.
      */
-    suspend fun placePassportLine(text: String): Long =
+    override suspend fun placePassportLine(text: String): Long =
         hourglass.insertPassportLine(
             Sticker(
                 content = text,
@@ -305,7 +306,7 @@ class TrustedMediator(
      * принимал человек; возвращает, сколько принято. Проброс — см.
      * StickerDao.acceptPendingPassport.
      */
-    suspend fun acceptWaitingPassport(): Int = dao.acceptPendingPassport()
+    override suspend fun acceptWaitingPassport(): Int = dao.acceptPendingPassport()
 
     /**
      * Достать текст похожей записи по номеру.

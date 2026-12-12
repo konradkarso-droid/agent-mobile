@@ -71,7 +71,7 @@ jobs:
         "llm/ChatTemplates.kt":"L2","llm/ConversationJournal.kt":"L2","llm/ConversationTimes.kt":"L2","llm/ConversationTurns.kt":"L2",
         "llm/EchoCheck.kt":"L2","llm/EchoIntercept.kt":"L2","llm/EngineActivity.kt":"L5","llm/EngineLines.kt":"L2",
         "llm/EvalCores.kt":"L2","llm/ForeignSelf.kt":"L2","llm/GenerationEnd.kt":"L2","llm/GenerationThreads.kt":"L4",
-        "llm/Glance.kt":"L2","llm/GlanceDesk.kt":"L2","llm/JournalArchiveTurn.kt":"L2","llm/JournalDatabase.kt":"L0",
+        "llm/Glance.kt":"L2","llm/GlanceDesk.kt":"L2","llm/JournalArchiveTurn.kt":"L2","llm/JournalArchiveTurnRow.kt":"L0","llm/JournalDatabase.kt":"L0",
         "llm/JournalOverwrite.kt":"L2","llm/JournalStore.kt":"L0","llm/JournalTurn.kt":"L2","llm/LlmEngine.kt":"L2",
         "llm/ModelFolder.kt":"L2","llm/RecordChunkStore.kt":"L0","llm/RecordSplit.kt":"L2","llm/ResidentMemory.kt":"L2",
         "llm/Silence.kt":"L2","llm/TemplateCheck.kt":"L2","llm/WordDamage.kt":"L2",
