@@ -9,9 +9,11 @@
 //     M — файлы, объявленные в MAP (единственное место истины о слоях —
 //     .github/workflows/audit.yml). Паритет = точное совпадение множеств:
 //     ни необъявленных, ни пропавших. Правило перенесено как есть.
-//   - КАНАЛ A «андроид-импорт в мозге»: файл слоя L1/L3 импортирует android.*,
-//     androidx.* или java.io.File (или содержит Thread()). Блокировщик
-//     переноса мозга на десктоп.
+//   - КАНАЛ A «андроид-импорт в мозге»: файл слоя L1/L3 импортирует android.*
+//     или androidx.* (или содержит Thread()). Блокировщик переноса мозга на
+//     десктоп. java.io.File блокировщиком НЕ считается: он есть и в JVM на
+//     десктопе, поэтому идёт в «долг шва» ([IO]); путь к файлу мозгу должен
+//     приходить снаружи.
 //   - КАНАЛ C «мозг конструирует/ест строку из чужого файла»: файл L1/L3
 //     ссылается в коде (без комментариев/строк) на имя класса с @Entity,
 //     определённого в ДРУГОМ файле. Каналы A и C — РАЗНЫЕ блокировщики,
@@ -22,6 +24,9 @@
 //
 // ЧЕГО ПРИБОР НЕ УМЕЕТ (CHECKLIST п.8, границы лежат рядом с механизмом):
 //   - НЕ видит reflection и динамические импорты;
+//   - не видит путь, зашитый строкой: файл мозга с java.io.File и без
+//     android-импорта проходит как долг шва, даже если путь годится только
+//     телефону (путь из Context поймает импорт Context);
 //   - вырезание комментариев/строк для канала C может пропустить ссылку
 //     внутри строкового литерала;
 //   - канал C не различает «конструирует vs читает поля»;
@@ -34,7 +39,7 @@
 //     карта предварительна.
 //
 // БАЗЛАЙН: tools/audit/baseline-A.txt — список файлов канала A, снятый
-// прогоном на main 2026-12-09 (21 файл, существующий долг). CI валит PR
+// прибором (--emit-baseline) как существующий долг. CI валит PR
 // только если в канале A появился файл, которого НЕТ в базлайне (регрессия),
 // или сломался паритет N/M, или прибор упал/промолчал. Уменьшение канала A —
 // правка baseline-A.txt, видимая в диффе PR. После мерджа чисток канала A
@@ -66,10 +71,7 @@
 //
 // ПЕРЕСЪЁМ БАЗЛАЙНА: ./tools/audit/run.sh --emit-baseline tools/audit/baseline-A.txt
 // — прибор сам записывает список канала A (не руками), регрессия в этом
-// прогоне не сверяется. Снимок на 2026-12-09 (после мерджа #219/#220/#222):
-// 21 файл, K=26, N=M=305 — паритет ✅ (JudgeVerdictRow объявлен L0 хотфиксом
-// #222 — доставкой незапушенного коммита обвязки; до него разрыв ловился
-// каждым прогоном).
+// прогоне не сверяется. Числа последнего снимка — в tools/audit/README.md.
 // ============================================================================
 
 import java.io.File
@@ -85,7 +87,7 @@ private const val EXIT_A_REGRESSION = 6
 private const val EXIT_BASELINE = 7
 private const val EXIT_USAGE = 64
 
-/** Импорт «андроида» в файле: android.*, androidx.*, java.io.File. */
+/** Импорт «андроида» в файле: android.*, androidx.*, java.io.File (последний — только долг шва). */
 private val IMP = Regex(
     """^\s*import\s+(android\.[\w.]+|androidx\.[\w.]+|java\.io\.File)\s*$""",
     setOf(RegexOption.MULTILINE)
@@ -94,8 +96,10 @@ private val IMP = Regex(
 private val THR = Regex("""\bThread\s*\(""")
 /** UI-импорты: допустимы только в L5. */
 private val UI = Regex("""android\.(widget|view)\.|androidx\.appcompat|databinding""")
+/** Стандартная библиотека JVM: на десктопе работает, поэтому не блокировщик канала A. */
+private const val JVM_FILE = "java.io.File"
 /** Долг шва (перенос не блокируют, но в адаптер их придётся унести). */
-private val IO = setOf("java.io.File", "android.os.Handler", "Thread()")
+private val IO = setOf(JVM_FILE, "android.os.Handler", "Thread()")
 /** Что разрешено в L0: Room, Context, аннотации androidx. */
 private fun ok0(h: String) =
     h.startsWith("androidx.room") || h == "android.content.Context" || h.startsWith("androidx.annotation")
@@ -392,7 +396,7 @@ fun main(args: Array<String>) {
             rows.add(Row(rel, "?", hits, emptyList(), "⚠️ слой не объявлен в карте"))
             continue
         }
-        val pureBad = if (layer == "L1" || layer == "L3") hits.toList() else emptyList()
+        val pureBad = if (layer == "L1" || layer == "L3") hits.filter { it != JVM_FILE } else emptyList()
         val uiBad = if (layer != "L5") hits.filter { UI.containsMatchIn(it) } else emptyList()
         val l0Bad = if (layer == "L0") hits.filter { !ok0(it) } else emptyList()
         val ioBad = if (layer in setOf("L0", "L1", "L2", "L3")) hits.filter { it in IO } else emptyList()
@@ -549,7 +553,7 @@ fun main(args: Array<String>) {
     if (emitBaselinePath != null) {
         println("📎 БАЗЛАЙН ПЕРЕСНЯТ: ${chanAPaths.size} файлов канала A записано в $emitBaselinePath (регрессия в этом прогоне не сверялась — снимок и есть предмет сверки).")
     } else {
-        println("### 🎯 Базлайн канала A: $baselinePath (${baselineCount} файлов, снят прогоном прибора на main 2026-12-09)")
+        println("### 🎯 Базлайн канала A: $baselinePath (${baselineCount} файлов)")
         if (newInA.isNotEmpty()) {
             println("🚨 РЕГРЕССИЯ КАНАЛА A: файлы в канале A вне базлайна:")
             for (p in newInA) println("- $p")
