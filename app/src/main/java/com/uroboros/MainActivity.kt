@@ -60,6 +60,7 @@ import com.uroboros.llm.JournalArchiveTurn
 import com.uroboros.llm.JournalStore
 import com.uroboros.llm.GenerationThreads
 import com.uroboros.llm.LlmEngine
+import com.uroboros.llm.TurnHolder
 import com.uroboros.llm.RecordSplit
 import com.uroboros.llm.RecordChunkStore
 import com.uroboros.memory.RecallLines
@@ -3622,7 +3623,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderProgress() {
-        val text = turnProgress ?: journal.pendingWeb?.progress
+        // Замок хода один. Если его держит не экран, а наш ход уже нажат
+        // (turnProgress), то наш ход стоит в очереди и не генерирует:
+        // «Идёт генерация…» было бы неправдой. Веб-поиск замка не берёт, его
+        // строка остаётся как есть.
+        val other = turns.holder.value?.takeIf { it.who != TurnHolder.SCREEN }
+        val web = journal.pendingWeb?.progress
+        val text = if (other != null) {
+            val line = other.line(waiting = turnProgress != null) {
+                SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(it))
+            }
+            if (web != null) "$line\n$web" else line
+        } else {
+            turnProgress ?: web
+        }
         if (text == null) {
             binding.textProgress.visibility = View.GONE
             binding.textProgress.text = ""
@@ -4803,6 +4817,11 @@ class MainActivity : AppCompatActivity() {
         // один (см. restartBlocked).
         lifecycleScope.launch {
             turns.busy.collect { busy -> binding.buttonRestart.isEnabled = !busy }
+        }
+        // Чей ход держит замок — в строке хода под строкой железа (см.
+        // renderProgress): серая «Начать заново» сама причину не называет.
+        lifecycleScope.launch {
+            turns.holder.collect { renderProgress() }
         }
         // Строка «Первым:» приходит от тела агента (AgentService.initiativeLine).
         lifecycleScope.launch {

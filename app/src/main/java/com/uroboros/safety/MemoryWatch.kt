@@ -110,7 +110,7 @@ object MemoryWatch {
             is MemoryPressure.Decision.Hold -> p.edit().putString(HOLD, "${d.why} (${clock(reading.at)})").apply()
             is MemoryPressure.Decision.Unload -> {
                 // За замком — заново: пока ждали, мог начаться суд или открыться экран.
-                val done = objects.turns.aside {
+                val done = objects.turns.aside("разгрузка модели по памяти") {
                     if (screenShown || AgentService.state.value is AgentService.RunState.Running) false
                     else engine.unloadForMemory()
                 }

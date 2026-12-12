@@ -863,7 +863,7 @@ object ChatLink {
         val wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "uroboros:chat").apply { setReferenceCounted(false) }
         wake.acquire(WAKE_MS)
         val generated = try {
-            objects.turns.aside {
+            objects.turns.aside("телеграм") {
                 // За замком — заново: пока ждали, мог начаться суд, сработать стоп,
                 // нагреться телефон или выгрузиться модель по сигналу памяти (safety.MemoryWatch).
                 haltReason(app)?.let { Generated(null, it) }
