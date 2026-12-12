@@ -3,32 +3,44 @@ package com.uroboros.audio.jvm
 import com.uroboros.audio.Ogg
 
 /**
- * Декод Ogg/Opus → PCM на настольном слое: контейнер разбирает прибор Ogg
- * (чистая логика), пакеты декодирует Concentus — единственный чистый
+ * Декод Ogg/Opus → PCM 16 кГц на настольном слое: контейнер разбирает прибор
+ * Ogg (чистая логика), пакеты декодирует Concentus — единственный чистый
  * JVM-Opus. Концентус — не зависимость репо, а скачанный бинарник стенда:
  * как у GGUF, вес не лежит в репо — приносит tools/audio/get_concentus.sh.
  * Склейка через рефлексию: стенд собирается и без jar, при его отсутствии
  * декод честно отказывает с причиной, а не падает.
  *
- * ЧЕГО НЕ УМЕЕТ: стерео сводит в моно усреднением (приборы моно); Opus
- * декодирует на 48 кГц — пересэмплирования нет, приборы принимают свою
- * частоту; Chained-потоки и мультиплекс — границы прибора Ogg.
+ * ДЕКОД В 16 кГц, НЕ в 48: пороги приборов (провалы, тональность, сетка
+ * слов отпечатка) ОБЪЯВЛЕННЫЕ на сетке 16 кГц — декод стенда обязан
+ * подавать приборам их сетку, иначе замер «та же запись» на 48 кГц рвётся
+ * о чужие ступени слов (поймано дымом замера: 0.000). Opus декодируется в
+ * 48 кГц и сводится усреднением по тройкам (бокс-фильтр, без эллиптики):
+ * для приборов стенда достаточно, границы объявлены честно. Приложение
+ * спросит 16 кГц у MediaCodec сразу — двойного сведения там не будет.
+ *
+ * ЧЕГО НЕ УМЕЕТ: стерео сводит в моно усреднением (приборы моно);
+ * ресемпл — бокс по тройкам, а не фильтр: живой материал с заметной
+ * энергией выше 8 кГц получает лёгкое проседание яркости — для замера
+ * порогов это честнее, чем чужая сетка; Chained-потоки и мультиплекс —
+ * границы прибора Ogg.
  *
  * Где сверено: RoundTrip — круг PCM → Opus → Ogg → PCM против
- * Concentus-энкодера; живые файлы libopus (ffmpeg) — стендовый прогон.
+ * Concentus-энкодера (длины байт-в-байт, огибающая 0.98); живые файлы
+ * libopus (ffmpeg) — стендовый прогон; сверка Concentus против libopus
+ * — docs/audio.md, «Где сверено».
  */
 object OggOpus {
 
     private const val CONCENTUS = "io.github.jaredmdobson.concentus.OpusDecoder"
     private const val HOW = "нет Concentus — скачай: tools/audio/get_concentus.sh"
 
-    /** Итог декода: PCM 48 кГц моно в −1..1 или причина отказа. */
+    /** Итог декода: PCM 16 кГц моно в −1..1 или причина отказа. */
     sealed class Result {
         data class Ok(val pcm: DoubleArray, val sampleRate: Int) : Result()
         data class Refuse(val reason: String) : Result()
     }
 
-    /** Декодировать файл целиком: пакеты → PCM, preskip и хвост обрезаны. */
+    /** Декодировать файл целиком: пакеты → PCM 48 кГц → 16 кГц. */
     fun decode(bytes: ByteArray): Result {
         val decoderClass = try {
             Class.forName(CONCENTUS)
@@ -73,11 +85,19 @@ object OggOpus {
         val want = ((stream.lastGranule - stream.firstGranule - head.preSkip).coerceAtLeast(0)).toInt()
         val pcmSrc = out.toDoubleArray()
         if (pcmSrc.size <= start) return Result.Refuse("декод тише расчёта: ${pcmSrc.size} сэмплов")
-        val len = minOf(warmLen(pcmSrc.size - start, want), pcmSrc.size - start)
-        return Result.Ok(pcmSrc.copyOfRange(start, start + len), 48000)
+        val len = minOf(pcmSrc.size - start, if (want > 0) want else pcmSrc.size - start)
+        return Result.Ok(to16k(pcmSrc, start, len), 16000)
     }
 
-    private fun warmLen(have: Int, want: Int): Int = if (want > 0) minOf(have, want) else have
+    /** 48 кГц → 16 кГц: усреднение по тройкам (бокс), без фильтров. */
+    fun to16k(src: DoubleArray, from: Int, len: Int): DoubleArray {
+        val outLen = len / 3
+        val out = DoubleArray(outLen)
+        for (i in 0 until outLen) {
+            out[i] = (src[from + 3 * i] + src[from + 3 * i + 1] + src[from + 3 * i + 2]) / 3.0
+        }
+        return out
+    }
 
     /** Concentus в classpath? Для меню и честных строк стенда. */
     fun present(): Boolean = try {

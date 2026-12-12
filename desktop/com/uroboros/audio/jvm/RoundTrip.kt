@@ -75,16 +75,17 @@ object RoundTrip {
         when (back) {
             is OggOpus.Result.Refuse -> println("декод отказал: ${back.reason}")
             is OggOpus.Result.Ok -> {
-                // транспорт меряют: 1) длины — байт-в-байт; 2) корреляция
-                // ОГИБАЮЩЕЙ (10 мс, фазонезависима — по-сэмпловый пирс на
-                // вибрато ловит ложные пики на периодах сигнала); 3) сэмплы
-                // при найденном лаге — для сведения
-                val trimmed = pcm.copyOfRange(312, pcm.size)
+                // декод даёт 16 кГц (сетка приборов) — оригинал сводим той же
+                // тройкой: транспорт меряют 1) длины, 2) корреляция ОГИБАЮЩЕЙ
+                // (10 мс, фазонезависима), 3) сэмплы при найденном лаге — для
+                // сведения (вибрато ловит ложные пики на периодах сигнала)
+                val trimmed48 = pcm.copyOfRange(312, pcm.size)
+                val trimmed = OggOpus.to16k(trimmed48, 0, trimmed48.size)
                 if (trimmed.size != back.pcm.size) {
                     println("круг: длины НЕ сошлись: ${trimmed.size} против ${back.pcm.size} — транспорт ПОЛОМАН")
                     return
                 }
-                println("круг: длины сошлись — ${back.pcm.size} сэмплов")
+                println("круг: длины сошлись — ${back.pcm.size} сэмплов (16 кГц)")
                 val eA = envelope(trimmed)
                 val eB = envelope(back.pcm)
                 var bestEnv = 0.0 to 0
@@ -102,9 +103,9 @@ object RoundTrip {
         }
     }
 
-    /** Огибающая: скользящее RMS окном 10 мс, точка каждые 10 мс (480 отсчётов). */
+    /** Огибающая: скользящее RMS окном 10 мс (160 отсчётов на 16 кГц). */
     private fun envelope(x: DoubleArray): DoubleArray {
-        val w = 480
+        val w = 160
         val out = DoubleArray(x.size / w)
         for (k in out.indices) {
             var s = 0.0
@@ -114,21 +115,21 @@ object RoundTrip {
         return out
     }
 
-    /** Пирсон двух сигналов с поиском фазы в ±20 мс: пик и его лаг. */
+    /** Пирсон двух сигналов с поиском фазы в ±20 мс (16 кГц): пик и его лаг. */
     private fun bestCorrelation(a: DoubleArray, b: DoubleArray): Pair<Double, Int> {
-        val m = minOf(a.size, b.size) - 9600 // края (вибрато-старт, хвост) не меряем
-        if (m <= 48000) return 0.0 to 0
+        val m = minOf(a.size, b.size) - 3200 // края (вибрато-старт, хвост) не меряем
+        if (m <= 16000) return 0.0 to 0
         var bestR = 0.0
         var bestLag = 0
-        var lag = -960
-        while (lag <= 960) {
-            val r = pearson(a, b, 4800 + lag, 4800, m)
+        var lag = -320
+        while (lag <= 320) {
+            val r = pearson(a, b, 1600 + lag, 1600, m)
             if (r > bestR) { bestR = r; bestLag = lag }
             lag += 8
         }
         lag = bestLag - 8
         while (lag <= bestLag + 8) { // тонкая фаза вокруг найденного пика
-            val r = pearson(a, b, 4800 + lag, 4800, m)
+            val r = pearson(a, b, 1600 + lag, 1600, m)
             if (r > bestR) { bestR = r; bestLag = lag }
             lag++
         }
