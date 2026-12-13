@@ -1,5 +1,6 @@
 package com.uroboros.audio.android
 
+import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -41,7 +42,10 @@ object MicRecorder {
     /**
      * Начать запись: null — пишем, строка — названная причина отказа.
      * Причины не пустота: экран назовёт их, слух промолчит честно.
+     * Разрешение микрофона проверяет ЭКРАН до вызова (MainActivity,
+     * checkSelfPermission) — здесь остаётся честный отказ строкой.
      */
+    @SuppressLint("MissingPermission") // экран уже проверил RECORD_AUDIO; отказ — строкой ниже
     fun begin(): String? {
         if (recording) return "запись уже идёт"
         val rate = AudioKind.SAMPLE_RATE
