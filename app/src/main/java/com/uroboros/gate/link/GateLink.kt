@@ -1,6 +1,8 @@
 package com.uroboros.gate.link
 
 import android.content.Context
+import com.uroboros.audio.Heard
+import com.uroboros.audio.android.LrclibHttp
 import com.uroboros.audio.android.OpusMediaCodec
 import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.gate.GateBotApi
@@ -15,7 +17,6 @@ import com.uroboros.gate.store.GateStore
 import com.uroboros.gate.store.GateTokenStore
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
-import com.uroboros.audio.Heard
 import com.uroboros.memory.EmergencyStop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -419,7 +420,9 @@ object GateLink {
         val measured = if (m.voice != null) {
             Heard.voiceLine(bytes, OpusMediaCodec, WhisperOnPhone.asr(app))
         } else {
-            Heard.audioLine(bytes)
+            // Музыка: теги — прибор; текст песни — LRCLIB по шву (п. 6
+            // плана): слова трека — те же слова записи, что у голосового.
+            Heard.audioLine(bytes, LrclibHttp)
         }
         val text = if (m.text.isNullOrBlank()) measured else "$measured\n${m.text}"
         // Экран врат — сводка, лента — весь текст: слова не заливают экран
