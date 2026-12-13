@@ -149,12 +149,24 @@ class HangPlaceTest {
     }
 
     @Test
-    fun `кадров нашего кода больше предела — показан предел и остаток`() {
-        val frames = (1..HangPlace.OWN_SHOWN + 2).joinToString("\n") { "  at com.uroboros.A.f$it(A.kt:$it)" }
+    fun `кадров нашего кода немного больше верхних — показаны все, без пропуска`() {
+        val total = HangPlace.OWN_SHOWN + HangPlace.OWN_BOTTOM_SHOWN
+        val frames = (1..total).joinToString("\n") { "  at com.uroboros.A.f$it(A.kt:$it)" }
+        val text = HangPlace.lines(reading(trace("\"main\" prio=5 tid=1 Runnable\n$frames")), moment)
+        assertTrue(text, text.contains("· A.f$total (A.kt:$total)"))
+        assertFalse(text, text.contains("пропущено"))
+    }
+
+    @Test
+    fun `кадров нашего кода много — верхние, пропуск с числом и самые внешние`() {
+        val total = HangPlace.OWN_SHOWN + HangPlace.OWN_BOTTOM_SHOWN + 4
+        val frames = (1..total).joinToString("\n") { "  at com.uroboros.A.f$it(A.kt:$it)" }
         val text = HangPlace.lines(reading(trace("\"main\" prio=5 tid=1 Runnable\n$frames")), moment)
         assertTrue(text, text.contains("· A.f${HangPlace.OWN_SHOWN} (A.kt:${HangPlace.OWN_SHOWN})"))
         assertFalse(text, text.contains("· A.f${HangPlace.OWN_SHOWN + 1} "))
-        assertTrue(text, text.contains("· … и ещё 2"))
+        assertTrue(text, text.contains("· … пропущено 4"))
+        assertTrue(text, text.contains("· A.f$total (A.kt:$total)"))
+        assertTrue(text, text.contains("· A.f${total - HangPlace.OWN_BOTTOM_SHOWN + 1} "))
     }
 
     @Test

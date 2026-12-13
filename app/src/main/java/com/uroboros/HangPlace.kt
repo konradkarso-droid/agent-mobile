@@ -79,6 +79,14 @@ object HangPlace {
     /** Сколько кадров нашего кода главного потока показывать. Объявленное число, не подобранное. */
     const val OWN_SHOWN = 6
 
+    /**
+     * Сколько самых внешних кадров нашего кода показывать после верхних.
+     * Объявленное число, не подобранное: нижний кадр называет, кто начал
+     * работу (служба, экран, чат), а верхние кадры показывают только, где она
+     * стояла; без нижних не видно, откуда она взялась.
+     */
+    const val OWN_BOTTOM_SHOWN = 3
+
     /** Сколько кадров нашего кода держателя замка показывать. Объявленное число, не подобранное. */
     const val HOLDER_SHOWN = 3
 
@@ -174,7 +182,11 @@ object HangPlace {
             } else {
                 out += "наш код, сверху вниз:"
                 own.take(OWN_SHOWN).forEach { out += "· ${short(it)}" }
-                if (own.size > OWN_SHOWN) out += "· … и ещё ${own.size - OWN_SHOWN}"
+                val rest = own.drop(OWN_SHOWN)
+                val bottom = rest.takeLast(OWN_BOTTOM_SHOWN)
+                val skipped = rest.size - bottom.size
+                if (skipped > 0) out += "· … пропущено $skipped"
+                bottom.forEach { out += "· ${short(it)}" }
             }
             engineCall(main)?.let { out += "в движке: $it — ${engineWord(main)}" }
             main.heldBy?.let { tid -> out += holderLine(tid, all) }
