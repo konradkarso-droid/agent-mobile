@@ -2,6 +2,7 @@ package com.uroboros.gate.link
 
 import android.content.Context
 import com.uroboros.audio.android.OpusMediaCodec
+import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.gate.GateBotApi
 import com.uroboros.gate.GateClock
 import com.uroboros.gate.GateIntake
@@ -314,8 +315,9 @@ object GateLink {
         if (doc == null) {
             // Звук без подписи слова чата не берут (gate.TgWords — «не текст»),
             // и ход тонул целиком. Строку ленте собирают приборы по байтам
-            // (audio.Heard): измеренное, не заявленное — длительность голосового
-            // и теги музыки. Слова в записи не читаются — ASR ещё нет.
+            // (audio.Heard): измеренное, не заявленное — длительность
+            // голосового, теги музыки и слова записи при «речь» (п. 5 плана,
+            // whisper_lib).
             val sound = m.voice ?: m.audio
             if (sound != null) {
                 heardSound(app, s, m, sound)
@@ -392,9 +394,13 @@ object GateLink {
      * Звуковое вложение (голосовое или аудио): скачать в пределах конвертных
      * пределов, померить приборами (audio.Heard) и пустить в ленту строкой —
      * тем же порядком, что документ без подписи (ARCHITECTURE.md §5: тихих
-     * потерь не бывает). У голосового строка несёт и вердикт слуха: декод —
-     * платформенный шов (audio.android.OpusMediaCodec), черты — из прибора;
-     * слова записи не читаются (п. 5 плана, whisper_lib). Подпись, если
+     * потерь не бывает). У голосового строка несёт и вердикт слуха, и при
+     * «речь» — слова записи: декод — платформенный шов (audio.android.OpusMediaCodec),
+     * слова — движок из папки моделей (audio.android.WhisperOnPhone), черты —
+     * из прибора. Вид решает слух ДО слов: на музыке и тишине слов не
+     * спрашивают (whisper сочиняет — живая проверка, docs/checklist).
+     * Распознавание долго: опрос врат стоит, пока читаются слова, — врата
+     * слушают, как человек, а не бросают запись на полпути. Подпись, если
      * человек оставил её при записи, идёт следом за строкой приборов —
      * его слова не тонут.
      */
@@ -411,12 +417,15 @@ object GateLink {
             return
         }
         val measured = if (m.voice != null) {
-            Heard.voiceLine(bytes, OpusMediaCodec)
+            Heard.voiceLine(bytes, OpusMediaCodec, WhisperOnPhone.asr(app))
         } else {
             Heard.audioLine(bytes)
         }
         val text = if (m.text.isNullOrBlank()) measured else "$measured\n${m.text}"
-        note("$kind принято: ${measured.removePrefix("[").removeSuffix("]")}")
+        // Экран врат — сводка, лента — весь текст: слова не заливают экран
+        // врат целиком (полный текст идёт в ленту и память выше).
+        val brief = if (measured.length > 120) measured.take(120) + "…" else measured
+        note("$kind принято: ${brief.removePrefix("[").removeSuffix("]")}")
         ChatLink.heard(
             app, m.copy(doc = null, voice = null, audio = null, text = text), s.me,
         )

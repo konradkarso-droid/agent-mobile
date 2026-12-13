@@ -77,4 +77,45 @@ class MicLineTest {
             MicLine.line(DoubleArray((0.3 * sr).toInt()) { 1e-2 }, 305),
         )
     }
+
+    // ------------------------------------------------------------------ слова
+
+    /** ASR-подмена: слова заготовлены, движок не грузится. */
+    private fun asrWords(text: String?, reason: String? = null) = object : Engines.AsrEngine {
+        override fun transcribe(pcm: DoubleArray) =
+            if (text != null) Engines.AsrText.of(text, "стенд", 1)
+            else Engines.AsrText(null, reason ?: "модель слов не загружена", "стенд", 0)
+    }
+
+    @Test
+    fun `речь с экрана - слова тем же движком, что у вложений`() {
+        assertEquals(
+            "Слух с экрана: речь — провалы 6% при черте 2% · слова: «привет» · 3.1 с",
+            MicLine.line(speechPcm(), 3050, asrWords("привет")),
+        )
+    }
+
+    @Test
+    fun `движок промолчал - причина названа на экране`() {
+        assertEquals(
+            "Слух с экрана: речь — провалы 6% при черте 2% · слова: не прочитаны — модель слов не загружена · 3.1 с",
+            MicLine.line(speechPcm(), 3050, asrWords(null)),
+        )
+    }
+
+    @Test
+    fun `музыка с экрана - слов не спрашивают, строка прежняя`() {
+        assertEquals(
+            "Слух с экрана: музыка — тональность 99% при черте 33% · 3.0 с",
+            MicLine.line(musicPcm(), 2990, asrWords("выдуманная строка песни")),
+        )
+    }
+
+    @Test
+    fun `ASR не подан - строка прежняя, без слов`() {
+        assertEquals(
+            "Слух с экрана: речь — провалы 6% при черте 2% · 3.1 с",
+            MicLine.line(speechPcm(), 3050),
+        )
+    }
 }

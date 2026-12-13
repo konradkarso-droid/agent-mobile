@@ -12,12 +12,16 @@ JNI-модуль по образцу `gguf_lib`: обёртка whisper.cpp дл
 | `src/main/cpp/whisper_lib.cpp` | JNI-мост: загрузка модели, распознавание, последняя ошибка. Один и тот же файл собирается для Android (CMake/NDK) и для настольного стенда проверки |
 | `src/main/cpp/CMakeLists.txt` | сборка whisper.cpp (CPU, без OpenMP, без примеров) + мост в один `libwhisper_lib.so`, arm64-v8a |
 | `src/main/java/com/uroboros/whisper_lib/WhisperLib.kt` | низовый JNI-объект; звать только через обёртку |
-| `src/main/java/com/uroboros/whisper_lib/WhisperEngine.kt` | обёртка для приложения: `load`, `transcribe`, `release`, причина отказа; методы открыты для подмены в тестах (шов, как `OpusDecoder` у `audio.Heard`) |
+| `src/main/java/com/uroboros/whisper_lib/WhisperEngine.kt` | обёртка для приложения: `load` (по пути), `loadFrom` (по дескриптору — телефон, SAF), `transcribe`, `release`, причина отказа; методы открыты для подмены в тестах (шов, как `OpusDecoder` у `audio.Heard`) |
 
 ## Модель — не в репозитории
 
 Модель GGML (base Q5_1, ~57 МБ) скачивает/кладёт владелец; в репозиторий
-бинарники не кладутся (BIBLE). Приложение передаёт путь файлу модели.
+бинарники не кладутся (BIBLE). На телефоне модель лежит в папке моделей
+владельца (тот же SAF-каталог, что у LLM: `.gguf` — модели LLM,
+`ggml-*.bin` — модель слов) и открывается ПО ДЕСКРИПТОРУ файла — тот же
+приём, что у gguf_lib (`/proc/self/fd/N` внутри моста); файл, который
+ищет и открывает модель, — `audio/android/WhisperOnPhone.kt`.
 
 ## Проверка
 
