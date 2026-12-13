@@ -10,9 +10,10 @@ import org.junit.Test
 
 /**
  * Прибор «слух» ([AudioKind]) на синтетике, где состав известен: тишина,
- * слогоподобные всплески шума, ровные ноты. Пороги объявлены без подгонки —
- * тест проверяет, что правила решают синтетику правильно, а не что пороги
- * «выглядят хорошо».
+ * слогоподобные всплески, ровные ноты, ноты с перепадом громкости, сплошной
+ * шум. Черты тональности (33%) и пауз (2%) ЗАМЕРЕНЫ живым замером — 32 файла
+ * владельца, матрица 32/32; черты тишины и гула — объявлены. Тест проверяет,
+ * что правила решают известную синтетику, не что пороги «выглядят хорошо».
  */
 class AudioKindTest {
 
@@ -42,19 +43,24 @@ class AudioKindTest {
         return out
     }
 
+    /** Сплошной громкий шум без пауз — гипотеза про стук, ветер, гул. */
+    private fun solidNoise(sec: Double): DoubleArray {
+        val rnd = Random(11)
+        return DoubleArray((sec * sr).toInt()) { (rnd.nextDouble() * 2 - 1) * 0.6 }
+    }
+
     @Test
     fun `тишина из нулей — точно тишина`() {
         val r = AudioKind.meter(DoubleArray(sr * 5), sr)
         assertEquals(AudioKind.Kind.SILENCE, r.kind)
-        assertTrue(r.certain)
         assertTrue(AudioKind.line(r).startsWith("Слух (модели не подаётся): тишина"))
     }
 
     @Test
-    fun `слогоподобные всплески — речь с провалами`() {
+    fun `слогоподобные всплески — речь с паузами`() {
         val r = AudioKind.meter(syllables(6.0), sr)
         assertEquals(AudioKind.Kind.SPEECH, r.kind)
-        assertTrue("провалы ${r.dipShare}", r.dipShare >= AudioKind.SPEECH_DIP)
+        assertTrue("провалы ${r.dipShare}", r.dipShare >= AudioKind.PAUSE_MIN)
         assertTrue("тональность ${r.topShare}", r.topShare < AudioKind.MUSIC_TOP)
     }
 
@@ -63,7 +69,6 @@ class AudioKindTest {
         val r = AudioKind.meter(chords(6.0), sr)
         assertEquals(AudioKind.Kind.MUSIC, r.kind)
         assertTrue("тональность ${r.topShare}", r.topShare >= AudioKind.MUSIC_TOP)
-        assertTrue("провалы ${r.dipShare}", r.dipShare < AudioKind.SPEECH_DIP)
     }
 
     @Test
@@ -74,23 +79,32 @@ class AudioKindTest {
     }
 
     @Test
-    fun `тональные кадры с перепадом громкости — признаки противоречат, неясно`() {
-        // громкие ноты, за ними тихие, но всё ещё громкие и тональные: доля
-        // провалов тянет к речи, тональность — к музыке; ветви 3 и 4 схвачены
-        // обе — вид НЕЯСНО, уверенности нет
+    fun `ноты с перепадом громкости — музыка, тон держится сквозь перепад`() {
+        // громкие ноты, за ними тихие: провалы тянут к речи, тональность — к
+        // музыке; по порядку правил решает тональность — вид МУЗЫКА, число
+        // провалов остаётся в строке для владельца
         val music = chords(3.0)
         val dynamic = DoubleArray(music.size) { i ->
             if ((i / sr) % 2 == 0) music[i] else music[i] * 0.2
         }
         val r = AudioKind.meter(dynamic, sr)
-        assertEquals(AudioKind.Kind.UNCLEAR, r.kind)
-        assertFalse(r.certain)
-        assertTrue(AudioKind.line(r).contains("признаки противоречат"))
+        assertEquals(AudioKind.Kind.MUSIC, r.kind)
+        assertTrue("тональность ${r.topShare}", r.topShare >= AudioKind.MUSIC_TOP)
     }
 
     @Test
     fun `тихий гул — тоже тишина, хоть и не нули`() {
         val r = AudioKind.meter(syllables(4.0, loud = 0.003, soft = 0.001), sr)
         assertEquals(AudioKind.Kind.SILENCE, r.kind)
+    }
+
+    @Test
+    fun `сплошной громкий шум без пауз — неясно, не речь`() {
+        // гипотеза про стук и ветер: ни тишина, ни тон, ни дыхание пауз —
+        // живых образцов в замере не было, ветка держится синтетикой
+        val r = AudioKind.meter(solidNoise(4.0), sr)
+        assertEquals(AudioKind.Kind.UNCLEAR, r.kind)
+        assertFalse(r.heard)
+        assertTrue(AudioKind.line(r).contains("без пауз"))
     }
 }
