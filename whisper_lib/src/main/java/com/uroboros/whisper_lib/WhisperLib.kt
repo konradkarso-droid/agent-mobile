@@ -16,6 +16,13 @@ internal object WhisperLib {
     /** Открыть модель GGML по пути; false — причина в [nativeLastError]. */
     external fun nativeLoad(path: String): Boolean
 
+    /**
+     * Открыть модель GGML по дескриптору файла (SAF: Uri без пути — тот же
+     * приём, что у gguf_lib, /proc/self/fd/N внутри). false — причина в
+     * [nativeLastError]. Дескриптор закрывает вызвавший — движок держит свой.
+     */
+    external fun nativeLoadFromFd(fd: Int): Boolean
+
     /** Закрыть модель и отпустить память. */
     external fun nativeRelease()
 

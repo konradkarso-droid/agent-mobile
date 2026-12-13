@@ -42,6 +42,7 @@ import androidx.core.widget.doAfterTextChanged
 import com.uroboros.access.PresenceLock
 import com.uroboros.audio.MicLine
 import com.uroboros.audio.android.MicRecorder
+import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
@@ -1222,12 +1223,17 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Слушаю экран — нажмите ещё раз, чтобы услышать", Toast.LENGTH_SHORT).show()
     }
 
-    /** Остановить запись: прибор услышит PCM, вердикт — строкой в ленту приложения. */
+    /**
+     * Остановить запись: прибор услышит PCM, вердикт — и при «речь» слова
+     * записи — строкой в ленту приложения; слова — тот же движок whisper из
+     * папки моделей, что и у голосовых врат. Распознавание долго — строка
+     * приезжает, когда слова дочитаны, не сразу.
+     */
     private fun stopScreenHearing() {
         binding.buttonMic.setImageResource(R.drawable.ic_mic)
         lifecycleScope.launch(Dispatchers.Default) {
             val heard = MicRecorder.end()
-            val line = heard?.let { MicLine.line(it.first, it.second) }
+            val line = heard?.let { MicLine.line(it.first, it.second, WhisperOnPhone.asr(this@MainActivity)) }
             withContext(Dispatchers.Main) {
                 screenHeardLine = line
                 backToConversation()

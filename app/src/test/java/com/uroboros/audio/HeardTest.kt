@@ -193,4 +193,80 @@ class HeardTest {
             Heard.voiceLine(ByteArray(64) { 5 }, canned(speechPcm())),
         )
     }
+
+    // ------------------------------------------------------------------ слова
+
+    /** ASR-подмена: слова заготовлены, движок не грузится. */
+    private fun asrWords(text: String?, reason: String? = null) = object : Engines.AsrEngine {
+        override fun transcribe(pcm: DoubleArray) =
+            if (text != null) Engines.AsrText.of(text, "стенд", 2)
+            else Engines.AsrText(null, reason ?: "модель слов не загружена", "стенд", 0)
+    }
+
+    @Test
+    fun `речь - слова в строке следом за вердиктом`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · слова: «привет, как дела»]",
+            Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords("привет, как дела")),
+        )
+    }
+
+    @Test
+    fun `слова с переводами строк - строка одна, без переносов`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · слова: «привет как дела»]",
+            Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords("привет\n\n  как\tдела ")),
+        )
+    }
+
+    @Test
+    fun `музыка - слов не спрашивают, движок сочиняет`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: музыка — тональность 99% при черте 33%]",
+            Heard.voiceLine(voiceBytes(144), canned(musicPcm()), asrWords("выдуманная строка песни")),
+        )
+    }
+
+    @Test
+    fun `тишина - слов нет, вёрстка прежняя`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: тишина — громкие 0% при черте 10%]",
+            Heard.voiceLine(voiceBytes(144), canned(silencePcm()), asrWords("слова не званы")),
+        )
+    }
+
+    @Test
+    fun `короче секунды - прибор не судит, слова не читаются`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: короче секунды, не сужу]",
+            Heard.voiceLine(
+                voiceBytes(144), canned(DoubleArray((0.3 * sr).toInt()) { 1e-2 }), asrWords("рано"),
+            ),
+        )
+    }
+
+    @Test
+    fun `движок промолчал - причина названа в строке`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · слова: не прочитаны — модель слов не загружена]",
+            Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords(null)),
+        )
+    }
+
+    @Test
+    fun `ASR не подан при речи - прежняя строка без слов`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2%]",
+            Heard.voiceLine(voiceBytes(144), canned(speechPcm())),
+        )
+    }
+
+    @Test
+    fun `отказ декодера - слова не читаются, PCM нет`() {
+        val refused = Heard.OpusDecoder { _, _ -> Heard.Decode.Refused("стенд: Concentus нет") }
+        assertEquals(
+            "[Голосовое: 3 с · слух: не услышано — стенд: Concentus нет]",
+            Heard.voiceLine(voiceBytes(144), refused, asrWords("нечем слушать")),
+        )
+    }
 }

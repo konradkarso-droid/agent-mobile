@@ -10,6 +10,11 @@ package com.uroboros.whisper_lib
  * роняет соседа. [load] открывает модель один раз, дальше [transcribe] по
  * записям; [release] закрывает (повторный вызов безвреден).
  *
+ * ВХОД ДВА, ОДНА МОДЕЛЬ: [load] — по пути (настольный стенд, модель в
+ * файловой системе), [loadFrom] — по дескриптору файла (телефон: SAF
+ * отдаёт Uri без пути, как у gguf_lib). Для [loadFrom] имени файла в
+ * [modelPath] достаточно для строки прибора — см. KDoc параметра.
+ *
  * КАК РАСПОЗНАЁТСЯ. Язык задаётся на движке («ru», «auto» — определить по
  * записи); каждая запись самостоятельна — без контекста прошлых прогонов,
  * чтобы голосовые друг друга не продолжали. Жадный поиск (не пучок):
@@ -29,7 +34,12 @@ package com.uroboros.whisper_lib
  * не трогая нативную библиотеку.
  */
 open class WhisperEngine(
-    /** Путь к модели GGML (например, ggml-base-q5_1.bin). */
+    /**
+     * Модель для строки прибора: путь к GGML-файлу (например,
+     * /sdcard/ggml-base-q5_1.bin) — или только имя файла при загрузке по
+     * дескриптору [loadFrom]: имя без пути достаточно [engineName], сам
+     * файл открывается дескриптором.
+     */
     val modelPath: String,
     /** Потоки распознавания; меньше 1 — решает движок. */
     private val threads: Int = 4,
@@ -53,9 +63,20 @@ open class WhisperEngine(
     /** Причина последнего отказа; null — отказов не было. */
     open val lastError: String? get() = failure
 
-    /** Открыть модель. Повторный вызов переоткрывает. false — причина в [lastError]. */
+    /** Открыть модель по пути. Повторный вызов переоткрывает. false — причина в [lastError]. */
     open fun load(): Boolean {
         loadedNow = WhisperLib.nativeLoad(modelPath)
+        failure = if (loadedNow) null else WhisperLib.nativeLastError()
+        return loadedNow
+    }
+
+    /**
+     * Открыть модель по дескриптору файла (телефон, SAF — по образцу
+     * gguf_lib). Дескриптор остаётся за вызвавшим. false — причина в
+     * [lastError].
+     */
+    open fun loadFrom(fd: Int): Boolean {
+        loadedNow = WhisperLib.nativeLoadFromFd(fd)
         failure = if (loadedNow) null else WhisperLib.nativeLastError()
         return loadedNow
     }

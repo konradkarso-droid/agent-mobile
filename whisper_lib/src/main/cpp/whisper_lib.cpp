@@ -12,6 +12,8 @@
 #include <mutex>
 #include <string>
 
+#include <unistd.h>
+
 #ifdef __ANDROID__
 #include <android/log.h>
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
@@ -42,34 +44,71 @@ void fail(const char * what, const char * detail) {
 
 } // namespace
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_uroboros_whisper_1lib_WhisperLib_nativeLoad(JNIEnv * env, jobject, jstring path) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+// Общее тело загрузки: открыть модель whisper GGML по уже проверенному
+// пути. Зывается только под g_mutex — из nativeLoad и nativeLoadFromFd.
+static jboolean loadLocked(const char * path) {
     if (g_ctx != nullptr) {
         whisper_free(g_ctx);
         g_ctx = nullptr;
     }
     g_last_segments = 0;
+    // CPU only: use_gpu=false — на телефоне GPU-бэкенды для whisper не
+    // собираются (см. CMakeLists.txt), включать здесь нечего.
+    whisper_context_params cparams = whisper_context_default_params();
+    cparams.use_gpu = false;
+    g_ctx = whisper_init_from_file_with_params(path, cparams);
+    if (g_ctx == nullptr) {
+        // Точная причина — в логе whisper (logcat / stderr); строка ниже —
+        // то, что увидит человек в «Подробно».
+        fail("модель слов не открылась — файл битый или не whisper GGML", path);
+        return JNI_FALSE;
+    }
+    g_last_error.clear();
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_uroboros_whisper_1lib_WhisperLib_nativeLoad(JNIEnv * env, jobject, jstring path) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     const char * c_path = env->GetStringUTFChars(path, nullptr);
     if (c_path == nullptr) {
         fail("модель слов не открылась", "нет памяти под путь");
         return JNI_FALSE;
     }
-    // CPU only: use_gpu=false — на телефоне GPU-бэкенды для whisper не
-    // собираются (см. CMakeLists.txt), включать здесь нечего.
-    whisper_context_params cparams = whisper_context_default_params();
-    cparams.use_gpu = false;
-    g_ctx = whisper_init_from_file_with_params(c_path, cparams);
-    if (g_ctx == nullptr) {
-        // Точная причина — в логе whisper (logcat / stderr); строка ниже —
-        // то, что увидит человек в «Подробно».
-        fail("модель слов не открылась — файл битый или не whisper GGML", c_path);
-        env->ReleaseStringUTFChars(path, c_path);
+    const jboolean ok = loadLocked(c_path);
+    env->ReleaseStringUTFChars(path, c_path);
+    return ok;
+}
+
+// Модель по дескриптору файла — тот же приём, что nativeLoadModelFromFd у
+// gguf_lib: SAF отдаёт content:// Uri, пути к файлу нет, но дескриптор
+// открывается; /proc/self/fd/N — честный путь к нему. Загрузка
+// синхронная: whisper читает модель до возврата, свой dup живёт до неё.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_uroboros_whisper_1lib_WhisperLib_nativeLoadFromFd(JNIEnv *, jobject, jint fd) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (fd < 0) {
+        fail("дескриптор модели слов не открыт", nullptr);
         return JNI_FALSE;
     }
-    g_last_error.clear();
-    env->ReleaseStringUTFChars(path, c_path);
-    return JNI_TRUE;
+    int owned = dup(fd);
+    if (owned < 0) {
+        fail("дескриптор модели слов не удержан", nullptr);
+        return JNI_FALSE;
+    }
+    // Каналы SAF-провайдеров не ищутся — whisper читает файл fseek'ом;
+    // такой вход честно не принимать сразу, а не падать на середине.
+    if (lseek(owned, 0, SEEK_CUR) == (off_t) -1) {
+        fail("файл модели слов не ищется — SAF отдал канал, а не файл", nullptr);
+        close(owned);
+        return JNI_FALSE;
+    }
+    char path[64];
+    std::snprintf(path, sizeof(path), "/proc/self/fd/%d", owned);
+    const jboolean ok = loadLocked(path);
+    // Закрываем свой dup, а не чужой дескриптор: оригинал держит вызвавший.
+    close(owned);
+    return ok;
 }
 
 extern "C" JNIEXPORT void JNICALL
