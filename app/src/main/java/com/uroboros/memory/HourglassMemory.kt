@@ -12,6 +12,10 @@ import com.uroboros.memory.nav.MirrorFilter
 import com.uroboros.memory.nav.OwnCorrection
 import com.uroboros.memory.nav.RetellHolder
 import com.uroboros.util.TextFold
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Строка важности → число для сортировки, по убыванию: LOW=0, MEDIUM=1, HIGH=2.
@@ -1806,6 +1810,9 @@ class HourglassMemory(
         )
     }
 
+    /** Замок сохранения: см. «ПОТОК И ЗАМОК» у [saveEventChecked]. */
+    private val saveLock = Mutex()
+
     /**
      * Сохранить запись, пройдя отсев повторов и проверку на противоречие.
      *
@@ -1900,8 +1907,21 @@ class HourglassMemory(
      *
      * Бит, поднятый вызывающим, не сбрасывается: наш вердикт может его только
      * добавить.
+     *
+     * ПОТОК И ЗАМОК. Три вычисления над горячим пулом — поиск двойника, оценка
+     * спора и снятие поправкой — чистые и идут на фоновом потоке. Записи
+     * сохраняют и с экрана, и из службы; на главном потоке этот счёт держал бы
+     * экран, а Android убивает приложение, не ответившее дольше пяти секунд.
+     * Чтение пула, отметки и вставка остаются на потоке вызывающего, в прежнем
+     * порядке. Всё сохранение идёт под замком [saveLock]: «прочитать пул,
+     * проверить, вставить» должно быть одним куском, иначе две близкие записи
+     * не увидели бы друг друга.
      */
-    suspend fun saveEventChecked(sticker: Sticker): SaveOutcome {
+    suspend fun saveEventChecked(sticker: Sticker): SaveOutcome =
+        saveLock.withLock { saveChecked(sticker) }
+
+    /** Тело [saveEventChecked], под замком [saveLock]. */
+    private suspend fun saveChecked(sticker: Sticker): SaveOutcome {
         val (layer, interval) = Prism.classify(sticker)
         sticker.layer = layer.name
         sticker.expiryTime = interval?.let { System.currentTimeMillis() + it }
@@ -1925,7 +1945,9 @@ class HourglassMemory(
             null
         }
 
-        val exactTwin = hotPool?.let { findTwin(sticker, it, ::normalizeExact) }
+        val exactTwin = hotPool?.let { pool ->
+            withContext(Dispatchers.Default) { findTwin(sticker, pool, ::normalizeExact) }
+        }
         if (exactTwin != null) {
             try {
                 dao.touchAccess(exactTwin.id, System.currentTimeMillis())
@@ -1939,7 +1961,9 @@ class HourglassMemory(
 
         // Ищется до вставки, по тому же пулу: после вставки кандидат попал бы
         // в пул сам и совпал бы с собой.
-        val nearTwin = hotPool?.let { findTwin(sticker, it, ::normalizeLoose) }
+        val nearTwin = hotPool?.let { pool ->
+            withContext(Dispatchers.Default) { findTwin(sticker, pool, ::normalizeLoose) }
+        }
 
         val entry = if (hotPool == null) {
             // Само исключение никуда не пишется: класс живёт в слое без
@@ -1947,8 +1971,10 @@ class HourglassMemory(
             ReviewEntry.FAILURE
         } else {
             try {
-                if (RiskTrigger.evaluate(sticker, hotPool, ownerKey()).shouldReview) ReviewEntry.DISPUTE
-                else ReviewEntry.CLEAN
+                val shouldReview = withContext(Dispatchers.Default) {
+                    RiskTrigger.evaluate(sticker, hotPool, ownerKey()).shouldReview
+                }
+                if (shouldReview) ReviewEntry.DISPUTE else ReviewEntry.CLEAN
             } catch (e: Exception) {
                 ReviewEntry.FAILURE
             }
@@ -1995,7 +2021,7 @@ class HourglassMemory(
                 ?.let { person -> Coordinates.speakerQuery(person, ownerKey()) }
                 ?.let { dao.recordsOf(it.speaker, it.noSpeakerSource) }
                 ?: emptyList()
-            OwnCorrection.superseded(saved, pool, ownerKey())
+            withContext(Dispatchers.Default) { OwnCorrection.superseded(saved, pool, ownerKey()) }
                 .filter { reject(it.id, RejectPath.CORRECTED) == RejectOutcome.DONE }
                 .map { it.id }
         } catch (e: Exception) {
