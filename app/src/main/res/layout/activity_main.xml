@@ -557,7 +557,7 @@
             android:id="@+id/editTextInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:paddingStart="44dp"
+            android:paddingStart="88dp"
             android:paddingTop="12dp"
             android:paddingEnd="56dp"
             android:paddingBottom="12dp"
@@ -577,6 +577,16 @@
             android:background="?attr/selectableItemBackground"
             android:src="@drawable/ic_attach_plus"
             android:contentDescription="Добавить документ в чат"/>
+
+        <ImageButton
+            android:id="@+id/buttonMic"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="start|bottom"
+            android:layout_marginStart="44dp"
+            android:background="?attr/selectableItemBackground"
+            android:src="@drawable/ic_mic"
+            android:contentDescription="Записать звук с экрана и услышать его"/>
 
         <ImageButton
             android:id="@+id/buttonSend"

@@ -13,6 +13,8 @@ import android.text.Editable
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
+import android.Manifest
+import android.content.pm.PackageManager
 import android.text.TextWatcher
 import android.text.method.LinkMovementMethod
 import android.text.style.BackgroundColorSpan
@@ -38,6 +40,8 @@ import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
 import androidx.core.widget.doAfterTextChanged
 import com.uroboros.access.PresenceLock
+import com.uroboros.audio.MicLine
+import com.uroboros.audio.android.MicRecorder
 import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
@@ -423,6 +427,9 @@ class MainActivity : AppCompatActivity() {
      * null прячет строку: отбора на этом ходе не было.
      */
     private var dreamsLine: String? = null
+
+    /** Слух с экрана (кнопка-микрофон): строка прибора для ленты, не ход. */
+    private var screenHeardLine: String? = null
 
     /**
      * Вспомнил ли агент то, что принесла ему ассоциация на последнем ходе (см.
@@ -1133,6 +1140,10 @@ class MainActivity : AppCompatActivity() {
         // У начатого хода записей ещё нет: они помечаются уложенными только
         // после того, как ответ получен.
         if (pendingQuestion != null) addTurn(pendingQuestion, null, null, -1)
+        // Слух с экрана (кнопка-микрофон, docs/audio.md п.8): показание
+        // прибора у ленты, не ход — в модель и память не идёт. Стоит до
+        // следующего вопроса владельца.
+        screenHeardLine?.let { out.append("\n\n").append(it) }
         // Подложки и черты у ленты нет намеренно: она не список записей, а
         // разговор, и блоки в ней держит пустая строка между ходами.
         applyRecordSpans(out, emptyList(), emptyList(), recordRanges, recordColumn)
@@ -1188,6 +1199,40 @@ class MainActivity : AppCompatActivity() {
     /** Включить «назад» в разговор, только когда на месте ленты не разговор. */
     private fun syncBackToConversation() {
         backToConversationCallback.isEnabled = !feedShowsConversation()
+    }
+
+    // ------------------------------------------------------------------ слух с экрана
+
+    /** Нажатие кнопки-микрофона: идёт запись — остановить и услышать, нет — начать. */
+    private fun micTapped() {
+        if (MicRecorder.isRecording) stopScreenHearing() else startScreenHearing()
+    }
+
+    /** Начать запись: разрешение микрофона спрашивает экран, отказ механизма — тостом с причиной. */
+    private fun startScreenHearing() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        MicRecorder.begin()?.let {
+            Toast.makeText(this, it, Toast.LENGTH_LONG).show()
+            return
+        }
+        binding.buttonMic.setImageResource(R.drawable.ic_stop_record)
+        Toast.makeText(this, "Слушаю экран — нажмите ещё раз, чтобы услышать", Toast.LENGTH_SHORT).show()
+    }
+
+    /** Остановить запись: прибор услышит PCM, вердикт — строкой в ленту приложения. */
+    private fun stopScreenHearing() {
+        binding.buttonMic.setImageResource(R.drawable.ic_mic)
+        lifecycleScope.launch(Dispatchers.Default) {
+            val heard = MicRecorder.end()
+            val line = heard?.let { MicLine.line(it.first, it.second) }
+            withContext(Dispatchers.Main) {
+                screenHeardLine = line
+                backToConversation()
+            }
+        }
     }
 
     /**
@@ -4442,6 +4487,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Разрешение микрофона для слуха с экрана (кнопка-микрофон): без него прибор честно молчит. */
+    private val askMicPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startScreenHearing() else Toast.makeText(this, "Без микрофона слух с экрана не работает", Toast.LENGTH_LONG).show()
+    }
+
     private val pickDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         presenceLock.endExternalPicker()
         if (uri != null) lifecycleScope.launch {
@@ -5092,6 +5142,12 @@ class MainActivity : AppCompatActivity() {
                 refreshSendWithoutModel()
             }
         }
+        // Кнопка-микрофон (docs/audio.md п.8): записать звук с экрана теми же
+        // приборами, строка вердикта — в ленту приложения. Не ход: показание
+        // прибора на экране, в модель и память не идёт.
+        binding.buttonMic.setOnClickListener { micTapped() }
+        if (MicRecorder.isRecording) binding.buttonMic.setImageResource(R.drawable.ic_stop_record)
+
         binding.saveChatDocument.setOnClickListener {
             presenceLock.beginExternalPicker()
             lifecycleScope.launch {
@@ -5150,6 +5206,9 @@ class MainActivity : AppCompatActivity() {
             // Хвост 20: числа прошлого прогона стираются ДО всех проверок.
             // Иначе несостоявшийся запуск оставляет их на экране, и они
             // читаются как относящиеся к нынешнему.
+            // Строка слуха с экрана — показание прибора, она выполнена: к
+            // следующему вопросу отношения не имеет.
+            screenHeardLine = null
             clearRunMetrics()
 
             val userText = binding.editTextInput.text.toString()

@@ -1,0 +1,80 @@
+package com.uroboros.audio
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * MicLine — строка ленты приложения о записи с экрана (кнопка-микрофон
+ * рядом с «+», docs/audio.md п.8). Где сверено: canned-PCM на все ветки
+ * прибора — тот же набор, что у HeardTest и AudioKindTest, строки
+ * утверждены замером, не наугад; длительность — стенные миллисекунды.
+ * Живой прогон — кнопкой на устройстве владельца.
+ */
+class MicLineTest {
+
+    private val sr = AudioKind.SAMPLE_RATE
+
+    /** «Речь»: плато шума 0.25 с через паузы 0.25 с — дышит (замер: провалы 6%). */
+    private fun speechPcm(sec: Double = 3.0): DoubleArray {
+        val rnd = kotlin.random.Random(5)
+        val n = (sec * sr).toInt()
+        val out = DoubleArray(n)
+        var t = 0.0
+        while (t < sec) {
+            val block = minOf(0.25, sec - t)
+            val from = (t * sr).toInt()
+            val to = ((t + block) * sr).toInt()
+            for (i in from until to) out[i] = (rnd.nextDouble() * 2 - 1) * 0.8
+            t += 0.5
+        }
+        return out
+    }
+
+    /** «Музыка»: нота 440 Гц — тон собирает спектр (замер: тональность 99%). */
+    private fun musicPcm(sec: Double = 3.0): DoubleArray =
+        DoubleArray((sec * sr).toInt()) { i -> kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / sr) * 0.5 }
+
+    // ------------------------------------------------------------------ вердикт
+
+    @Test
+    fun `речь с экрана - та же форма вердикта, что у вложений`() {
+        assertEquals(
+            "Слух с экрана: речь — провалы 6% при черте 2% · 3.1 с",
+            MicLine.line(speechPcm(), 3050),
+        )
+    }
+
+    @Test
+    fun `музыка с экрана - тональность при черте`() {
+        assertEquals(
+            "Слух с экрана: музыка — тональность 99% при черте 33% · 3.0 с",
+            MicLine.line(musicPcm(), 2990),
+        )
+    }
+
+    @Test
+    fun `тишина с экрана - громкие при черте`() {
+        assertEquals(
+            "Слух с экрана: тишина — громкие 0% при черте 10% · 4.0 с",
+            MicLine.line(DoubleArray((3.0 * sr).toInt()) { 1e-4 }, 4016),
+        )
+    }
+
+    @Test
+    fun `сплошной шум с экрана - неясно, с числом`() {
+        val rnd = kotlin.random.Random(9)
+        val pcm = DoubleArray((3.0 * sr).toInt()) { (rnd.nextDouble() * 2 - 1) * 0.8 }
+        assertEquals(
+            "Слух с экрана: сплошной звук без пауз — провалы 0% при черте 2% · 7.0 с",
+            MicLine.line(pcm, 7032),
+        )
+    }
+
+    @Test
+    fun `короче секунды - прибор не судит, стенные доли честны`() {
+        assertEquals(
+            "Слух с экрана: короче секунды, не сужу · 0.3 с",
+            MicLine.line(DoubleArray((0.3 * sr).toInt()) { 1e-2 }, 305),
+        )
+    }
+}
