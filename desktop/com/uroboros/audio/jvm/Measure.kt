@@ -84,7 +84,8 @@ object Measure {
         val outside = rows.size - hearing.size
         println(
             "Совпадений с меткой: $ok из ${hearing.size} по слуховым меткам (речь/музыка/тишина) " +
-                "на ОБЪЯВЛЕННЫХ порогах (30% провалы, 25% тональность, 10% громких);" +
+                "на чертах самого прибора (музыка — тональность ≥ ${pct(AudioKind.MUSIC_TOP)}, " +
+                "речь — провалы ≥ ${pct(AudioKind.PAUSE_MIN)}, тишина — громкие < ${pct(AudioKind.SILENCE_SHARE)});" +
                 if (outside > 0) " ещё $outside файлов — группы отпечатков, метки вне слуха, не в зачёте" else "",
         )
         println("Правка порогов — решение владельца по этой таблице, не прибора.")
@@ -175,8 +176,8 @@ object Measure {
     }
 
     private fun kind(r: AudioKind.Result): String = when (r.kind) {
-        AudioKind.Kind.SPEECH -> if (r.certain) "речь, точно" else "речь, неуверенно"
-        AudioKind.Kind.MUSIC -> if (r.certain) "музыка, точно" else "музыка, неуверенно"
+        AudioKind.Kind.SPEECH -> "речь"
+        AudioKind.Kind.MUSIC -> "музыка"
         AudioKind.Kind.SILENCE -> "тишина"
         AudioKind.Kind.UNCLEAR -> "неясно"
         AudioKind.Kind.NOT_ENOUGH -> "коротко"
