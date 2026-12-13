@@ -2,6 +2,7 @@ package com.uroboros.audio.jvm
 
 import com.uroboros.audio.AudioKind
 import com.uroboros.audio.Fingerprint
+import com.uroboros.audio.Heard
 import com.uroboros.audio.Wav
 import java.io.File
 import kotlin.math.roundToInt
@@ -90,9 +91,44 @@ object Measure {
         )
         println("Правка порогов — решение владельца по этой таблице, не прибора.")
         println()
+        feedLines(files)
+        println()
         fingerprint(files)
         println()
         println("Блок выше — таблица для CHECKLIST PR живой разметки (скопировать как есть).")
+    }
+
+    // ------------------------------------------------------------------ строка ленты
+
+    /** Декодер-шов стенда: Concentus подставляется тем же контрактом, что и MediaCodec в приложении. */
+    private val oggDecoder = Heard.OpusDecoder { stream, head ->
+        when (val d = OggOpus.decode(stream, head)) {
+            is OggOpus.Result.Ok -> Heard.Decode.Pcm(d.pcm)
+            is OggOpus.Result.Refuse -> Heard.Decode.Refused(d.reason)
+        }
+    }
+
+    /** Строка ленты гейта целиком (контейнер→декод→слух→строка) на тех же файлах. */
+    private fun feedLines(files: List<File>) {
+        val voiceFiles = files.filter {
+            it.name.endsWith(".ogg") || it.name.endsWith(".oga") || it.name.endsWith(".opus")
+        }
+        if (voiceFiles.isEmpty()) return
+        println("СТРОКА ЛЕНТЫ (Heard.voiceLine + декодер стенда) — голосовые Ogg/Opus:")
+        var ok = 0
+        for (f in voiceFiles) {
+            val line = Heard.voiceLine(f.readBytes(), oggDecoder)
+            val label = f.name.substringBefore('_')
+            val hit = when (label) {
+                "речь" -> line.contains("слух: речь")
+                "музыка" -> line.contains("слух: музыка")
+                "тишина" -> line.contains("слух: тишина")
+                else -> true
+            }
+            if (hit) ok++
+            println("  ${f.name}: $line" + if (hit) "" else "  ← РАСХОЖДЕНИЕ")
+        }
+        println("Строка ленты сходится с меткой: $ok из ${voiceFiles.size}.")
     }
 
     // ------------------------------------------------------------------ отпечаток

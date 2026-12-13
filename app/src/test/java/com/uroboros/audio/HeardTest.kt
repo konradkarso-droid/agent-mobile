@@ -7,11 +7,49 @@ import org.junit.Test
 /**
  * Heard — строка ленты о звуковом вложении. Где сверено: синтетический Ogg
  * собирает сам прибор (Ogg.writeOpus — тот же круг, что RoundTrip), байты
- * ID3 — руками по RFC, как TagsTest. Живые файлы — стенд замера: 28
- * голосовых Telegram (длительность по гранулам сходится с ffprobe) и
- * живые mp3 (теги читаются, отпечаток внутри групп 0.944/0.949).
+ * ID3 — руками по RFC, как TagsTest. Вердикты слуха — canned-PCM на все
+ * ветки прибора (речь/музыка/тишина/сплошной шум/коротко) и отказ декодера;
+ * строки утверждены замером, не наугад. Живые файлы — стенд замера: 32
+ * записи владельца (длительность по гранулам, строка ленты сходится с
+ * метками 32/32, docs/checklist/ZAMER_SLUHA_2026-12-13.md).
  */
 class HeardTest {
+
+    /** Декодер-заглушка: контейнер уже разобран прибором, PCM — canned. */
+    private fun canned(pcm: DoubleArray): Heard.OpusDecoder =
+        Heard.OpusDecoder { _, _ -> Heard.Decode.Pcm(pcm) }
+
+    private val sr = AudioKind.SAMPLE_RATE
+
+    /** «Речь»: плато шума 0.25 с через паузы 0.25 с — дышит (замер: провалы 6%). */
+    private fun speechPcm(sec: Double = 3.0): DoubleArray {
+        val rnd = kotlin.random.Random(5)
+        val n = (sec * sr).toInt()
+        val out = DoubleArray(n)
+        var t = 0.0
+        while (t < sec) {
+            val block = minOf(0.25, sec - t)
+            val from = (t * sr).toInt()
+            val to = ((t + block) * sr).toInt()
+            for (i in from until to) out[i] = (rnd.nextDouble() * 2 - 1) * 0.8
+            t += 0.5
+        }
+        return out
+    }
+
+    /** «Музыка»: нота 440 Гц — тон собирает спектр (замер: тональность 99%). */
+    private fun musicPcm(sec: Double = 3.0): DoubleArray =
+        DoubleArray((sec * sr).toInt()) { i -> kotlin.math.sin(2.0 * kotlin.math.PI * 440.0 * i / sr) * 0.5 }
+
+    /** «Тишина»: гул у нуля (замер: громкие 0%). */
+    private fun silencePcm(sec: Double = 3.0): DoubleArray =
+        DoubleArray((sec * sr).toInt()) { 1e-4 }
+
+    /** «Неясно»: сплошной громкий шум без пауз (замер: провалы 0%). */
+    private fun solidPcm(sec: Double = 3.0): DoubleArray {
+        val rnd = kotlin.random.Random(9)
+        return DoubleArray((sec * sr).toInt()) { (rnd.nextDouble() * 2 - 1) * 0.8 }
+    }
 
     /** Ogg/Opus: [frames] аудиокадров по 960 сэмплов — 20 мс каждый. */
     private fun voiceBytes(frames: Int, head: ByteArray = Ogg.opusHeadPacket(1, 312, 16000)): ByteArray {
@@ -90,5 +128,69 @@ class HeardTest {
     fun `строка для ленты - в скобках, как у документов`() {
         assertTrue(Heard.voiceLine(voiceBytes(48)).startsWith("[Голосовое: "))
         assertTrue(Heard.audioLine(mp3Bytes()).startsWith("[Аудио: "))
+    }
+
+    // ------------------------------------------------------------------ вердикт слуха
+
+    @Test
+    fun `речь - вид и решившее число с чертой из прибора`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2%]",
+            Heard.voiceLine(voiceBytes(144), canned(speechPcm())),
+        )
+    }
+
+    @Test
+    fun `музыка - тональность с музыкальной чертой`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: музыка — тональность 99% при черте 33%]",
+            Heard.voiceLine(voiceBytes(144), canned(musicPcm())),
+        )
+    }
+
+    @Test
+    fun `тишина - громкие с чертой тишины`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: тишина — громкие 0% при черте 10%]",
+            Heard.voiceLine(voiceBytes(144), canned(silencePcm())),
+        )
+    }
+
+    @Test
+    fun `сплошной звук без пауз - неясно, с числом`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: сплошной звук без пауз — провалы 0% при черте 2%]",
+            Heard.voiceLine(voiceBytes(144), canned(solidPcm())),
+        )
+    }
+
+    @Test
+    fun `короче секунды - прибор не судит, строка не врёт`() {
+        assertEquals(
+            "[Голосовое: 3 с · слух: короче секунды, не сужу]",
+            Heard.voiceLine(voiceBytes(144), canned(DoubleArray((0.3 * sr).toInt()) { 1e-2 })),
+        )
+    }
+
+    @Test
+    fun `отказ декодера - слух молчит с причиной, длительность остаётся`() {
+        val refused = Heard.OpusDecoder { _, _ -> Heard.Decode.Refused("стенд: Concentus нет") }
+        assertEquals(
+            "[Голосовое: 3 с · слух: не услышано — стенд: Concentus нет]",
+            Heard.voiceLine(voiceBytes(144), refused),
+        )
+    }
+
+    @Test
+    fun `декодер не подан - строка прежняя, слух не приписан`() {
+        assertEquals("[Голосовое: 3 с]", Heard.voiceLine(voiceBytes(144)))
+    }
+
+    @Test
+    fun `битый контейнер - декодер не нужен, отказ контейнера прежний`() {
+        assertEquals(
+            "[Голосовое: контейнер не разобрался]",
+            Heard.voiceLine(ByteArray(64) { 5 }, canned(speechPcm())),
+        )
     }
 }
