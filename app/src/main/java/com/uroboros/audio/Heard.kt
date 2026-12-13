@@ -69,26 +69,27 @@ object Heard {
         val heard = when (val d = decoder?.decode(stream, head)) {
             null -> null
             is Decode.Refused -> "слух: не услышано — ${d.why}"
-            is Decode.Pcm -> verdict(AudioKind.meter(d.samples, AudioKind.SAMPLE_RATE))
+            is Decode.Pcm -> "слух: " + verdict(AudioKind.meter(d.samples, AudioKind.SAMPLE_RATE))
         }
         return "[Голосовое: ${sec.roundToInt()} с" + (heard?.let { " · $it" } ?: "") + "]"
     }
 
     /**
-     * Вердикт слуха для ленты: вид и решившее число с чертой, коротко —
-     * подробности у AudioKind.line в «Подробно». Черты — из констант
-     * прибора: строка не может врать числом.
+     * Вердикт слуха для лент: вид и решившее число с чертой, без префикса
+     * «слух:» — его добавляет потребитель (лента вложений [voiceLine],
+     * запись с экрана [MicLine]). Подробности — AudioKind.line у «Подробно».
+     * Черты — из констант прибора: строка не может врать числом.
      */
-    private fun verdict(r: AudioKind.Result): String = when (r.kind) {
+    fun verdict(r: AudioKind.Result): String = when (r.kind) {
         AudioKind.Kind.SPEECH ->
-            "слух: речь — провалы ${pct(r.dipShare)} при черте ${pct(AudioKind.PAUSE_MIN)}"
+            "речь — провалы ${pct(r.dipShare)} при черте ${pct(AudioKind.PAUSE_MIN)}"
         AudioKind.Kind.MUSIC ->
-            "слух: музыка — тональность ${pct(r.topShare)} при черте ${pct(AudioKind.MUSIC_TOP)}"
+            "музыка — тональность ${pct(r.topShare)} при черте ${pct(AudioKind.MUSIC_TOP)}"
         AudioKind.Kind.SILENCE ->
-            "слух: тишина — громкие ${pct(r.loudShare)} при черте ${pct(AudioKind.SILENCE_SHARE)}"
+            "тишина — громкие ${pct(r.loudShare)} при черте ${pct(AudioKind.SILENCE_SHARE)}"
         AudioKind.Kind.UNCLEAR ->
-            "слух: сплошной звук без пауз — провалы ${pct(r.dipShare)} при черте ${pct(AudioKind.PAUSE_MIN)}"
-        AudioKind.Kind.NOT_ENOUGH -> "слух: короче секунды, не сужу"
+            "сплошной звук без пауз — провалы ${pct(r.dipShare)} при черте ${pct(AudioKind.PAUSE_MIN)}"
+        AudioKind.Kind.NOT_ENOUGH -> "короче секунды, не сужу"
     }
 
     private fun pct(x: Double) = "%.0f%%".format(x * 100)
