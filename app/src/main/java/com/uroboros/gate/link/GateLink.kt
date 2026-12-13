@@ -1,6 +1,7 @@
 package com.uroboros.gate.link
 
 import android.content.Context
+import com.uroboros.audio.android.OpusMediaCodec
 import com.uroboros.gate.GateBotApi
 import com.uroboros.gate.GateClock
 import com.uroboros.gate.GateIntake
@@ -391,8 +392,11 @@ object GateLink {
      * Звуковое вложение (голосовое или аудио): скачать в пределах конвертных
      * пределов, померить приборами (audio.Heard) и пустить в ленту строкой —
      * тем же порядком, что документ без подписи (ARCHITECTURE.md §5: тихих
-     * потерь не бывает). Подпись, если человек оставил её при записи, идёт
-     * следом за строкой приборов — его слова не тонут.
+     * потерь не бывает). У голосового строка несёт и вердикт слуха: декод —
+     * платформенный шов (audio.android.OpusMediaCodec), черты — из прибора;
+     * слова записи не читаются (п. 5 плана, whisper_lib). Подпись, если
+     * человек оставил её при записи, идёт следом за строкой приборов —
+     * его слова не тонут.
      */
     private suspend fun heardSound(app: Context, s: Session, m: GateBotApi.Message, sound: GateBotApi.Doc) {
         val kind = if (m.voice != null) "Голосовое" else "Аудио"
@@ -406,7 +410,11 @@ object GateLink {
             note("$kind не принято: ${GateBotApi.scrub(e.message.orEmpty(), s.token)}")
             return
         }
-        val measured = if (m.voice != null) Heard.voiceLine(bytes) else Heard.audioLine(bytes)
+        val measured = if (m.voice != null) {
+            Heard.voiceLine(bytes, OpusMediaCodec)
+        } else {
+            Heard.audioLine(bytes)
+        }
         val text = if (m.text.isNullOrBlank()) measured else "$measured\n${m.text}"
         note("$kind принято: ${measured.removePrefix("[").removeSuffix("]")}")
         ChatLink.heard(

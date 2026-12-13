@@ -21,6 +21,8 @@
 | `Tracks.kt` | «трек» | опознавание ярусами: теги → своя коллекция → (потом) чужая база |
 | `Engines.kt` | движки | контракты VAD/ASR/плеер + заглушки, называющие причину молчания |
 | `Wav.kt` | тиски стенда | чтение/запись WAV моно PCM16 для прогона по CHECKLIST |
+| `app/…/audio/Heard.kt` | строка ленты | байты вложения → строка: длительность голосового, вердикт слуха, теги |
+| `app/…/audio/android/OpusMediaCodec.kt` | платформенный шов | Opus → PCM 16 кГц (MediaCodec), реализует `Heard.OpusDecoder` |
 | `desktop/…/JvmSoundPlayer.kt` | плеер | javax.sound.sampled — настольный слой, НЕ в Android-сборке |
 | `desktop/…/AudioBench.kt` | стенд | файл → строки всех приборов на экран; WAV и Ogg/Opus |
 | `desktop/…/OggOpus.kt` | декод стенда | Ogg → пакеты (прибор Ogg) → Concentus → PCM 16 кГц (сетка приборов) |
@@ -62,7 +64,9 @@
    JVM — Concentus (переменчивые jar стенда качает
    `tools/audio/get_concentus.sh`, в репо не лежит). Сделано для стенда
    (`OggOpus`, `RoundTrip`: длины байт-в-байт, огибающая 0.984);
-   MediaCodec-обвязка для приложения — по образцу `gguf_lib`, проверит CI.
+   MediaCodec-обвязка для приложения сделана (`audio/android/OpusMediaCodec.kt`,
+   слой L2) — тот же шов `Heard.OpusDecoder`, что у Concentus-стенда; проверяет
+   CI (JVM-тестов у MediaCodec нет, отказ приходит строкой причины).
 3. Коллекция отпечатков — Room, таблица `(id, имя, отпечаток)`, изменения
    только с миграцией; `Tracks.Collection` показывает контракт, слой памяти
    пишет/читает.

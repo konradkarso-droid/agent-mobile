@@ -40,16 +40,24 @@ object OggOpus {
         data class Refuse(val reason: String) : Result()
     }
 
-    /** Декодировать файл целиком: пакеты → PCM 48 кГц → 16 кГц. */
+    /** Декодировать файл целиком: контейнер → пакеты → PCM 48 кГц → 16 кГц. */
     fun decode(bytes: ByteArray): Result {
+        val stream = Ogg.packets(bytes) ?: return Result.Refuse("не разобрался как Ogg")
+        val head = Ogg.opusHead(stream.packets.firstOrNull()?.data ?: ByteArray(0))
+            ?: return Result.Refuse("нет заголовка OpusHead")
+        return decode(stream, head)
+    }
+
+    /**
+     * Декод уже разобранного контейнера — тот же шов, что у приложения
+     * (Heard.OpusDecoder): стенд подставляет Concentus, Android — MediaCodec.
+     */
+    fun decode(stream: Ogg.Stream, head: Ogg.OpusHead): Result {
         val decoderClass = try {
             Class.forName(CONCENTUS)
         } catch (e: Throwable) {
             return Result.Refuse(HOW)
         }
-        val stream = Ogg.packets(bytes) ?: return Result.Refuse("не разобрался как Ogg")
-        val head = Ogg.opusHead(stream.packets.firstOrNull()?.data ?: ByteArray(0))
-            ?: return Result.Refuse("нет заголовка OpusHead")
         val ctor = decoderClass.getConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
         val channels = head.channels.coerceIn(1, 2)
         val decoder = try {
