@@ -49,7 +49,7 @@ jobs:
         "access/PresenceLock.kt":"L2",
         "audio/AudioKind.kt":"L1","audio/Dsp.kt":"L1","audio/Engines.kt":"L1","audio/Fingerprint.kt":"L1","audio/Heard.kt":"L1",
         "audio/MicLine.kt":"L1","audio/MoodMeter.kt":"L1","audio/Ogg.kt":"L1","audio/Prosody.kt":"L1","audio/Tags.kt":"L1","audio/Tracks.kt":"L1",
-        "audio/VoicedParts.kt":"L1","audio/Wav.kt":"L1","audio/android/MicRecorder.kt":"L2","audio/android/OpusMediaCodec.kt":"L2",
+        "audio/VoicedParts.kt":"L1","audio/Wav.kt":"L1","audio/WhisperAsr.kt":"L1","audio/android/MicRecorder.kt":"L2","audio/android/OpusMediaCodec.kt":"L2",
         "documents/ChatDocuments.kt":"L2","documents/DocumentText.java":"L2",
         "gate/ChatFeed.kt":"L2","gate/ChatOwnSpeech.kt":"L2","gate/ChatPortrait.kt":"L2","gate/ChatPromises.kt":"L2",
         "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatRevive.kt":"L2",

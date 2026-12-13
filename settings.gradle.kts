@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 rootProject.name = "UroborosMobile"
 include(":app")
 include(":gguf_lib")
+include(":whisper_lib")
