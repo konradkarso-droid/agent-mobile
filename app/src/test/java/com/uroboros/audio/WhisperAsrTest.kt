@@ -1,0 +1,83 @@
+package com.uroboros.audio
+
+import com.uroboros.whisper_lib.WhisperEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * ASR на whisper_lib ([WhisperAsr]): слова проходят в строку прибора,
+ * каждая причина молчания названа — движка нет, модель не открылась,
+ * распознавание не удалось, речи нет. Шов — открытые методы
+ * [WhisperEngine], нативная библиотека в тестах не грузится.
+ */
+class WhisperAsrTest {
+
+    /** Движок-подмена: отвечает заготовленным, не трогая JNI. */
+    private class Fake(
+        private val loadedNow: Boolean = true,
+        private val error: String? = null,
+        private val words: WhisperEngine.Words? = null,
+    ) : WhisperEngine("/sdcard/ggml-base-q5_1.bin") {
+        override val loaded get() = loadedNow
+        override val lastError get() = error
+        override fun transcribe(pcm: FloatArray): WhisperEngine.Words? = words
+    }
+
+    @Test
+    fun `слова ложатся в итог прибора`() {
+        val r = WhisperAsr(Fake(words = WhisperEngine.Words("привет, как дела", 2)))
+            .transcribe(DoubleArray(16000))
+        assertEquals("привет, как дела", r.text)
+        assertEquals("whisper ggml-base-q5_1", r.engine)
+        assertEquals(2, r.segments)
+        val line = Engines.asrLine(r, 100)
+        assertTrue(line.contains("«привет, как дела»"))
+        assertTrue(line.contains("whisper ggml-base-q5_1"))
+        assertTrue(line.contains("участков 2"))
+    }
+
+    @Test
+    fun `движка нет — причина названа, текста нет`() {
+        val r = WhisperAsr(null).transcribe(DoubleArray(16000))
+        assertTrue(r.text == null)
+        assertTrue(r.reason!!.contains("модель слов не загружена"))
+        val line = Engines.asrLine(r, 0)
+        assertTrue(line.startsWith("Распознавание речи: "))
+        assertTrue(line.contains("модель слов не загружена"))
+    }
+
+    @Test
+    fun `модель не открылась — причина от движка`() {
+        val r = WhisperAsr(Fake(loadedNow = false, error = "файл битый"))
+            .transcribe(DoubleArray(16000))
+        assertTrue(r.text == null)
+        assertEquals("файл битый", r.reason)
+        assertEquals("whisper ggml-base-q5_1", r.engine)
+    }
+
+    @Test
+    fun `распознавание не удалось — причина от движка`() {
+        val r = WhisperAsr(Fake(error = "распознавание не удалось"))
+            .transcribe(DoubleArray(16000))
+        assertTrue(r.text == null)
+        assertTrue(r.reason!!.contains("распознавание"))
+    }
+
+    @Test
+    fun `пустой текст — речи нет, не ошибка`() {
+        val r = WhisperAsr(Fake(words = WhisperEngine.Words("  ", 0)))
+            .transcribe(DoubleArray(16000))
+        assertTrue(r.text == null)
+        assertEquals("речь не найдена", r.reason)
+        assertEquals(0, r.segments)
+    }
+
+    @Test
+    fun `имя движка — по файлу модели`() {
+        assertEquals(
+            "whisper ggml-base-q5_1",
+            WhisperEngine("/каталог/ggml-base-q5_1.bin").engineName,
+        )
+    }
+}

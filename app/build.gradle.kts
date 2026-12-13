@@ -52,6 +52,7 @@ dependencies {
     kapt("androidx.room:room-compiler:2.6.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
     implementation(project(":gguf_lib"))
+    implementation(project(":whisper_lib"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

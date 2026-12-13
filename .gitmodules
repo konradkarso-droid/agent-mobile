@@ -1,3 +1,6 @@
 [submodule "gguf_lib/src/main/cpp/llama.cpp-android"]
 	path = gguf_lib/src/main/cpp/llama.cpp-android
 	url = https://github.com/Siddhesh2377/llama.cpp-android.git
+[submodule "whisper_lib/src/main/cpp/whisper.cpp"]
+	path = whisper_lib/src/main/cpp/whisper.cpp
+	url = https://github.com/ggerganov/whisper.cpp

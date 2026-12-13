@@ -15,8 +15,10 @@ package com.uroboros.audio
  * ЧТО ЗДЕСЬ, ПО ПОРЯДКУ СЛОЯ:
  *  - [VadEngine] — участки речи; сейчас их даёт энергетический
  *    [VoicedParts] (Silero ONNX ~2 МБ — будущая реализация);
- *  - [AsrEngine] — PCM в текст; план — whisper.cpp (JNI-модуль по образцу
- *    gguf_lib, модели GGML ~57 МБ base Q5_1, скачиваются, в репо не лежат);
+ *  - [AsrEngine] — PCM в текст; реализация — whisper_lib (JNI-модуль
+ *    по образцу gguf_lib, см. whisper_lib/README.md), обёртка
+ *    [WhisperAsr]; модели GGML ~57 МБ base Q5_1, скачиваются, в репо не
+ *    лежат);
  *  - [TrackResolver] — опознавание трека, ярусы в audio.Tracks;
  *  - [AudioPlayer] — «услышать»: проигратьPCM; платформенная реализация
  *    в desktop-слое (javax.sound.sampled), в Android-сборку не входит.
@@ -68,10 +70,10 @@ object Engines {
     }
 
     /**
-     * ASR не собран — заглушка с причиной. Замена — JNI-модуль whisper_lib
-     * по образцу gguf_lib: тот же GGML, тот же CMake, модели скачиваются
-     * приложением (в репо бинарники не кладутся — BIBLE). Договор по строке
-     * тот же: AsrText.text = null только с reason.
+     * ASR не собран — заглушка с причиной. Замена — [WhisperAsr]: JNI-модуль
+     * whisper_lib (тот же GGML, тот же CMake, по образцу gguf_lib), модель
+     * скачивается приложением/владельцем (в репо бинарники не кладутся —
+     * BIBLE). Договор по строке тот же: AsrText.text = null только с reason.
      */
     class NoAsr(private val why: String = "движок не собран — см. docs/audio.md, план whisper_lib") : AsrEngine {
         override fun transcribe(pcm: DoubleArray) = AsrText(null, why, "нет", 0)
