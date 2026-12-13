@@ -469,13 +469,17 @@ fun main(args: Array<String>) {
         if (!baselineFile.isFile) {
             fail(EXIT_BASELINE, "базлайн канала A не найден: $baselinePath (снимок: ./tools/audit/run.sh --emit-baseline <путь>, см. tools/audit/README.md).")
         }
-        val baseline = try {
-            baselineFile.readLines().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toSortedSet()
+        val baselineLines = try {
+            baselineFile.readLines().map { it.trim() }
         } catch (e: Exception) {
             fail(EXIT_BASELINE, "базлайн не читается: $baselinePath — ${e.message}")
         }
-        if (baseline.isEmpty()) {
-            fail(EXIT_BASELINE, "базлайн пуст: $baselinePath")
+        val baseline = baselineLines.filter { it.isNotEmpty() && !it.startsWith("#") }.toSortedSet()
+        // Пустой список законен: так выглядит снимок, когда канал A = 0. Порченый
+        // файл отличаем по шапке: прибор пишет её при каждом снимке, а обрезанный
+        // или стёртый файл остаётся без неё.
+        if (baseline.isEmpty() && baselineLines.none { it.startsWith("# Базлайн канала A") }) {
+            fail(EXIT_BASELINE, "базлайн пуст и без шапки (порчен?): $baselinePath")
         }
         baselineCount = baseline.size
         newInA = (chanAPaths - baseline).toSortedSet()
