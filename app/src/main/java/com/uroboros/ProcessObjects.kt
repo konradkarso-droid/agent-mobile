@@ -17,6 +17,7 @@ import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.TrustedMediator
 import com.uroboros.memory.dream.Passport
 import com.uroboros.memory.dream.SelfLine
+import com.uroboros.safety.AndroidSafetySensors
 import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.safety.HomeEventStore
 import com.uroboros.search.SearchPlatform
@@ -97,7 +98,7 @@ object ProcessObjects {
         }
 
     private fun create(app: Context): Held {
-        val watchdog = DeviceSafetyWatchdog(app, processScope)
+        val watchdog = DeviceSafetyWatchdog(AndroidSafetySensors(app), processScope)
         // Нажитое о себе для стены движок читает через эту функцию: слой памяти
         // знает, какие строки приняты, движок — только что их надо поставить.
         val stickers = MemoryDatabase.getInstance(app).stickerDao()

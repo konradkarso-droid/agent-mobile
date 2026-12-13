@@ -1,22 +1,12 @@
 package com.uroboros.safety
 
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
-import android.os.Build
-import android.os.PowerManager
 import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -55,7 +45,8 @@ import kotlinx.coroutines.flow.stateIn
  *
  * ЧЕГО ЭТОТ КЛАСС НЕ ОБЕЩАЕТ. Он живёт столько же, сколько область, которую
  * ему передали при создании. Сегодня это область экрана: подписки встают при
- * создании и снимаются через awaitClose, когда область отменяют. Сворачивание
+ * создании (их делает [SafetySensors]) и снимаются, когда область отменяют.
+ * Сворачивание
  * приложения наблюдение не прерывает — область отменяется при уничтожении
  * активности, а не при уходе в фон. Но пересоздание активности (например
  * поворот экрана, если он не объявлен в манифесте как обрабатываемый вручную)
@@ -134,12 +125,15 @@ data class PowerState(
     }
 }
 
+/**
+ * Решение по показаниям: зона, можно ли начинать долгую работу, отказ словами.
+ * Показания приходят через [SafetySensors]; Android здесь не знают, на
+ * телефоне их даёт [AndroidSafetySensors]. Пороги живут только в этом классе.
+ */
 class DeviceSafetyWatchdog(
-    private val context: Context,
+    private val sensors: SafetySensors,
     externalScope: CoroutineScope
 ) : SafetyZoneSource {
-    private val powerManager =
-        context.getSystemService(Context.POWER_SERVICE) as PowerManager
 
     /**
      * Прибор наблюдения. Объявлен ДО потоков намеренно, и это не вопрос вкуса.
@@ -168,71 +162,6 @@ class DeviceSafetyWatchdog(
      */
     @Volatile private var lastThermalStatus: Int? = null
 
-    private fun thermalStatusFlow(): Flow<Int> = callbackFlow {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val listener = PowerManager.OnThermalStatusChangedListener { status ->
-                trySend(status)
-            }
-            powerManager.addThermalStatusListener(listener)
-            trySend(powerManager.currentThermalStatus)
-            awaitClose { powerManager.removeThermalStatusListener(listener) }
-        } else {
-            trySend(PowerManager.THERMAL_STATUS_NONE)
-            awaitClose { }
-        }
-    }
-
-    /**
-     * Разбор сообщения о батарее. Вынесен из приёмника, потому что читают его
-     * ДВА пути: подписка и опрос ([probePowerState]). Две копии разбора со
-     * временем разошлись бы молча, и тогда опрос сравнивал бы доставленное не
-     * с тем же самым, а со своим прочтением тех же байтов — то есть врал бы
-     * ровно в той роли, ради которой заведён.
-     *
-     * Отсутствие показания здесь НЕ достраивается до правдоподобного числа:
-     * пришло сообщение без температуры — так и записываем. Достройка в этом
-     * месте необратима, потому что дальше по дороге уже не видно, было ли
-     * число прочитано или придумано.
-     */
-    private fun readPowerState(intent: Intent): PowerState {
-        val tenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
-        val temperatureKnown = tenths >= 0
-        val celsius = if (temperatureKnown) tenths / 10.0 else 0.0
-
-        // Шкала не всегда 100: считаем процент честно, через scale.
-        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-        val percent = if (level >= 0 && scale > 0) {
-            (level * 100) / scale
-        } else {
-            PowerState.UNKNOWN_PERCENT
-        }
-
-        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-
-        return PowerState(
-            temperatureCelsius = celsius,
-            percent = percent,
-            charging = plugged != 0,
-            temperatureKnown = temperatureKnown,
-        )
-    }
-
-    /**
-     * Одно сообщение ACTION_BATTERY_CHANGED несёт и температуру, и заряд, и
-     * подключение к питанию — поэтому поток один, а не три.
-     */
-    private fun powerStateFlow(): Flow<PowerState> = callbackFlow {
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(ctx: Context?, intent: Intent?) {
-                if (intent == null) return
-                trySend(readPowerState(intent))
-            }
-        }
-        context.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        awaitClose { context.unregisterReceiver(receiver) }
-    }
-
     /**
      * Текущее состояние питания. Начальное значение — «ничего ещё не известно»:
      * ни температуры, ни заряда. Система пришлёт настоящее почти сразу после
@@ -244,7 +173,7 @@ class DeviceSafetyWatchdog(
      * телефон с мёртвой подпиской — ровно та ошибка, против которой прибор и
      * поставлен.
      */
-    val power: StateFlow<PowerState> = powerStateFlow()
+    val power: StateFlow<PowerState> = sensors.powerState()
         .onEach { state ->
             witness.recordPower(
                 temperatureZone = zoneFromBatteryTemp(state),
@@ -349,7 +278,7 @@ class DeviceSafetyWatchdog(
      * говорит, что источник молчит, а не что всё спокойно.
      */
     override val zone: StateFlow<SafetyZone> = combine(
-        thermalStatusFlow().onEach { status ->
+        sensors.thermalStatus().onEach { status ->
             lastThermalStatus = status
             witness.recordThermalStatus(
                 zone = zoneFromThermalStatus(status),
@@ -389,34 +318,11 @@ class DeviceSafetyWatchdog(
      */
     @Suppress("unused")
     private val headroomPoll = externalScope.launch {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@launch
+        if (!sensors.headroomReadable) return@launch
         while (isActive) {
-            val value = try {
-                powerManager.getThermalHeadroom(0)
-            } catch (t: Throwable) {
-                Float.NaN
-            }
+            val value = sensors.headroom()
             witness.recordHeadroom(value, System.currentTimeMillis())
             delay(HEADROOM_POLL_MS)
-        }
-    }
-
-    /**
-     * Пороги запаса, заданные производителем для каждого статуса, — строкой.
-     *
-     * Вызов через отражение: метод есть с Android 15, а сборка идёт против
-     * Android 14 (compileSdk 34). Поднимать compileSdk ради одной строки
-     * прибора — правка всей сборки; отражение здесь ничего не решает, только
-     * показывает, и при любой ошибке говорит её словами.
-     */
-    private fun headroomThresholdsText(): String {
-        if (Build.VERSION.SDK_INT < 35) return "только с Android 15"
-        return try {
-            val raw = PowerManager::class.java.getMethod("getThermalHeadroomThresholds").invoke(powerManager) as Map<*, *>
-            val map = raw.entries.mapNotNull { (k, v) -> ((k as? Int) ?: return@mapNotNull null) to ((v as? Float) ?: return@mapNotNull null) }.toMap()
-            ThermalStatus.thresholdsLine(map)
-        } catch (t: Throwable) {
-            "не прочитались — ${(t.cause ?: t).javaClass.simpleName}"
         }
     }
 
@@ -474,7 +380,7 @@ class DeviceSafetyWatchdog(
     private fun probeLine(label: (SafetyZone) -> String): String {
         val lines = mutableListOf("Опрос источников сейчас:")
 
-        val polledThermal = probeThermalStatus()
+        val polledThermal = sensors.pollThermalStatus()
         val deliveredThermal = lastThermalStatus
         // Рядом с зоной — статус словом самой системы: «слабый» и «нет» дают
         // одну зону «норма», а различать их нужно, когда подбираются пороги.
@@ -484,9 +390,9 @@ class DeviceSafetyWatchdog(
             deliveredThermal == null -> "по подписке не приходило, опрос ${thermal(polledThermal)}"
             else -> "по подписке ${thermal(deliveredThermal)}, опрос ${thermal(polledThermal)}"
         }
-        lines += "  Пороги запаса у производителя: " + headroomThresholdsText()
+        lines += "  Пороги запаса у производителя: " + sensors.headroomThresholdsText()
 
-        val polledPower = probePowerState()
+        val polledPower = sensors.pollPowerState()
         lines += "  Батарея: " + if (polledPower == null) {
             "опрос не дал сообщения"
         } else {
@@ -494,37 +400,6 @@ class DeviceSafetyWatchdog(
         }
 
         return lines.joinToString("\n")
-    }
-
-    /** Текущий тепловой статус напрямую, минуя подписку. */
-    private fun probeThermalStatus(): Int? =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            try {
-                powerManager.currentThermalStatus
-            } catch (t: Throwable) {
-                null
-            }
-        } else {
-            null
-        }
-
-    /**
-     * Текущее состояние питания напрямую, минуя подписку.
-     *
-     * Сообщение о батарее в Android залипающее: система хранит последнее и
-     * отдаёт его при регистрации. Регистрация с пустым приёмником как раз и
-     * означает «отдай последнее, подписывать меня не надо». Что оно приходит
-     * при регистрации, видно на замерах — первое событие батареи появляется в
-     * первые же секунды, когда меняться ещё нечему.
-     *
-     * Показания разбираются той же [readPowerState], что и в подписке.
-     */
-    private fun probePowerState(): PowerState? = try {
-        context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            ?.let { readPowerState(it) }
-    } catch (t: Throwable) {
-        // Прибор наблюдения не имеет права уронить экран, на котором он живёт.
-        null
     }
 
     /** Показания питания одной строкой. Неизвестное печатается «?», а не нулём. */
