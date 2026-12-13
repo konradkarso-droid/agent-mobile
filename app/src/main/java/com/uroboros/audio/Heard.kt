@@ -20,7 +20,9 @@ import kotlin.math.roundToInt
  * черты вшиты в прибор, строка читает их из констант. Если вид решён
  * «речь» и потребитель подал ASR — слова записи тем же PCM (см. ниже).
  * Музыка: теги читает [Tags] (ID3v2.3/2.4, TPE1/TIT2), строка несёт
- * «Исполнитель — Название».
+ * «Исполнитель — Название», а если теги назвали обоих — и текст песни:
+ * LRCLIB по шву [Lyrics.Http] (п. 6 плана), слова песни — те же «слова
+ * записи», что у голосового, и едут целиком.
  *
  * ДЕКОДЕР И СЛОВА — ДВА ПЛАТФОРМЕННЫХ ШВА, ОДИН ПРИЁМ. Контейнер и
  * вердикт здесь; PCM отдаёт платформа (Android — MediaCodec, настольный
@@ -130,11 +132,22 @@ object Heard {
 
     private fun pct(x: Double) = "%.0f%%".format(x * 100)
 
-    /** Строка о музыкальном вложении: теги, если читаются. */
-    fun audioLine(bytes: ByteArray): String {
+    /** Строка о музыкальном вложении: теги, если читаются, и текст песни по шву LRCLIB. */
+    fun audioLine(bytes: ByteArray, http: Lyrics.Http? = null): String {
         val tags = Tags.of(bytes) ?: return "[Аудио: формат не опознан]"
         val name = tags.displayName ?: return "[Аудио: ${codec(tags.codec)} без тегов]"
-        return "[Аудио: $name]"
+        return "[Аудио: $name" + (lyricsPart(tags, http)?.let { " · $it" } ?: "") + "]"
+    }
+
+    /**
+     * Часть строки о тексте песни: спрос LRCLIB по «исполнитель —
+     * название» из тегов. Не спрашивается вовсе, если кого-то из двух нет
+     * или шов не подан: поиск по обрывку прибор не умеет (KDoc Lyrics).
+     */
+    private fun lyricsPart(tags: Tags.TrackTags, http: Lyrics.Http?): String? {
+        val artist = tags.artist?.trim().takeIf { !it.isNullOrEmpty() } ?: return null
+        val title = tags.title?.trim().takeIf { !it.isNullOrEmpty() } ?: return null
+        return Lyrics.line(Lyrics.ask(artist, title, http ?: return null))
     }
 
     private fun codec(c: Tags.Codec): String = when (c) {

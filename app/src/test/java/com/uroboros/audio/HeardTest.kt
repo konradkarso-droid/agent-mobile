@@ -124,6 +124,73 @@ class HeardTest {
         assertEquals("[Аудио: формат не опознан]", Heard.audioLine(ByteArray(0)))
     }
 
+    // ------------------------------------------------------------------ текст песни
+
+    /** mp3 с исполнителем и названием — вход LRCLIB. */
+    private fun namedMp3() = mp3Bytes(id3Frame("TIT2", "Чем ты дышишь"), id3Frame("TPE1", "Ирина Богушевская"))
+
+    /** Шов-подмена LRCLIB: отвечает заготовленным; бросается, если спросили неча. */
+    private fun lrclib(reply: Lyrics.Reply, asked: MutableList<String>? = null) = Lyrics.Http { url, _ ->
+        asked?.add(url)
+        reply
+    }
+
+    @Test
+    fun `музыка с тегами - текст песни в той же скобке, целиком`() {
+        val line = Heard.audioLine(
+            namedMp3(),
+            lrclib(Lyrics.Reply.Body("""{"plainLyrics":"первая\nвторая"}""")),
+        )
+        assertEquals(
+            "[Аудио: Ирина Богушевская — Чем ты дышишь · текст (LRCLIB, 2 строки): «первая\nвторая»]",
+            line,
+        )
+    }
+
+    @Test
+    fun `текста на сервере нет - строка честная, без вины сети`() {
+        assertEquals(
+            "[Аудио: Ирина Богушевская — Чем ты дышишь · текста на LRCLIB нет]",
+            Heard.audioLine(namedMp3(), lrclib(Lyrics.Reply.NotFound)),
+        )
+    }
+
+    @Test
+    fun `сеть не достучалась - причина в строке`() {
+        assertEquals(
+            "[Аудио: Ирина Богушевская — Чем ты дышишь · текст не спросить — HTTP 500]",
+            Heard.audioLine(namedMp3(), lrclib(Lyrics.Reply.Failed("HTTP 500"))),
+        )
+    }
+
+    @Test
+    fun `без исполнителя текст не спрашивается вовсе`() {
+        val asked = ArrayList<String>()
+        assertEquals(
+            "[Аудио: Чем ты дышишь]",
+            Heard.audioLine(
+                mp3Bytes(id3Frame("TIT2", "Чем ты дышишь")),
+                lrclib(Lyrics.Reply.Body("""{"plainLyrics":"x"}"""), asked),
+            ),
+        )
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun `шов не подан - строка прежняя, без похода за текстом`() {
+        assertEquals("[Аудио: Ирина Богушевская — Чем ты дышишь]", Heard.audioLine(namedMp3()))
+    }
+
+    @Test
+    fun `без тегов текста не ищет - спросить не по кому`() {
+        val asked = ArrayList<String>()
+        assertEquals(
+            "[Аудио: mp3 без тегов]",
+            Heard.audioLine(mp3Bytes(), lrclib(Lyrics.Reply.Body("""{"plainLyrics":"x"}"""), asked)),
+        )
+        assertTrue(asked.isEmpty())
+    }
+
     @Test
     fun `строка для ленты - в скобках, как у документов`() {
         assertTrue(Heard.voiceLine(voiceBytes(48)).startsWith("[Голосовое: "))
