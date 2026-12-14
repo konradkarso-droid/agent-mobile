@@ -164,6 +164,21 @@ class BuildSelfDescriptionTest {
         assertFalse(lines.any { "писать другим людям" in it })
     }
 
+    /**
+     * Строка о голосе едет только с работающим голосом: без него — ложь о
+     * себе, «отвечаю вслух», когда агент молчит. Граница «в приложении»
+     * обязана стоять в самой строке: телеграма читает текст, и обещание
+     * звучать там было бы чужой правдой.
+     */
+    @Test
+    fun `голос — строка о приложении и только при живом голосе`() {
+        assertFalse(BuildSelfDescription.VOICE_LINE in BuildSelfDescription.lines(1, voice = false))
+        assertTrue(BuildSelfDescription.VOICE_LINE in BuildSelfDescription.lines(1, voice = true))
+        assertTrue(BuildSelfDescription.VOICE_LINE.contains("В приложении"))
+        // Молчание обоих эшелонов — строка не встанет: голос не готов.
+        assertFalse(BuildSelfDescription.VOICE_LINE in BuildSelfDescription.lines(1, telegram = true, voice = false))
+    }
+
     @Test
     fun `право промолчать — в стене всегда, с той меткой, что узнаёт код`() {
         for (telegram in listOf(false, true)) {

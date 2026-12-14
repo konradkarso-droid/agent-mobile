@@ -33,6 +33,12 @@ object MicRecorder {
 
     @Volatile private var recording = false
     @Volatile private var thread: Thread? = null
+
+    // Замок на sink — ради soFar(): голосовое прерывание (AgentVoice) читает
+    // запись ПОКА она идёт, и обычный ArrayList отдал бы ConcurrentModification
+    // при проходе по кускам. Синхронизация на каждой записи куска дешевле
+    // своей очереди: кусок идёт десятками миллисекунд, замок — наносекунды.
+    private val lock = Any()
     private var sink: ArrayList<ShortArray>? = null
     private var startedAt = 0L
 
@@ -64,14 +70,14 @@ object MicRecorder {
             return "микрофон не инициализирован — проверьте разрешение"
         }
         val chunks = ArrayList<ShortArray>()
-        sink = chunks
+        synchronized(lock) { sink = chunks }
         startedAt = SystemClock.elapsedRealtime()
         val worker = Thread {
             val chunk = ShortArray(minBuf)
             record.startRecording()
             while (recording) {
                 val n = record.read(chunk, 0, chunk.size)
-                if (n > 0) chunks += chunk.copyOf(n)
+                if (n > 0) synchronized(lock) { chunks += chunk.copyOf(n) }
                 if (n < 0) break
             }
             runCatching { record.stop() }
@@ -93,8 +99,30 @@ object MicRecorder {
         recording = false
         thread?.join()
         thread = null
-        val chunks = sink ?: return null
-        sink = null
+        val chunks = synchronized(lock) {
+            val c = sink ?: return null
+            sink = null
+            c
+        }
+        val millis = SystemClock.elapsedRealtime() - startedAt
+        val out = DoubleArray(chunks.sumOf { it.size })
+        var pos = 0
+        for (c in chunks) for (s in c) out[pos++] = s / 32768.0
+        return out to millis
+    }
+
+    /**
+     * Услышанное К СЕЙЧАС, не останавливая запись: PCM в −1..1 и стенные
+     * миллисекунды от старта. null — записи нет. Для голосового прерывания
+     * (AgentVoice): судить о речи надо, пока она говорится, а не после
+     * кнопки. Срез — копия, запись идёт дальше; стереть или закончить её
+     * может только [end].
+     */
+    fun soFar(): Pair<DoubleArray, Long>? {
+        if (!recording) return null
+        val chunks = synchronized(lock) {
+            sink?.toList() ?: return null
+        }
         val millis = SystemClock.elapsedRealtime() - startedAt
         val out = DoubleArray(chunks.sumOf { it.size })
         var pos = 0
