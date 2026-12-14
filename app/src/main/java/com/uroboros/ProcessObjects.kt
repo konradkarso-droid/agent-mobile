@@ -5,6 +5,7 @@ import com.uroboros.will.tasks.forProcess
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import android.content.Context
+import android.util.Log
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.gate.link.ChatPrefs
@@ -112,7 +113,9 @@ object ProcessObjects {
             voiceOn = { AgentVoice.wallOn(app) },
             readPassport = { stickers.passportWall().let { BuildSelfDescription.PassportWall(it, Passport.hasName(it)) } },
         )
-        val turns = ConversationTurns(llmEngine, JournalStore(app), processScope)
+        val turns = ConversationTurns(llmEngine, JournalStore(app), processScope) { message, cause ->
+            Log.w("ConversationTurns", message, cause)
+        }
         val writer = EngineJudgeLlm(llmEngine, answerTokens = 380)
         val shortJudge = EngineJudgeLlm(llmEngine)
         val infer: suspend (String, String) -> String? = { instruction, material ->

@@ -1,6 +1,5 @@
 package com.uroboros.llm
 
-import android.util.Log
 import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +49,8 @@ class ConversationTurns(
     private val engine: LlmEngine,
     val store: JournalStore,
     scope: CoroutineScope,
+    /** Куда писать о потерянном событии и о сбое хода; системный журнал подаёт вызывающий. */
+    private val warn: (message: String, cause: Throwable?) -> Unit,
 ) {
 
     /** Лента разговора; живёт процесс (см. [ConversationJournal.shared]). */
@@ -178,7 +179,7 @@ class ConversationTurns(
             scope.launch {
                 val ok = store.append(index, turn, tokens, fingerprint)
                 if (!diskWrites.tryEmit(DiskWrite(index, ok))) {
-                    Log.w(TAG, "событие записи хода ${index + 1} потеряно: очередь полна")
+                    warn("событие записи хода ${index + 1} потеряно: очередь полна", null)
                 }
             }
         }
@@ -375,7 +376,7 @@ class ConversationTurns(
         }
         // Замок уже отпущен — затем событие и шлётся здесь (см. [closedEvents]).
         closedIndex?.let {
-            if (!closes.tryEmit(it)) Log.w(TAG, "событие закрытия хода ${it + 1} потеряно: очередь полна")
+            if (!closes.tryEmit(it)) warn("событие закрытия хода ${it + 1} потеряно: очередь полна", null)
         }
         return outcome
     }
@@ -523,12 +524,10 @@ class ConversationTurns(
             override val wallText: String? get() = engine.wallText
         },
         ANSWER_TOKEN_LIMIT,
-        warn = { message, e -> Log.w(TAG, message, e) },
+        warn = warn,
     )
 
     companion object {
-        private const val TAG = "ConversationTurns"
-
         /**
          * Потолок длины ответа для хода разговора.
          *
