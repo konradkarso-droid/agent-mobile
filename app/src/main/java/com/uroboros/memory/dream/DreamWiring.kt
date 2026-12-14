@@ -39,6 +39,12 @@ fun AgentRecaller(context: Context): AgentRecaller {
     return AgentRecaller(db.stickerDao(), db.agentRecallDao())
 }
 
+/** [plotWords] спрашивается при каждом показе: словарь грузится после открытия экрана. */
+fun DreamView(context: Context, plotWords: () -> DreamPlot.Words?): DreamView {
+    val db = MemoryDatabase.getInstance(context)
+    return DreamView(db.dreamDao(), db.stickerDao(), plotWords)
+}
+
 fun DreamRecall(context: Context): DreamRecall {
     val db = MemoryDatabase.getInstance(context)
     return DreamRecall(db.dreamDao(), db.dreamServedDao(), db.stickerDao())

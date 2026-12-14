@@ -1,7 +1,5 @@
 package com.uroboros.memory.dream
 
-import android.content.Context
-import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
@@ -49,6 +47,10 @@ import java.util.Locale
  * бы от показанной (см. [SleepPressure]). Оно считается из того же чтения базы,
  * что и показ, и одного чтения снов прошлых ночей — того же, из которого
  * считается строка повторов.
+ *
+ * БЕЗ ANDROID. На то, как здесь называется и обрезается сон ([brief], [moment],
+ * [short]), опирается мозг, поэтому файл не знает ни Context, ни базы: с
+ * экрана объект собирается в DreamWiring.kt.
  */
 class DreamView(
     private val dreams: DreamDao,
@@ -56,18 +58,6 @@ class DreamView(
     /** Слова-темы сюжетов для давления сна (SleepPressure.measure) — те же, что у ночи. */
     private val plotWords: () -> DreamPlot.Words? = { null },
 ) {
-
-    /**
-     * Обычный вход с экрана. Хранилища берутся из базы процесса; отдельный
-     * конструктор выше нужен затем, чтобы отбор молчащих снов проверялся
-     * подделками, без Android и без устройства. [plotWords] спрашивается при
-     * каждом показе: словарь грузится после открытия экрана.
-     */
-    constructor(context: Context, plotWords: () -> DreamPlot.Words?) : this(
-        MemoryDatabase.getInstance(context).dreamDao(),
-        MemoryDatabase.getInstance(context).stickerDao(),
-        plotWords,
-    )
 
     /**
      * Раздел целиком. Считается на фоновом потоке, кто бы ни звал: семьи
