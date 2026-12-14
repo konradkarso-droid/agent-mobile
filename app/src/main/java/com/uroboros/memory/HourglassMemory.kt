@@ -1,6 +1,5 @@
 package com.uroboros.memory
 
-import android.util.Log
 import com.uroboros.memory.dream.SelfLine
 import com.uroboros.memory.nav.Anchors
 import com.uroboros.memory.nav.RecallRequest
@@ -649,22 +648,11 @@ internal fun scoreCandidate(
  * HourglassMemory и TrustedMediator — расширение поверхности правки ради
  * несущественного выигрыша.
  *
- * ЧИСТОТА ПУТИ ЧТЕНИЯ ОТ ANDROID (04.09.2026). Правило записано в KDoc
- * MemoryCanary, пункт 2: класс уровня памяти не зовёт android.util.Log, а
- * возвращает готовый текст, который показывает вызывающий слой. Иначе класс
- * невозможно запустить в обычном JVM-тесте — Log там бросает исключение, и
- * UnitTestEnvironmentTest удерживает это свойство намеренно.
- *
- * Путь чтения (getContextWithSummary и всё, что он зовёт) правилу теперь
- * следует: разбор отбора уезжает полем trace, а печатает его экран.
- *
- * saveEvent правилу следует по той же причине: его ветку прячущего сбоя
- * закрепляет тест, а тест не запустился бы ни на одной строке с Log.
- *
- * ЧЕГО ЭТО НЕ ЗАКРЫВАЕТ, сознательно: repairStuckLayers и repairToteProvenance
- * по-прежнему пишут в Log сами. Они вне пути чтения, тестами не покрыты и потому
- * оставлены как есть — но это тот же класс, и при попытке покрыть их тестом
- * первым делом упрётесь в это. Заплатка, а не решение.
+ * БЕЗ ANDROID. Класс не зовёт android.util.Log (правило — KDoc MemoryCanary,
+ * пункт 2): он возвращает текст и числа, а показывает их вызывающий слой. Иначе
+ * класс нельзя ни запустить в обычном JVM-тесте (Log там бросает исключение,
+ * это свойство удерживает UnitTestEnvironmentTest), ни собрать вне телефона,
+ * а на объявленные в этом файле правила разбора слов опирается мозг.
  */
 /**
  * Слои, записи из которых модель читает в ответах по умолчанию.
@@ -806,9 +794,6 @@ class HourglassMemory(
             dao.updateLayer(sticker.id, layer.name, now + interval)
             repaired++
         }
-        if (repaired > 0) {
-            Log.d("HourglassMemory", "repairStuckLayers: вернул в спектр $repaired записей")
-        }
         return repaired
     }
 
@@ -842,9 +827,6 @@ class HourglassMemory(
             newSource = SourceKind.AGENT_INFERRED.name,
             newConfidence = ConfidenceLevel.INFERRED.name
         )
-        if (fixed > 0) {
-            Log.d("HourglassMemory", "repairToteProvenance: перемаркировано $fixed записей")
-        }
         return fixed
     }
 
