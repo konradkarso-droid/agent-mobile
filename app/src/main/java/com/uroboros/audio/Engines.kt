@@ -99,6 +99,47 @@ object Engines {
         override val name = "нет плеера"
     }
 
+    // ------------------------------------------------------------------ голос
+
+    /** Синтез фразы: PCM или причина молчания. */
+    data class Spoken(
+        /** PCM моно в −1..1; пусто — движок промолчал (причина названа). */
+        val samples: FloatArray,
+        val sampleRate: Int,
+        /** Почему звука нет — слово в строку «Подробно»; null — звук есть. */
+        val reason: String?,
+    ) {
+        companion object {
+            fun of(samples: FloatArray, sampleRate: Int) = Spoken(samples, sampleRate, null)
+            fun silent(reason: String) = Spoken(FloatArray(0), 0, reason)
+        }
+    }
+
+    /**
+     * Фраза → звук: речевой выход агента. Реализации — платформенный слой:
+     * нейросетевой голос (sherpa-onnx + ruslan, см. audio.android.RuslanVoice)
+     * и системный синтез (audio.android.SystemVoice). По договору как у
+     * [AsrEngine]: тяжёлое — вне этого пакета, молчание — строкой, не тишиной.
+     */
+    interface TtsEngine {
+        /**
+         * Синтезировать фразу. Блокирующий — только из фонового потока.
+         * [cancelled] движок проверяет сам посреди синтеза и выходит,
+         * вернув пустой звук с причиной «отменено»: просивший знает, что
+         * отменил, и этой причиной не жалуется, но пустой звук без причины
+         * читался бы как «прозвучало молча».
+         */
+        fun speak(phrase: String, cancelled: () -> Boolean): Spoken
+
+        val name: String
+    }
+
+    /** Голоса нет — заглушка с причиной, по образцу [NoAsr]. */
+    class NoTts(private val why: String) : TtsEngine {
+        override fun speak(phrase: String, cancelled: () -> Boolean) = Spoken.silent(why)
+        override val name = "нет"
+    }
+
     /** Строка «Подробно» про ASR — по образцу строк Meaning. */
     fun asrLine(r: AsrText, millis: Long): String {
         val head = "Распознавание речи: "

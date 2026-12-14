@@ -196,6 +196,14 @@ class LlmEngine(
      */
     private val telegramOn: () -> Boolean = { false },
     /**
+     * Звучат ли ответы в приложении — для строки сборки
+     * ([BuildSelfDescription.VOICE_LINE]). Приходит снаружи (ProcessObjects):
+     * движок о речевом слое не знает. Меняется без перезагрузки модели
+     * (включение, скачивание голоса) — потому и пересчитывается наравне
+     * с ключом телеграма ([refreshBuildLines]).
+     */
+    private val voiceOn: () -> Boolean = { false },
+    /**
      * Чтение паспорта для стены — принятых строк «кто я» (memory.dream.Passport).
      * Приходит снаружи, как [readLearned]; читается теми же путями (см. [passport]).
      */
@@ -1090,6 +1098,7 @@ class LlmEngine(
     private fun buildLinesFor(scriptBanState: Int): List<String> = BuildSelfDescription.lines(
         scriptBanState,
         telegram = runCatching(telegramOn).getOrDefault(false),
+        voice = runCatching(voiceOn).getOrDefault(false),
     )
 
     /**

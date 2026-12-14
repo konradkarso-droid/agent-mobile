@@ -6,6 +6,7 @@ import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import android.content.Context
 import com.uroboros.documents.ChatDocuments
+import com.uroboros.audio.android.AgentVoice
 import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.gate.store.GateTokenStore
 import com.uroboros.llm.BuildSelfDescription
@@ -107,6 +108,8 @@ object ProcessObjects {
             readLearned = { stickers.identityWall(SelfLine.WALL_CEILING) },
             // Строки о телеграме в стене стоят, пока лежит ключ бота (BuildSelfDescription).
             telegramOn = { File(app.filesDir, GateTokenStore.FILE_NAME).exists() },
+            // Строка о голосе стоит, пока ответы звучат в приложении (BuildSelfDescription).
+            voiceOn = { AgentVoice.wallOn(app) },
             readPassport = { stickers.passportWall().let { BuildSelfDescription.PassportWall(it, Passport.hasName(it)) } },
         )
         val turns = ConversationTurns(llmEngine, JournalStore(app), processScope)

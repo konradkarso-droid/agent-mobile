@@ -4,3 +4,6 @@
 [submodule "whisper_lib/src/main/cpp/whisper.cpp"]
 	path = whisper_lib/src/main/cpp/whisper.cpp
 	url = https://github.com/ggerganov/whisper.cpp
+[submodule "tts_lib/src/main/cpp/sherpa-onnx"]
+	path = tts_lib/src/main/cpp/sherpa-onnx
+	url = https://github.com/k2-fsa/sherpa-onnx.git

@@ -41,7 +41,9 @@ import com.dark.gguf_lib.models.GenerationEvent
 import androidx.core.widget.doAfterTextChanged
 import com.uroboros.access.PresenceLock
 import com.uroboros.audio.MicLine
+import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
+import com.uroboros.audio.android.VoiceStore
 import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
@@ -1206,6 +1208,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Нажатие кнопки-микрофона: идёт запись — остановить и услышать, нет — начать. */
     private fun micTapped() {
+        // Идущая речь агента перебивается этим же нажатием: жест один —
+        // «замолчи, хочу сказать», каким бы ни было состояние слуха.
+        if (AgentVoice.speaking) AgentVoice.stop("нажатие")
         if (MicRecorder.isRecording) stopScreenHearing() else startScreenHearing()
     }
 
@@ -1238,6 +1243,46 @@ class MainActivity : AppCompatActivity() {
                 screenHeardLine = line
                 backToConversation()
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ голос агента
+
+    /** Слово-ссылка строки голоса — вычисляется из самой строки, как у склейки. */
+    private fun voiceLinkWord(voiceMeter: String): String = voiceMeter.substringAfterLast(" — ")
+
+    /**
+     * Скачать модель голоса (73 МБ, filesDir — VoiceStore). Прогресс —
+     * тостом начала и конца: «Подробно» перерисовывается не само, а по
+     * действию. Скачивание переживёт экран — файлы ложатся в filesDir
+     * полностью или никак.
+     */
+    private fun downloadVoiceModel() {
+        Toast.makeText(this, "Качаю голос — ${VoiceStore.totalBytes() / 1_000_000} МБ", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val why = withContext(Dispatchers.IO) {
+                val result = VoiceStore.download(applicationContext)
+                // Стена узнаёт о голосе сразу по готовности, не со следующего
+                // вопроса: строка сборки — правда «сейчас».
+                runCatching { llmEngine.refreshBuildLines() }
+                result
+            }
+            Toast.makeText(
+                this@MainActivity,
+                if (why == null) "Голос скачан — говорит руслан" else "Голос не скачался: $why",
+                Toast.LENGTH_LONG,
+            ).show()
+            renderMetricsPanel()
+        }
+    }
+
+    /**
+     * Пересчитать строку сборки после смены голоса: «В приложении мои ответы
+     * звучат вслух» стоит в стене, только пока это правда (BuildSelfDescription).
+     */
+    private fun refreshWallAfterVoiceChange() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { llmEngine.refreshBuildLines() }
         }
     }
 
@@ -3386,6 +3431,14 @@ class MainActivity : AppCompatActivity() {
         // эта говорит, у кого ход, когда он пишет. Считается по ленте при каждой
         // отрисовке, как эхо (см. InitiativeHolder).
         val initiativeHolderLine = InitiativeHolder.meter(InitiativeHolder.read(journal.history()))
+        // Голос — тоже про ход: показание последнего озвученного ответа,
+        // выключенный/недокачанный — причина строкой (как «Взгляд: чисел нет»).
+        // Ссылка в конце — по образцу склейки: включить/выключить/скачать.
+        val voiceMeter = AgentVoice.line(this) + " — " + when {
+            !AgentVoice.enabled(this) -> VOICE_ON_WORD
+            !VoiceStore.downloaded(this) -> VOICE_DOWNLOAD_WORD
+            else -> VOICE_OFF_WORD
+        }
         group(
             "Сны, любопытство, зеркало",
             dreamsLine, recallLine, mirror, conclusions, curiosityLine(), curiosityAskMeter(),
@@ -3399,6 +3452,7 @@ class MainActivity : AppCompatActivity() {
             "Ход", lastMetricsLine, recordsLine ?: "Записи: чисел хода на экране нет", echoLine, interceptMeter(),
             selfClaimLine ?: "Выдумки: чисел хода на экране нет",
             glanceLine ?: "Взгляд: чисел хода на экране нет",
+            voiceMeter,
             WordDamageHolder.meterLine(), disputeNoticeLine,
             foreignSpeechLine ?: "Чья речь: чисел хода на экране нет",
             prochnostLine ?: "Прочность: чисел хода на экране нет",
@@ -3417,6 +3471,37 @@ class MainActivity : AppCompatActivity() {
                 },
                 start, metrics.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
+        }
+        // Ссылка голоса — последним словом строки, как у склейки: действие
+        // одно и зависит от состояния (включить / скачать / выключить).
+        run {
+            val at = metrics.lastIndexOf(voiceMeter)
+            if (at >= 0) {
+                val end = at + voiceMeter.length
+                metrics.setSpan(
+                    object : ClickableSpan() {
+                        override fun onClick(widget: View) {
+                            when {
+                                !AgentVoice.enabled(this@MainActivity) -> {
+                                    AgentVoice.toggle(this@MainActivity)
+                                    refreshWallAfterVoiceChange()
+                                }
+                                !VoiceStore.downloaded(this@MainActivity) -> downloadVoiceModel()
+                                else -> {
+                                    AgentVoice.toggle(this@MainActivity)
+                                    refreshWallAfterVoiceChange()
+                                }
+                            }
+                            renderMetricsPanel()
+                        }
+                        override fun updateDrawState(ds: TextPaint) {
+                            ds.color = colorRecordsLink
+                            ds.isUnderlineText = false
+                        }
+                    },
+                    end - voiceLinkWord(voiceMeter).length, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
         }
         group(
             "Комы",
@@ -5154,6 +5239,18 @@ class MainActivity : AppCompatActivity() {
         binding.buttonMic.setOnClickListener { micTapped() }
         if (MicRecorder.isRecording) binding.buttonMic.setImageResource(R.drawable.ic_stop_record)
 
+        // Голосовое прерывание (docs/audio.md п.9): строку о перебивании
+        // собирают те же приборы и тот же движок слов, что у кнопки, —
+        // разницы между «сказал в микрофон» и «нажал кнопку» слух не видит;
+        // показывается строка так же — в ленту приложения.
+        AgentVoice.hearing = AgentVoice.Hearing { pcm, millis ->
+            MicLine.line(pcm, millis, WhisperOnPhone.asr(this@MainActivity))
+        }
+        AgentVoice.onHeardLine = { line ->
+            screenHeardLine = line
+            backToConversation()
+        }
+
         binding.saveChatDocument.setOnClickListener {
             presenceLock.beginExternalPicker()
             lifecycleScope.launch {
@@ -5204,6 +5301,9 @@ class MainActivity : AppCompatActivity() {
         // ничего не делает с устройством, зато остаётся единственным способом
         // что-то спросить у системы, пока она стоит.
         binding.buttonSend.setOnClickListener {
+            // Голос договорить не должен: новая реплика — инициатива
+            // владельца, она перебивает речь с затуханием (audio.AgentVoice).
+            AgentVoice.stop("новый вопрос")
             // Переезд (move.MoveState): память должна остаться той, что уехала или едет.
             MoveState.holdReason(this)?.let {
                 Toast.makeText(this, "Не отвечаю: $it", Toast.LENGTH_LONG).show()
@@ -6425,6 +6525,11 @@ class MainActivity : AppCompatActivity() {
                 // Ответ, легший в ленту (при перехвате — не первая попытка, см.
                 // Outcome.Ran.kept). Ход в ленту не лёг — ниже ответ не читается.
                 val answerText = ran.kept ?: ran.answer
+                // Озвучивается ТОЛЬКО легший в ленту: лестница может отбросить
+                // показанную по токенам попытку, а голос сказанного назад не
+                // берёт (почему — у audio.android.AgentVoice). Ход не лёг —
+                // говорить нечего.
+                ran.kept?.let { AgentVoice.say(it, applicationContext) }
                 val loopAt = ran.loopAt
                 val loopSentence = ran.loopSentence
                 interceptLine = if (loopAt != null && loopSentence != null) {
@@ -6877,6 +6982,12 @@ class MainActivity : AppCompatActivity() {
         /** Слова-ссылки выключателя склейки записей (см. RecordChunkStore.on). */
         private const val SPLICE_ON_WORD = "включить"
         private const val SPLICE_OFF_WORD = "выключить"
+
+        // Слова-ссылки строки голоса — по образцу склейки; действие выбирает
+        // строка сама, слово всегда последнее в ней (voiceLinkWord).
+        private const val VOICE_ON_WORD = "включить"
+        private const val VOICE_OFF_WORD = "выключить"
+        private const val VOICE_DOWNLOAD_WORD = "скачать модель"
         private const val GEN_THREADS_WORD = "сменить"
         private const val BUILD_SELF_LINK = " — $BUILD_SELF_LINK_WORD"
 
