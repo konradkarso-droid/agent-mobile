@@ -15,9 +15,11 @@ import org.junit.Test
  */
 class HeardTest {
 
-    /** Декодер-заглушка: контейнер уже разобран прибором, PCM — canned. */
+    /** Декодер-заглушка: контейнер уже разобран прибором, PCM — canned.
+     *  Оба ручья — один canned: тесты ведут прибор и слова одинаково,
+     *  раздельные сетки шва проверяет Decimate3Test. */
     private fun canned(pcm: DoubleArray): Heard.OpusDecoder =
-        Heard.OpusDecoder { _, _ -> Heard.Decode.Pcm(pcm) }
+        Heard.OpusDecoder { _, _ -> Heard.Decode.Pcm(pcm, pcm) }
 
     private val sr = AudioKind.SAMPLE_RATE
 
