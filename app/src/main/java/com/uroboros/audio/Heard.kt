@@ -126,11 +126,12 @@ object Heard {
      */
     private fun words(asr: Engines.AsrEngine, pcm: DoubleArray): String {
         val r = asr.transcribe(pcm)
+        val measured = Engines.wordsMeasured(r, pcm.size / AudioKind.SAMPLE_RATE.toDouble())
         return if (r.text != null) {
             val flat = r.text.replace(Regex("\\s+"), " ").trim()
-            "слова: «$flat»"
+            "слова: «$flat»$measured"
         } else {
-            "слова: не прочитаны — ${r.reason ?: "промолчал"}"
+            "слова: не прочитаны — ${r.reason ?: "промолчал"}$measured"
         }
     }
 

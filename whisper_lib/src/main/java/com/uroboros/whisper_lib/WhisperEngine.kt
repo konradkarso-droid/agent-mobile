@@ -32,10 +32,15 @@ package com.uroboros.whisper_lib
  *    v1.9.6, ~2 МБ, кладёт владелец в папку моделей — разбор тракта,
  *    PR #254, замечание B: раньше он был просто не выставлен). Нет модели
  *    — VAD выключен, запись идёт whisper целиком; пороги ОБЪЯВЛЕНЫ, не
- *    замерены (docs/checklist/VAD_SLOV_2026-12-15.md);
+ *    замерены — перекрываются строкой [vadParams] (телефон читает
+ *    «пороги-vad.txt» из папки моделей, свип без пересборки), живой
+ *    замер и решение
+ *    владельца (docs/checklist/VAD_SLOV_2026-12-15.md,
+ *    docs/checklist/ZAMER_SLOV_2026-12-15.md);
  *  - музыка и шум: whisper может выдать выдуманные слова — вид звука решает
  *    audio.AudioKind ДО движка слов, потребитель обязан сначала спросить;
- *  - меток времени нет: договор прибора — текст и число участков.
+ *  - меток времени по участкам нет: договор прибора — текст, число
+ *    участков и сколько речи оставил VAD ([Words.vadMs]), не тики.
  *
  * Методы открыты (open) для подмены в тестах потребителя — тот же приём
  * шва, что OpusDecoder у audio.Heard: тесты подставляют свою реализацию,
@@ -59,13 +64,30 @@ open class WhisperEngine(
      * первом распознавании). null/пусто — VAD выключен, это не ошибка.
      */
     private val vadModelPath: String? = null,
+    /**
+     * Пороги VAD строкой «порог;мин-речь-мс;мин-тишь-мс;макс-речь-с;
+     * запас-мс» (например «0.5;250;300;28;200») — свип порогов на
+     * устройстве без пересборки: телефон читает «пороги-vad.txt» из
+     * папки моделей
+     * (WhisperOnPhone). null/пусто/битая строка — объявленные дефолты
+     * моста, это файл настройки, не договор.
+     */
+    private val vadParams: String? = null,
 ) {
 
     /**
-     * Итог распознавания: слова одной строкой, число участков записи и
-     * число снятых по «не речь» (no_speech_prob > 0.6).
+     * Итог распознавания: слова одной строкой, число участков записи,
+     * число снятых по «не речь» (no_speech_prob > 0.6) — и измеримость
+     * живого замера: [vadMs] — сколько речи (мс) оставил VAD (-1 — выключен),
+     * [spentMs] — сколько считал движок (0 — подмена в тестах не меряет).
      */
-    data class Words(val text: String, val segments: Int, val dropped: Int = 0)
+    data class Words(
+        val text: String,
+        val segments: Int,
+        val dropped: Int = 0,
+        val vadMs: Long = -1,
+        val spentMs: Long = 0,
+    )
 
     /** Имя движка для строки «Подробно» — по файлу модели. */
     val engineName: String =
@@ -109,7 +131,8 @@ open class WhisperEngine(
             failure = "модель слов не загружена"
             return null
         }
-        val text = WhisperLib.nativeTranscribe(pcm, language, threads, vadModelPath)
+        val startedAt = System.nanoTime()
+        val text = WhisperLib.nativeTranscribe(pcm, language, threads, vadModelPath, vadParams)
             ?: run {
                 failure = WhisperLib.nativeLastError() ?: "распознавание не удалось"
                 return null
@@ -119,6 +142,8 @@ open class WhisperEngine(
             text.trim(),
             WhisperLib.nativeLastSegments(),
             WhisperLib.nativeLastDropped(),
+            WhisperLib.nativeLastVadMs(),
+            (System.nanoTime() - startedAt) / 1_000_000,
         )
     }
 

@@ -39,8 +39,8 @@ class WhisperAsr(private val engine: WhisperEngine? = null) : Engines.AsrEngine 
             val why =
                 if (words.dropped > 0) "речь не найдена (снято участков: ${words.dropped})"
                 else "речь не найдена"
-            return Engines.AsrText(null, why, e.engineName, words.segments)
+            return Engines.AsrText(null, why, e.engineName, words.segments, words.spentMs, words.vadMs)
         }
-        return Engines.AsrText.of(words.text, e.engineName, words.segments)
+        return Engines.AsrText(words.text, null, e.engineName, words.segments, words.spentMs, words.vadMs)
     }
 }

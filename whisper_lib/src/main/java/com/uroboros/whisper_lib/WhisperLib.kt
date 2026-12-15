@@ -36,12 +36,18 @@ internal object WhisperLib {
      * или пустая строка — VAD выключен. Путь — настоящий файл (filesDir),
      * НЕ /proc/self/fd: контекст VAD открывается при первом распознавании,
      * когда SAF-дескриптор модели слов уже закрыт — см. WhisperOnPhone.
+     *
+     * [vadParams] — пороги VAD строкой «порог;мин-речь-мс;мин-тишь-мс;
+     * макс-речь-с;запас-мс» (null/пусто/битая — объявленные дефолты):
+     * свип порогов на устройстве без пересборки — файл настройки, не
+     * договор. Сколько речи VAD оставил — [nativeLastVadMs].
      */
     external fun nativeTranscribe(
         samples: FloatArray,
         language: String,
         threads: Int,
         vadModelPath: String?,
+        vadParams: String?,
     ): String?
 
     /** Участков в последнем успешном распознавании; 0 — успеха не было. */
@@ -49,6 +55,12 @@ internal object WhisperLib {
 
     /** Участков, снятых по «не речь» в последнем успешном распознавании. */
     external fun nativeLastDropped(): Int
+
+    /**
+     * Сколько речи (мс) VAD оставил в последнем успешном распознавании;
+     * -1 — VAD был выключен, 0 — включён, но речи не нашёл.
+     */
+    external fun nativeLastVadMs(): Long
 
     /** Причина последней ошибки; null — ошибок не было. */
     external fun nativeLastError(): String?

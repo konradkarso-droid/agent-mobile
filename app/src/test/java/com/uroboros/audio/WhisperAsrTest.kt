@@ -89,4 +89,38 @@ class WhisperAsrTest {
             WhisperEngine("/каталог/ggml-base-q5_1.bin").engineName,
         )
     }
+
+    @Test
+    fun `время движка и VAD-остаток едут в итог — живой замер читает их`() {
+        val r = WhisperAsr(
+            Fake(words = WhisperEngine.Words("привет", 1, vadMs = 4200, spentMs = 800)),
+        ).transcribe(DoubleArray(16000 * 6))
+        assertEquals(800L, r.spentMs)
+        assertEquals(4200L, r.vadMs)
+        // Форма строки — как у «Голос: RTF»: движок мерил — время в строке
+        val line = Engines.wordsMeasured(r, 6.0)
+        assertTrue(line.contains("0.8 с на 6.0 с"))
+        assertTrue(line.contains("VAD оставил 4.2 из 6.0 с"))
+    }
+
+    @Test
+    fun `подмена без измерений — строка времени не врёт нулями`() {
+        // Дефолты Words (vadMs=-1, spentMs=0) — движок не мерил:
+        // ни времени, ни VAD в строке быть не должно.
+        val r = WhisperAsr(Fake(words = WhisperEngine.Words("привет", 1)))
+            .transcribe(DoubleArray(16000 * 3))
+        assertEquals("", Engines.wordsMeasured(r, 3.0))
+    }
+
+    @Test
+    fun `VAD нашёл ноль речи — остаток честно нулевой, не пустой`() {
+        // Свип порогов: порог задран — VAD срезал всё, речи нет,
+        // но остаток 0.0 с виден — это и есть цена порога.
+        val r = WhisperAsr(
+            Fake(words = WhisperEngine.Words("  ", 0, vadMs = 0, spentMs = 300)),
+        ).transcribe(DoubleArray(16000 * 5))
+        assertTrue(r.text == null)
+        val line = Engines.wordsMeasured(r, 5.0)
+        assertTrue(line.contains("VAD оставил 0.0 из 5.0 с"))
+    }
 }
