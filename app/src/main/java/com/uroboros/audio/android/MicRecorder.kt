@@ -26,18 +26,30 @@ import com.uroboros.audio.AudioKind
  * ЧЕГО НЕ УМЕЕТ / ГДЕ СВЕРЕНО. Один запуск единовременно: повторный
  * begin() отказывает строкой. Запись не сохраняется в файл — строка и
  * только (файл — отдельное решение владельца). Права микрофона
- * запрашивает экран (MainActivity), не механизм. Сверено сборкой CI и
- * живым прогоном на устройстве владельца; в JVM-тестах AudioRecord нет.
+ * запрашивает экран (MainActivity), не механизм. Остановка со сроком
+ * (PR #254, замечание F4): если AudioRecord умрёт (ERROR_DEAD_OBJECT) и
+ * рабочий поток не выйдет сам, [end] гасит его снаружи за 2 с + 1 с
+ * запаса и отдаёт услышанное ДО отказа — прибор честно судит что есть;
+ * патологический зависший поток больше не вешает вызывающего (в истории
+ * проекта зависания — главный источник Ком). Сверено сборкой CI и живым
+ * прогоном на устройстве владельца; в JVM-тестах AudioRecord нет.
  */
 object MicRecorder {
 
     @Volatile private var recording = false
     @Volatile private var thread: Thread? = null
 
+    // Нынешний AudioRecord — для аварийного stop() снаружи в [end]: если
+    // рабочий застрял в read(), это единственный способ его вытолкнуть.
+    @Volatile private var recorder: AudioRecord? = null
+
     // Замок на sink — ради soFar(): голосовое прерывание (AgentVoice) читает
     // запись ПОКА она идёт, и обычный ArrayList отдал бы ConcurrentModification
     // при проходе по кускам. Синхронизация на каждой записи куска дешевле
     // своей очереди: кусок идёт десятками миллисекунд, замок — наносекунды.
+    // Рабочий пишет в sink ТОЛЬКО пока тот — его собственный список: end()
+    // отрывает sink (дальнейшие записи — холостые), а новая запись вешает
+    // свой — переживший конец поток не пишет в чужой список.
     private val lock = Any()
     private var sink: ArrayList<ShortArray>? = null
     private var startedAt = 0L
@@ -69,15 +81,22 @@ object MicRecorder {
             record.release()
             return "микрофон не инициализирован — проверьте разрешение"
         }
+        recorder = record
         val chunks = ArrayList<ShortArray>()
         synchronized(lock) { sink = chunks }
         startedAt = SystemClock.elapsedRealtime()
         val worker = Thread {
-            val chunk = ShortArray(minBuf)
+            // Буфер чтения — ОТСЧЁТЫ: getMinBufferSize возвращает байты,
+            // PCM16 — два байта на отсчёт (PR #254, замечание F2): раньше
+            // работало случайно, буфером вчетверо большего размера.
+            val chunk = ShortArray(minBuf / 2)
             record.startRecording()
             while (recording) {
                 val n = record.read(chunk, 0, chunk.size)
-                if (n > 0) synchronized(lock) { chunks += chunk.copyOf(n) }
+                if (n > 0) synchronized(lock) {
+                    val s = sink
+                    if (s === chunks) s.add(chunk.copyOf(n))
+                }
                 if (n < 0) break
             }
             runCatching { record.stop() }
@@ -92,12 +111,26 @@ object MicRecorder {
     /**
      * Остановить и забрать услышанное: PCM в −1..1 и стенные миллисекунды
      * записи. null — записи не было; пустой PCM при нулевых миллисекундах
-     * не врёт: прибор скажет «короче секунды».
+     * не врёт: прибор скажет «короче секунды». Зависший рабочий НЕ вешает
+     * вызывающего: срок у join — 2 с, затем остановка записи снаружи и
+     * ещё 1 с (PR #254, замечание F4); услышанное до отказа отдаётся
+     * прибору целиком — честно судить что есть.
      */
     fun end(): Pair<DoubleArray, Long>? {
         if (!recording) return null
         recording = false
-        thread?.join()
+        val worker = thread
+        if (worker != null) {
+            worker.join(2000)
+            if (worker.isAlive) {
+                // Застрял (AudioRecord умер — ERROR_DEAD_OBJECT и подобное):
+                // stop() снаружи выталкивает read(), поток доходит до
+                // выхода сам. Переживший и это поток безвреден: ниже sink
+                // отрывается, его записи — холостые.
+                runCatching { recorder?.stop() }
+                worker.join(1000)
+            }
+        }
         thread = null
         val chunks = synchronized(lock) {
             val c = sink ?: return null
