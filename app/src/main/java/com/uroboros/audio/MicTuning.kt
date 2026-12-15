@@ -13,12 +13,13 @@ package com.uroboros.audio
  * источник: микрофон            | голос-распознавание
  * шумодав: вкл | выкл
  * агк: вкл | выкл
+ * wav: вкл | выкл
  * ```
  *
  * Чужой ключ, чужое значение, нет строки — МОЛЧА ДЕФОЛТ (микрофон, выкл,
- * выкл): это файл настройки, не договор — битая строка не роняет запись
- * и не красит строку ленты. Файл читается при старте каждой записи —
- * смена настройки не требует перезапуска приложения.
+ * выкл, выкл): это файл настройки, не договор — битая строка не роняет
+ * запись и не красит строку ленты. Файл читается при старте каждой
+ * записи — смена настройки не требует перезапуска приложения.
  *
  * ГДЕ СВЕРЕНО: MicTuningTest — дефолты, разбор всех строк, чужие и
  * битые значения молча дают дефолты; строка ленты — MicLineTest.
@@ -30,6 +31,15 @@ data class MicTuning(
     val noise: Boolean = false,
     /** Автоусиление (AutomaticGainControl), если устройство умеет. */
     val agc: Boolean = false,
+
+    /**
+     * Сохранять запись с экрана в WAV-файл в папке моделей (PR #254,
+     * замечание F5: корпус шумных записей для живого замера — без
+     * сохранённых файлов замер с экрана не собрать). Пишет платформа
+     * ([com.uroboros.audio.android.MicWav]); голосовое прерывание
+     * агента НЕ сохраняется — корпус собирает только кнопка-микрофон.
+     */
+    val wav: Boolean = false,
 ) {
 
     /** Источник AudioRecord: имена — как в строке настройки. */
@@ -42,13 +52,14 @@ data class MicTuning(
     }
 
     /** Есть ли настройка НЕ по дефолту: строка ленты показывает только её. */
-    val nonDefault: Boolean = source != Source.MIC || noise || agc
+    val nonDefault: Boolean = source != Source.MIC || noise || agc || wav
 
-    /** Часть строки ленты: «запись: голос-распознавание + шумодав + агк». */
+    /** Часть строки ленты: «запись: голос-распознавание + шумодав + агк + wav». */
     val lineName: String =
         "запись: " + sourceName + listOfNotNull(
             if (noise) "шумодав" else null,
             if (agc) "агк" else null,
+            if (wav) "wav" else null,
         ).joinToString(" + ").let { if (it.isEmpty()) "" else " + $it" }
 
     companion object {
@@ -58,6 +69,7 @@ data class MicTuning(
             var source = Source.MIC
             var noise = false
             var agc = false
+            var wav = false
             for (raw in text.lines()) {
                 val line = raw.trim()
                 if (line.isEmpty()) continue
@@ -67,9 +79,10 @@ data class MicTuning(
                     "источник" -> if (value == "голос-распознавание") source = Source.VOICE_RECOGNITION
                     "шумодав" -> if (value == "вкл") noise = true
                     "агк" -> if (value == "вкл") agc = true
+                    "wav" -> if (value == "вкл") wav = true
                 }
             }
-            return MicTuning(source, noise, agc)
+            return MicTuning(source, noise, agc, wav)
         }
     }
 }

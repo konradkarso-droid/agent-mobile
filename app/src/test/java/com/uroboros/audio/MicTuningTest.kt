@@ -60,4 +60,27 @@ class MicTuningTest {
         assertEquals("запись: голос-распознавание + шумодав + агк", t.lineName)
         assertTrue(t.nonDefault)
     }
+
+    @Test
+    fun `wav разбирается и виден в строке`() {
+        val t = MicTuning.of("wav: вкл")
+        assertTrue(t.wav)
+        assertTrue(t.nonDefault)
+        assertEquals("запись: микрофон + wav", t.lineName)
+    }
+
+    @Test
+    fun `wav выкл и чужое значение - дефолт, не ошибка`() {
+        assertFalse(MicTuning.of("wav: выкл").wav)
+        assertFalse(MicTuning.of("wav: да").wav)
+        assertFalse(MicTuning.of("wav: вкл").copy(wav = false).wav)
+        assertFalse(MicTuning.of("wav: выкл").nonDefault)
+    }
+
+    @Test
+    fun `полная настройка с wav - строка несёт всё, порядок любой`() {
+        val t = MicTuning.of("wav: вкл\nагк: вкл\nисточник: голос-распознавание\nшумодав: вкл")
+        assertTrue(t.wav && t.noise && t.agc)
+        assertEquals("запись: голос-распознавание + шумодав + агк + wav", t.lineName)
+    }
 }
