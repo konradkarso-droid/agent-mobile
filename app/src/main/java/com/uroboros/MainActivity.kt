@@ -1220,7 +1220,7 @@ class MainActivity : AppCompatActivity() {
             askMicPermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        MicRecorder.begin()?.let {
+        MicRecorder.begin(this)?.let {
             Toast.makeText(this, it, Toast.LENGTH_LONG).show()
             return
         }
@@ -1238,7 +1238,13 @@ class MainActivity : AppCompatActivity() {
         binding.buttonMic.setImageResource(R.drawable.ic_mic)
         lifecycleScope.launch(Dispatchers.Default) {
             val heard = MicRecorder.end()
-            val line = heard?.let { MicLine.line(it.first, it.second, WhisperOnPhone.asr(this@MainActivity)) }
+            val line = heard?.let {
+                MicLine.line(
+                    it.first, it.second,
+                    WhisperOnPhone.asr(this@MainActivity),
+                    MicRecorder.lastTuning,
+                )
+            }
             withContext(Dispatchers.Main) {
                 screenHeardLine = line
                 backToConversation()
@@ -5244,7 +5250,7 @@ class MainActivity : AppCompatActivity() {
         // разницы между «сказал в микрофон» и «нажал кнопку» слух не видит;
         // показывается строка так же — в ленту приложения.
         AgentVoice.hearing = AgentVoice.Hearing { pcm, millis ->
-            MicLine.line(pcm, millis, WhisperOnPhone.asr(this@MainActivity))
+            MicLine.line(pcm, millis, WhisperOnPhone.asr(this@MainActivity), MicRecorder.lastTuning)
         }
         AgentVoice.onHeardLine = { line ->
             screenHeardLine = line

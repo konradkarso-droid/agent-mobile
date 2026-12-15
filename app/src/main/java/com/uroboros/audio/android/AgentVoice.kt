@@ -276,7 +276,7 @@ object AgentVoice {
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) return
-        if (MicRecorder.begin() != null) return
+        if (MicRecorder.begin(app) != null) return
         Thread {
             var speechMs = 0
             var silenceMs = 0

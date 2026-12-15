@@ -1,11 +1,16 @@
 package com.uroboros.audio.android
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.SystemClock
 import com.uroboros.audio.AudioKind
+import com.uroboros.audio.MicTuning
+import com.uroboros.llm.ModelFolder
 
 /**
  * Платформенный механизм записи с экрана — кнопка-микрофон рядом с «+»
@@ -31,8 +36,12 @@ import com.uroboros.audio.AudioKind
  * рабочий поток не выйдет сам, [end] гасит его снаружи за 2 с + 1 с
  * запаса и отдаёт услышанное ДО отказа — прибор честно судит что есть;
  * патологический зависший поток больше не вешает вызывающего (в истории
- * проекта зависания — главный источник Ком). Сверено сборкой CI и живым
- * прогоном на устройстве владельца; в JVM-тестах AudioRecord нет.
+ * проекта зависания — главный источник Ком). Источник и эффекты —
+ * настройкой «mikrofon.txt» в папке моделей (PR #254, замечание F3:
+ * «мерить, а не верить» — файл настройки для живого сравнения на
+ * устройстве, не договор; эффекты включаются только если устройство
+ * их умеет — MicTuning). Сверено сборкой CI и живым прогоном на
+ * устройстве владельца; в JVM-тестах AudioRecord нет.
  */
 object MicRecorder {
 
@@ -42,6 +51,12 @@ object MicRecorder {
     // Нынешний AudioRecord — для аварийного stop() снаружи в [end]: если
     // рабочий застрял в read(), это единственный способ его вытолкнуть.
     @Volatile private var recorder: AudioRecord? = null
+
+    // Настройка записи, которая стартовала последней: потребитель читает
+    // её ДЛЯ СТРОКИ ЛЕНТЫ (MicLine показывает нестандартную настройку —
+    // живой замер источников виден на экране). Дефолт — пока не начинали.
+    @Volatile var lastTuning: MicTuning = MicTuning()
+        private set
 
     // Замок на sink — ради soFar(): голосовое прерывание (AgentVoice) читает
     // запись ПОКА она идёт, и обычный ArrayList отдал бы ConcurrentModification
@@ -58,20 +73,57 @@ object MicRecorder {
     val isRecording: Boolean get() = recording
 
     /**
+     * Настройка микрофона из файла «mikrofon.txt» в папке моделей
+     * (SAF, та же — модели LLM/слов/VAD и пороги VAD): папка принадлежит
+     * владельцу — менять источник и эффекты можно любым проводником,
+     * без пересборки и без adb. Файла нет/папка не выбрана/битый текст —
+     * молча дефолты ([MicTuning]): настройка не договор, запись не
+     * роняется. Читается при каждом begin — смена действует на следующую
+     * запись без перезапуска приложения.
+     */
+    private fun readTuning(context: Context): MicTuning {
+        val app = context.applicationContext
+        return runCatching {
+            val folder = ModelFolder.folderUri(app) ?: return MicTuning()
+            val src = androidx.documentfile.provider.DocumentFile.fromTreeUri(app, folder)
+                ?.listFiles()
+                ?.firstOrNull {
+                    val n = it.name?.lowercase() ?: return@firstOrNull false
+                    it.isFile && n == "mikrofon.txt"
+                } ?: return MicTuning()
+            app.contentResolver.openInputStream(src.uri)?.use { input ->
+                MicTuning.of(input.readBytes().toString(Charsets.UTF_8))
+            } ?: MicTuning()
+        }.getOrDefault(MicTuning())
+    }
+
+    /**
      * Начать запись: null — пишем, строка — названная причина отказа.
      * Причины не пустота: экран назовёт их, слух промолчит честно.
      * Разрешение микрофона проверяет ЭКРАН до вызова (MainActivity,
      * checkSelfPermission) — здесь остаётся честный отказ строкой.
+     *
+     * Источник и эффекты — настройкой [tuning] (файл «mikrofon.txt» в
+     * папке моделей читает вызвавший, разбор — [MicTuning.of]): живой
+     * замер источника/эффектов на устройстве (PR #254, F3) без
+     * пересборки. Эффекты включаются только когда устройство их умеет
+     * (isAvailable) и не открываются с ошибкой: не умеет — пишем как
+     * писали, настройка не повод ронять запись.
      */
     @SuppressLint("MissingPermission") // экран уже проверил RECORD_AUDIO; отказ — строкой ниже
-    fun begin(): String? {
+    fun begin(context: Context, tuning: MicTuning = readTuning(context)): String? {
         if (recording) return "запись уже идёт"
+        lastTuning = tuning
         val rate = AudioKind.SAMPLE_RATE
         val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minBuf <= 0) return "сетка ${rate} Гц моно не поддержана устройством"
+        val source = when (tuning.source) {
+            MicTuning.Source.MIC -> MediaRecorder.AudioSource.MIC
+            MicTuning.Source.VOICE_RECOGNITION -> MediaRecorder.AudioSource.VOICE_RECOGNITION
+        }
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.MIC, rate,
+                source, rate,
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 4,
             )
         } catch (e: Exception) {
@@ -81,6 +133,15 @@ object MicRecorder {
             record.release()
             return "микрофон не инициализирован — проверьте разрешение"
         }
+        // Эффекты — только на живом сеансе и только те, что устройство
+        // умеет: не умеет/не открылся — пишем без него, строка ленты
+        // покажет настройку, а не факт платформы (замер сам разберётся).
+        val noise = if (tuning.noise && NoiseSuppressor.isAvailable()) {
+            runCatching { NoiseSuppressor.create(record.audioSessionId) }.getOrNull()
+        } else null
+        val gain = if (tuning.agc && AutomaticGainControl.isAvailable()) {
+            runCatching { AutomaticGainControl.create(record.audioSessionId) }.getOrNull()
+        } else null
         recorder = record
         val chunks = ArrayList<ShortArray>()
         synchronized(lock) { sink = chunks }
@@ -100,6 +161,8 @@ object MicRecorder {
                 if (n < 0) break
             }
             runCatching { record.stop() }
+            noise?.let { runCatching { it.release() } }
+            gain?.let { runCatching { it.release() } }
             record.release()
         }
         recording = true
