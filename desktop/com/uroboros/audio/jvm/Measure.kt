@@ -4,6 +4,7 @@ import com.uroboros.audio.AudioKind
 import com.uroboros.audio.Fingerprint
 import com.uroboros.audio.Heard
 import com.uroboros.audio.Wav
+import com.uroboros.audio.Wer
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -24,11 +25,17 @@ import kotlin.math.roundToInt
  * «песня__копия1.ogg», «песня__копия2.ogg» — одна запись, между ними
  * сходство обязано держать порог SAME; файлы разных групп — обязано НЕ
  * держать. Форматы: WAV моно PCM16 и Ogg/Opus (Concentus, см. OggOpus).
+ * Опорный текст — «имя.txt» рядом с файлом (то, что сказано на самом
+ * деле, PR #254 §6.1), расслышанное — «имя.слова.txt» (строка слов
+ * движка: телефон или настольный прогон моста): есть оба — в таблицу
+ * слов входит строка WER/CER ([Wer]).
  *
  * ЧЕГО НЕ УМЕЕТ: синтетика в каталоге — дым стенда, не живая разметка
  * (живые голосовые Telegram — единственный зачёт); пороги и веса не
  * переписывает; «неясно» в метке не ждёт — метка говорит, что ПОЛОЖЕНО
- * услышать, а неясно — это промах прибора, и матрица его покажет.
+ * услышать, а неясно — это промах прибора, и матрица его покажет; слова
+ * сам не распознаёт — движка на стенде нет, расслышанное кладётся
+ * рядом с файлом (§6.3 матрица — сколько вариантов, столько и прогонов).
  *
  * Запуск: AudioBench --замер каталог
  */
@@ -93,6 +100,8 @@ object Measure {
         println()
         feedLines(files)
         println()
+        words(files)
+        println()
         fingerprint(files)
         println()
         println("Блок выше — таблица для CHECKLIST PR живой разметки (скопировать как есть).")
@@ -132,6 +141,65 @@ object Measure {
             println("  ${f.name}: $line" + if (hit) "" else "  ← РАСХОЖДЕНИЕ")
         }
         println("Строка ленты сходится с меткой: $ok из ${voiceFiles.size}.")
+    }
+
+    // ------------------------------------------------------------------ слова (WER/CER)
+
+    /**
+     * Таблица слов по опорным текстам (PR #254, §6.1–6.2): «имя.txt» —
+     * то, что сказано; «имя.слова.txt» — то, что расслышано (телефон или
+     * настольный мост). Есть оба — строка WER/CER; только опорник —
+     * честная пометка «расслышанного нет»; ни одного опорника — секция
+     * молчит одной строкой. Средние по метке — для матрицы §6.3.
+     */
+    private fun words(files: List<File>) {
+        val rows = ArrayList<Array<String>>()
+        val missing = ArrayList<String>()
+        for (f in files) {
+            val base = f.name.substringBeforeLast('.')
+            val ref = File(f.parentFile, "$base.txt")
+            val rec = File(f.parentFile, "$base.слова.txt")
+            if (!ref.isFile) continue
+            if (!rec.isFile) {
+                missing.add(f.name)
+                continue
+            }
+            val reference = ref.readText(Charsets.UTF_8)
+            val recognized = rec.readText(Charsets.UTF_8)
+            val wer = Wer.wer(reference, recognized)
+            val cer = Wer.cer(reference, recognized)
+            rows.add(
+                arrayOf(
+                    f.name,
+                    f.name.substringBefore('_'),
+                    if (wer == null) "опорник пуст" else pct(wer),
+                    if (cer == null) "опорник пуст" else pct(cer),
+                ),
+            )
+        }
+        if (rows.isEmpty() && missing.isEmpty()) {
+            println("СЛОВА: опорных текстов нет — WER/CER не мерились (положить «имя.txt» рядом с файлами, §6.1)")
+            return
+        }
+        println("СЛОВА по опорным текстам (WER/CER, §6) — «имя.txt» против «имя.слова.txt»:")
+        println("| файл | метка | WER | CER |")
+        println("|---|---|---|---|")
+        for (r in rows) println("| ${r[0]} | ${r[1]} | ${r[2]} | ${r[3]} |")
+        println()
+        for (label in rows.map { it[1] }.distinct().sorted()) {
+            val group = rows.filter { it[1] == label }
+            val wers = group.mapNotNull { it[2].removeSuffix("%").toDoubleOrNull() }
+            val cers = group.mapNotNull { it[3].removeSuffix("%").toDoubleOrNull() }
+            println(
+                "Среднее $label (${group.size}): WER " +
+                    (if (wers.isEmpty()) "—" else pct(wers.average() / 100)) +
+                    ", CER " +
+                    (if (cers.isEmpty()) "—" else pct(cers.average() / 100)),
+            )
+        }
+        if (missing.isNotEmpty()) {
+            println("Расслышанного нет (опорник есть, «имя.слова.txt» нет): " + missing.joinToString(", "))
+        }
     }
 
     // ------------------------------------------------------------------ отпечаток
