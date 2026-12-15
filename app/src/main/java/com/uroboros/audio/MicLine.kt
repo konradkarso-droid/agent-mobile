@@ -44,9 +44,16 @@ object MicLine {
 
     /**
      * Строка ленты о записи с экрана: вердикт прибора, слова при «речь»
-     * (если подан ASR) и стенная длительность.
+     * (если подан ASR), стенная длительность — и настройка записи, если
+     * она не по умолчанию: живой замер источника/эффектов (PR #254, F3)
+     * читается с той же строки.
      */
-    fun line(pcm: DoubleArray, millis: Long, asr: Engines.AsrEngine? = null): String {
+    fun line(
+        pcm: DoubleArray,
+        millis: Long,
+        asr: Engines.AsrEngine? = null,
+        tuning: MicTuning? = null,
+    ): String {
         val metered = AudioKind.meter(pcm, AudioKind.SAMPLE_RATE)
         // РЕЧЬ — с ручательством, НЕЯСНО (сплошной звук без пауз) — без:
         // то же правило 5 прибора, что у вложений (Heard.voiceLine),
@@ -55,7 +62,8 @@ object MicLine {
         val words = if (sure || metered.kind == AudioKind.Kind.UNCLEAR) {
             asr?.let { " · " + words(it, pcm) + if (sure) "" else " (без ручательства)" }
         } else null
-        return "Слух с экрана: " + Heard.verdict(metered) + (words ?: "") + " · ${sec(millis)}"
+        val setting = tuning?.takeIf { it.nonDefault }?.let { " · ${it.lineName}" } ?: ""
+        return "Слух с экрана: " + Heard.verdict(metered) + (words ?: "") + setting + " · ${sec(millis)}"
     }
 
     /** Часть строки про слова — та же форма, что у вложений ([Heard]). */
