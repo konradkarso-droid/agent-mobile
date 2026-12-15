@@ -1,6 +1,6 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.memory.MemoryDaos
 import com.uroboros.memory.StickerDao
 
 /**
@@ -13,7 +13,7 @@ class CuriosityGauge(
     private val conclusions: ConclusionDao,
 ) {
 
-    constructor(db: MemoryDatabase) : this(db.dreamDao(), db.stickerDao(), db.conclusionDao())
+    constructor(db: MemoryDaos) : this(db.dreamDao(), db.stickerDao(), db.conclusionDao())
 
     suspend fun read(now: Long = System.currentTimeMillis()): CuriosityPressure.Result {
         // Только сны с ненулевыми счетами: остальные дали бы ноль. Записи —

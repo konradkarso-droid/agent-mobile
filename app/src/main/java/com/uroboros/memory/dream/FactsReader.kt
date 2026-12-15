@@ -1,6 +1,6 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.memory.MemoryDaos
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.nav.FactAging
 import com.uroboros.memory.nav.PersonFacts
@@ -17,7 +17,7 @@ object FactsReader {
     data class Read(val marks: Map<PersonFacts.Key, Boolean>, val outdated: Set<PersonFacts.Key>)
 
     /** [records] — все записи памяти, уже прочитанные вызывающим. */
-    suspend fun read(db: MemoryDatabase, records: List<Sticker>): Read {
+    suspend fun read(db: MemoryDaos, records: List<Sticker>): Read {
         val marks = db.factMarkDao().all().associate {
             PersonFacts.Key(it.recordId, it.sentence) to (it.verdict == PersonFacts.Verdict.FACT.name)
         }
