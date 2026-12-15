@@ -43,6 +43,7 @@ import com.uroboros.access.PresenceLock
 import com.uroboros.audio.MicLine
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
+import com.uroboros.audio.android.MicWav
 import com.uroboros.audio.android.VoiceStore
 import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.databinding.ActivityMainBinding
@@ -1238,6 +1239,12 @@ class MainActivity : AppCompatActivity() {
         binding.buttonMic.setImageResource(R.drawable.ic_mic)
         lifecycleScope.launch(Dispatchers.Default) {
             val heard = MicRecorder.end()
+            // Корпус шумных записей (PR #254, F5): настройка «wav: вкл» в
+            // mikrofon.txt сохраняет запись в папку моделей файлом
+            // «zapis-…wav»; сбой молчит — запись и строка не роняются.
+            if (MicRecorder.lastTuning.wav) {
+                heard?.let { MicWav.save(this@MainActivity, it.first) }
+            }
             val line = heard?.let {
                 MicLine.line(
                     it.first, it.second,
