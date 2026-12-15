@@ -1,0 +1,64 @@
+name: Brain without Android (free, no LLM)
+
+# Проверяет, что файлы мозга (слои L1 и L3) собираются обычной Java без Android:
+# на этом держится перенос на компьютер. Устройство, границы проверки и команда
+# обновления списков — в начале tools/brain-jvm/check.py. Список слоёв берётся
+# из MAP в audit.yml, второй карты нет.
+#
+# Красный значок означает одно из трёх: файл из must-compile.txt перестал
+# собираться (обычно в него вернулась привязка к телефону), новый файл мозга не
+# объявлен в списках, либо сломался сам инструмент (тогда в логе сказано, что
+# именно, а молчание проверки за успех не считается).
+#
+# Kotlin здесь той же версии, что у приложения; Java 21, потому что
+# на более новой JDK по умолчанию компилятор не разбирает строку версии.
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  brain-jvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Компилятор Kotlin (кэшируется)
+        uses: actions/cache@v4
+        with:
+          path: ~/kotlinc
+          key: kotlinc-1.9.22-v1
+
+      - name: Установка kotlinc, если нет в кэше
+        run: |
+          if [ ! -x "$HOME/kotlinc/kotlinc/bin/kotlinc" ]; then
+            curl -sSL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip
+            unzip -q -o /tmp/kotlin.zip -d "$HOME/kotlinc"
+          fi
+          echo "$HOME/kotlinc/kotlinc/bin" >> "$GITHUB_PATH"
+
+      - name: Библиотека org.json
+        run: |
+          mkdir -p "$HOME/libs"
+          curl -sSL -o "$HOME/libs/json.jar" https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+
+      - name: Мозг без Android
+        shell: bash
+        run: |
+          python3 tools/brain-jvm/check.py --libs "$HOME/libs/json.jar" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,22 @@
+# Файлы мозга (L1/L3), которые пока не собираются без Android, и первая причина.
+# Список строится командой --refresh и должен только сокращаться.
+audio/WhisperAsr.kt  # unresolved reference: whisper_lib
+initiative/GapSource.kt  # unresolved reference: ConversationTimes
+initiative/HomeSource.kt  # unresolved reference: HomeEventStore
+initiative/NightSource.kt  # overload resolution ambiguity: см. вывод компилятора
+initiative/SelfGapSource.kt  # unresolved reference: ConversationTurns
+memory/dream/ConclusionStep.kt  # unresolved reference: LlmEngine
+memory/dream/DreamTopicStep.kt  # unresolved reference: LlmEngine
+memory/dream/FactAgingStep.kt  # unresolved reference: LlmEngine
+memory/dream/FactMarkStep.kt  # unresolved reference: LlmEngine
+memory/dream/MirrorStep.kt  # unresolved reference: LlmEngine
+memory/dream/RecordChunkStep.kt  # unresolved reference: LlmEngine
+memory/dream/SelfLineStep.kt  # unresolved reference: LlmEngine
+memory/judge/DirectSieve.kt  # unresolved reference: LayerRead
+memory/judge/EngineJudgeLlm.kt  # unresolved reference: LlmEngine
+memory/judge/JudgeRun.kt  # unresolved reference: LlmEngine
+memory/nav/Razvilka.kt  # unresolved reference: LayerRead
+will/BytecodeShrinkEscalator.kt  # unresolved reference: TermuxKotlinCompiler
+will/tasks/ChatTaskPlan.kt  # unresolved reference: SearchIntent
+will/tasks/ChatTasks.kt  # unresolved reference: documents
+will/tasks/KotlinCodingTask.kt  # unresolved reference: LlmEngine

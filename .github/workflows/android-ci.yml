@@ -24,6 +24,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # Обычная сборка идёт 6–13 минут (проверить: история запусков). Предел вдвое-втрое
+    # больше нужен только затем, чтобы зависший шаг не держал её те шесть часов,
+    # которые GitHub ждёт по умолчанию.
+    timeout-minutes: 30
 
     permissions:
       contents: write
