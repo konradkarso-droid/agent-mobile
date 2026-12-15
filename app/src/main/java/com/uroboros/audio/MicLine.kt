@@ -15,8 +15,11 @@ package com.uroboros.audio
  * [com.uroboros.audio.android.MicRecorder] пишет приборной сеткой сразу —
  * без декода и ресемпла) → [AudioKind.meter] → [Heard.verdict] — та же
  * форма вердикта, что у вложений. Если вид решён «речь» и потребитель
- * подал ASR — слова той же записью ([Engines.AsrEngine], у прибора —
- * whisper_lib из папки моделей): экран владельца — единственное место,
+ * подал ASR — слова той же записью с ручательством; «неясно» (сплошной
+ * звук без пауз — гул под речью) — тоже пускается, БЕЗ ручательства:
+ * правило 5 прибора, та же правка, что у вложений (PR #254, замечание D),
+ * иначе строки разошлись бы. Движок — [Engines.AsrEngine], у прибора —
+ * whisper_lib из папки моделей: экран владельца — единственное место,
  * где слова можно проверить без телеграма и собеседника. Длительность —
  * стенные миллисекунды записи, не отсчёты: экран показывает, сколько
  * писали, и короче секунды прибор не судит ([AudioKind.MIN_FRAMES]).
@@ -45,8 +48,12 @@ object MicLine {
      */
     fun line(pcm: DoubleArray, millis: Long, asr: Engines.AsrEngine? = null): String {
         val metered = AudioKind.meter(pcm, AudioKind.SAMPLE_RATE)
-        val words = if (metered.kind == AudioKind.Kind.SPEECH) {
-            asr?.let { " · " + words(it, pcm) }
+        // РЕЧЬ — с ручательством, НЕЯСНО (сплошной звук без пауз) — без:
+        // то же правило 5 прибора, что у вложений (Heard.voiceLine),
+        // иначе строки лент разошлись бы.
+        val sure = metered.kind == AudioKind.Kind.SPEECH
+        val words = if (sure || metered.kind == AudioKind.Kind.UNCLEAR) {
+            asr?.let { " · " + words(it, pcm) + if (sure) "" else " (без ручательства)" }
         } else null
         return "Слух с экрана: " + Heard.verdict(metered) + (words ?: "") + " · ${sec(millis)}"
     }
