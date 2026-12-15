@@ -37,20 +37,20 @@ import com.uroboros.util.TextFold
     version = 35,
     exportSchema = false
 )
-abstract class MemoryDatabase : RoomDatabase() {
-    abstract fun stickerDao(): StickerDao
+abstract class MemoryDatabase : RoomDatabase(), MemoryDaos {
+    abstract override fun stickerDao(): StickerDao
     abstract fun actionEvidenceDao(): ActionEvidenceDao
     abstract fun lastStableSnapshotDao(): LastStableSnapshotDao
     abstract fun judgeVerdictDao(): JudgeVerdictDao
     abstract fun judgeSieveDao(): JudgeSieveDao
     abstract fun judgeTimeoutDao(): JudgeTimeoutDao
-    abstract fun dreamDao(): DreamDao
+    abstract override fun dreamDao(): DreamDao
     abstract fun dreamServedDao(): DreamServedDao
     abstract fun agentRecallDao(): AgentRecallDao
     abstract fun mirrorDao(): MirrorDao
-    abstract fun conclusionDao(): ConclusionDao
-    abstract fun factMarkDao(): FactMarkDao
-    abstract fun factPairDao(): FactPairDao
+    abstract override fun conclusionDao(): ConclusionDao
+    abstract override fun factMarkDao(): FactMarkDao
+    abstract override fun factPairDao(): FactPairDao
     abstract fun trackLibraryDao(): TrackLibraryDao
 
     companion object {
