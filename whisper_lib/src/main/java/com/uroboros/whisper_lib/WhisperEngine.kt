@@ -17,14 +17,22 @@ package com.uroboros.whisper_lib
  *
  * КАК РАСПОЗНАЁТСЯ. Язык задаётся на движке («ru», «auto» — определить по
  * записи); каждая запись самостоятельна — без контекста прошлых прогонов,
- * чтобы голосовые друг друга не продолжали. Жадный поиск (не пучок):
- * на телефоне медленный вариант хуже быстрого, качество на живых
- * голосовых совпало — таблица в CHECKLIST живой проверки (docs/checklist).
+ * чтобы голосовые друг друга не продолжали. Жадный поиск — один кандидат
+ * (best_of=1) и БЕЗ температурного fallback: дефолтный temperature_inc > 0
+ * заставляет модель перегонять неуверенное место с поднятой температурой и
+ * сочинять — для агента честное «не разобрал» лучше выдуманной фразы;
+ * не-речевые токены ([музыка], титры) подавлены (разбор тракта, PR #254,
+ * замечание C). Участки, где модель сама сказала «не речь»
+ * (no_speech_prob > 0.6), снимаются — их число едет в [Words.dropped]
  *
  * ЧЕГО ДВИЖОК НЕ УМЕЕТ (границы, названные честно):
  *  - стриминга нет: запись подаётся целиком (договор Engines.AsrEngine);
- *  - VAD нет: тишина вокруг речи не отрезается до распознавания — участки
- *    даёт сам whisper; длинная тишина удлиняет прогон;
+ *  - VAD — только движка и только при поданной модели ([vadModelPath]):
+ *    тишина и музыка отрезаются ДО декодирования (Silero внутри пина
+ *    v1.9.6, ~2 МБ, кладёт владелец в папку моделей — разбор тракта,
+ *    PR #254, замечание B: раньше он был просто не выставлен). Нет модели
+ *    — VAD выключен, запись идёт whisper целиком; пороги ОБЪЯВЛЕНЫ, не
+ *    замерены (docs/checklist/VAD_SLOV_2026-12-15.md);
  *  - музыка и шум: whisper может выдать выдуманные слова — вид звука решает
  *    audio.AudioKind ДО движка слов, потребитель обязан сначала спросить;
  *  - меток времени нет: договор прибора — текст и число участков.
@@ -45,10 +53,19 @@ open class WhisperEngine(
     private val threads: Int = 4,
     /** Язык записи («ru», «auto» — определить по записи). */
     private val language: String = "ru",
+    /**
+     * Путь модели VAD (Silero, ggml-silero-*.bin, настоящий файл —
+     * копия в filesDir, не SAF-дескриптор: контекст VAD открывается при
+     * первом распознавании). null/пусто — VAD выключен, это не ошибка.
+     */
+    private val vadModelPath: String? = null,
 ) {
 
-    /** Итог распознавания: слова одной строкой и число участков записи. */
-    data class Words(val text: String, val segments: Int)
+    /**
+     * Итог распознавания: слова одной строкой, число участков записи и
+     * число снятых по «не речь» (no_speech_prob > 0.6).
+     */
+    data class Words(val text: String, val segments: Int, val dropped: Int = 0)
 
     /** Имя движка для строки «Подробно» — по файлу модели. */
     val engineName: String =
@@ -84,20 +101,25 @@ open class WhisperEngine(
     /**
      * Распознать PCM (моно, 16 кГц, сэмплы [-1..1]). null — ошибка, причина
      * в [lastError] (включая «модель не загружена»); пустой текст — не
-     * ошибка: whisper выдал ноль участков, слов нет.
+     * ошибка: whisper выдал ноль участков или VAD не нашёл речи, слов нет
+     * (снятые участки — в [Words.dropped]).
      */
     open fun transcribe(pcm: FloatArray): Words? {
         if (!loadedNow) {
             failure = "модель слов не загружена"
             return null
         }
-        val text = WhisperLib.nativeTranscribe(pcm, language, threads)
+        val text = WhisperLib.nativeTranscribe(pcm, language, threads, vadModelPath)
             ?: run {
                 failure = WhisperLib.nativeLastError() ?: "распознавание не удалось"
                 return null
             }
         failure = null
-        return Words(text.trim(), WhisperLib.nativeLastSegments())
+        return Words(
+            text.trim(),
+            WhisperLib.nativeLastSegments(),
+            WhisperLib.nativeLastDropped(),
+        )
     }
 
     /** Закрыть модель. Безвреден и без модели. */

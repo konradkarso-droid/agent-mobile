@@ -29,12 +29,26 @@ internal object WhisperLib {
     /**
      * Распознать PCM (моно, 16 кГц, сэмплы [-1..1]). Весь текст одним
      * куском; null — ошибка, причина в [nativeLastError]. Число участков
-     * записи — [nativeLastSegments] после успешного вызова.
+     * записи — [nativeLastSegments] после успешного вызова, снятых по
+     * «не речь» (no_speech_prob) — [nativeLastDropped].
+     *
+     * [vadModelPath] — путь модели VAD (Silero, ggml-silero-*.bin): null
+     * или пустая строка — VAD выключен. Путь — настоящий файл (filesDir),
+     * НЕ /proc/self/fd: контекст VAD открывается при первом распознавании,
+     * когда SAF-дескриптор модели слов уже закрыт — см. WhisperOnPhone.
      */
-    external fun nativeTranscribe(samples: FloatArray, language: String, threads: Int): String?
+    external fun nativeTranscribe(
+        samples: FloatArray,
+        language: String,
+        threads: Int,
+        vadModelPath: String?,
+    ): String?
 
     /** Участков в последнем успешном распознавании; 0 — успеха не было. */
     external fun nativeLastSegments(): Int
+
+    /** Участков, снятых по «не речь» в последнем успешном распознавании. */
+    external fun nativeLastDropped(): Int
 
     /** Причина последней ошибки; null — ошибок не было. */
     external fun nativeLastError(): String?

@@ -74,6 +74,15 @@ class WhisperAsrTest {
     }
 
     @Test
+    fun `снятые по «не речь» участки — числом в причине молчания`() {
+        val r = WhisperAsr(Fake(words = WhisperEngine.Words("  ", 1, dropped = 3)))
+            .transcribe(DoubleArray(16000))
+        assertTrue(r.text == null)
+        assertEquals("речь не найдена (снято участков: 3)", r.reason)
+        assertEquals(1, r.segments)
+    }
+
+    @Test
     fun `имя движка — по файлу модели`() {
         assertEquals(
             "whisper ggml-base-q5_1",

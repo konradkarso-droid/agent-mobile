@@ -17,8 +17,11 @@ import com.uroboros.whisper_lib.WhisperEngine
  * ЗАЧЕМ. Гейт и экран читают слова записей (docs/audio.md п. 5), а модель
  * GGML (~57 МБ base Q5_1) в репо не лежит — её кладёт владелец в папку
  * моделей, ту же, что для LLM (BIBLE: бинарники — вручную). LLM-модели —
- * `.gguf`, whisper — `ggml-*.bin`: одна папка, разные суффиксы, списки
- * моделей друг друга не засоряют ([ModelFolder] перебирает `.gguf`,
+ * `.gguf`, whisper — `ggml-*.bin` БЕЗ silero/vad (разбор тракта, PR #254,
+ * замечание G: маска без исключения взяла бы и VAD-модель — с моделью
+ * small в папке «silero» шёл бы по алфавиту ПЕРВЫМ, и движок открыл бы
+ * VAD как whisper): одна папка, разные суффиксы, списки моделей друг
+ * друга не засоряют ([ModelFolder] перебирает `.gguf`,
  * этот механизм — свой суффикс).
  *
  * КАК ОТКРЫВАЕТСЯ. SAF даёт `content://` Uri без пути к файлу, а нативному
@@ -38,7 +41,13 @@ import com.uroboros.whisper_lib.WhisperEngine
  * ЧЕГО НЕ УМЕЕТ: скорость на устройстве не мерилась (замер — за
  * владельцем, docs/checklist/SLOVA_WHISPER_2026-12-13.md: тот же мост на
  * столе быстрее реального времени); папку не перебирает — берёт первый
- * `ggml-*.bin` по имени; несколько моделей whisper не различает.
+ * `ggml-*.bin` без silero/vad по имени; несколько моделей whisper не
+ * различает. VAD-модель из той же папки копируется в filesDir/vad один
+ * раз (разбор тракта, PR #254, замечание B): контекст VAD whisper
+ * открывает при ПЕРВОМ распознавании, когда SAF-дескриптор модели слов
+ * уже закрыт — /proc/self/fd тут не годится, нужен живой путь; нет модели
+ * или не скопировалась — VAD выключен, слова работают без него
+ * (не ошибка: причина молчания слов от этого не зависит).
  *
  * ГДЕ СВЕРЕНО: JNI-вход fd — настольный стенд того же моста (CHECKLIST
  * живой проверки слов); выбор файла и открытие SAF — на устройстве
@@ -64,7 +73,10 @@ object WhisperOnPhone {
             ?: return Engines.NoAsr("папка моделей не выбрана — слово не читается, выбрать на экране модели")
         val file = whisperFile(app, folder)
             ?: return Engines.NoAsr("в папке моделей нет ggml-*.bin — модель слов не положена")
-        val engine = WhisperEngine(file.name ?: "ggml-безымянный.bin")
+        val engine = WhisperEngine(
+            file.name ?: "ggml-безымянный.bin",
+            vadModelPath = vadModel(app, folder),
+        )
         val fd = try {
             app.contentResolver.openFileDescriptor(file.uri, "r") ?: return openRefused(engine)
         } catch (e: Exception) {
@@ -80,13 +92,42 @@ object WhisperOnPhone {
     private fun openRefused(engine: WhisperEngine, why: String? = null): Engines.NoAsr =
         Engines.NoAsr("файл модели слов не открылся — ${why ?: engine.lastError ?: "SAF не дал дескриптор"}")
 
-    /** Первый `ggml-*.bin` папки по имени; null — таких файлов нет. */
+    /** Первый `ggml-*.bin` папки по имени, silero/vad-модели VAD исключены
+     * (иначе с моделью small в папке первой по алфавиту легла бы VAD —
+     * PR #254, замечание G). */
     private fun whisperFile(context: Context, folder: Uri): DocumentFile? =
         runCatching {
             DocumentFile.fromTreeUri(context, folder)?.listFiles()
-                ?.filter { it.isFile && it.name?.lowercase()?.startsWith("ggml-") == true &&
-                    it.name!!.lowercase().endsWith(".bin") }
+                ?.filter {
+                    val n = it.name?.lowercase() ?: return@filter false
+                    it.isFile && n.startsWith("ggml-") && n.endsWith(".bin") &&
+                        !n.contains("silero") && !n.contains("vad")
+                }
                 ?.sortedBy { it.name }
                 ?.firstOrNull()
         }.getOrNull()
+
+    /**
+     * VAD-модель папки (ggml-*silero*.bin / ggml-*vad*.bin, ~2 МБ),
+     * скопированная в filesDir/vad один раз: контекст VAD whisper
+     * открывает при первом распознавании — путь обязан быть настоящим
+     * файлом, SAF-дескриптор к тому моменту закрыт. null — модели нет или
+     * не скопировалась: VAD выключен, слова работают без него.
+     */
+    private fun vadModel(app: Context, folder: Uri): String? = runCatching {
+        val src = DocumentFile.fromTreeUri(app, folder)?.listFiles()
+            ?.firstOrNull {
+                val n = it.name?.lowercase() ?: return@firstOrNull false
+                it.isFile && n.startsWith("ggml-") && n.endsWith(".bin") &&
+                    (n.contains("silero") || n.contains("vad"))
+            } ?: return null
+        val dst = java.io.File(java.io.File(app.filesDir, "vad"), src.name ?: "ggml-silero.bin")
+        if (!dst.exists() || dst.length() != src.length()) {
+            dst.parentFile?.mkdirs()
+            app.contentResolver.openInputStream(src.uri)?.use { input ->
+                dst.outputStream().use { input.copyTo(it) }
+            } ?: return null
+        }
+        dst.absolutePath
+    }.getOrNull()
 }
