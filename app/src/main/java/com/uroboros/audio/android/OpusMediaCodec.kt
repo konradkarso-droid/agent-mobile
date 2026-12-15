@@ -2,6 +2,7 @@ package com.uroboros.audio.android
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import com.uroboros.audio.Decimate3
 import com.uroboros.audio.Heard
 import com.uroboros.audio.Ogg
 import java.io.ByteArrayOutputStream
@@ -24,11 +25,18 @@ import java.nio.ByteOrder
  * КАК СЧИТАЕТСЯ. OpusHead идёт в csd-0 (с магией, как ждёт c2.android.opus),
  * звуковые пакеты — со второго (OpusHead и OpusTags — не звук), декод
  * всегда 48 кГц — Opus внутри такой. Выход сводится в моно усреднением
- * каналов и усреднением по тройкам до 16 кГц — сетка приборов
- * [AudioKind.SAMPLE_RATE], тот же бокс-фильтр, что у Concentus-шва: пороги
- * замерены на этой сетке, чужой ресемпл рвал бы щель замера. preskip
- * спереди и хвост за последней гранулой обрезаются по спецификации — как
- * у Concentus-шва, байт-в-байт.
+ * каналов и делится на два ручья до 16 кГц (разбор тракта, PR #254,
+ * замечание A):
+ *  - приборы слуха — «бокс-3», усреднение по тройкам: черты AudioKind
+ *    (MUSIC_TOP 33%, PAUSE_MIN 2%) ЗАМЕРЕНЫ на этой сетке, чужой ресемпл
+ *    рвал бы щель замера;
+ *  - движок слов — честный даунсэмпл [Decimate3] (FIR-63): бокс давит
+ *    выше 8 кГц всего на 3.5 дБ и заворачивает верх в полосу согласных
+ *    (с/ш/ф/х/ц/т) — шипящие читались хуже, чем могли бы.
+ * Слияние ручьёв — решение будущего перемера черт на 32 файлах владельца
+ * (PR #254, §6), не этого шва. preskip спереди и хвост за последней
+ * гранулой обрезаются по спецификации — как у Concentus-шва, байт-в-байт
+ * на бокс-ручье.
  *
  * ЧЕГО НЕ УМЕЕТ / ГДЕ СВЕРЕНО. Синтетика и живые файлы — стендом
  * (RoundTrip, CrossCheck16, замер «СТРОКА ЛЕНТЫ»: строка сходится с
@@ -60,7 +68,9 @@ object OpusMediaCodec : Heard.OpusDecoder {
             format.setByteBuffer("csd-0", ByteBuffer.wrap(headBytes))
             codec.configure(format, null, null, 0)
             codec.start()
-            return Heard.Decode.Pcm(to16k(mono(drain(codec, stream), channels), stream, head))
+            val mono = mono(drain(codec, stream), channels)
+            val (from, len) = trim(mono, stream, head)
+            return Heard.Decode.Pcm(box16(mono, from, len), Decimate3.of(mono, from, len))
         } catch (e: Exception) {
             return Heard.Decode.Refused("декод opus: ${e.javaClass.simpleName}")
         } finally {
@@ -120,11 +130,21 @@ object OpusMediaCodec : Heard.OpusDecoder {
         return out
     }
 
-    private fun to16k(pcm: ShortArray, stream: Ogg.Stream, head: Ogg.OpusHead): DoubleArray {
+    /** Диапазон живого звука [from, from+len) после preskip и хвоста — тот
+     * же у обоих ручьёв: бокс и FIR обязаны резать одинаково, иначе слова
+     * расходились бы с вердиктом по времени. */
+    private fun trim(pcm: ShortArray, stream: Ogg.Stream, head: Ogg.OpusHead): IntArray {
         val start = head.preSkip.coerceAtLeast(0)
         val want = ((stream.lastGranule - stream.firstGranule - head.preSkip).coerceAtLeast(0)).toInt()
         val from = minOf(start.toLong(), pcm.size.toLong()).toInt()
         val len = if (want > 0) minOf(want, pcm.size - from) else pcm.size - from
+        return intArrayOf(from, len.coerceAtLeast(0))
+    }
+
+    /** Ручей приборов слуха: бокс-3 — сетка, на которой замерены черты
+     * (MUSIC_TOP, PAUSE_MIN). НЕ переключать на FIR без перемера 32 файлов
+     * владельца (PR #254, §6). */
+    private fun box16(pcm: ShortArray, from: Int, len: Int): DoubleArray {
         if (len <= 0) return DoubleArray(0)
         val n = len / 3
         val out = DoubleArray(n)

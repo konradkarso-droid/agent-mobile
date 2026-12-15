@@ -24,10 +24,10 @@ import kotlin.math.roundToInt
  * LRCLIB по шву [Lyrics.Http] (п. 6 плана), слова песни — те же «слова
  * записи», что у голосового, и едут целиком.
  *
- * ДЕКОДЕР И СЛОВА — ДВА ПЛАТФОРМЕННЫХ ШВА, ОДИН ПРИЁМ. Контейнер и
+ * ДЕКОДЕР И СЛОВА — ШВЫ С ДВУМЯ РУЧЬЯМИ. Контейнер и
  * вердикт здесь; PCM отдаёт платформа (Android — MediaCodec, настольный
- * стенд — Concentus), контракт — [OpusDecoder]: 16 кГц моно в −1..1 или
- * честный отказ. Слова — [Engines.AsrEngine], поданный потребителем (у
+ * стенд — Concentus) двумя ручьями — приборам и словам, см. [OpusDecoder].
+ * Слова — [Engines.AsrEngine], поданный потребителем (у
  * прибора — whisper_lib по модели из папки моделей владельца). Слова
  * спрашиваются ТОЛЬКО при уже решённом виде «речь»: на музыке и тишине
  * whisper сочиняет («[музыка]», строчки песен — живая проверка,
@@ -58,8 +58,14 @@ object Heard {
     /**
      * Декодер Opus-пакетов в PCM — платформенный шов (Android MediaCodec,
      * настольный Concentus). На входе уже разобранный контейнер: заголовок
-     * и звуковые пакеты; на выходе PCM 16 кГц моно в −1..1 — сетка приборов
-     * [AudioKind.SAMPLE_RATE] — или причина отказа. Отказ — не пустота.
+     * и звуковые пакеты; на выходе ДВА ручья PCM 16 кГц моно в −1..1 — сетка
+     * приборов [AudioKind.SAMPLE_RATE] — или причина отказа. Отказ — не
+     * пустота. Два выхода, а не один (разбор тракта, PR #254, замечание A):
+     * [Pcm.meter] — бокс-сетка, на которой ЗАМЕРЕНЫ черты приборов слуха
+     * (чужой ресемпл рвал бы щель замера), [Pcm.words] — честный даунсэмпл
+     * [Decimate3] для движка слов: шипящие согласные не заворачиваются
+     * в речевую полосу. Слить их — решение будущего перемера черт (32 файла
+     * владельца), не этого шва.
      */
     fun interface OpusDecoder {
         fun decode(stream: Ogg.Stream, head: Ogg.OpusHead): Decode
@@ -67,7 +73,11 @@ object Heard {
 
     /** Ответ декодера: слышимые отсчёты или названная причина молчания. */
     sealed interface Decode {
-        data class Pcm(val samples: DoubleArray) : Decode
+        /**
+         * @param meter PCM для приборов слуха — бокс-сетка замера черт.
+         * @param words PCM для движка слов — FIR-даунсэмпл [Decimate3].
+         */
+        data class Pcm(val meter: DoubleArray, val words: DoubleArray) : Decode
         data class Refused(val why: String) : Decode
     }
 
@@ -86,10 +96,12 @@ object Heard {
             is Decode.Refused -> "слух: не услышано — ${d.why}"
             is Decode.Pcm -> {
                 // Вид решается один раз: вердикт и решение о словах — один
-                // замер, дважды мерить одну запись — врать дважды.
-                val metered = AudioKind.meter(d.samples, AudioKind.SAMPLE_RATE)
+                // замер, дважды мерить одну запись — врать дважды. Прибор
+                // слуха меряет бокс-сетку (черты замерены на ней), слова
+                // идут с FIR-выхода декодера — свой вход для каждого дела.
+                val metered = AudioKind.meter(d.meter, AudioKind.SAMPLE_RATE)
                 val words = if (metered.kind == AudioKind.Kind.SPEECH) {
-                    asr?.let { " · " + words(it, d.samples) }
+                    asr?.let { " · " + words(it, d.words) }
                 } else null
                 "слух: " + verdict(metered) + (words ?: "")
             }

@@ -100,10 +100,13 @@ object Measure {
 
     // ------------------------------------------------------------------ строка ленты
 
-    /** Декодер-шов стенда: Concentus подставляется тем же контрактом, что и MediaCodec в приложении. */
+    /** Декодер-шов стенда: Concentus подставляется тем же контрактом, что и MediaCodec в приложении.
+     *  Ручей слов на столе — тот же бокс: стенд меряет ПРИБОРЫ (слух), слова
+     *  через этот шов не идут (живая проверка слов — WhisperEngine напрямую
+     *  на WAV, см. docs/checklist/SLOVA_WHISPER_2026-12-13.md). */
     private val oggDecoder = Heard.OpusDecoder { stream, head ->
         when (val d = OggOpus.decode(stream, head)) {
-            is OggOpus.Result.Ok -> Heard.Decode.Pcm(d.pcm)
+            is OggOpus.Result.Ok -> Heard.Decode.Pcm(d.pcm, d.pcm)
             is OggOpus.Result.Refuse -> Heard.Decode.Refused(d.reason)
         }
     }
