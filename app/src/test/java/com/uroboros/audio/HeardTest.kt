@@ -275,10 +275,16 @@ class HeardTest {
     // ------------------------------------------------------------------ слова
 
     /** ASR-подмена: слова заготовлены, движок не грузится. */
-    private fun asrWords(text: String?, reason: String? = null) = object : Engines.AsrEngine {
+    private fun asrWords(
+        text: String?,
+        reason: String? = null,
+        spentMs: Long = 0,
+        vadMs: Long = -1,
+    ) = object : Engines.AsrEngine {
         override fun transcribe(pcm: DoubleArray) =
             if (text != null) Engines.AsrText.of(text, "стенд", 2)
-            else Engines.AsrText(null, reason ?: "модель слов не загружена", "стенд", 0)
+                .let { it.copy(spentMs = spentMs, vadMs = vadMs) }
+            else Engines.AsrText(null, reason ?: "модель слов не загружена", "стенд", 0, spentMs, vadMs)
     }
 
     @Test
@@ -294,6 +300,20 @@ class HeardTest {
         assertEquals(
             "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · слова: «привет как дела»]",
             Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords("привет\n\n  как\tдела ")),
+        )
+    }
+
+    @Test
+    fun `слова голосового измеримы - время движка и VAD-остаток в строке`() {
+        // Выбор модели base/small и свип порогов VAD читаются с той же
+        // строки ленты, что и у записи с экрана — форма одна.
+        assertEquals(
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · " +
+                "слова: «привет» · 0.8 с на 3.0 с · VAD оставил 2.4 из 3.0 с]",
+            Heard.voiceLine(
+                voiceBytes(144), canned(speechPcm()),
+                asrWords("привет", spentMs = 800, vadMs = 2400),
+            ),
         )
     }
 

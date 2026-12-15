@@ -92,10 +92,16 @@ class MicLineTest {
     // ------------------------------------------------------------------ слова
 
     /** ASR-подмена: слова заготовлены, движок не грузится. */
-    private fun asrWords(text: String?, reason: String? = null) = object : Engines.AsrEngine {
+    private fun asrWords(
+        text: String?,
+        reason: String? = null,
+        spentMs: Long = 0,
+        vadMs: Long = -1,
+    ) = object : Engines.AsrEngine {
         override fun transcribe(pcm: DoubleArray) =
             if (text != null) Engines.AsrText.of(text, "стенд", 1)
-            else Engines.AsrText(null, reason ?: "модель слов не загружена", "стенд", 0)
+                .let { it.copy(spentMs = spentMs, vadMs = vadMs) }
+            else Engines.AsrText(null, reason ?: "модель слов не загружена", "стенд", 0, spentMs, vadMs)
     }
 
     @Test
@@ -111,6 +117,27 @@ class MicLineTest {
         assertEquals(
             "Слух с экрана: речь — провалы 6% при черте 2% · слова: не прочитаны — модель слов не загружена · 3.1 с",
             MicLine.line(speechPcm(), 3050, asrWords(null)),
+        )
+    }
+
+    @Test
+    fun `слова измеримы - время движка и VAD-остаток в строке живого замера`() {
+        // Замер порогов VAD и выбор модели base/small читаются прямо
+        // со строки ленты — отдельный экран не нужен.
+        assertEquals(
+            "Слух с экрана: речь — провалы 6% при черте 2% · " +
+                "слова: «привет» · 0.8 с на 3.0 с · VAD оставил 2.4 из 3.0 с · 3.1 с",
+            MicLine.line(speechPcm(), 3050, asrWords("привет", spentMs = 800, vadMs = 2400)),
+        )
+    }
+
+    @Test
+    fun `подмена без измерений - времени и VAD в строке нет`() {
+        // Дефолты AsrText (spentMs=0, vadMs=-1): строка не врёт нулями —
+        // тесты и заглушки меряют молча.
+        assertEquals(
+            "Слух с экрана: речь — провалы 6% при черте 2% · слова: «привет» · 3.1 с",
+            MicLine.line(speechPcm(), 3050, asrWords("привет", spentMs = 0, vadMs = -1)),
         )
     }
 

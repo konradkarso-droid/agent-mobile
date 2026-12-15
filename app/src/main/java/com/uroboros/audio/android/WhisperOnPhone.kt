@@ -76,6 +76,7 @@ object WhisperOnPhone {
         val engine = WhisperEngine(
             file.name ?: "ggml-безымянный.bin",
             vadModelPath = vadModel(app, folder),
+            vadParams = vadParams(app, folder),
         )
         val fd = try {
             app.contentResolver.openFileDescriptor(file.uri, "r") ?: return openRefused(engine)
@@ -129,5 +130,26 @@ object WhisperOnPhone {
             } ?: return null
         }
         dst.absolutePath
+    }.getOrNull()
+
+    /**
+     * Пороги VAD из папки моделей — файл «пороги-vad.txt», одна строка
+     * «порог;мин-речь-мс;мин-тишь-мс;макс-речь-с;запас-мс» (например
+     * «0.5;250;300;28;200»): папка принадлежит владельцу — свип порогов
+     * любым проводником/редактором на телефоне, без пересборки и без adb.
+     * Живой замер и решение владельца —
+     * docs/checklist/ZAMER_SLOV_2026-12-15.md. null — файла нет или пуст:
+     * мост берёт объявленные дефолты. Битая строка — тоже дефолты: файл
+     * настройки, не договор; молча не роняет распознавание.
+     */
+    private fun vadParams(app: Context, folder: Uri): String? = runCatching {
+        val src = DocumentFile.fromTreeUri(app, folder)?.listFiles()
+            ?.firstOrNull {
+                val n = it.name?.lowercase() ?: return@firstOrNull false
+                it.isFile && n == "пороги-vad.txt"
+            } ?: return null
+        app.contentResolver.openInputStream(src.uri)?.use { input ->
+            input.readBytes().toString(Charsets.UTF_8).trim().takeIf { it.isNotEmpty() }
+        }
     }.getOrNull()
 }
