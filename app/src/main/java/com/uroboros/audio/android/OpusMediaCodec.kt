@@ -68,7 +68,9 @@ object OpusMediaCodec : Heard.OpusDecoder {
             format.setByteBuffer("csd-0", ByteBuffer.wrap(headBytes))
             codec.configure(format, null, null, 0)
             codec.start()
-            val mono = mono(drain(codec, stream), channels)
+            val pcm = drain(codec, stream)
+                ?: return Heard.Decode.Refused("декод opus: не дождался конца — кодек не отдал EOS за срок")
+            val mono = mono(pcm, channels)
             val (from, len) = trim(mono, stream, head)
             return Heard.Decode.Pcm(box16(mono, from, len), Decimate3.of(mono, from, len))
         } catch (e: Exception) {
@@ -79,14 +81,23 @@ object OpusMediaCodec : Heard.OpusDecoder {
         }
     }
 
-    private fun drain(codec: MediaCodec, stream: Ogg.Stream): ShortArray {
+    private fun drain(codec: MediaCodec, stream: Ogg.Stream): ShortArray? {
         val audio = stream.packets.drop(2)
+        // Стенный предел циклу: если кодек не отдаст EOS (битый хвост,
+        // вендорный декодер), while крутился бы вечно — ещё один источник
+        // Комы на пути голосового (разбор тракта, PR #254, замечание H).
+        // Предел — 10× длительности по гранулам, минимум 5 с, потолок
+        // 2 минуты: честный отказ строкой, не пустота.
+        val durMs = ((stream.lastGranule - stream.firstGranule).coerceAtLeast(0)) / 48
+        val budgetMs = (durMs * 10).coerceIn(5_000L, 120_000L)
+        val deadline = System.nanoTime() + budgetMs * 1_000_000
         val out = ByteArrayOutputStream(audio.size * 4)
         var fed = 0
         var eosQueued = false
         var eosSeen = false
         val info = MediaCodec.BufferInfo()
         while (!eosSeen) {
+            if (System.nanoTime() > deadline) return null
             if (!eosQueued) {
                 val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
                 if (inIdx >= 0) {
