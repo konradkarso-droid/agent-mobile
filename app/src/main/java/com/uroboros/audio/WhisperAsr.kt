@@ -14,7 +14,9 @@ import com.uroboros.whisper_lib.WhisperEngine
  *
  * ПРИЧИНЫ МОЛЧАНИЯ обязательны (BIBLE): движка нет — строка назовёт это;
  * модель не открылась — причина от движка; whisper нашёл ноль участков —
- * «речь не найдена». text = null всегда с reason.
+ * «речь не найдена», а если участки были сняты как «не речь»
+ * (no_speech_prob > 0.6, разбор тракта PR #254, замечание C) — число
+ * снятых в причине. text = null всегда с reason.
  *
  * ГРАНИЦА, ПОДТВЕРЖДЁННАЯ ЖИВОЙ ПРОВЕРКОЙ (docs/checklist, таблица
  * слов): музыка и тишина несут НЕ слова — whisper на них выдумывает
@@ -34,7 +36,10 @@ class WhisperAsr(private val engine: WhisperEngine? = null) : Engines.AsrEngine 
         val words = e.transcribe(FloatArray(pcm.size) { pcm[it].toFloat() })
             ?: return Engines.AsrText(null, e.lastError ?: "распознавание не удалось", e.engineName, 0)
         if (words.text.isBlank()) {
-            return Engines.AsrText(null, "речь не найдена", e.engineName, words.segments)
+            val why =
+                if (words.dropped > 0) "речь не найдена (снято участков: ${words.dropped})"
+                else "речь не найдена"
+            return Engines.AsrText(null, why, e.engineName, words.segments)
         }
         return Engines.AsrText.of(words.text, e.engineName, words.segments)
     }

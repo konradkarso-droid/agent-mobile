@@ -34,6 +34,7 @@ std::mutex g_mutex;
 whisper_context * g_ctx = nullptr;          // guarded by g_mutex
 std::string g_last_error;                  // guarded by g_mutex
 int g_last_segments = 0;                    // guarded by g_mutex
+int g_last_dropped = 0;                     // guarded by g_mutex
 
 // Remember a failure for nativeLastError(): the caller shows this string
 // in the «Подробно» line as the reason the engine stayed silent.
@@ -52,6 +53,7 @@ static jboolean loadLocked(const char * path) {
         g_ctx = nullptr;
     }
     g_last_segments = 0;
+    g_last_dropped = 0;
     // CPU only: use_gpu=false — на телефоне GPU-бэкенды для whisper не
     // собираются (см. CMakeLists.txt), включать здесь нечего.
     whisper_context_params cparams = whisper_context_default_params();
@@ -119,14 +121,17 @@ Java_com_uroboros_whisper_1lib_WhisperLib_nativeRelease(JNIEnv *, jobject) {
         g_ctx = nullptr;
     }
     g_last_segments = 0;
+    g_last_dropped = 0;
     g_last_error.clear();
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_uroboros_whisper_1lib_WhisperLib_nativeTranscribe(
-        JNIEnv * env, jobject, jfloatArray samples, jstring language, jint threads) {
+        JNIEnv * env, jobject, jfloatArray samples, jstring language, jint threads,
+        jstring vadModelPath) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_last_segments = 0;
+    g_last_dropped = 0;
     if (g_ctx == nullptr) {
         fail("модель слов не загружена", nullptr);
         return nullptr;
@@ -148,6 +153,23 @@ Java_com_uroboros_whisper_1lib_WhisperLib_nativeTranscribe(
         return nullptr;
     }
 
+    // Путь модели VAD (Silero, уже собран в этом пине v1.9.6 — раньше был
+    // просто не выставлен, разбор тракта PR #254, замечание B). null или
+    // пустая строка — VAD выключен. Путь обязан быть настоящим файлом,
+    // НЕ /proc/self/fd: контекст VAD whisper открывает при ПЕРВОМ
+    // распознавании (кэш в состоянии), когда SAF-дескриптор модели слов
+    // уже закрыт — копию в filesDir делает вызвавший (WhisperOnPhone).
+    const char * c_vad = nullptr;
+    if (vadModelPath != nullptr) {
+        c_vad = env->GetStringUTFChars(vadModelPath, nullptr);
+        if (c_vad == nullptr) {
+            env->ReleaseStringUTFChars(language, c_lang);
+            fail("путь модели VAD не прочитан", nullptr);
+            return nullptr;
+        }
+    }
+    const bool vad_on = c_vad != nullptr && c_vad[0] != '\0';
+
     whisper_full_params wparams = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     wparams.language = c_lang;
     wparams.n_threads = threads > 0 ? threads : 4;
@@ -161,26 +183,67 @@ Java_com_uroboros_whisper_1lib_WhisperLib_nativeTranscribe(
     wparams.print_special = false;
     wparams.print_timestamps = false;
 
+    // --- один кандидат, без температурного додумывания (PR #254, C).
+    // Дефолт temperature_inc > 0 включает fallback: неуверенный участок
+    // перегоняется с поднятой температурой и модель начинает СОЧИНЯТЬ —
+    // для агента честное «не разобрал» лучше выдуманной фразы.
+    wparams.greedy.best_of  = 1;
+    wparams.temperature_inc = 0.0f;
+    // --- не-речевые токены ([музыка], титры, аплодисменты) не спрашиваем.
+    wparams.suppress_nst   = true;
+    wparams.suppress_blank = true;
+
+    // --- VAD: тишина и музыка отрезаются ДО декодирования — меньше
+    // галлюцинаций и лишних 30-секундных окон. Пороги ОБЪЯВЛЕНЫ, не
+    // замерены: живой замер и решение владельца —
+    // docs/checklist/VAD_SLOV_2026-12-15.md.
+    if (vad_on) {
+        wparams.vad            = true;
+        wparams.vad_model_path = c_vad;
+        wparams.vad_params     = whisper_vad_default_params();
+        wparams.vad_params.threshold               = 0.5f;   // черта речи
+        wparams.vad_params.min_speech_duration_ms  = 250;    // короче — не речь
+        wparams.vad_params.min_silence_duration_ms = 300;    // вдох не рвёт фразу
+        wparams.vad_params.max_speech_duration_s   = 28.0f;  // окно whisper 30 с
+        wparams.vad_params.speech_pad_ms           = 200;    // запас согласным
+        wparams.vad_params.samples_overlap         = 0.10f;
+    }
+
     jfloat * pcm = env->GetFloatArrayElements(samples, nullptr);
     if (pcm == nullptr) {
+        if (c_vad != nullptr) env->ReleaseStringUTFChars(vadModelPath, c_vad);
         env->ReleaseStringUTFChars(language, c_lang);
         fail("нет памяти под сэмплы", nullptr);
         return nullptr;
     }
     const int rc = whisper_full(g_ctx, wparams, pcm, n);
     env->ReleaseFloatArrayElements(samples, pcm, JNI_ABORT);
-    env->ReleaseStringUTFChars(language, c_lang);
     if (rc != 0) {
-        fail("распознавание не удалось", nullptr);
+        if (c_vad != nullptr) env->ReleaseStringUTFChars(vadModelPath, c_vad);
+        env->ReleaseStringUTFChars(language, c_lang);
+        // При включённом VAD ненулевой код whisper_full — отказ его блока
+        // (пин: return -1 после неудачи whisper_vad — модель VAD не открылась
+        // или не посчиталась); без VAD — общий отказ декодирования.
+        fail(vad_on ? "VAD-модель не открылась — файл битый или не Silero"
+                    : "распознавание не удалось", nullptr);
         return nullptr;
     }
 
+    // Текст собирается из участков, где модель сама НЕ сказала «это не
+    // речь»: no_speech_prob > 0.6 — снят (PR #254, C). Снятые не
+    // теряются молча: их число — отдельная ручка для строки причины.
     const int n_segments = whisper_full_n_segments(g_ctx);
-    g_last_segments = n_segments;
     std::string text;
+    int kept = 0, dropped = 0;
     for (int i = 0; i < n_segments; i++) {
+        if (whisper_full_get_segment_no_speech_prob(g_ctx, i) > 0.6f) { dropped++; continue; }
         text += whisper_full_get_segment_text(g_ctx, i);
+        kept++;
     }
+    g_last_segments = kept;
+    g_last_dropped  = dropped;
+    if (c_vad != nullptr) env->ReleaseStringUTFChars(vadModelPath, c_vad);
+    env->ReleaseStringUTFChars(language, c_lang);
     return env->NewStringUTF(text.c_str());
 }
 
@@ -188,6 +251,14 @@ extern "C" JNIEXPORT jint JNICALL
 Java_com_uroboros_whisper_1lib_WhisperLib_nativeLastSegments(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_last_segments;
+}
+
+// Снятые по «не речь» участки последнего успешного распознавания — для
+// строки причины молчания («речь не найдена (снято участков: N)»).
+extern "C" JNIEXPORT jint JNICALL
+Java_com_uroboros_whisper_1lib_WhisperLib_nativeLastDropped(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return g_last_dropped;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
