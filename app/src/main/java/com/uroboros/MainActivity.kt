@@ -1290,8 +1290,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Пересчитать строку сборки после смены голоса: «В приложении мои ответы
-     * звучат вслух» стоит в стене, только пока это правда (BuildSelfDescription).
+     * Пересчитать строку сборки после смены голоса: «Я умею отвечать голосом:
+     * в приложении мои ответы звучат вслух» стоит в стене, только пока это
+     * правда (BuildSelfDescription).
      */
     private fun refreshWallAfterVoiceChange() {
         lifecycleScope.launch(Dispatchers.IO) {
