@@ -3,7 +3,6 @@ package com.uroboros.audio.android
 import android.content.Context
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
@@ -272,30 +271,9 @@ object VoiceStore {
             compareBy({ !it.key.startsWith("lang/") }, { it.key })
         ).map { it.key to it.value }
 
-    /** Скачать [item] с проверкой размера; null — готово. */
-    private fun fetch(client: OkHttpClient, item: Item): String? {
-        val dest = item.local
-        val part = File(dest.parentFile, dest.name + ".part")
-        runCatching { part.delete() }
-        dest.parentFile?.mkdirs()
-        return try {
-            val call = client.newCall(Request.Builder().url(url(item.remote)).build())
-            call.execute().use { response ->
-                if (!response.isSuccessful) return "сервер отдал ${response.code} на ${item.remote}"
-                val body = response.body ?: return "сервер отдал пустой файл"
-                body.byteStream().use { input ->
-                    part.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
-                }
-                if (part.length() != item.size) {
-                    "файл ${dest.name} скачался не целиком (${part.length()} из ${item.size})"
-                } else {
-                    if (part.renameTo(dest)) null else "файл ${dest.name} не записался"
-                }
-            }
-        } catch (e: Exception) {
-            "сеть не дала скачать ${dest.name}: ${e.javaClass.simpleName}"
-        }
-    }
+    /** Скачать [item] с проверкой размера ([FileFetch]); null — готово. */
+    private fun fetch(client: OkHttpClient, item: Item): String? =
+        FileFetch.fetch(client, url(item.remote), item.local, item.size, item.remote)
 
     /**
      * Адрес файла. Сегменты пути кодирует OkHttp: пробел в имени голоса

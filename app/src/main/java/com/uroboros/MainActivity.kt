@@ -46,6 +46,7 @@ import com.uroboros.audio.android.MicRecorder
 import com.uroboros.audio.android.MicWav
 import com.uroboros.audio.android.VoiceStore
 import com.uroboros.audio.android.WhisperOnPhone
+import com.uroboros.audio.android.WhisperStore
 import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
@@ -1283,6 +1284,23 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(
                 this@MainActivity,
                 if (why == null) "Голос скачан — говорит руслан" else "Голос не скачался: $why",
+                Toast.LENGTH_LONG,
+            ).show()
+            renderMetricsPanel()
+        }
+    }
+
+    /**
+     * Скачать модель слов (WhisperStore, filesDir): по кнопке владельца, как голос.
+     * Тост начала и конца; слух включается сам, когда придёт следующее голосовое.
+     */
+    private fun downloadWhisperModel() {
+        Toast.makeText(this, "Качаю модель слов — ${WhisperStore.totalBytes() / 1_000_000} МБ", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val why = withContext(Dispatchers.IO) { WhisperStore.download(applicationContext) }
+            Toast.makeText(
+                this@MainActivity,
+                if (why == null) "Модель слов скачана — слух включится с ближайшим голосовым" else "Модель слов не скачалась: $why",
                 Toast.LENGTH_LONG,
             ).show()
             renderMetricsPanel()
@@ -3453,6 +3471,7 @@ class MainActivity : AppCompatActivity() {
             !VoiceStore.downloaded(this) -> VOICE_DOWNLOAD_WORD
             else -> VOICE_OFF_WORD
         }
+        val whisperMeter = WhisperStore.line(this)
         group(
             "Сны, любопытство, зеркало",
             dreamsLine, recallLine, mirror, conclusions, curiosityLine(), curiosityAskMeter(),
@@ -3466,7 +3485,7 @@ class MainActivity : AppCompatActivity() {
             "Ход", lastMetricsLine, recordsLine ?: "Записи: чисел хода на экране нет", echoLine, interceptMeter(),
             selfClaimLine ?: "Выдумки: чисел хода на экране нет",
             glanceLine ?: "Взгляд: чисел хода на экране нет",
-            voiceMeter,
+            voiceMeter, whisperMeter,
             WordDamageHolder.meterLine(), disputeNoticeLine,
             foreignSpeechLine ?: "Чья речь: чисел хода на экране нет",
             prochnostLine ?: "Прочность: чисел хода на экране нет",
@@ -3514,6 +3533,23 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     end - voiceLinkWord(voiceMeter).length, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
+        // Ссылка слуха: есть, только пока модели слов нет и она не качается.
+        run {
+            val at = metrics.lastIndexOf(whisperMeter)
+            if (at >= 0 && whisperMeter.endsWith(WhisperStore.LINK_WORD)) {
+                val end = at + whisperMeter.length
+                metrics.setSpan(
+                    object : ClickableSpan() {
+                        override fun onClick(widget: View) = downloadWhisperModel()
+                        override fun updateDrawState(ds: TextPaint) {
+                            ds.color = colorRecordsLink
+                            ds.isUnderlineText = false
+                        }
+                    },
+                    end - WhisperStore.LINK_WORD.length, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
         }
