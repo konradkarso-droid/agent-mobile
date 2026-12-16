@@ -1,5 +1,19 @@
 package com.uroboros.llm
 
+import com.uroboros.safety.DeviceSafetyWatchdog
+import com.uroboros.safety.PowerState
+import com.uroboros.safety.SafetySensors
+import com.uroboros.safety.SafetyZone
+import com.uroboros.safety.ThermalStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -58,7 +72,7 @@ class GlanceTest {
     }
 
     @Test
-    fun `без слова о приборах — молчит`() {
+    fun `без слова о приборах - молчит`() {
         assertNull(Glance.asksInstruments("Привет, как дела?"))
         assertNull(Glance.asksInstruments("Пинг?"))
         assertNull(Glance.asksInstruments("Исправляю. Сейчас тоже."))
@@ -66,4 +80,75 @@ class GlanceTest {
         assertNull(Glance.asksInstruments("Часть кода готова"))
         assertNull(Glance.asksInstruments(""))
     }
+
+    @Test
+    fun `слово-триггер - просьба, gate отказывает сторожем и занятостью, в норме пускает`() {
+        assertNull(Glance.deskByWordRefusal(watchdogRefusal = null, generationRunning = false, voiceSpeaking = false, micRecording = false))
+        assertEquals(
+            "устройство в критической зоне (перегрев или разряд)",
+            Glance.deskByWordRefusal("устройство в критической зоне (перегрев или разряд)", false, false, false),
+        )
+        assertEquals("идёт генерация ответа", Glance.deskByWordRefusal(null, true, false, false))
+        assertEquals("идёт голосовой ход", Glance.deskByWordRefusal(null, false, true, false))
+        assertEquals("идёт запись с микрофона", Glance.deskByWordRefusal(null, false, false, true))
+    }
+
+    @Test
+    fun `тёплый телефон на поддельных датчиках - доске отказано теми же словами, что долгой работе`() {
+        // По образцу DeviceSafetyWatchdogTest: поддельные датчики, тёплая
+        // батарея (50°C и выше) даёт критическую зону - и gate называет отказ
+        // словами сторожа, теми же, что долгой работе. Норма и без хода -
+        // показывает.
+        rig { r ->
+            r.power.value = battery(50.0)
+            r.awaitZone(SafetyZone.CRITICAL)
+            assertEquals(
+                "устройство в критической зоне (перегрев или разряд)",
+                Glance.deskByWordRefusal(r.watchdog.longRunBlockReason(), false, false, false),
+            )
+            r.power.value = battery(36.0)
+            r.awaitZone(SafetyZone.COMFORT)
+            assertNull(r.watchdog.longRunBlockReason())
+            assertNull(Glance.deskByWordRefusal(r.watchdog.longRunBlockReason(), false, false, false))
+        }
+    }
+
+    /** Стенд сторожа на поддельных датчиках - тот же приём, что у DeviceSafetyWatchdogTest. */
+    private class FakeSensors(
+        private val thermal: Flow<Int>,
+        private val power: Flow<PowerState>,
+    ) : SafetySensors {
+        override fun thermalStatus(): Flow<Int> = thermal
+        override fun powerState(): Flow<PowerState> = power
+        override val headroomReadable: Boolean = false
+        override fun headroom(): Float = Float.NaN
+        override fun headroomThresholdsText(): String = ""
+        override fun pollThermalStatus(): Int? = null
+        override fun pollPowerState(): PowerState? = null
+    }
+
+    private class Rig {
+        val thermal = MutableStateFlow(ThermalStatus.NONE)
+        val power = MutableStateFlow(PowerState(0.0, PowerState.UNKNOWN_PERCENT, false, false))
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val watchdog = DeviceSafetyWatchdog(FakeSensors(thermal, power), scope)
+
+        fun close() = scope.cancel()
+
+        fun awaitZone(expected: SafetyZone) {
+            runBlocking { withTimeout(10_000) { watchdog.zone.first { it == expected } } }
+        }
+    }
+
+    private fun <T> rig(block: (Rig) -> T): T {
+        val r = Rig()
+        try {
+            return block(r)
+        } finally {
+            r.close()
+        }
+    }
+
+    private fun battery(celsius: Double, percent: Int = 80, charging: Boolean = false) =
+        PowerState(celsius, percent, charging, true)
 }

@@ -9,6 +9,8 @@ import com.uroboros.AgentService
 import com.uroboros.ModelPrefs
 import com.uroboros.ProcessObjects
 import com.uroboros.documents.ChatDocuments
+import com.uroboros.audio.android.AgentVoice
+import com.uroboros.audio.android.MicRecorder
 import com.uroboros.gate.ChatFeed
 import com.uroboros.gate.CrossChannel
 import com.uroboros.gate.ChatOwnSpeech
@@ -1143,8 +1145,24 @@ object ChatLink {
         }
 
         val startedAt = System.currentTimeMillis()
-        // Слово о приборах в вопросе — доска сразу (Glance, «ДОСКА ПО СЛОВУ ВОПРОСА»).
-        val ran = ladder.run(ribbon, question, desk, halt = { haltReason(app) }, deskFirst = Glance.asksInstruments(question))
+        // Слово о приборах в вопросе — доска сразу (Glance, «ДОСКА ПО СЛОВУ
+        // ВОПРОСА»), но слово — просьба, а не приказ: перед показом код
+        // спрашивает gate — сторож, как у долгой работы, и занятость уха и
+        // голоса. Отказ назван строкой в хвосте ответа (ChatTurnMeter),
+        // не молчанием.
+        val ran = ladder.run(
+            ribbon, question, desk,
+            halt = { haltReason(app) },
+            deskFirst = Glance.asksInstruments(question),
+            deskGate = {
+                Glance.deskByWordRefusal(
+                    watchdogRefusal = watchdogRefusal(app),
+                    generationRunning = engine.activity.busy,
+                    voiceSpeaking = AgentVoice.speaking,
+                    micRecording = MicRecorder.isRecording,
+                )
+            },
+        )
         meterFirst()
         val tookMs = System.currentTimeMillis() - startedAt
         val said = ChatTurnMeter.ladderNote(ran, sentFirst && ran.rejectedFirstCanBeSent)
