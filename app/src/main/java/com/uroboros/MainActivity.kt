@@ -49,7 +49,6 @@ import com.uroboros.audio.android.VoiceStore
 import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.audio.android.WhisperStore
 import com.uroboros.databinding.ActivityMainBinding
-import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
 import com.uroboros.llm.ConversationJournal
