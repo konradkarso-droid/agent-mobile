@@ -24,12 +24,13 @@ package com.uroboros.audio
  * стенные миллисекунды записи, не отсчёты: экран показывает, сколько
  * писали, и короче секунды прибор не судит ([AudioKind.MIN_FRAMES]).
  *
- * ЧЕГО В СТРОКЕ НЕТ — СОЗНАТЕЛЬНО. Строка не идёт ни в память, ни в
- * разговор: это показание прибора на экране, не ход (п.8 плана — строка в
- * ленту приложения, и только) — слова на экране тому же правилу
- * подчиняются. Запись не сохраняется в файл: файл — отдельное решение
- * владельца. Слова читаются только при «речь»: на музыке и тишине whisper
- * сочиняет — вид решает слух ДО слов, как и у вложений.
+ * ЧЕГО В СТРОКЕ НЕТ — СОЗНАТЕЛЬНО. MicLine только мерит и показывает
+ * запись: сама строка не становится репликой, не идёт в память и не
+ * сохраняет PCM. Превращение слов в реплику решает [MicTurn]: только
+ * «речь», непустые слова и наушники; «неясно» остаётся показанием прибора.
+ * Запись не сохраняется в файл: файл — отдельное решение владельца.
+ * Слова запрашиваются только для «речь» и «неясно», как у вложений:
+ * на музыке и тишине whisper может сочинить слова.
  *
  * ГДЕ СВЕРЕНО: MicLineTest — canned-PCM на все ветки прибора (речь,
  * музыка, тишина, сплошной шум, короче секунды), строки утверждены
@@ -38,6 +39,13 @@ package com.uroboros.audio
  * устройстве владельца.
  */
 object MicLine {
+
+    /** Одно измерение: строка экрана и готовые данные для решения о реплике. */
+    data class Read(
+        val line: String,
+        val metered: AudioKind.Result,
+        val words: Engines.AsrText?,
+    )
 
     /** Десятичная секунда для коротких экранов: замер стучит долями. */
     private fun sec(millis: Long): String = "%.1f с".format(millis / 1000.0)
@@ -48,31 +56,42 @@ object MicLine {
      * она не по умолчанию: живой замер источника/эффектов (PR #254, F3)
      * читается с той же строки.
      */
+    fun read(
+        pcm: DoubleArray,
+        millis: Long,
+        asr: Engines.AsrEngine? = null,
+        tuning: MicTuning? = null,
+    ): Read {
+        val metered = AudioKind.meter(pcm, AudioKind.SAMPLE_RATE)
+        val words = if (metered.kind == AudioKind.Kind.SPEECH ||
+            metered.kind == AudioKind.Kind.UNCLEAR
+        ) asr?.transcribe(pcm) else null
+        val wordLine = words?.let {
+            " · " + wordsLine(it, pcm) +
+                if (metered.kind == AudioKind.Kind.UNCLEAR) " (без ручательства)" else ""
+        }
+        val setting = tuning?.takeIf { it.nonDefault }?.let { " · ${it.lineName}" } ?: ""
+        return Read(
+            "Слух с экрана: " + Heard.verdict(metered) + (wordLine ?: "") + setting + " · ${sec(millis)}",
+            metered,
+            words,
+        )
+    }
+
+    /** Обратная совместимость для потребителей, которым нужна только строка. */
     fun line(
         pcm: DoubleArray,
         millis: Long,
         asr: Engines.AsrEngine? = null,
         tuning: MicTuning? = null,
-    ): String {
-        val metered = AudioKind.meter(pcm, AudioKind.SAMPLE_RATE)
-        // РЕЧЬ — с ручательством, НЕЯСНО (сплошной звук без пауз) — без:
-        // то же правило 5 прибора, что у вложений (Heard.voiceLine),
-        // иначе строки лент разошлись бы.
-        val sure = metered.kind == AudioKind.Kind.SPEECH
-        val words = if (sure || metered.kind == AudioKind.Kind.UNCLEAR) {
-            asr?.let { " · " + words(it, pcm) + if (sure) "" else " (без ручательства)" }
-        } else null
-        val setting = tuning?.takeIf { it.nonDefault }?.let { " · ${it.lineName}" } ?: ""
-        return "Слух с экрана: " + Heard.verdict(metered) + (words ?: "") + setting + " · ${sec(millis)}"
-    }
+    ): String = read(pcm, millis, asr, tuning).line
 
     /** Часть строки про слова — та же форма, что у вложений ([Heard]):
      * отказ — речь о движке, не о собеседнике (Heard.words, живое
      * наблюдение 2026-12-15 — причину молчания брали за слова), и движок
      * назван по имени (whisper) — та же правка, что у вложений
      * (2026-12-16, SLOVA_MODEL_NAMED): «декод» в отказе слов нет. */
-    private fun words(asr: Engines.AsrEngine, pcm: DoubleArray): String {
-        val r = asr.transcribe(pcm)
+    private fun wordsLine(r: Engines.AsrText, pcm: DoubleArray): String {
         val measured = Engines.wordsMeasured(r, pcm.size / AudioKind.SAMPLE_RATE.toDouble())
         return if (r.text != null) {
             val flat = r.text.replace(Regex("\\s+"), " ").trim()

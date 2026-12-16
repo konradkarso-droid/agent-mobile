@@ -172,6 +172,22 @@ class MicLineTest {
     }
 
     @Test
+    fun `read отдаёт готовые слова и вызывает ASR один раз`() {
+        var calls = 0
+        val asr = object : Engines.AsrEngine {
+            override fun transcribe(pcm: DoubleArray): Engines.AsrText {
+                calls++
+                return Engines.AsrText.of("привет", "стенд", 1)
+            }
+        }
+        val read = MicLine.read(speechPcm(), 3050, asr)
+        assertEquals(1, calls)
+        assertEquals("привет", read.words?.text)
+        assertEquals(AudioKind.Kind.SPEECH, read.metered.kind)
+        assertTrue(read.line.contains("слова: «привет»"))
+    }
+
+    @Test
     fun `сохранение wav в настройке - виден в строке ленты`() {
         // Корпус шумных записей (PR #254, F5): строка показывает, что
         // запись ушла в файл — замер сверяет файл со строкой.
