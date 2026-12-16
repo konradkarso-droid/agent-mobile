@@ -66,7 +66,9 @@ object MicLine {
         return "Слух с экрана: " + Heard.verdict(metered) + (words ?: "") + setting + " · ${sec(millis)}"
     }
 
-    /** Часть строки про слова — та же форма, что у вложений ([Heard]). */
+    /** Часть строки про слова — та же форма, что у вложений ([Heard]):
+     * отказ — речь о движке, не о собеседнике (Heard.words, живое
+     * наблюдение 2026-12-15 — причину молчания брали за слова). */
     private fun words(asr: Engines.AsrEngine, pcm: DoubleArray): String {
         val r = asr.transcribe(pcm)
         val measured = Engines.wordsMeasured(r, pcm.size / AudioKind.SAMPLE_RATE.toDouble())
@@ -74,7 +76,7 @@ object MicLine {
             val flat = r.text.replace(Regex("\\s+"), " ").trim()
             "слова: «$flat»$measured"
         } else {
-            "слова: не прочитаны — ${r.reason ?: "промолчал"}$measured"
+            "слова не прочитаны — движок слов молчит (${r.reason ?: "промолчал"})$measured"
         }
     }
 }

@@ -70,8 +70,10 @@ class BuildSelfDescriptionTest {
      * пассивом — модель 3B пассив в способность не переводит (урок
      * VOICE_LINE, GOLOS_UMEU_2026-12-16.md). Граница про ASR обязана
      * стоять в самой строке: без неё модель обещала бы понять слова и на
-     * музыке; отказ — с причиной в ленте, чтобы модель не обещала слов,
-     * которых движок не дал.
+     * музыке. Граница кавычек — тоже в самой строке (живое наблюдение
+     * 2026-12-15, 22:58: причину молчания движка агент процитировал как
+     * слова собеседника): сказанное — только в кавычках, остальное в
+     * строке — приборы.
      */
     @Test
     fun `слух едет с телеграмом и называет слова записи`() {
@@ -80,7 +82,10 @@ class BuildSelfDescriptionTest {
         assertTrue(BuildSelfDescription.HEARING_LINE.contains("Слова голосовых"))
         assertFalse(BuildSelfDescription.HEARING_LINE.contains("не слышу"))
         assertTrue(BuildSelfDescription.HEARING_LINE.contains("когда слышу в них речь"))
-        assertTrue(BuildSelfDescription.HEARING_LINE.contains("лента называет причину"))
+        // только кавычки несут речь — граница против «ты и в голосовом
+        // говорил», инцидент 2026-12-15
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("в кавычках"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("не слова собеседника"))
     }
 
     @Test
