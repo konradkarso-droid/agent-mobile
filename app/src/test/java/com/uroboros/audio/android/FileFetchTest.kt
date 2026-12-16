@@ -1,6 +1,5 @@
 package com.uroboros.audio.android
 
-import com.sun.net.httpserver.HttpServer
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -11,8 +10,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
-import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Скачивание одного файла ([FileFetch]) против настоящего сервера на localhost:
@@ -21,7 +22,9 @@ import java.nio.file.Files
  */
 class FileFetchTest {
 
-    private lateinit var server: HttpServer
+    private lateinit var server: ServerSocket
+    private lateinit var thread: Thread
+    private val running = AtomicBoolean(true)
     private lateinit var dir: File
     private val body = ByteArray(300_000) { (it % 251).toByte() }
     private val client = OkHttpClient()
@@ -29,29 +32,57 @@ class FileFetchTest {
     @Before
     fun start() {
         dir = Files.createTempDirectory("fetch").toFile()
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/ok") { ex ->
-            ex.sendResponseHeaders(200, body.size.toLong())
-            ex.responseBody.use { it.write(body) }
-        }
-        server.createContext("/missing") { ex ->
-            ex.sendResponseHeaders(404, -1)
-            ex.close()
-        }
-        server.createContext("/cut") { ex ->
-            ex.sendResponseHeaders(200, 5000)
-            runCatching { ex.responseBody.use { it.write(body, 0, 100) } }
-        }
-        server.start()
+        server = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        thread = Thread {
+            while (running.get()) {
+                try {
+                    server.accept().use { socket -> serve(socket) }
+                } catch (_: Exception) {
+                    if (running.get()) continue
+                }
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     @After
     fun stop() {
-        server.stop(0)
+        running.set(false)
+        server.close()
+        runCatching { thread.join(1000) }
         dir.deleteRecursively()
     }
 
-    private fun url(path: String) = "http://127.0.0.1:${server.address.port}$path"
+    private fun serve(socket: Socket) {
+        socket.use {
+            val input = it.getInputStream()
+            val request = ByteArray(4096)
+            val read = runCatching { input.read(request) }.getOrDefault(-1)
+            val line = if (read > 0) String(request, 0, read) else ""
+            val path = line.lineSequence().firstOrNull()?.split(" ")?.getOrNull(1)
+            val output = it.getOutputStream()
+            when (path) {
+                "/ok" -> {
+                    output.write("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.write(body)
+                }
+                "/missing" -> {
+                    output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+                "/cut" -> {
+                    output.write("HTTP/1.1 200 OK\r\nContent-Length: 5000\r\nConnection: close\r\n\r\n".toByteArray())
+                    output.write(body, 0, 100)
+                    output.flush()
+                    return
+                }
+                else -> {
+                    output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+            output.flush()
+        }
+    }
+
+    private fun url(path: String) = "http://127.0.0.1:${server.localPort}$path"
 
     @Test
     fun `целый файл ложится на место, временного не остаётся`() {
