@@ -66,14 +66,21 @@ class BuildSelfDescriptionTest {
     /**
      * Строка о слухе едет только с ботом: приём звука — механизм телеграма
      * (gate.link.GateLink). Без ключа бота строка была бы ложью о себе.
-     * Граница про ASR обязана стоять в самой строке: без неё модель обещала
-     * бы понять слова.
+     * Умение названо словами вопроса («слова голосовых я читаю»), не
+     * пассивом — модель 3B пассив в способность не переводит (урок
+     * VOICE_LINE, GOLOS_UMEU_2026-12-16.md). Граница про ASR обязана
+     * стоять в самой строке: без неё модель обещала бы понять слова и на
+     * музыке; отказ — с причиной в ленте, чтобы модель не обещала слов,
+     * которых движок не дал.
      */
     @Test
-    fun `слух едет с телеграмом и честно молчит про слова`() {
+    fun `слух едет с телеграмом и называет слова записи`() {
         assertTrue(BuildSelfDescription.HEARING_LINE in BuildSelfDescription.lines(1, telegram = true))
         assertFalse(BuildSelfDescription.HEARING_LINE in BuildSelfDescription.lines(1, telegram = false))
-        assertTrue(BuildSelfDescription.HEARING_LINE.contains("не слышу"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("Слова голосовых"))
+        assertFalse(BuildSelfDescription.HEARING_LINE.contains("не слышу"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("когда слышу в них речь"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("лента называет причину"))
     }
 
     @Test
