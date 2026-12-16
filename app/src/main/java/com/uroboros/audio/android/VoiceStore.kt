@@ -1,6 +1,7 @@
 package com.uroboros.audio.android
 
 import android.content.Context
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -53,13 +54,17 @@ object VoiceStore {
     fun dir(context: Context): File = File(context.filesDir, "voice/ruslan")
 
     /** Файл модели. */
-    fun model(context: Context): File = File(dir(context), "ruslan.onnx")
+    fun model(context: Context): File = modelIn(dir(context))
 
     /** Словарь токенов. */
-    fun tokens(context: Context): File = File(dir(context), "tokens.txt")
+    fun tokens(context: Context): File = tokensIn(dir(context))
 
     /** Каталог фонемизатора. */
-    fun espeakData(context: Context): File = File(dir(context), "espeak-ng-data")
+    fun espeakData(context: Context): File = espeakDataIn(dir(context))
+
+    internal fun modelIn(dir: File): File = File(dir, "ruslan.onnx")
+    internal fun tokensIn(dir: File): File = File(dir, "tokens.txt")
+    internal fun espeakDataIn(dir: File): File = File(dir, "espeak-ng-data")
 
     /** Имена и размеры файлов фонемизатора: путь-в-каталоге → байты. */
     private val espeakFiles: Map<String, Long> = mapOf(
@@ -187,37 +192,40 @@ object VoiceStore {
         "voices/!v/zac" to 275L
     )
 
-    /** Модель (байты) и словарь токенов: скачиваются первыми. */
-    private val bigFiles = mapOf(
-        "ru_RU-ruslan-medium.onnx" to 63201422L,
-        "tokens.txt" to 921L,
-    )
+    private const val MODEL_REMOTE = "ru_RU-ruslan-medium.onnx"
+    private const val MODEL_BYTES = 63201422L
+    private const val TOKENS_BYTES = 921L
+
+    /** Один файл голоса: путь в репозитории, место на телефоне, размер в байтах. */
+    internal class Item(val remote: String, val local: File, val size: Long)
+
+    /**
+     * Все файлы голоса в порядке скачивания: модель и токены, потом фонемизатор
+     * (корень, языки, голоса). Адрес и место складываются только здесь, чтобы
+     * скачивание, прогресс и проверка наличия не разошлись. Две вещи легко
+     * перепутать: у нас модель лежит как ruslan.onnx, а в репозитории она
+     * зовётся иначе; фонемизатор в репозитории лежит под каталогом
+     * espeak-ng-data, а не в корне.
+     */
+    internal fun items(dir: File): List<Item> =
+        listOf(
+            Item(MODEL_REMOTE, modelIn(dir), MODEL_BYTES),
+            Item("tokens.txt", tokensIn(dir), TOKENS_BYTES),
+        ) + sortedEspeak().map { (name, size) ->
+            Item("espeak-ng-data/$name", File(espeakDataIn(dir), name), size)
+        }
+
+    private fun Item.present(): Boolean = local.isFile && local.length() == size
 
     /** Всё ли на месте: модель, токены и все файлы фонемизатора по размеру. */
-    fun downloaded(context: Context): Boolean {
-        if (!model(context).isFile || !tokens(context).isFile) return false
-        return espeakFiles.all { (name, size) ->
-            val f = File(espeakData(context), name)
-            f.isFile && f.length() == size
-        }
-    }
+    fun downloaded(context: Context): Boolean = items(dir(context)).all { it.present() }
 
     /** Суммарный размер скачивания, байты: для строки прогресса. */
-    fun totalBytes(): Long = bigFiles.values.sum() + espeakFiles.values.sum()
+    fun totalBytes(): Long = MODEL_BYTES + TOKENS_BYTES + espeakFiles.values.sum()
 
     /** Сколько уже скачано, байты: для строки прогресса. */
-    fun doneBytes(context: Context): Long {
-        var done = 0L
-        for ((name, size) in bigFiles) {
-            val f = File(dir(context), name)
-            if (f.isFile && f.length() == size) done += size
-        }
-        for ((name, size) in espeakFiles) {
-            val f = File(espeakData(context), name)
-            if (f.isFile && f.length() == size) done += size
-        }
-        return done
-    }
+    fun doneBytes(context: Context): Long =
+        items(dir(context)).filter { it.present() }.sumOf { it.size }
 
     /** Ошибка последней попытки скачивания; null — попытки не было. */
     val lastError = AtomicReference<String?>(null)
@@ -238,10 +246,9 @@ object VoiceStore {
         downloading = true
         try {
             val client = OkHttpClient()
-            for ((name, size) in bigFiles + sortedEspeak()) {
-                val dest = File(dir(context), name)
-                if (dest.isFile && dest.length() == size) continue
-                val why = fetch(client, "$BASE/${encode(name)}", dest, size)
+            for (item in items(dir(context))) {
+                if (item.present()) continue
+                val why = fetch(client, item)
                 if (why != null) {
                     lastError.set(why)
                     return why
@@ -265,21 +272,22 @@ object VoiceStore {
             compareBy({ !it.key.startsWith("lang/") }, { it.key })
         ).map { it.key to it.value }
 
-    /** Скачать [url] в [dest] с проверкой размера; null — готово. */
-    private fun fetch(client: OkHttpClient, url: String, dest: File, size: Long): String? {
+    /** Скачать [item] с проверкой размера; null — готово. */
+    private fun fetch(client: OkHttpClient, item: Item): String? {
+        val dest = item.local
         val part = File(dest.parentFile, dest.name + ".part")
         runCatching { part.delete() }
         dest.parentFile?.mkdirs()
         return try {
-            val call = client.newCall(Request.Builder().url(url).build())
+            val call = client.newCall(Request.Builder().url(url(item.remote)).build())
             call.execute().use { response ->
-                if (!response.isSuccessful) return "сервер отдал ${response.code}"
+                if (!response.isSuccessful) return "сервер отдал ${response.code} на ${item.remote}"
                 val body = response.body ?: return "сервер отдал пустой файл"
                 body.byteStream().use { input ->
                     part.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
                 }
-                if (part.length() != size) {
-                    "файл ${dest.name} скачался не целиком (${part.length()} из ${size})"
+                if (part.length() != item.size) {
+                    "файл ${dest.name} скачался не целиком (${part.length()} из ${item.size})"
                 } else {
                     if (part.renameTo(dest)) null else "файл ${dest.name} не записался"
                 }
@@ -289,7 +297,11 @@ object VoiceStore {
         }
     }
 
-    /** Путь для URL: имена голосов содержат пробелы и «!» (voices/!v/…). */
-    private fun encode(name: String): String =
-        name.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8") }
+    /**
+     * Адрес файла. Сегменты пути кодирует OkHttp: пробел в имени голоса
+     * («voices/!v/Mr serious») становится %20, а не «+», как у веб-формы, и
+     * сервер находит файл.
+     */
+    internal fun url(remote: String): String =
+        BASE.toHttpUrl().newBuilder().addPathSegments(remote).build().toString()
 }
