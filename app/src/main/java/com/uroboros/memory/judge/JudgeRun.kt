@@ -2,7 +2,6 @@ package com.uroboros.memory.judge
 
 import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
 import com.uroboros.memory.HOT_LAYERS
 import com.uroboros.memory.HourglassMemory
 import com.uroboros.memory.RiskTrigger
@@ -153,6 +152,7 @@ data class JudgeRunReport(
  * удаляет и не помечает. Его выход — вердикты, которые читает человек.
  */
 class JudgeRun internal constructor(
+    /** Режим генерации без случайности. Приходит функцией: прогон не знает ни движка, ни телефона. */
     private val withDeterministicSampling: suspend (suspend () -> Unit) -> Unit,
     private val stickers: StickerDao,
     private val verdicts: JudgeVerdictDao,
@@ -162,15 +162,6 @@ class JudgeRun internal constructor(
     /** Ключ владельца в канале — для разделения слов разных людей (см. шапку). */
     private val ownerKey: () -> String? = { null },
 ) {
-    constructor(
-        engine: LlmEngine,
-        stickers: StickerDao,
-        verdicts: JudgeVerdictDao,
-        llm: MemoryJudge.Llm,
-        timeouts: JudgeTimeoutDao,
-        direct: PairSieve? = null,
-        ownerKey: () -> String? = { null },
-    ) : this(engine::withDeterministicSampling, stickers, verdicts, llm, timeouts, direct, ownerKey)
 
     /**
      * Разобрать, сколько успеется за [budgetMs].

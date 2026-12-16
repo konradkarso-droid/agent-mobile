@@ -166,7 +166,7 @@ class JudgeLauncher(
      * (эталон, счёт прочитанного) и отпечаток, зависящий от модели.
      */
     private suspend fun run(modelIdentity: String): JudgeRun = JudgeRun(
-        engine, stickers, verdicts, EngineJudgeLlm(engine), timeouts,
+        engine::withDeterministicSampling, stickers, verdicts, EngineJudgeLlm(engine), timeouts,
         DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean),
         ownerKey,
     )
