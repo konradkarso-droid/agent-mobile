@@ -99,6 +99,26 @@ class BuildSelfDescriptionTest {
         assertFalse(BuildSelfDescription.HEARING_LINE.contains("декод"))
     }
 
+    /**
+     * Граница голосового выхода в телеграме: механизма голосовых сообщений
+     * нет (GateBotApi: messageBody, documentBody), а живой разговор 16.12
+     * 09:47 показал выдумку «я записал» — модель заполняет дыру умения
+     * готовой фразой. Строка даёт честный отказ словами вопроса (приём
+     * SCRIPT_BAN_LINE) и стоит только с ботом: без телеграма отрицать
+     * телеграм незачем. С умением VOICE_LINE не спорит: умение — «в
+     * приложении», граница — «в телеграме».
+     */
+    @Test
+    fun `граница голоса телеграма стоит с ботом и отказывает словами вопроса`() {
+        assertTrue(BuildSelfDescription.TG_VOICE_LINE in BuildSelfDescription.lines(1, telegram = true))
+        assertFalse(BuildSelfDescription.TG_VOICE_LINE in BuildSelfDescription.lines(1, telegram = false))
+        assertTrue(BuildSelfDescription.TG_VOICE_LINE.contains("голосовых сообщений я не отправляю"))
+        assertTrue(BuildSelfDescription.TG_VOICE_LINE.contains("так и говорю"))
+        val both = BuildSelfDescription.lines(1, telegram = true, voice = true)
+        assertTrue(BuildSelfDescription.VOICE_LINE in both)
+        assertTrue(BuildSelfDescription.TG_VOICE_LINE in both)
+    }
+
     @Test
     fun `стена — текст человека, за ним строки сборки`() {
         assertEquals("стена\nа\nб", BuildSelfDescription.compose("стена", listOf("а", "б")))
