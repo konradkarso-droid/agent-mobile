@@ -15,8 +15,9 @@ import com.uroboros.whisper_lib.WhisperEngine
  * [Engines.AsrEngine] — сюда она не смотрит.
  *
  * ЗАЧЕМ. Гейт и экран читают слова записей (docs/audio.md п. 5), а модель
- * GGML (~57 МБ base Q5_1) в репо не лежит — её кладёт владелец в папку
- * моделей, ту же, что для LLM (BIBLE: бинарники — вручную). LLM-модели —
+ * GGML в репо не лежит: её либо кладёт владелец в папку моделей, ту же, что
+ * для LLM (BIBLE: бинарники — вручную), либо она скачивается кнопкой экрана в
+ * filesDir ([WhisperStore]); скачанная идёт первой. LLM-модели —
  * `.gguf`, whisper — `ggml-*.bin` БЕЗ silero/vad (разбор тракта, PR #254,
  * замечание G: маска без исключения взяла бы и VAD-модель — с моделью
  * small в папке «silero» шёл бы по алфавиту ПЕРВЫМ, и движок открыл бы
@@ -27,7 +28,8 @@ import com.uroboros.whisper_lib.WhisperEngine
  * КАК ОТКРЫВАЕТСЯ. SAF даёт `content://` Uri без пути к файлу, а нативному
  * whisper нужен файл — тот же приём, что у gguf_lib:
  * `openFileDescriptor` → `loadFrom(fd)` → `/proc/self/fd/N` внутри моста
- * (см. whisper_lib.cpp). Загрузка синхронная и небыстрая (~57 МБ): первый
+ * (см. whisper_lib.cpp). Скачанный файл — настоящий путь, он открывается
+ * `load()` без дескриптора. Загрузка синхронная и небыстрая: первый
  * голосовой после старта приложения ждёт её — дальше контекст whisper
  * живёт до конца процесса, один на всех (нативный замок выстраивает
  * конкурентные вызовы).
@@ -65,12 +67,17 @@ object WhisperOnPhone {
      * время загрузки модели (только первый успешный вызов).
      */
     fun asr(context: Context): Engines.AsrEngine =
-        mounted ?: synchronized(this) { mounted ?: mount(context.applicationContext) }
+        mounted ?: synchronized(this) {
+            mounted ?: mount(context.applicationContext).also { if (it !is Engines.NoAsr) mounted = it }
+        }
 
     /** Найти и открыть модель; неудача — заглушка с причиной, не запоминается. */
     private fun mount(app: Context): Engines.AsrEngine {
         val folder = ModelFolder.folderUri(app)
-            ?: return Engines.NoAsr("папка моделей не выбрана — слово не читается, выбрать на экране модели")
+        if (WhisperStore.downloaded(app)) return openStored(app, folder)
+        if (folder == null) {
+            return Engines.NoAsr("папка моделей не выбрана — слово не читается, выбрать на экране модели")
+        }
         val file = whisperFile(app, folder)
             ?: return Engines.NoAsr("в папке моделей нет ggml-*.bin — модель слов не положена")
         val engine = WhisperEngine(
@@ -88,6 +95,18 @@ object WhisperOnPhone {
                 engine.lastError ?: "модель слов не открылась",
             )
         }
+    }
+
+    /** Модель, скачанная кнопкой: настоящий файл в filesDir; не открылась — причина, не SAF. */
+    private fun openStored(app: Context, folder: Uri?): Engines.AsrEngine {
+        val engine = WhisperEngine(
+            WhisperStore.model(app).absolutePath,
+            vadModelPath = folder?.let { vadModel(app, it) },
+            vadParams = folder?.let { vadParams(app, it) },
+        )
+        return if (engine.load()) WhisperAsr(engine) else Engines.NoAsr(
+            engine.lastError ?: "скачанная модель слов не открылась — стереть и скачать заново",
+        )
     }
 
     private fun openRefused(engine: WhisperEngine, why: String? = null): Engines.NoAsr =
