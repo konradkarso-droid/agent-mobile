@@ -83,6 +83,7 @@ llm/JournalArchiveTurn.kt
 llm/JournalArchiveTurnRow.kt
 llm/JournalOverwrite.kt
 llm/JournalTurn.kt
+llm/LayerRead.kt
 llm/RecordSplit.kt
 llm/ResidentMemory.kt
 llm/Silence.kt
@@ -172,7 +173,10 @@ memory/dream/UnpromptedLeader.kt
 memory/dream/UnpromptedLeaderGauge.kt
 memory/judge/CourtScreen.kt
 memory/judge/DirectJudge.kt
+memory/judge/DirectSieve.kt
+memory/judge/JudgeGenerationException.kt
 memory/judge/JudgePrint.kt
+memory/judge/JudgeRun.kt
 memory/judge/JudgeSieve.kt
 memory/judge/JudgeSieveRow.kt
 memory/judge/JudgeTimeout.kt
@@ -204,6 +208,7 @@ memory/nav/PersonFacts.kt
 memory/nav/PersonForm.kt
 memory/nav/Portrait.kt
 memory/nav/Prochnost.kt
+memory/nav/Razvilka.kt
 memory/nav/RecallRequest.kt
 memory/nav/RetellTable.kt
 memory/nav/Retelling.kt

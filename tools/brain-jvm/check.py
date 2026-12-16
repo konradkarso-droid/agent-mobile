@@ -10,8 +10,9 @@
 Что делает. Берёт список must-compile.txt, подкладывает пустые заглушки
 аннотаций Room (RoomStubs.kt) и собирает всё одним kotlinc. Красная, если:
   - файл из списка не собирается (сообщение называет файл и причину);
-  - файл мозга из карты слоёв (.github/workflows/audit.yml) не объявлен ни в
-    must-compile.txt, ни в debt.txt;
+  - новый файл мозга из карты слоёв (.github/workflows/audit.yml), не записанный
+    ни в must-compile.txt, ни в debt.txt, не собирается: он собирается вместе со
+    списком, и если собирается, это только заметка (список пополнит --refresh);
   - файл есть в обоих списках или исчез с диска;
   - компилятор упал, не назвав ни одного файла (код выхода 2): молчание
     проверки не должно выглядеть как «всё собирается».
@@ -135,6 +136,7 @@ def compile_files(tool, files):
         m = COMPILER_ERROR.match(line)
         if m:
             message = m.group(4)
+            message = message.rstrip()
             if message.endswith(':'):  # многострочное сообщение: подробности в выводе компилятора
                 message += ' см. вывод компилятора'
             errors.setdefault(m.group(1), []).append((int(m.group(2)), message))
@@ -159,21 +161,22 @@ def check(libs):
             if not (SRC / name).exists():
                 problems.append(f'{name}: есть в {title}, но файла нет — убери из списка')
     brain = sorted(n for n, l in lay.items() if l in BRAIN_LAYERS and (SRC / n).exists())
-    for name in brain:
-        if name not in must and name not in debt:
-            problems.append(f'{name}: файл мозга не объявлен ни в must-compile.txt, ни в debt.txt '
-                            f'(список обновляется командой --refresh)')
+    new = [n for n in brain if n not in must and n not in debt]
 
     tool = toolchain(libs)
     present = [str(SRC / n) for n in sorted(must) if (SRC / n).exists()]
-    code, errors, stderr = compile_files(tool, present)
+    code, errors, stderr = compile_files(tool, present + [str(SRC / n) for n in new])
     if code != 0 and not errors:
         die(2, 'Компилятор завершился с ошибкой, не назвав ни одного файла. Хвост его вывода:\n' + stderr[-2000:])
     # Одна причина обычно валит много файлов сразу: показываем её один раз со счётом.
     groups = {}
     for path, found in errors.items():
         line, message = found[0]
-        groups.setdefault(message, []).append(f'{relative(path)}:{line}')
+        if relative(path) in new:
+            problems.append(f'{relative(path)}:{line}: новый файл мозга не собирается без Android — {message} '
+                            f'(если это временно, впиши его в debt.txt командой --refresh)')
+        else:
+            groups.setdefault(message, []).append(f'{relative(path)}:{line}')
     for message, where in sorted(groups.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         where.sort()
         if len(where) == 1:
@@ -181,14 +184,19 @@ def check(libs):
         else:
             problems.append(f'{message} — в {len(where)} файлах, например: {", ".join(where[:3])}')
 
-    builds = sum(1 for n in brain if n in must)
+    failed = {relative(path) for path in errors}
+    new_ok = [n for n in new if n not in failed]
+    builds = sum(1 for n in brain if n in must) + len(new_ok)
     print(f'Мозг (L1/L3) без Android: всего {len(brain)} · собирается {builds} · в долге {sum(1 for n in brain if n in debt)}')
+    if new_ok:
+        print(f'ℹ️ Новых файлов мозга, которые собираются, но не записаны в must-compile.txt: {len(new_ok)} '
+              f'({", ".join(new_ok[:5])}). Запиши командой --refresh, чтобы их поломку заметила проверка.')
     if problems:
         print(f'\n❌ Проблем: {len(problems)}')
         for p in problems:
             print(f'  - {p}')
         return 1
-    print('✅ Все файлы из must-compile.txt собираются, все файлы мозга объявлены.')
+    print('✅ Все файлы из must-compile.txt собираются.')
     return 0
 
 
