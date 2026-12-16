@@ -49,6 +49,7 @@ import com.uroboros.audio.android.VoiceStore
 import com.uroboros.audio.android.WhisperOnPhone
 import com.uroboros.audio.android.WhisperStore
 import com.uroboros.databinding.ActivityMainBinding
+import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
 import com.uroboros.llm.ConversationJournal
@@ -3487,6 +3488,10 @@ class MainActivity : AppCompatActivity() {
             !VoiceStore.downloaded(this) -> VOICE_DOWNLOAD_WORD
             else -> VOICE_OFF_WORD
         }
+        val telegramVoiceOn = ChatPrefs.voiceReplies(this)
+        val telegramVoiceMeter = "Голосовые ответы Telegram: " +
+            (if (telegramVoiceOn) "включены" else "выключены") + " — " +
+            (if (telegramVoiceOn) TG_VOICE_OFF_WORD else TG_VOICE_ON_WORD)
         val whisperMeter = WhisperStore.line(this)
         group(
             "Сны, любопытство, зеркало",
@@ -3501,7 +3506,7 @@ class MainActivity : AppCompatActivity() {
             "Ход", lastMetricsLine, recordsLine ?: "Записи: чисел хода на экране нет", echoLine, interceptMeter(),
             selfClaimLine ?: "Выдумки: чисел хода на экране нет",
             glanceLine ?: "Взгляд: чисел хода на экране нет",
-            voiceMeter, whisperMeter,
+            voiceMeter, telegramVoiceMeter, whisperMeter,
             WordDamageHolder.meterLine(), disputeNoticeLine,
             foreignSpeechLine ?: "Чья речь: чисел хода на экране нет",
             prochnostLine ?: "Прочность: чисел хода на экране нет",
@@ -3549,6 +3554,27 @@ class MainActivity : AppCompatActivity() {
                         }
                     },
                     end - voiceLinkWord(voiceMeter).length, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            }
+        }
+        // Отдельное разрешение Telegram не меняет переключатель голоса в приложении.
+        run {
+            val at = metrics.lastIndexOf(telegramVoiceMeter)
+            if (at >= 0) {
+                val end = at + telegramVoiceMeter.length
+                val linkLength = telegramVoiceMeter.substringAfterLast(" — ").length
+                metrics.setSpan(
+                    object : ClickableSpan() {
+                        override fun onClick(widget: View) {
+                            ChatPrefs.toggleVoiceReplies(this@MainActivity)
+                            renderMetricsPanel()
+                        }
+                        override fun updateDrawState(ds: TextPaint) {
+                            ds.color = colorRecordsLink
+                            ds.isUnderlineText = false
+                        }
+                    },
+                    end - linkLength, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
         }
@@ -7050,6 +7076,8 @@ class MainActivity : AppCompatActivity() {
         // строка сама, слово всегда последнее в ней (voiceLinkWord).
         private const val VOICE_ON_WORD = "включить"
         private const val VOICE_OFF_WORD = "выключить"
+        private const val TG_VOICE_ON_WORD = "включить"
+        private const val TG_VOICE_OFF_WORD = "выключить"
         private const val VOICE_DOWNLOAD_WORD = "скачать модель"
         private const val GEN_THREADS_WORD = "сменить"
         private const val BUILD_SELF_LINK = " — $BUILD_SELF_LINK_WORD"

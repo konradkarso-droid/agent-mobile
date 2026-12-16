@@ -225,7 +225,7 @@ object GateBotApi {
     /** Номер чата, куда ушло сообщение, из ответа `sendDocument`. */
     fun sentChatId(result: Any?): Long? = TgJson.obj(result)?.let { TgJson.obj(it["chat"]) }?.let { TgJson.long(it["id"]) }
 
-    /** Номер ушедшего сообщения из ответа `sendMessage`; null — телеграм не сказал. */
+    /** Номер ушедшего сообщения из ответа `sendMessage`/`sendVoice`; null — телеграм не сказал. */
     fun sentMessageId(result: Any?): Long? = TgJson.obj(result)?.let { TgJson.long(it["message_id"]) }
 
     // --- Отправка текста ---
@@ -274,6 +274,21 @@ object GateBotApi {
             field("reply_parameters", replyTo?.let { "{\"message_id\":$it}" }) + field("message_thread_id", thread?.toString()) + "--$boundary\r\n" +
             "Content-Disposition: form-data; name=\"document\"; filename=\"$fileName\"\r\n" +
             "Content-Type: $type\r\n\r\n"
+        return head.toByteArray(Charsets.UTF_8) + bytes + "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+    }
+
+    /** Тело `sendVoice`: multipart Ogg/Opus с ответом на сообщение и веткой форума. */
+    fun voiceBody(chatId: String, bytes: ByteArray, boundary: String, replyTo: Long? = null, thread: Long? = null): ByteArray {
+        require(!String(bytes, Charsets.ISO_8859_1).contains(boundary)) { "разделитель встретился в файле" }
+        fun field(name: String, value: String?) =
+            value?.let { "--$boundary\r\nContent-Disposition: form-data; name=\"$name\"\r\n\r\n$it\r\n" }.orEmpty()
+        val head = "--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"chat_id\"\r\n\r\n$chatId\r\n" +
+            field("reply_parameters", replyTo?.let { "{\"message_id\":$it}" }) +
+            field("message_thread_id", thread?.toString()) +
+            "--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"voice\"; filename=\"voice.ogg\"\r\n" +
+            "Content-Type: audio/ogg\r\n\r\n"
         return head.toByteArray(Charsets.UTF_8) + bytes + "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
     }
 

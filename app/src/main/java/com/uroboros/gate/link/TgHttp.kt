@@ -23,6 +23,12 @@ class TgHttp(private val token: String) {
         return call(GateBotApi.methodUrl(token, "sendDocument"), body = body, contentType = "multipart/form-data; boundary=$boundary")
     }
 
+    fun sendVoice(chatId: String, bytes: ByteArray, replyTo: Long? = null, thread: Long? = null): GateBotApi.Reply {
+        val boundary = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { String.format("%02x", it) }
+        val body = GateBotApi.voiceBody(chatId, bytes, boundary, replyTo, thread)
+        return call(GateBotApi.methodUrl(token, "sendVoice"), body = body, contentType = "multipart/form-data; boundary=$boundary")
+    }
+
     /**
      * Текст в чат (тело — [GateBotApi.messageBody]). Краткие сетевые обрывы
      * HTTPS повторяются несколько раз, чтобы ответ веб-поиска не терялся в

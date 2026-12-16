@@ -182,6 +182,9 @@ object AgentVoice {
         return null
     }
 
+    /** Живой эшелон TTS для иных выходов; локальное включение голоса не меняет. */
+    fun engine(context: Context): Engines.TtsEngine? = pickEngine(context.applicationContext)
+
     /** Почему оба эшелона молчат — слово в строку прибора. */
     private fun whySilent(app: Context): String {
         val ours = when {

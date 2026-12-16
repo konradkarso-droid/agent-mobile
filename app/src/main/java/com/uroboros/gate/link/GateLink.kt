@@ -430,7 +430,7 @@ object GateLink {
         val brief = if (measured.length > 120) measured.take(120) + "…" else measured
         note("$kind принято: ${brief.removePrefix("[").removeSuffix("]")}")
         ChatLink.heard(
-            app, m.copy(doc = null, voice = null, audio = null, text = text), s.me,
+            app, m.copy(doc = null, audio = null, text = text), s.me,
         )
     }
 
@@ -479,7 +479,7 @@ object GateLink {
         return chatId
     }
 
-    /** Итог отправки текста: номер ушедшего сообщения или причина, почему не ушло. */
+    /** Итог отправки: номер ушедшего сообщения или причина, почему не ушло. */
     class TextSent(val messageId: Long?, val failure: String?)
 
     /**
@@ -504,6 +504,25 @@ object GateLink {
         return when (r) {
             is GateBotApi.Reply.Error -> TextSent(null, "${r.code} ${GateBotApi.scrub(r.description, s.token)}")
             is GateBotApi.Reply.Ok -> TextSent(GateBotApi.sentMessageId(r.result), null)
+        }
+    }
+
+    /** Голосовое Ogg/Opus в чат; зовёт только ChatLink после успешного текста. */
+    fun sendVoice(
+        chatId: Long, bytes: ByteArray, replyTo: Long?, thread: Long?, botId: Long? = null,
+    ): TextSent {
+        val s = ready() ?: return TextSent(null, "канал не готов (нет токена, нет службы или аварийный стоп)")
+        if (botId != null && s.me.id != botId) return TextSent(null, "бот изменился")
+        val reply = try {
+            s.http.sendVoice(chatId.toString(), bytes, replyTo, thread)
+        } catch (e: IOException) {
+            return TextSent(null, e.message ?: "сеть")
+        } catch (e: IllegalArgumentException) {
+            return TextSent(null, e.message ?: "голос не годится")
+        }
+        return when (reply) {
+            is GateBotApi.Reply.Error -> TextSent(null, "${reply.code} ${GateBotApi.scrub(reply.description, s.token)}")
+            is GateBotApi.Reply.Ok -> TextSent(GateBotApi.sentMessageId(reply.result), null)
         }
     }
 
