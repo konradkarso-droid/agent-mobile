@@ -2,6 +2,8 @@ package com.uroboros.audio.android
 
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.os.SystemClock
+import android.util.Log
 import com.uroboros.audio.Decimate3
 import com.uroboros.audio.Heard
 import com.uroboros.audio.Ogg
@@ -53,15 +55,24 @@ import java.nio.ByteOrder
  * ЧЕГО НЕ УМЕЕТ / ГДЕ СВЕРЕНО. Синтетика и живые файлы — стендом
  * (RoundTrip, CrossCheck16, замер «СТРОКА ЛЕНТЫ»: строка сходится с
  * метками 30 из 30 живых Ogg); сам MediaCodec-прогон — только на
- * устройстве: в JVM-тестах его нет. Отказ любого шага приходит строкой
- * причины — слух молчит, длительность остаётся. Декодер зависит от
- * устройства: нет декодера opus — честный отказ, не пустота. Файл —
- * платформенный слой L2 (канал A прибора аудита): чистый audio-пакет
- * остаётся без Android.
+ * устройстве: в JVM-тестах его нет, покрытие не имитируется. Отказ
+ * любого шага приходит строкой причины — слух молчит, длительность
+ * остаётся; строка несёт исключение с сообщением, номер аудиопакета
+ * и имя кодека, полный стек — в logcat по тегу «OpusMediaCodec».
+ * drain ограничен стеной: 10× длительности по гранулам, пол 5 с,
+ * потолок 2 минуты (замечание H, PR #263); недоход до EOS — честный
+ * отказ с причиной, не молчаливый частичный PCM; выход копируется
+ * только в границах буфера — вендорный BufferInfo может врать.
+ * Пакеты кормятся с pts = 0 — оставлено как было: подозрение
+ * зафиксировано, но смена требует сверки на тех же живых Ogg —
+ * отдельная задача. Декодер зависит от устройства: нет декодера opus —
+ * честный отказ, не пустота. Файл — платформенный слой L2 (канал A
+ * прибора аудита): чистый audio-пакет остаётся без Android.
  */
 
 object OpusMediaCodec : Heard.OpusDecoder {
 
+    private const val TAG = "OpusMediaCodec"
     private const val MIME = MediaFormat.MIMETYPE_AUDIO_OPUS
     private const val OPUS_RATE = 48000
     private const val TIMEOUT_US = 11_000L
@@ -73,6 +84,12 @@ object OpusMediaCodec : Heard.OpusDecoder {
     private fun ns(value: Long) =
         ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0, value)
 
+    /** Судьба потока из drain: не только байты — дошёл ли кодек до EOS,
+     * сколько аудиопакетов скормлено и чем кончилось, если не дошёл:
+     * отказ посреди кормления обязан называть пакет, а не молчать
+     * частичным PCM (разбор тракта, замечание H). */
+    private class Drained(val bytes: ByteArray, val fed: Int, val eos: Boolean, val stopped: String?)
+
     override fun decode(stream: Ogg.Stream, head: Ogg.OpusHead): Heard.Decode {
         val headBytes = stream.packets.firstOrNull()?.data
             ?: return Heard.Decode.Refused("нет пакета заголовка")
@@ -81,6 +98,11 @@ object OpusMediaCodec : Heard.OpusDecoder {
         } catch (e: Exception) {
             return Heard.Decode.Refused("на устройстве нет декодера opus")
         }
+        // Видны и catch-у: отказ обязан назвать пакет и кодек, даже если
+        // случился внутри try — «голый IllegalStateException» нечитаем,
+        // чинить вслепую нечем.
+        var codecName = "имя кодека неизвестно"
+        var drained: Drained? = null
         try {
             val channels = head.channels.coerceIn(1, 2)
             val format = MediaFormat.createAudioFormat(MIME, OPUS_RATE, channels)
@@ -93,42 +115,54 @@ object OpusMediaCodec : Heard.OpusDecoder {
             format.setByteBuffer("csd-2", ns(0))
             codec.configure(format, null, null, 0)
             codec.start()
-            val pcm = drain(codec, stream)
-                ?: return Heard.Decode.Refused("декод opus: не дождался конца — кодек не отдал EOS за срок")
+            codecName = runCatching { codec.name }.getOrDefault(codecName)
+            // Стенный предел drain: 10× длительности по гранулам, пол 5 с,
+            // потолок 2 минуты — замечание H (PR #263); формула прежняя,
+            // теперь её превышение несёт причину с пакетом и кодеком.
+            val durMs = (stream.lastGranule - stream.firstGranule).coerceAtLeast(0) / 48
+            val deadlineMs = (durMs * 10).coerceIn(5_000L, 120_000L)
+            drained = drain(codec, stream, deadlineMs)
+            if (!drained.eos) return Heard.Decode.Refused(
+                "декод opus: ${drained.stopped} · пакет ${drained.fed} из ${stream.packets.size - 2} · кодек $codecName")
+            val pcm = shorts(drained.bytes)
             val mono = mono(pcm, channels)
             val (from, len) = trim(mono, stream, head)
             return Heard.Decode.Pcm(box16(mono, from, len), Decimate3.of(mono, from, len))
         } catch (e: Exception) {
+            Log.e(TAG, "декод opus отказал · пакет ${drained?.fed ?: 0} из ${stream.packets.size - 2} · кодек $codecName", e)
             return Heard.Decode.Refused(
-                "декод opus: ${e.javaClass.simpleName}${e.message?.let { ": $it" }.orEmpty()}".take(140),
-            )
+                "декод opus: ${e.javaClass.simpleName}" +
+                    (e.message?.let { ": ${it.take(60)}" } ?: "") +
+                    " · пакет ${drained?.fed ?: 0} из ${stream.packets.size - 2}" +
+                    " · кодек $codecName")
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
         }
     }
 
-    private fun drain(codec: MediaCodec, stream: Ogg.Stream): ShortArray? {
+    private fun drain(codec: MediaCodec, stream: Ogg.Stream, deadlineMs: Long): Drained {
         val audio = stream.packets.drop(2)
         // Стенный предел циклу: если кодек не отдаст EOS (битый хвост,
         // вендорный декодер), while крутился бы вечно — ещё один источник
         // Комы на пути голосового (разбор тракта, PR #254, замечание H).
-        // Предел — 10× длительности по гранулам, минимум 5 с, потолок
-        // 2 минуты: честный отказ строкой, не пустота.
-        val durMs = ((stream.lastGranule - stream.firstGranule).coerceAtLeast(0)) / 48
-        val budgetMs = (durMs * 10).coerceIn(5_000L, 120_000L)
-        val deadline = System.nanoTime() + budgetMs * 1_000_000
+        // Предел задаётся снаружи; здесь каждая итерация сверяется со
+        // стеной, и недоход возвращается причиной, а не молчаливым
+        // частичным PCM.
+        val startedAt = SystemClock.elapsedRealtime()
         val out = ByteArrayOutputStream(audio.size * 4)
         var fed = 0
         var eosQueued = false
         var eosSeen = false
         val info = MediaCodec.BufferInfo()
         while (!eosSeen) {
-            if (System.nanoTime() > deadline) return null
+            if (SystemClock.elapsedRealtime() - startedAt > deadlineMs)
+                return Drained(out.toByteArray(), fed, false, "не дождался конца за $deadlineMs мс")
             if (!eosQueued) {
                 val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
                 if (inIdx >= 0) {
-                    val buf = codec.getInputBuffer(inIdx) ?: break
+                    val buf = codec.getInputBuffer(inIdx)
+                        ?: return Drained(out.toByteArray(), fed, false, "входной буфер $inIdx пуст")
                     buf.clear()
                     if (fed < audio.size) {
                         val p = audio[fed++].data
@@ -145,8 +179,13 @@ object OpusMediaCodec : Heard.OpusDecoder {
                 if (info.size > 0) {
                     val buf = codec.getOutputBuffer(outIdx)
                     if (buf != null) {
-                        val chunk = ByteArray(info.size)
-                        buf.position(info.offset)
+                        // Копия только в границах буфера: вендорный
+                        // BufferInfo может врать offset/size — копирование
+                        // на веру било бы само себя за пределами буфера.
+                        val from = info.offset.coerceIn(0, buf.limit())
+                        val take = minOf(info.size, buf.limit() - from).coerceAtLeast(0)
+                        val chunk = ByteArray(take)
+                        buf.position(from)
                         buf.get(chunk)
                         out.write(chunk)
                     }
@@ -155,7 +194,12 @@ object OpusMediaCodec : Heard.OpusDecoder {
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) eosSeen = true
             }
         }
-        val bytes = out.toByteArray()
+        return Drained(out.toByteArray(), fed, true, null)
+    }
+
+    /** Байты PCM16 нативного порядка → ShortArray; нечётный хвост
+     * отбрасывается — кодек отдаёт только целые отсчёты. */
+    private fun shorts(bytes: ByteArray): ShortArray {
         val shorts = ShortArray(bytes.size / 2)
         ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder()).asShortBuffer().get(shorts)
         return shorts
