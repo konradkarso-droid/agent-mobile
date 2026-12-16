@@ -16,11 +16,17 @@ class ChatTurnMeterTest {
         )
     }
 
-    private fun result(glanced: Boolean = false, retried: Boolean = false, intercept: AnswerLadder.Intercept? = null, deskByCode: String? = null) =
+    private fun result(
+        glanced: Boolean = false,
+        retried: Boolean = false,
+        intercept: AnswerLadder.Intercept? = null,
+        deskByCode: String? = null,
+        deskRefusedBy: String? = null,
+    ) =
         AnswerLadder.Result(
             answer = "", tokensSeen = 1, firstTokenAtMs = null, metrics = null, generationEnd = GenerationEnd.COMPLETED,
             failure = null, intercept = intercept, hidden = false, kept = null, glanced = glanced, glanceRetried = retried,
-            loop = null, haltedBy = null, deskByCode = deskByCode,
+            loop = null, haltedBy = null, deskByCode = deskByCode, deskRefusedBy = deskRefusedBy,
         )
 
     private fun intercept(cause: AnswerLadder.Cause, replaced: Boolean, third: AnswerLadder.Third? = null) =
@@ -53,6 +59,22 @@ class ChatTurnMeterTest {
             ChatTurnMeter.ladderNote(result(glanced = true, retried = true, deskByCode = "записей"), sentFirst = false),
         )
         assertEquals("глянул на приборы", ChatTurnMeter.ladderNote(result(glanced = true), sentFirst = false))
+    }
+
+    @Test
+    fun `gate отказал в доске — отказ назван причиной, не молчанием`() {
+        assertEquals(
+            "доску не показал: заряд 25% без зарядки, нужно от 30%",
+            ChatTurnMeter.ladderNote(result(deskRefusedBy = "заряд 25% без зарядки, нужно от 30%"), sentFirst = false),
+        )
+        assertEquals(
+            "доску не показал: идёт голосовой ход",
+            ChatTurnMeter.ladderNote(result(deskRefusedBy = "идёт голосовой ход"), sentFirst = false),
+        )
+        assertEquals(
+            "доску не показал: идёт запись с микрофона; глянул на приборы сам",
+            ChatTurnMeter.ladderNote(result(glanced = true, deskRefusedBy = "идёт запись с микрофона"), sentFirst = false),
+        )
     }
 
     @Test

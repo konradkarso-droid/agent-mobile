@@ -83,7 +83,8 @@ class AnswerLadderTest {
         halt: () -> String? = { null },
         damage: WordDamage? = words,
         deskFirst: String? = null,
-    ) = runBlocking { ladder(engine, damage).run(ribbon, question, { desk }, halt, deskFirst = deskFirst) }
+        deskGate: () -> String? = { null },
+    ) = runBlocking { ladder(engine, damage).run(ribbon, question, { desk }, halt, deskFirst = deskFirst, deskGate = deskGate) }
 
     private val call = "<tool_call>\n{\"name\": \"look_at_instruments\", \"arguments\": {}}\n</tool_call>"
 
@@ -222,6 +223,42 @@ class AnswerLadderTest {
         assertEquals(1, e.calls[0].messages.size)
         assertFalse(res.glanced)
         assertNull(res.deskByCode)
+    }
+
+    @Test
+    fun `gate отказал в доске по слову - проход обычный, доски в запросе нет, отказ назван`() {
+        val e = FakeEngine(Reply("В памяти у меня 677 записей."))
+        val r = FakeRibbon()
+        val res = run(e, r, question = "Сколько записей?", deskFirst = "записей", deskGate = { "идёт голосовой ход" })
+        // Обычный первый проход: одна генерация, запрос без доски и её вызова.
+        assertEquals(1, e.calls.size)
+        assertEquals(1, e.calls[0].messages.size)
+        assertNull(res.deskByCode)
+        assertEquals("идёт голосовой ход", res.deskRefusedBy)
+        assertFalse(res.glanced)
+        assertEquals("В памяти у меня 677 записей." to null, r.closed)
+    }
+
+    @Test
+    fun `gate отказал, модель позвала приборы сама - доска ей показана, отказ назван`() {
+        val e = FakeEngine(Reply("Гляну. $call"), Reply("В памяти у меня 677 записей."))
+        val res = run(e, deskFirst = "записей", deskGate = { "тепло" })
+        assertNull(res.deskByCode)
+        assertEquals("тепло", res.deskRefusedBy)
+        // Слово не показало доску, но модель просит сама - её вызов услышан.
+        assertTrue(res.glanced)
+        assertEquals(2, e.calls.size)
+        assertEquals(ConversationJournal.ROLE_ASSISTANT to Glance.callMessage("Гляну. "), e.calls[1].messages[1])
+    }
+
+    @Test
+    fun `gate спрашивается только по слову - без слова и без доски не спрашивается`() {
+        val e = FakeEngine(Reply("Привет! Всё хорошо."))
+        var asked = false
+        val res = run(e, deskGate = { asked = true; "тепло" })
+        assertFalse(asked)
+        assertNull(res.deskRefusedBy)
+        assertFalse(res.glanced)
     }
 
     @Test

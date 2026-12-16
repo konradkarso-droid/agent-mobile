@@ -242,6 +242,11 @@ class AnswerLadder(
      * @property deskByCode доску показал код до первого прохода, по слову вопроса
      *   (`deskFirst` у [run]), — это слово; null — не показывал. [glanced] при
      *   этом true: модель отвечала по доске, хотя сама её не звала.
+     * @property deskRefusedBy gate отказал в показе доски по слову (`deskGate`
+     *   у [run]) — причина словами; null — не отказывал (слова не было, или
+     *   доска показана). Показ не состоялся: первый проход идёт без доски,
+     *   слово-триггер — просьба, которую gate может отказать. Модель вправе
+     *   позвать приборы сама — тот путь решает она.
      * @property loop петля до потолка ([loopAtCeiling]); null — не было.
      * @property haltedBy лестница остановлена перед очередным проходом — чем; null — нет.
      * @property rejectedFirstCanBeSent первый ответ скрытого хода прошёл проверку слов и лиц.
@@ -261,6 +266,7 @@ class AnswerLadder(
         val loop: EchoCheck.Result?,
         val haltedBy: String?,
         val deskByCode: String? = null,
+        val deskRefusedBy: String? = null,
         val rejectedFirstCanBeSent: Boolean = false,
     )
 
@@ -284,6 +290,11 @@ class AnswerLadder(
      *   показывается до первого прохода, и первый проход уже отвечает по ней;
      *   null — решает модель. Без [desk] не действует. Почему — у Glance,
      *   «ДОСКА ПО СЛОВУ ВОПРОСА».
+     * @param deskGate отказ в показе доски по слову (Glance.deskByWordRefusal):
+     *   слово-триггер — просьба, а не приказ. Спрашивается только когда
+     *   [deskFirst] сработал и [desk] подан; null — можно, отказ — причина
+     *   словами в [Result.deskRefusedBy]. Вызов приборов самой моделью (п. 1)
+     *   этот gate не проходит — он просит сам, и его держит [halt].
      */
     suspend fun run(
         ribbon: Ribbon,
@@ -297,6 +308,7 @@ class AnswerLadder(
         onThird: () -> Unit = {},
         onGlance: () -> Unit = {},
         deskFirst: String? = null,
+        deskGate: () -> String? = { null },
     ): Result {
         val startMs = System.currentTimeMillis()
         val messages = ribbon.messages(emptySet())
@@ -367,7 +379,14 @@ class AnswerLadder(
         var glanced = false
         var glanceRetried = false
         var cutByCall = false
-        val deskByCode = deskFirst?.takeIf { desk != null }
+        // Слово-триггер — просьба: gate спрашивается только когда слово есть и
+        // доска подана. Отказ не молчит — причина ляжет в Result.deskRefusedBy,
+        // и ход идёт обычным первым проходом, без доски.
+        var deskRefusedBy: String? = null
+        val deskByCode = if (deskFirst == null || desk == null) null else {
+            deskRefusedBy = deskGate()
+            if (deskRefusedBy == null) deskFirst else null
+        }
 
         // Проход по доске: [glanceTail] уже собран. Второй вызов подряд доску
         // снова не показывает — ответ режется по нему; пусто после доски — ещё
@@ -480,6 +499,7 @@ class AnswerLadder(
             loop = loop,
             haltedBy = haltedBy,
             deskByCode = deskByCode,
+            deskRefusedBy = deskRefusedBy,
             rejectedFirstCanBeSent = hidden && answer.toString().substringBefore(Glance.CALL_OPEN).trimEnd().let { first ->
                 val detector = damage()
                 detector != null && detector.check(first, request).isEmpty() && misplaced(first) == null
