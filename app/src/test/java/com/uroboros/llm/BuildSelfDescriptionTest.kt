@@ -166,15 +166,19 @@ class BuildSelfDescriptionTest {
 
     /**
      * Строка о голосе едет только с работающим голосом: без него — ложь о
-     * себе, «отвечаю вслух», когда агент молчит. Граница «в приложении»
-     * обязана стоять в самой строке: телеграма читает текст, и обещание
+     * себе, «отвечаю вслух», когда агент молчит. Умение названо словами
+     * вопроса («умею отвечать голосом»): пассивное «звучат вслух» модель
+     * на живом ответе о себе за умение не узнавала. Граница «в приложении»
+     * обязана стоять в той же строке: телеграма читает текст, и обещание
      * звучать там было бы чужой правдой.
      */
     @Test
-    fun `голос — строка о приложении и только при живом голосе`() {
+    fun `голос — умение названо, и только при живом голосе`() {
         assertFalse(BuildSelfDescription.VOICE_LINE in BuildSelfDescription.lines(1, voice = false))
         assertTrue(BuildSelfDescription.VOICE_LINE in BuildSelfDescription.lines(1, voice = true))
-        assertTrue(BuildSelfDescription.VOICE_LINE.contains("В приложении"))
+        // Умение — словами вопроса, граница — в той же строке.
+        assertTrue(BuildSelfDescription.VOICE_LINE.contains("умею отвечать голосом"))
+        assertTrue(BuildSelfDescription.VOICE_LINE.contains("приложении"))
         // Молчание обоих эшелонов — строка не встанет: голос не готов.
         assertFalse(BuildSelfDescription.VOICE_LINE in BuildSelfDescription.lines(1, telegram = true, voice = false))
     }
