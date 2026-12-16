@@ -22,10 +22,16 @@ import java.nio.ByteOrder
  * у Measure); здесь его роль исполняет MediaCodec — один шов, две
  * платформы, одна строка.
  *
- * КАК СЧИТАЕТСЯ. OpusHead идёт в csd-0 (с магией, как ждёт c2.android.opus),
- * звуковые пакеты — со второго (OpusHead и OpusTags — не звук), декод
- * всегда 48 кГц — Opus внутри такой. Выход сводится в моно усреднением
- * каналов и делится на два ручья до 16 кГц (разбор тракта, PR #254,
+ * КАК СЧИТАЕТСЯ. Декодеру отдаются три служебных буфера: OpusHead (csd-0, с
+ * магией), задержка кодека (csd-1) и запас на перемотку (csd-2). Все три нужны:
+ * по исходникам системного c2.android.opus.decoder (C2SoftOpusDec) он берёт
+ * первыми тремя входами служебные, и если csd-1 и csd-2 не заданы, принимает
+ * за них первые два ЗВУКОВЫХ пакета: пакет короче восьми байт (тишина) роняет
+ * кодек, более длинный съедается молча.
+ * Задержка передаётся нулевой: preskip режет trim() ниже, как в стенде, и
+ * декодер не должен срезать его второй раз. Звуковые пакеты идут со второго
+ * (OpusHead и OpusTags — не звук), декод всегда 48 кГц — Opus внутри такой.
+ * Выход сводится в моно усреднением каналов и делится на два ручья до 16 кГц (разбор тракта, PR #254,
  * замечание A):
  *  - приборы слуха — «бокс-3», усреднение по тройкам: черты AudioKind
  *    (MUSIC_TOP 33%, PAUSE_MIN 2%) ЗАМЕРЕНЫ на этой сетке, чужой ресемпл
@@ -54,34 +60,59 @@ object OpusMediaCodec : Heard.OpusDecoder {
     private const val OPUS_RATE = 48000
     private const val TIMEOUT_US = 11_000L
 
+    /** Запас на перемотку по RFC 7845: 80 мс. Нужен декодеру только при перемотке. */
+    private const val SEEK_PREROLL_NS = 80_000_000L
+
+    /** Шаг временной метки пакета, мкс. Метки нужны кодеку лишь по возрастанию. */
+    private const val PACKET_US = 20_000L
+
+    /** Где остановился разбор: идёт в строку отказа, чтобы с телефона было видно этап. */
+    private class Stage {
+        var text = "создание"
+    }
+
     override fun decode(stream: Ogg.Stream, head: Ogg.OpusHead): Heard.Decode {
         val headBytes = stream.packets.firstOrNull()?.data
             ?: return Heard.Decode.Refused("нет пакета заголовка")
+        val stage = Stage()
         val codec = try {
             MediaCodec.createDecoderByType(MIME)
         } catch (e: Exception) {
-            return Heard.Decode.Refused("на устройстве нет декодера opus")
+            return Heard.Decode.Refused("на устройстве нет декодера opus (${describe(e)})")
         }
         try {
             val channels = head.channels.coerceIn(1, 2)
             val format = MediaFormat.createAudioFormat(MIME, OPUS_RATE, channels)
             format.setByteBuffer("csd-0", ByteBuffer.wrap(headBytes))
+            format.setByteBuffer("csd-1", ByteBuffer.wrap(Ogg.nanosLe(0L)))
+            format.setByteBuffer("csd-2", ByteBuffer.wrap(Ogg.nanosLe(SEEK_PREROLL_NS)))
+            stage.text = "настройка"
             codec.configure(format, null, null, 0)
+            stage.text = "запуск"
             codec.start()
-            val pcm = drain(codec, stream)
+            val pcm = drain(codec, stream, stage)
                 ?: return Heard.Decode.Refused("декод opus: не дождался конца — кодек не отдал EOS за срок")
             val mono = mono(pcm, channels)
             val (from, len) = trim(mono, stream, head)
             return Heard.Decode.Pcm(box16(mono, from, len), Decimate3.of(mono, from, len))
         } catch (e: Exception) {
-            return Heard.Decode.Refused("декод opus: ${e.javaClass.simpleName}")
+            return Heard.Decode.Refused("декод opus (${stage.text}): ${describe(e)}")
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
         }
     }
 
-    private fun drain(codec: MediaCodec, stream: Ogg.Stream): ShortArray? {
+    /** Тип сбоя, его текст и, если это ошибка кодека, код с пояснением системы. */
+    private fun describe(e: Exception): String = buildString {
+        append(e.javaClass.simpleName)
+        e.message?.takeIf { it.isNotBlank() }?.let { append(": ").append(it.take(80)) }
+        if (e is MediaCodec.CodecException) {
+            append(" [код ").append(e.errorCode).append(", ").append(e.diagnosticInfo.take(80)).append(']')
+        }
+    }
+
+    private fun drain(codec: MediaCodec, stream: Ogg.Stream, stage: Stage): ShortArray? {
         val audio = stream.packets.drop(2)
         // Стенный предел циклу: если кодек не отдаст EOS (битый хвост,
         // вендорный декодер), while крутился бы вечно — ещё один источник
@@ -99,20 +130,23 @@ object OpusMediaCodec : Heard.OpusDecoder {
         while (!eosSeen) {
             if (System.nanoTime() > deadline) return null
             if (!eosQueued) {
+                stage.text = "вход ${fed + 1} из ${audio.size}"
                 val inIdx = codec.dequeueInputBuffer(TIMEOUT_US)
                 if (inIdx >= 0) {
                     val buf = codec.getInputBuffer(inIdx) ?: break
                     buf.clear()
                     if (fed < audio.size) {
-                        val p = audio[fed++].data
+                        val p = audio[fed].data
                         buf.put(p)
-                        codec.queueInputBuffer(inIdx, 0, p.size, 0, 0)
+                        codec.queueInputBuffer(inIdx, 0, p.size, fed * PACKET_US, 0)
+                        fed++
                     } else {
-                        codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        codec.queueInputBuffer(inIdx, 0, 0, fed * PACKET_US, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         eosQueued = true
                     }
                 }
             }
+            stage.text = if (eosQueued) "ожидание конца" else "выход после пакета $fed из ${audio.size}"
             val outIdx = codec.dequeueOutputBuffer(info, TIMEOUT_US)
             if (outIdx >= 0) {
                 if (info.size > 0) {

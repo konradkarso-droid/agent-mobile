@@ -2,6 +2,7 @@ package com.uroboros.audio
 
 import kotlin.math.PI
 import kotlin.math.sin
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -219,5 +220,12 @@ class OggTest {
         val stream = Ogg.packets(mixed)
         assertNotNull(stream)
         assertEquals(5, stream!!.packets.size)
+    }
+
+    @Test
+    fun `наносекунды для декодера пишутся восемью байтами, младший первым`() {
+        assertArrayEquals(ByteArray(8), Ogg.nanosLe(0))
+        // 80 мс = 80_000_000 нс = 0x04C4B400
+        assertArrayEquals(byteArrayOf(0x00, 0xB4.toByte(), 0xC4.toByte(), 0x04, 0, 0, 0, 0), Ogg.nanosLe(80_000_000L))
     }
 }

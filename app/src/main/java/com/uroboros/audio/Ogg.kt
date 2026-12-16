@@ -189,6 +189,12 @@ object Ogg {
         return b
     }
 
+    /**
+     * Наносекунды восемью байтами, младший первым: в таком виде системный декодер
+     * Opus ждёт csd-1 (задержка кодека) и csd-2 (запас на перемотку).
+     */
+    fun nanosLe(ns: Long): ByteArray = ByteArray(8) { i -> (ns ushr (8 * i)).toByte() }
+
     /** Пустой пакет OpusTags для TTS: магия + поставщик + ноль комментариев. */
     fun opusTagsPacket(vendor: String): ByteArray {
         val v = vendor.toByteArray(Charsets.UTF_8)
