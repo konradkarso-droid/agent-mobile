@@ -22,11 +22,23 @@ import java.nio.ByteOrder
  * у Measure); здесь его роль исполняет MediaCodec — один шов, две
  * платформы, одна строка.
  *
- * КАК СЧИТАЕТСЯ. OpusHead идёт в csd-0 (с магией, как ждёт c2.android.opus),
- * звуковые пакеты — со второго (OpusHead и OpusTags — не звук), декод
- * всегда 48 кГц — Opus внутри такой. Выход сводится в моно усреднением
- * каналов и делится на два ручья до 16 кГц (разбор тракта, PR #254,
- * замечание A):
+ * КАК СЧИТАЕТСЯ. Платформенный декодер opus ждёт ТРИ головных буфера:
+ * OpusHead (csd-0), задержку кодека в наносекундах (csd-1) и
+ * seek-preroll в наносекундах (csd-2) — те же три кладёт в формат
+ * системный OggExtractor (AOSP: OggExtractor.cpp, C2SoftOpusDec.cpp,
+ * SoftOpus.cpp). Без csd-1/csd-2 декодер молча съедает первые ДВА
+ * аудиопакета как значения задержки, а пакет короче 8 байт — тишина
+ * в начале записи, VBR-пакеты в 1–3 байта — валит его в ошибку
+ * «Input sample size is too small», и следующий dequeue бросает
+ * IllegalStateException: живой дефект врат 2026-12-15, «слух: не
+ * услышано — декод opus: IllegalStateException» на голосовом 2 с.
+ * Оба — НОЛЬ наносекунд: буферы обязаны присутствовать, но резать по
+ * ним нельзя — preskip и хвост уже режет trim(), байт-в-байт с
+ * Concentus-швом стендов; preroll нужен только при поиске, которого
+ * в тракте нет. Звуковые пакеты идут после OpusHead и OpusTags
+ * (первые два пакета контейнера — не звук), декод всегда 48 кГц —
+ * Opus внутри такой. Выход сводится в моно усреднением каналов и
+ * делится на два ручья до 16 кГц (разбор тракта, PR #254, замечание A):
  *  - приборы слуха — «бокс-3», усреднение по тройкам: черты AudioKind
  *    (MUSIC_TOP 33%, PAUSE_MIN 2%) ЗАМЕРЕНЫ на этой сетке, чужой ресемпл
  *    рвал бы щель замера;
@@ -54,6 +66,13 @@ object OpusMediaCodec : Heard.OpusDecoder {
     private const val OPUS_RATE = 48000
     private const val TIMEOUT_US = 11_000L
 
+    /** Головной буфер csd-1/csd-2: int64 наносекунд в нативном порядке
+     * байтов — так их читает платформенный декодер (memcpy по int64).
+     * Запись по индексу: position остаётся на нуле — через JNI буфер
+     * уходит целиком, remaining() не должен быть пуст. */
+    private fun ns(value: Long) =
+        ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0, value)
+
     override fun decode(stream: Ogg.Stream, head: Ogg.OpusHead): Heard.Decode {
         val headBytes = stream.packets.firstOrNull()?.data
             ?: return Heard.Decode.Refused("нет пакета заголовка")
@@ -66,6 +85,12 @@ object OpusMediaCodec : Heard.OpusDecoder {
             val channels = head.channels.coerceIn(1, 2)
             val format = MediaFormat.createAudioFormat(MIME, OPUS_RATE, channels)
             format.setByteBuffer("csd-0", ByteBuffer.wrap(headBytes))
+            // Нули, а не реальные значения: буферы обязаны ПРИСУТСТВОВАТЬ,
+            // иначе декодер съест первые аудиопакеты как задержку; РЕЗАТЬ
+            // по ним нельзя — preskip уже режет trim(), байт-в-байт с
+            // Concentus-швом, двойной рез разошёлся бы с стендом.
+            format.setByteBuffer("csd-1", ns(0))
+            format.setByteBuffer("csd-2", ns(0))
             codec.configure(format, null, null, 0)
             codec.start()
             val pcm = drain(codec, stream)
@@ -74,7 +99,9 @@ object OpusMediaCodec : Heard.OpusDecoder {
             val (from, len) = trim(mono, stream, head)
             return Heard.Decode.Pcm(box16(mono, from, len), Decimate3.of(mono, from, len))
         } catch (e: Exception) {
-            return Heard.Decode.Refused("декод opus: ${e.javaClass.simpleName}")
+            return Heard.Decode.Refused(
+                "декод opus: ${e.javaClass.simpleName}${e.message?.let { ": $it" }.orEmpty()}".take(140),
+            )
         } finally {
             runCatching { codec.stop() }
             runCatching { codec.release() }
