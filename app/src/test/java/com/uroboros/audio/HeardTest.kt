@@ -1,6 +1,7 @@
 package com.uroboros.audio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -346,9 +347,25 @@ class HeardTest {
     @Test
     fun `движок промолчал - причина названа в строке`() {
         assertEquals(
-            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · слова не прочитаны — движок слов молчит (модель слов не загружена)]",
+            "[Голосовое: 3 с · слух: речь — провалы 6% при черте 2% · слова не прочитаны — движок слов (whisper) молчит: модель слов не загружена]",
             Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords(null)),
         )
+    }
+
+    @Test
+    fun `отказ слов - движок назван по имени, декода в нём нет, слух и слова раздельны`() {
+        val line = Heard.voiceLine(
+            voiceBytes(144), canned(speechPcm()),
+            asrWords(null, reason = "в папке моделей нет ggml-*.bin — модель слов не положена"),
+        )
+        // Слух услышал речь — своя часть строки; слова — своя, отказ движком.
+        assertTrue(line, line.contains("слух: речь — провалы"))
+        assertTrue(
+            line,
+            line.contains("слова не прочитаны — движок слов (whisper) молчит: в папке моделей нет ggml-*.bin — модель слов не положена"),
+        )
+        // Декод — не про слова: слова «декод» в отказе слов нет.
+        assertFalse(line, line.contains("декод"))
     }
 
     @Test

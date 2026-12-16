@@ -89,6 +89,17 @@ class BuildSelfDescriptionTest {
     }
 
     @Test
+    fun `движок слов назван по имени - услышать не прочитать, whisper из ggml`() {
+        // Агент пересказал отказ слов как «нет модели для декодирования» —
+        // строка называет движок по имени и файл его весов (SLOVA_MODEL_NAMED).
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("услышать речь и прочитать слова — не одно и то же"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("whisper"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("ggml-*.bin"))
+        assertTrue(BuildSelfDescription.HEARING_LINE.contains("который кладёт владелец"))
+        assertFalse(BuildSelfDescription.HEARING_LINE.contains("декод"))
+    }
+
+    @Test
     fun `стена — текст человека, за ним строки сборки`() {
         assertEquals("стена\nа\nб", BuildSelfDescription.compose("стена", listOf("а", "б")))
         assertEquals("стена", BuildSelfDescription.compose("стена", emptyList()))
