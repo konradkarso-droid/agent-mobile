@@ -65,4 +65,11 @@ class WhisperStoreTest {
         assertFalse(line, line.endsWith(WhisperStore.LINK_WORD))
         assertTrue(line, line.contains("ggml-small-q5_1.bin"))
     }
+
+    @Test
+    fun `размер известен только для своего файла`() {
+        assertEquals(190_085_487L, WhisperStore.expectedBytes("ggml-small-q5_1.bin"))
+        assertEquals(null, WhisperStore.expectedBytes("ggml-base-q5_1.bin"))
+        assertEquals(null, WhisperStore.expectedBytes(null))
+    }
 }
