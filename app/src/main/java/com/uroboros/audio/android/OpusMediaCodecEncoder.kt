@@ -14,8 +14,11 @@ import java.nio.ByteOrder
 
 /**
  * Android L2-реализация шва Opus: MediaCodec с 48 кГц, моно и кадром
- * 20 мс (960 отсчётов). Отсутствие кодека и недоход до EOS — отказ с
- * причиной, не пустой успешный результат.
+ * 20 мс (960 отсчётов). Заголовок OpusHead не читается из csd-0 и не
+ * валидируется — собираем сами строителем Ogg.opusHeadPacket — тот же
+ * путь, что у TTS; preskip — объявленная константа [PRE_SKIP] с
+ * происхождением. Отсутствие кодека и недоход до EOS — отказ с причиной
+ * и именем кодека, не пустой успешный результат.
  */
 object OpusMediaCodecEncoder : OpusEncoder {
 
@@ -29,6 +32,16 @@ object OpusMediaCodecEncoder : OpusEncoder {
     private const val TIMEOUT_US = 10_000L
     private const val DEADLINE_FLOOR_MS = 5_000L
     private const val DEADLINE_CEILING_MS = 120_000L
+
+    /**
+     * Preskip нашего OpusHead: 312 отсчётов 48 кГц = 6.5 мс — объявленная
+     * алгоритмическая задержка libopus; то же значение платформенный
+     * c2-энкодер кладёт в csd-0 через OPUS_GET_LOOKAHEAD. Происхождение —
+     * не догадка: реальную задержку конкретного кодека меряем живым
+     * прослушиванием (чек-лист OPUS_HEAD_2026-12-17) — если старт
+     * голосового подъеден, константу правим по замеру, не наугад.
+     */
+    private const val PRE_SKIP = 312
 
     override fun encode(pcm48k: FloatArray): OpusEncoder.Result {
         if (pcm48k.isEmpty()) return OpusEncoder.Result.Refused("нет PCM для кодирования")
@@ -74,7 +87,6 @@ object OpusMediaCodecEncoder : OpusEncoder {
             val frameDurationUs = frameCountLong * FRAME_US
             val startedAt = SystemClock.elapsedRealtime()
             val frames = ArrayList<ByteArray>(frameCount)
-            var head: ByteArray? = null
             var tags: ByteArray? = null
             var fed = 0
             var eosQueued = false
@@ -117,8 +129,8 @@ object OpusMediaCodecEncoder : OpusEncoder {
 
                 when (val outputIndex = codec.dequeueOutputBuffer(outputInfo, TIMEOUT_US)) {
                     MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        // csd-0 не читаем: голову собираем сами (Ogg.opusHeadPacket)
                         val outputFormat = codec.outputFormat
-                        head = bytes(outputFormat, "csd-0") ?: head
                         tags = bytes(outputFormat, "csd-1")?.takeIf(::isOpusTags) ?: tags
                     }
                     MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED,
@@ -137,7 +149,6 @@ object OpusMediaCodecEncoder : OpusEncoder {
                                 output.position(from)
                                 output.get(data)
                                 if (outputInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                                    if (Ogg.opusHead(data) != null) head = data
                                     if (isOpusTags(data)) tags = data
                                 } else if (data.isNotEmpty()) {
                                     frames += data
@@ -151,14 +162,9 @@ object OpusMediaCodecEncoder : OpusEncoder {
                 }
             }
 
-            val finalHead = head ?: bytes(codec.outputFormat, "csd-0")
-                ?: return OpusEncoder.Result.Refused("кодек не выдал заголовок OpusHead")
-            val parsedHead = Ogg.opusHead(finalHead)
-                ?: return OpusEncoder.Result.Refused("кодек выдал неверный заголовок OpusHead")
-            if (parsedHead.channels != 1) return OpusEncoder.Result.Refused("кодек Opus вернул не моно")
             if (frames.isEmpty()) return OpusEncoder.Result.Refused("кодек не вернул звуковых пакетов")
             return OpusEncoder.Result.Encoded(
-                head = finalHead,
+                head = Ogg.opusHeadPacket(channels = 1, preSkip = PRE_SKIP, inputRate = RATE),
                 tags = tags ?: Ogg.opusTagsPacket("agent-mobile"),
                 frames = frames,
             )

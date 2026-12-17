@@ -176,7 +176,8 @@ object Ogg {
 
     // ------------------------------------------------------------------ сборка
 
-    /** Головной пакет OpusHead для TTS (моно, preskip 312 — как у libopus 16к). */
+    /** Головной пакет OpusHead для сборки своего Ogg — TTS и L2-энкодер
+     * (моно, preskip подаётся явно — происхождение см. у вызывающего). */
     fun opusHeadPacket(channels: Int, preSkip: Int, inputRate: Int): ByteArray {
         val b = ByteArray(19)
         "OpusHead".toByteArray(Charsets.US_ASCII).copyInto(b, 0)
@@ -202,10 +203,20 @@ object Ogg {
 
     /**
      * Собрать Ogg/Opus: страница OpusHead, страница OpusTags, аудио пакетами
-     * по страницам (гранула — накопленные сэмплы 48 кГц), последняя — EOS.
-     * [frames] — пакеты кодека, каждый [samplesPerFrame] отсчётов.
+     * по страницам, последняя — EOS. [frames] — пакеты кодека, каждый
+     * [samplesPerFrame] отсчётов.
+     *
+     * ГРАНУЛЫ С PRESKIP (RFC 7845 §4.3): стартовая гранула — preSkip из
+     * переданного head (распарсить тем же [opusHead]): «PCM sample position
+     * = granule position − pre-skip», гранулы считаются вместе с preskip.
+     * Писать гранулы от нуля при ненулевом preskip — расхождение с RFC:
+     * читатели (свой [durationSec], [Tags], декодеры) вычитают preskip из
+     * гранул и срезают живой старт. Head, который не разобрался, — гранулы
+     * от нуля: наш собственный head ([opusHeadPacket]) всегда валиден, в
+     * живом пути не встречается.
      */
     fun writeOpus(head: ByteArray, tags: ByteArray, frames: List<ByteArray>, samplesPerFrame: Int): ByteArray {
+        val preSkip = opusHead(head)?.preSkip ?: 0
         val serial = 0x55AA0055
         var seq = 0
         val out = ArrayList<ByteArray>()
@@ -215,7 +226,7 @@ object Ogg {
         var pageSamples = 0L
         var pageSegs = 0
         var pageBytes = 0
-        var carried = 0L
+        var carried = preSkip.toLong() // RFC 7845 §4.3: гранулы вместе с preskip
         fun flush(eos: Boolean) {
             if (pagePackets.isEmpty()) return
             out.add(page(pagePackets, serial, seq++, carried, bos = false, eos = eos))

@@ -65,7 +65,7 @@ class HeardTest {
 
     @Test
     fun `длительность голосового - своя мера, целыми секундами`() {
-        // 144 кадра × 960 = 138240 сэмплов − preskip 312 → 2.99 с → «3 с»
+        // 144 кадра × 960 = 138240 сэмплов → 2.88 с → «3 с» (гранулы несут preskip)
         assertEquals("[Голосовое: 3 с]", Heard.voiceLine(voiceBytes(144)))
         assertEquals("[Голосовое: 2 с]", Heard.voiceLine(voiceBytes(96)))
     }

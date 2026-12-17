@@ -185,11 +185,22 @@ class OggTest {
         val head = Ogg.opusHead(stream.packets.first().data)!!
         val sec = Ogg.durationSec(stream, head)
         assertNotNull(sec)
-        assertEquals(1.9935, sec!!, 1e-9) // (100·960 − 312)/48000
+        assertEquals(2.0, sec!!, 1e-9) // (312 + 100·960 − 312)/48000 — гранулы несут preskip
         // Tags считает ту же длительность — приборы сходятся между собой
         val tags = Tags.of(file)
         assertNotNull(tags)
         assertEquals(sec, tags!!.durationSec!!, 1e-9)
+    }
+
+    @Test
+    fun `стартовая гранула несет preskip - пин RFC 7845`() {
+        // RFC 7845 §4.3: гранулы считаются вместе с preskip — 3 кадра × 960:
+        // последняя гранула 312 + 2880 = 3192, не 2880; иначе декодер
+        // срежет первые 6.5 мс живой речи
+        val file = sampleFile(frames = 3, samplesPerFrame = 960)
+        val stream = Ogg.packets(file)!!
+        assertEquals(312L + 3 * 960, stream.lastGranule)
+        assertEquals(312L + 3 * 960, stream.packets.last().granule)
     }
 
     @Test
