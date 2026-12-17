@@ -5,7 +5,6 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import com.dark.gguf_lib.GGMLEngine
 import com.dark.gguf_lib.models.GenerationEvent
-import com.uroboros.audio.android.AudioNative
 import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.safety.SafetyZone
 import com.uroboros.memory.RecordChunks
@@ -2438,7 +2437,7 @@ class LlmEngine(
         // бы модель «занятой» навсегда — агент никогда бы не уснул.
         activity.begin()
         try {
-            AudioNative.serialized(engine.generateMultiTurnFlow(messagesJson, maxTokens)).collect { event ->
+            engine.generateMultiTurnFlow(messagesJson, maxTokens).collect { event ->
                 // Отрезок без проверки считается ПЕРВЫМ делом и на КАЖДОМ
                 // событии, включая те, что ветка обрыва ниже отбросит:
                 // проверка на них всё равно состоялась.

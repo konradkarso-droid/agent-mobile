@@ -8,6 +8,8 @@ import com.dark.gguf_lib.models.StreamCallback
 import java.util.function.LongPredicate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
@@ -662,7 +664,11 @@ class GGMLEngine {
     fun generateMultiTurnFlow(messagesJson: String, maxTokens: Int = 4096): Flow<GenerationEvent> = callbackFlow {
         val cb = streamCallback(::trySend, ::close)
         val job = launch(Dispatchers.IO) {
-            GGUFNativeLib.nativeGenerateStreamMultiTurn(messagesJson, maxTokens, cb)
+            val coroutineContext = currentCoroutineContext()
+            NativeComputeLock.run {
+                coroutineContext.ensureActive()
+                GGUFNativeLib.nativeGenerateStreamMultiTurn(messagesJson, maxTokens, cb)
+            }
         }
         awaitClose {
             job.cancel()

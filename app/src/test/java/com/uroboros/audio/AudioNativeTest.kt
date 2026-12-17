@@ -1,50 +1,64 @@
 package com.uroboros.audio
 
+import com.dark.gguf_lib.NativeComputeLock
 import com.uroboros.audio.android.AudioNative
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AudioNativeTest {
 
     @Test
-    fun `suspending generation holds the shared lock until it releases`() = runBlocking {
-        val events = mutableListOf<String>()
-        val acquired = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val generation = launch(Dispatchers.Default) {
-            AudioNative.runSuspending {
-                events += "generation-acquired"
-                acquired.complete(Unit)
-                release.await()
-                events += "generation-released"
-            }
-        }
-        acquired.await()
+    fun `whisper waits until gguf native compute releases the shared lock`() {
+        val executor = Executors.newFixedThreadPool(2)
+        val events = Collections.synchronizedList(mutableListOf<String>())
+        val ggufEntered = CountDownLatch(1)
+        val releaseGguf = CountDownLatch(1)
+        val whisperAttempting = CountDownLatch(1)
+        val whisperEntered = CountDownLatch(1)
+        val whisperThread = AtomicReference<Thread>()
 
-        val asrStarted = CompletableDeferred<Unit>()
-        val asr = async(Dispatchers.IO) {
-            asrStarted.complete(Unit)
-            AudioNative.run { events += "asr-acquired" }
-        }
-        asrStarted.await()
         try {
-            delay(50)
-            assertFalse(asr.isCompleted)
+            val gguf = executor.submit {
+                NativeComputeLock.run {
+                    events += "gguf-enter"
+                    ggufEntered.countDown()
+                    check(releaseGguf.await(5, TimeUnit.SECONDS))
+                    events += "gguf-exit"
+                }
+            }
+            assertTrue(ggufEntered.await(5, TimeUnit.SECONDS))
+
+            val whisper = executor.submit {
+                whisperThread.set(Thread.currentThread())
+                whisperAttempting.countDown()
+                AudioNative.run {
+                    events += "whisper-enter"
+                    whisperEntered.countDown()
+                }
+            }
+            assertTrue(whisperAttempting.await(5, TimeUnit.SECONDS))
+            val blockedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (whisperThread.get().state != Thread.State.BLOCKED &&
+                System.nanoTime() < blockedDeadline
+            ) {
+                Thread.yield()
+            }
+            assertEquals(Thread.State.BLOCKED, whisperThread.get().state)
+            releaseGguf.countDown()
+
+            gguf.get(5, TimeUnit.SECONDS)
+            whisper.get(5, TimeUnit.SECONDS)
+            assertTrue(whisperEntered.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf("gguf-enter", "gguf-exit", "whisper-enter"), events)
         } finally {
-            release.complete(Unit)
+            releaseGguf.countDown()
+            executor.shutdownNow()
         }
-        generation.join()
-        asr.await()
-        assertEquals(
-            listOf("generation-acquired", "generation-released", "asr-acquired"),
-            events,
-        )
     }
 }
