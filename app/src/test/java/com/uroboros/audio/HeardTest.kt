@@ -384,4 +384,42 @@ class HeardTest {
             Heard.voiceLine(voiceBytes(144), refused, asrWords("нечем слушать")),
         )
     }
+
+    // ---------------------------------------------------------- слова человека
+
+    @Test
+    fun `слова человека - из строки о голосовом берутся только сказанные слова`() {
+        val line = Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords("привет, как дела"))
+        assertEquals("привет, как дела", Heard.ownerWords(line))
+    }
+
+    @Test
+    fun `молчание движка слов - слов человека нет, причина в них не попадает`() {
+        val line = Heard.voiceLine(
+            voiceBytes(144), canned(speechPcm()),
+            asrWords(null, "модель слов не открылась — файл битый или не whisper GGML"),
+        )
+        assertTrue(line, line.contains("файл битый"))
+        assertEquals("", Heard.ownerWords(line))
+    }
+
+    @Test
+    fun `подпись к голосовому остаётся словами человека`() {
+        val read = Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords("привет")) + "\nподпись"
+        assertEquals("привет\nподпись", Heard.ownerWords(read))
+        val unread = Heard.voiceLine(voiceBytes(144), canned(speechPcm()), asrWords(null, "тишина")) + "\nподпись"
+        assertEquals("подпись", Heard.ownerWords(unread))
+    }
+
+    @Test
+    fun `обычный текст возвращается как есть, в том числе про файл`() {
+        assertEquals("пришли файл", Heard.ownerWords("пришли файл"))
+        assertEquals("", Heard.ownerWords(""))
+    }
+
+    @Test
+    fun `строка об аудио без подписи слов человека не несёт`() {
+        assertEquals("", Heard.ownerWords("[Аудио: mp3 без тегов]"))
+        assertEquals("подпись", Heard.ownerWords("[Аудио: mp3 без тегов]\nподпись"))
+    }
 }

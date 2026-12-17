@@ -427,7 +427,8 @@ object GateLink {
         val text = if (m.text.isNullOrBlank()) measured else "$measured\n${m.text}"
         // Экран врат — сводка, лента — весь текст: слова не заливают экран
         // врат целиком (полный текст идёт в ленту и память выше).
-        val brief = if (measured.length > 120) measured.take(120) + "…" else measured
+        // Причина молчания движка стоит в конце строки: срез по 120 знакам её отрезал.
+        val brief = if (measured.length > 320) measured.take(320) + "…" else measured
         note("$kind принято: ${brief.removePrefix("[").removeSuffix("]")}")
         ChatLink.heard(
             app, m.copy(doc = null, voice = null, audio = null, text = text), s.me,

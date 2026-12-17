@@ -34,11 +34,13 @@ import com.uroboros.whisper_lib.WhisperEngine
  * живёт до конца процесса, один на всех (нативный замок выстраивает
  * конкурентные вызовы).
  *
- * ПРОВАЛ НЕ ЗАПОМИНАЕТСЯ. Смонтированный движок кэшируется; если модели
- * нет или она битая — возвращается заглушка [Engines.NoAsr] с причиной, и
- * СЛЕДУЮЩИЙ голосовой пробует снова: владелец может доложить модель без
- * перезапуска приложения. Битый файл перечитывается на каждом голосовом —
- * честнее, чем молчать до перезапуска.
+ * ПРОВАЛ ЗАПОМИНАЕТСЯ ДО СМЕНЫ ФАЙЛА. Смонтированный движок кэшируется;
+ * если модели нет или она битая — возвращается заглушка [Engines.NoAsr] с
+ * причиной. Тот же набор файлов (скачанный и в папке моделей: имя, размер,
+ * время) заново не открывают: битая модель в сотни мегабайт читалась бы
+ * на каждом голосовом, а это нагрев телефона впустую. Файл положили, заменили
+ * или докачали — отпечаток изменился, и следующий голосовой пробует снова,
+ * без перезапуска приложения.
  *
  * ЧЕГО НЕ УМЕЕТ: скорость на устройстве не мерилась (замер — за
  * владельцем, docs/checklist/SLOVA_WHISPER_2026-12-13.md: тот же мост на
@@ -61,17 +63,39 @@ object WhisperOnPhone {
     @Volatile
     private var mounted: Engines.AsrEngine? = null
 
+    /** Неудачный монтаж: по какому набору файлов пробовали и с каким ответом. */
+    private class Failed(val signature: String, val engine: Engines.AsrEngine)
+
+    @Volatile
+    private var failed: Failed? = null
+
     /**
      * ASR для потребителей (гейт — строка вложения, экран — строка записи):
      * смонтированный whisper или заглушка с причиной. Блокирует поток на
-     * время загрузки модели (только первый успешный вызов).
+     * время загрузки модели (только первая попытка на данный набор файлов).
      */
-    fun asr(context: Context): Engines.AsrEngine =
-        mounted ?: synchronized(this) {
-            mounted ?: mount(context.applicationContext).also { if (it !is Engines.NoAsr) mounted = it }
+    fun asr(context: Context): Engines.AsrEngine {
+        mounted?.let { return it }
+        return synchronized(this) {
+            mounted ?: run {
+                val app = context.applicationContext
+                val signature = signature(app)
+                failed?.takeIf { it.signature == signature }?.engine
+                    ?: mount(app).also {
+                        if (it is Engines.NoAsr) failed = Failed(signature, it) else { mounted = it; failed = null }
+                    }
+            }
         }
+    }
 
-    /** Найти и открыть модель; неудача — заглушка с причиной, не запоминается. */
+    /** Отпечаток того, из чего можно открыть модель: скачанный файл и файл папки моделей. */
+    private fun signature(app: Context): String {
+        val folder = ModelFolder.folderUri(app)
+        val file = folder?.let { whisperFile(app, it) }
+        return "${WhisperStore.model(app).length()}|${folder != null}|${file?.uri}|${file?.length()}|${file?.lastModified()}"
+    }
+
+    /** Найти и открыть модель; неудача — заглушка с причиной (запоминается до смены файлов). */
     private fun mount(app: Context): Engines.AsrEngine {
         val folder = ModelFolder.folderUri(app)
         if (WhisperStore.downloaded(app)) return openStored(app, folder)
@@ -80,6 +104,13 @@ object WhisperOnPhone {
         }
         val file = whisperFile(app, folder)
             ?: return Engines.NoAsr("в папке моделей нет ggml-*.bin — модель слов не положена")
+        val expected = WhisperStore.expectedBytes(file.name)
+        if (expected != null && file.length() != expected) {
+            return Engines.NoAsr(
+                "файл ${file.name} в папке моделей скачан не целиком: ${file.length()} из $expected Б — " +
+                    "скачать заново (строка «Слух» на экране)",
+            )
+        }
         val engine = WhisperEngine(
             file.name ?: "ggml-безымянный.bin",
             vadModelPath = vadModel(app, folder),
@@ -92,7 +123,7 @@ object WhisperOnPhone {
         }
         return fd.use {
             if (engine.loadFrom(it.fd)) WhisperAsr(engine) else Engines.NoAsr(
-                engine.lastError ?: "модель слов не открылась",
+                (engine.lastError ?: "модель слов не открылась") + " (${file.name}, ${file.length()} Б)",
             )
         }
     }

@@ -47,6 +47,13 @@ object WhisperStore {
 
     internal fun isComplete(file: File): Boolean = file.isFile && file.length() == MODEL_BYTES
 
+    /**
+     * Объявленный размер файла с таким именем; null — имя не наше, размер не
+     * известен. По нему файл, положенный в папку моделей руками, проверяется
+     * до чтения: оборванная закачка не должна читаться впустую.
+     */
+    internal fun expectedBytes(name: String?): Long? = if (name == MODEL_NAME) MODEL_BYTES else null
+
     /** Модель на месте целиком. */
     fun downloaded(context: Context): Boolean = isComplete(model(context))
 

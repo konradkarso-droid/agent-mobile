@@ -8,6 +8,7 @@ import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.AgentService
 import com.uroboros.ModelPrefs
 import com.uroboros.ProcessObjects
+import com.uroboros.audio.Heard
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
@@ -325,7 +326,11 @@ object ChatLink {
             DeferredSearchTelegram(me.id, m.chatId, m.messageId, it.id, requireNotNull(m.fromId), m.threadId?.takeIf { m.topicMessage })
         } else null
         val tasks = ProcessObjects.get(app).tasks
-        val taskText = m.text.orEmpty().trimStart().let { text ->
+        // Просьбы разбираются по словам человека, а не по строке приборов о записи
+        // (Heard.ownerWords): иначе слова из причины молчания движка слов шли за просьбу.
+        val ownerRaw = m.text?.let(Heard::ownerWords)
+        val ownerText = ownerRaw.orEmpty()
+        val taskText = ownerText.trimStart().let { text ->
             val first = text.takeWhile { !it.isWhitespace() }
             if (first.trimEnd(',', ':').equals("@${me.username}", true)) text.drop(first.length).trimStart() else text
         }
@@ -341,12 +346,12 @@ object ChatLink {
         val repositoryScope = "tg:${me.id}:${m.chatId}:${m.threadId ?: 0}"
         val repositoryUrl = if (taskTarget != null && m.privateChat && !documentRequest && !SearchIntent.forbidsSearch(taskText))
             ProcessObjects.get(app).search.repositoryFile(repositoryScope, taskText) else null
-        val taskWords = repositoryUrl == null && taskTarget != null && tasks.accepts(taskText, taskTarget)
-        val command = SearchCommand.parse(m.text, me.username)
+        val taskWords = repositoryUrl == null && taskTarget != null && taskText.isNotBlank() && tasks.accepts(taskText, taskTarget)
+        val command = SearchCommand.parse(ownerRaw, me.username)
             ?: if (!taskWords && isSearchOwner(app, m)) {
                 val prior = lastWebReply?.topicFor(me.id, m.chatId, m.messageId, m.replyToMessageId, System.nanoTime())
                 if (prior != null) loadCuriosityLexicon(app)
-                SearchCommand.fromOwnerWords(m.text, prior)
+                SearchCommand.fromOwnerWords(ownerRaw, prior)
             } else null
         if (command != null && repositoryUrl == null) {
             searchCommand(app, m, me, command)
@@ -410,7 +415,7 @@ object ChatLink {
         // ответ: иначе на одно сообщение приходило бы два, и разговорный
         // отвечал бы о странице, которой не читал.
         var linkOwnsReply = false
-        (LinkFollow.telegramUrl(m) ?: repositoryUrl)?.takeUnless { SearchIntent.forbidsSearch(m.text.orEmpty()) }?.let { sentLink ->
+        (LinkFollow.telegramUrl(m) ?: repositoryUrl)?.takeUnless { SearchIntent.forbidsSearch(ownerText) }?.let { sentLink ->
             val where = when {
                 w.place == Place.DIRECT && owner -> LinkFollow.Where.OWNER_DIRECT
                 w.place == Place.DIRECT -> LinkFollow.Where.STRANGER_DIRECT
@@ -587,7 +592,7 @@ object ChatLink {
                 }
                 val reply = ProcessObjects.get(app).search.followLink(
                     origin, url,
-                    question = LinkFollow.question(m.text ?: "", url),
+                    question = LinkFollow.question(ownerText, url),
                     repositoryScope = "tg:${botIdForScope}:${m.chatId}:${m.threadId ?: 0}",
                     consent = if (group) ChatPrefs.groupLinks(app) else null,
                     stillAllowed = ::stillAllowed,
