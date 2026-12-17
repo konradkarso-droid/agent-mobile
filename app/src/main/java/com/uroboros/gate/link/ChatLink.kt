@@ -427,7 +427,7 @@ object ChatLink {
                 when (val verdict = LinkFollow.decide(where, ChatPrefs.groupLinks(app) != null)) {
                     is LinkFollow.Verdict.Allow -> {
                         val origin = if (where == LinkFollow.Where.GROUP) LinkOrigin.GROUP else LinkOrigin.OWNER_DIRECT
-                        linkOwnsReply = linkCommand(app, m, w, sentLink, origin, me.id)
+                        linkOwnsReply = linkCommand(app, m, w, sentLink, origin, me.id, ownerText)
                     }
                     is LinkFollow.Verdict.Deny -> {
                         linkDenied.incrementAndGet()
@@ -569,6 +569,7 @@ object ChatLink {
      */
     private fun linkCommand(
         app: Context, m: GateBotApi.Message, w: TgWords.Words, url: String, origin: LinkOrigin, botIdForScope: Long,
+        ownerText: String,
     ): Boolean {
         val scope = linkScope ?: return false
         if (!searchReplies.tryAcquire()) {
