@@ -11,6 +11,11 @@ import com.uroboros.ProcessObjects
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
+import com.uroboros.audio.Ogg
+import com.uroboros.audio.OpusEncoder
+import com.uroboros.audio.Resample
+import com.uroboros.audio.Speech
+import com.uroboros.audio.android.OpusMediaCodecEncoder
 import com.uroboros.gate.ChatFeed
 import com.uroboros.gate.CrossChannel
 import com.uroboros.gate.ChatOwnSpeech
@@ -201,12 +206,14 @@ object ChatLink {
         val taskTarget: DeferredSearchTelegram? = null,
         val taskText: String? = null,
         val documentKey: String? = null,
+        val voiceInput: Boolean = false,
     )
 
     private val queue = Channel<Job>(Channel.UNLIMITED)
     private val waiting = ConcurrentHashMap<String, AtomicInteger>()
     private val tallies = ConcurrentHashMap<String, Pair<String, AddressSorter.Tally>>()
     private val answers = ConcurrentHashMap<String, String>()
+    private val voiceOutcomes = ConcurrentHashMap<String, String>()
     private val evals = ConcurrentHashMap<String, String>()
     private val threads = ConcurrentHashMap<String, String>()
     private val points = ConcurrentHashMap<String, String>()
@@ -448,6 +455,7 @@ object ChatLink {
                         place = w.place, chatTitle = w.chatTitle, tallyKey = tallyKey,
                         documentKey = documentKey,
                         taskTarget = acceptedTarget, taskText = taskText.takeIf { taskWords },
+                        voiceInput = m.voice != null,
                     )
                 )
             }
@@ -1553,23 +1561,120 @@ object ChatLink {
         val sent = sendReply(app, job.chatId, text, job.messageId, job.thread, provenance)
         sent.failure?.let { return it }
         val now = System.currentTimeMillis()
-        val meId = me?.id ?: return null
-        ChatDatabase.getInstance(app).chatLineDao().insert(
-            ChatLine(
-                chat = job.chat, thread = job.thread, messageId = sent.messageId ?: 0L,
-                sender = GateTelegram.userKey(meId).id, name = "агент", signature = "", isBot = true, isAgent = true,
-                text = text, ring = null, reason = null, replyTo = job.sender.id, at = now, place = job.place.name,
-                recall = ChatOwnSpeech.pack(records),
-                dreamNote = dreamNote,
+        me?.id?.let { meId ->
+            ChatDatabase.getInstance(app).chatLineDao().insert(
+                ChatLine(
+                    chat = job.chat, thread = job.thread, messageId = sent.messageId ?: 0L,
+                    sender = GateTelegram.userKey(meId).id, name = "агент", signature = "", isBot = true, isAgent = true,
+                    text = text, ring = null, reason = null, replyTo = job.sender.id, at = now, place = job.place.name,
+                    recall = ChatOwnSpeech.pack(records),
+                    dreamNote = dreamNote,
+                )
             )
-        )
+        }
+        if (job.voiceInput) {
+            val voiceStatus = when {
+                !ChatPrefs.voiceReplies(app) -> "не отправлен — голосовые ответы выключены"
+                sent.messageId == null || sent.messageId <= 0 -> "не отправлен — Telegram не подтвердил отправку текста"
+                else -> voiceReply(app, job, text, sent.messageId)
+            }
+            voiceOutcomes[job.tallyKey] = "Голос: $voiceStatus"
+            GateLink.note("Голос (${job.chatTitle ?: job.chat}): $voiceStatus")
+            if (voiceStatus.startsWith("не отправлен — ") && sent.messageId != null && sent.messageId > 0) {
+                val reason = voiceStatus.removePrefix("не отправлен — ").let {
+                    if (it.length > 1000) it.take(1000) + "…" else it
+                }
+                val notice = sendReply(
+                    app = app,
+                    chatId = job.chatId,
+                    text = "Голосовой ответ не отправлен — $reason",
+                    messageId = sent.messageId,
+                    thread = job.thread,
+                    provenance = ActionProvenance.CODE,
+                    botId = job.taskTarget?.botId,
+                )
+                notice.failure?.let { GateLink.note("Причина отказа голосового ответа не отправлена: $it") }
+            }
+        }
         return null
+    }
+
+    /** Голосовой выход — только после подтверждённой отправки текста. */
+    private suspend fun voiceReply(app: Context, job: Job, kept: String, textMessageId: Long): String {
+        val (ogg, refusal) = voiceOgg(app, kept)
+        if (ogg == null) return "не отправлен — ${refusal ?: "кодек не вернул Ogg"}"
+        val sent = sendReply(
+            app = app,
+            chatId = job.chatId,
+            text = "",
+            messageId = textMessageId,
+            thread = job.thread,
+            provenance = ActionProvenance.MODEL_OUTPUT,
+            stillAllowed = { ChatPrefs.consent(app) != null && ChatPrefs.voiceReplies(app) },
+            botId = job.taskTarget?.botId,
+            voiceBytes = ogg,
+        )
+        sent.failure?.let { return "не отправлен — $it" }
+        return if (sent.messageId != null && sent.messageId > 0) "отправлен" else "не отправлен — Telegram не подтвердил отправку голосового"
+    }
+
+    /** TTS, ресемплинг, Opus и Ogg; каждый отказ становится видимой причиной. */
+    private fun voiceOgg(app: Context, kept: String): Pair<ByteArray?, String?> {
+        val phrases = Speech.phrases(kept)
+        if (phrases.isEmpty()) return null to "в ответе нет фраз для синтеза"
+        val engine = try {
+            AgentVoice.engine(app)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null to "движок речи отказал: ${e.javaClass.simpleName}"
+        } ?: return null to "движок речи не готов"
+
+        val chunks = ArrayList<FloatArray>(phrases.size)
+        var sampleCount = 0L
+        for (phrase in phrases) {
+            val spoken = try {
+                engine.speak(phrase) { Thread.currentThread().isInterrupted }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return null to "синтез ${engine.name} отказал: ${e.javaClass.simpleName}"
+            }
+            spoken.reason?.let { return null to "синтез ${engine.name}: $it" }
+            if (spoken.samples.isEmpty()) return null to "синтез ${engine.name} не вернул PCM"
+            if (spoken.sampleRate != Resample.SOURCE_RATE) {
+                return null to "синтез ${engine.name} вернул ${spoken.sampleRate} Гц вместо ${Resample.SOURCE_RATE} Гц"
+            }
+            val chunk = try {
+                Resample.to48k(spoken.samples)
+            } catch (e: IllegalArgumentException) {
+                return null to "ресемплер отказал: ${e.message ?: "неверный PCM"}"
+            }
+            sampleCount += chunk.size
+            if (sampleCount > Int.MAX_VALUE) return null to "голосовой ответ слишком длинный"
+            chunks += chunk
+        }
+
+        val pcm = FloatArray(sampleCount.toInt())
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(pcm, offset)
+            offset += chunk.size
+        }
+        return when (val encoded = OpusMediaCodecEncoder.encode(pcm)) {
+            is OpusEncoder.Result.Refused -> null to encoded.why
+            is OpusEncoder.Result.Encoded -> try {
+                Ogg.writeOpus(encoded.head, encoded.tags, encoded.frames, OpusEncoder.FRAME_SAMPLES) to null
+            } catch (e: IllegalArgumentException) {
+                null to "сборка Ogg отказала: ${e.message ?: "неверные пакеты"}"
+            }
+        }
     }
 
     private suspend fun sendReply(
         app: Context, chatId: Long, text: String, messageId: Long, thread: Long?,
         provenance: ActionProvenance, disablePreview: Boolean = false, stillAllowed: () -> Boolean = { true },
-        botId: Long? = null, file: Pair<String, ByteArray>? = null,
+        botId: Long? = null, file: Pair<String, ByteArray>? = null, voiceBytes: ByteArray? = null,
     ): GateLink.TextSent = sendLock.withLock {
         val consent = ChatPrefs.consent(app)
         val verdict = GatedAction.evaluate(
@@ -1588,7 +1693,11 @@ object ChatLink {
         val since = System.currentTimeMillis() - (lastSent[chatId] ?: 0L)
         if (since < SEND_GAP_MS) delay(SEND_GAP_MS - since)
         if (!stillAllowed()) return@withLock GateLink.TextSent(null, "разрешение изменилось")
-        val sent = GateLink.sendText(chatId, text, messageId, thread, disablePreview, botId, file)
+        require(file == null || voiceBytes == null) { "document and voice cannot share one send" }
+        val sent = when {
+            voiceBytes != null -> GateLink.sendVoice(chatId, voiceBytes, messageId, thread, botId)
+            else -> GateLink.sendText(chatId, text, messageId, thread, disablePreview, botId, file)
+        }
         if (sent.failure == null) lastSent[chatId] = System.currentTimeMillis()
         sent
     }
@@ -1625,6 +1734,7 @@ object ChatLink {
         for ((key, v) in tallies.entries.sortedBy { it.key }) {
             out += v.second.meterLine(v.first, names)
             answers[key]?.let { out += it }
+            voiceOutcomes[key]?.let { out += it }
             evals[key]?.let { out += it }
             threads[key]?.let { out += it }
             recalls[key]?.let { out += it }

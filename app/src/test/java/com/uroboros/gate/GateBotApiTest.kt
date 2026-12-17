@@ -154,6 +154,38 @@ class GateBotApiTest {
     }
 
     @Test
+    fun `тело голосового — Ogg как voice с ответом и веткой`() {
+        val file = byteArrayOf(0, 1, 2, 3)
+        val body = GateBotApi.voiceBody("-100", file, "b0b0", replyTo = 17, thread = 8)
+        val text = String(body, Charsets.ISO_8859_1)
+        assertTrue(text.contains("name=\"chat_id\"\r\n\r\n-100\r\n"))
+        assertTrue(text.contains("name=\"reply_parameters\"\r\n\r\n{\"message_id\":17}\r\n"))
+        assertTrue(text.contains("name=\"message_thread_id\"\r\n\r\n8\r\n"))
+        assertTrue(text.contains("name=\"voice\"; filename=\"voice.ogg\""))
+        assertTrue(text.contains("Content-Type: audio/ogg\r\n\r\n"))
+        val fileAt = body.indexOfSubArray(file)
+        assertTrue(fileAt >= 0)
+        assertTrue(body.copyOfRange(fileAt, fileAt + file.size).contentEquals(file))
+        assertTrue(text.endsWith("\r\n--b0b0--\r\n"))
+    }
+
+    @Test
+    fun `разделитель в Ogg — честный отказ`() {
+        try {
+            GateBotApi.voiceBody("1", "xx b0b0 xx".toByteArray(), "b0b0")
+            fail("разделитель в файле")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
+
+    private fun ByteArray.indexOfSubArray(needle: ByteArray): Int {
+        for (start in 0..size - needle.size) {
+            if (needle.indices.all { this[start + it] == needle[it] }) return start
+        }
+        return -1
+    }
+
+    @Test
     fun `нестрогий JSON — испорченное всё равно отказ`() {
         for (bad in listOf("{", """{"a":}""", "[1,]", """{"a":1} x""", "nul")) {
             try {

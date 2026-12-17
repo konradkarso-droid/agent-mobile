@@ -31,6 +31,7 @@ object ChatPrefs {
     private const val NAMES = "agent_names"
     private const val GROUP_LINKS_AT = "group_links_at"
     private const val GROUP_LINKS_UNTIL = "group_links_until"
+    private const val VOICE_REPLIES = "voice_replies"
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -96,6 +97,18 @@ object ChatPrefs {
 
     fun revokeGroupLinks(context: Context) {
         prefs(context).edit().remove(GROUP_LINKS_AT).remove(GROUP_LINKS_UNTIL).apply()
+    }
+
+    // --- Голосовые ответы ---
+
+    /** Разрешено ли отвечать голосовым сообщением на входящее голосовое; по умолчанию выключено. */
+    fun voiceReplies(context: Context): Boolean = prefs(context).getBoolean(VOICE_REPLIES, false)
+
+    /** Переключить голосовые ответы; текстовый ответ от настройки не зависит. */
+    fun toggleVoiceReplies(context: Context): Boolean {
+        val next = !voiceReplies(context)
+        prefs(context).edit().putBoolean(VOICE_REPLIES, next).apply()
+        return next
     }
 
     // --- «Это я» ---
