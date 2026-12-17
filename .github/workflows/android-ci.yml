@@ -99,8 +99,24 @@ jobs:
       - name: Run Linter & Unit Tests
         run: ./gradlew lintDebug testDebugUnitTest --no-daemon --parallel
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --parallel
+      # Правка 2026-12-17: собираем и публикуем release, а не debug. Debug-APK
+      # весил 246 МБ: в debug-варианте AGP не стрипает .so (177 МБ DWARF-отладки
+      # трёх нативных библиотек — тулчейн NDK добавляет -g всегда, форсированный
+      # CMAKE_BUILD_TYPE=Release от этого не спасает), а dex шёл без R8
+      # (~20 МБ). Release делает и то, и другое.
+      # assembleDebug никуда не делся — он остаётся локальной командой для
+      # нативной отладки по LLDB (unstripped .so), просто перестаёт быть
+      # публикуемым артефактом. Смена debug-варианта на release ещё и
+      # ускоряет CI: нативные библиотеки больше не линкуются дважды
+      # (отдельный .so для debug-варианта имел то же содержимое).
+      - name: Build Release APK
+        run: ./gradlew assembleRelease --no-daemon --parallel
+
+      # Читаемый глазами ответ на вопрос «сколько теперь весит агент». Число
+      # должно быть перед глазами в каждом прогоне: размер APK — часть условий,
+      # под которые проектируется система, как батарея и тепло.
+      - name: Размер APK
+        run: du -h app/build/outputs/apk/release/app-release.apk
 
       # Читаемый глазами ответ на вопрос "ускоритель вообще сработал?".
       # Смотреть строку с долей попаданий (cache hit rate). На первом прогоне
@@ -120,6 +136,6 @@ jobs:
         run: |
           gh release delete ci-latest --yes --cleanup-tag || true
           gh release create ci-latest \
-            app/build/outputs/apk/debug/app-debug.apk \
-            --title "Latest debug build" \
+            app/build/outputs/apk/release/app-release.apk \
+            --title "Latest release build" \
             --notes "Build #${{ github.run_number }} - commit ${{ github.sha }}"

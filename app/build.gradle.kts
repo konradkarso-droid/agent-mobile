@@ -12,6 +12,19 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1"
+
+        // Правка 2026-12-17: только ARM — и на уровне упаковки. abiFilters
+        // библиотечных модулей (gguf_lib, whisper_lib, tts_lib) ограничивают их
+        // externalNativeBuild, но НЕ содержимое их jniLibs: что попадает в
+        // итоговый APK, решают фильтры прикладного модуля. Без этой строки
+        // преbuilt libpdfium.so для x86_64 ехал в APK (6.6 МБ) единственной
+        // библиотекой своего ABI — рядом с ней движка под x86_64 нет и быть
+        // не может (сборка CMake — arm64-only с 2026-08-24). Эмулятор не
+        // страдает: образы с API 29+ исполняют arm64-приложения через
+        // системный слой трансляции, а нативный x86_64-движок уже не собирался.
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
     signingConfigs {
         getByName("debug") {
@@ -23,6 +36,25 @@ android {
     }
     buildTypes {
         debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        // Правка 2026-12-17: release-варианта не было, CI публиковал debug —
+        // 246 МБ APK, из которых ~177 МБ — DWARF-отладка нативных библиотек
+        // (в debug AGP не стрипает .so, а тулчейн NDK добавляет -g всегда,
+        // даже при форсированном CMAKE_BUILD_TYPE=Release) и ~20 МБ dex без
+        // сжатия. Release делает и то, и другое: стрип и R8.
+        //
+        // Подпись — тот же debug-ключ. Это не небрежность, а путь обновления:
+        // приложение, установленное из debug-сборки, обновляется на месте, без
+        // удаления, и CI не нужны новые секреты. При смене ключа владельцу
+        // устройства пришлось бы сносить данные агента (память, аудиты) вручную.
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = signingConfigs.getByName("debug")
         }
     }
