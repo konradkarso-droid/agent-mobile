@@ -41,6 +41,7 @@ import com.dark.gguf_lib.models.GenerationEvent
 import androidx.core.widget.doAfterTextChanged
 import com.uroboros.access.PresenceLock
 import com.uroboros.audio.MicLine
+import com.uroboros.audio.MicTurn
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
 import com.uroboros.audio.android.MicWav
@@ -1246,15 +1247,30 @@ class MainActivity : AppCompatActivity() {
             if (MicRecorder.lastTuning.wav) {
                 heard?.let { MicWav.save(this@MainActivity, it.first) }
             }
-            val line = heard?.let {
-                MicLine.line(
+            val read = heard?.let {
+                MicLine.read(
                     it.first, it.second,
                     WhisperOnPhone.asr(this@MainActivity),
                     MicRecorder.lastTuning,
                 )
             }
             withContext(Dispatchers.Main) {
-                screenHeardLine = line
+                read?.let(::handleMicRead)
+            }
+        }
+    }
+
+    /** Реплика идёт через тот же обработчик отправки, что и набранный текст. */
+    private fun handleMicRead(read: MicLine.Read) {
+        when (val decision = MicTurn.of(read.metered, read.words, AgentVoice.hasHeadphones(this))) {
+            is MicTurn.Read.Turn -> {
+                val existing = binding.editTextInput.text.toString().trimEnd()
+                val text = if (existing.isBlank()) decision.text else "$existing\n${decision.text}"
+                binding.editTextInput.setText(text)
+                binding.buttonSend.performClick()
+            }
+            is MicTurn.Read.NotTurn -> {
+                screenHeardLine = "${read.line} · не реплика: ${decision.why}"
                 backToConversation()
             }
         }
@@ -5294,12 +5310,9 @@ class MainActivity : AppCompatActivity() {
         // разницы между «сказал в микрофон» и «нажал кнопку» слух не видит;
         // показывается строка так же — в ленту приложения.
         AgentVoice.hearing = AgentVoice.Hearing { pcm, millis ->
-            MicLine.line(pcm, millis, WhisperOnPhone.asr(this@MainActivity), MicRecorder.lastTuning)
+            MicLine.read(pcm, millis, WhisperOnPhone.asr(this@MainActivity), MicRecorder.lastTuning)
         }
-        AgentVoice.onHeardLine = { line ->
-            screenHeardLine = line
-            backToConversation()
-        }
+        AgentVoice.onHeardLine = { read -> handleMicRead(read) }
 
         binding.saveChatDocument.setOnClickListener {
             presenceLock.beginExternalPicker()

@@ -10,6 +10,7 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import com.uroboros.audio.AudioKind
 import com.uroboros.audio.Engines
+import com.uroboros.audio.MicLine
 import com.uroboros.audio.Speech
 
 /**
@@ -83,22 +84,19 @@ object AgentVoice {
 
     private val main = Handler(Looper.getMainLooper())
 
-    /**
-     * Как собрать строку ленты о прослушанном перебивании: ставит экран —
-     * у него whisper и MicLine; здесь только договор.
-     */
+    /** Экран возвращает один замер, чтобы не повторять ASR перед решением. */
     fun interface Hearing {
-        /** Строка ленты о записи [pcm] (моно 16 кГц) длиной [millis]. */
-        fun line(pcm: DoubleArray, millis: Long): String
+        /** Замер и строка ленты о записи [pcm] (моно 16 кГц) длиной [millis]. */
+        fun read(pcm: DoubleArray, millis: Long): MicLine.Read
     }
 
     /** Ставится экраном: как услышать перебивание (сборка строки ленты). */
     @Volatile
     var hearing: Hearing? = null
 
-    /** Ставится экраном: как показать строку ленты о перебивании. */
+    /** Ставится экраном: как обработать показание после перебивания. */
     @Volatile
-    var onHeardLine: ((String) -> Unit)? = null
+    var onHeardLine: ((MicLine.Read) -> Unit)? = null
 
     /** Включён ли голос (настройка экрана; по умолчанию — включён). */
     fun enabled(context: Context): Boolean =
@@ -271,7 +269,7 @@ object AgentVoice {
      * молча не слушает: кнопка и новый вопрос работают и так.
      */
     private fun listenWhileSpeaking(app: Context) {
-        if (!headphones(app)) return
+        if (!hasHeadphones(app)) return
         if (MicRecorder.isRecording) return
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -300,8 +298,8 @@ object AgentVoice {
             val heard = MicRecorder.end()
             // Не перебивали речью — показывать нечего: молча убрать запись.
             if (!triggered || heard == null) return@Thread
-            val line = hearing?.line(heard.first, heard.second) ?: return@Thread
-            main.post { onHeardLine?.invoke(line) }
+            val read = hearing?.read(heard.first, heard.second) ?: return@Thread
+            main.post { onHeardLine?.invoke(read) }
         }.start()
     }
 
@@ -313,7 +311,7 @@ object AgentVoice {
     }
 
     /** Есть ли наушники: закрытый звук — эху взяться не откуда. */
-    private fun headphones(app: Context): Boolean {
+    fun hasHeadphones(app: Context): Boolean {
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         return audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
             it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
