@@ -250,9 +250,17 @@ class AgentService : Service() {
 
     /** Почему самостоятельный прогон оборван не по своим причинам; null — не оборван. */
     private var stopNote: String? = null
+
+    /**
+     * Когда начался идущий суд, мс. Пишется и сбрасывается теперь из прогона,
+     * который идёт в [Dispatchers.Default], а читается на главном
+     * ([onDestroy]), — оттого @Volatile.
+     */
+    @Volatile
     private var judgeStartedAt: Long? = null
 
     /** Отчёт судьи идущего прогона; null — до судьи не дошло. Для строки конца ([SelfJudgeDecision.endHeadline]). */
+    @Volatile
     private var judgedReport: String? = null
 
     /**
@@ -1011,6 +1019,14 @@ class AgentService : Service() {
      * Прогон судьи в службе. С кнопки ([dreamFirst]) — ночь целиком: сначала
      * сон, потом судья, если условия позволяют. Сам ([self]) — только судья:
      * сон у агента свой, по давлению (см. шапку класса).
+     *
+     * ТЯЖЁЛАЯ РАБОТА — НЕ НА ГЛАВНОМ ПОТОКЕ. Ночь и суд уезжают в
+     * [Dispatchers.Default] одним куском: очередь суда строится разбором
+     * словаря по каждой записи, и на главном потоке она держала экран
+     * минуту до падения ANR (стек LemmaDictionary.collect ← analyze ←
+     * JudgeRun.run). На главном остаются только его дела: уведомления,
+     * экран суда ([startCourtScreen]) и чтение ленты разговора ([lastTalk]),
+     * которая пишется на нём же и без замка читаться должна с него же.
      */
     private fun startNight(modelIdentity: String, budgetMs: Long, dreamFirst: Boolean, self: Boolean) {
         val objects = ProcessObjects.get(applicationContext)
@@ -1085,89 +1101,99 @@ class AgentService : Service() {
             var restoreFailure: String? = null
             val report = try {
                 acquireWakeLock(budgetMs)
-                val nightLine = loadForNight()
-                val judged = JudgeLauncher(applicationContext, objects.llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id }
-                    .runAndReport(modelIdentity, budgetMs) { done ->
-                        val now = System.currentTimeMillis()
-                        _state.value = RunState.Running(startedAt, done, now, self)
-                        showProgress(startedAt, done, now)
-                    }
-                judgedReport = judged
-                finishJudgeStatus(SelfJudgeDecision.endHeadline(judged, judged))
-                // Строка о себе — в ночи по кнопке после судьи (см. SelfLineStep);
-                // ночь без кнопки получает её заходом шагов (startNightSteps).
-                // Условия модели переспрашиваются перед вызовом: судья шёл
-                // долго. «Разбор уже идёт» не в счёт — идёт наш.
-                val selfLine = if (dreamFirst) {
-                    val outcome = SelfLineStep.run(db, objects.mediator, objects.llmEngine) {
-                        whyModelCannotRun(applicationContext)
-                    }
-                    noteSelfLine(db, nightAt, outcome)
-                } else {
-                    null
-                }
-                // Зеркало — там же и при тех же условиях, после строки о себе
-                // (см. MirrorStep). Лента читается здесь, на главном потоке:
-                // ход ложится в неё на нём же (ConversationTurns.run), так что
-                // копия снимается без замка хода и без ожидания; пустая — архив
-                // (ConversationTurns.lastTalk).
-                val mirror = if (dreamFirst) {
-                    val outcome = MirrorStep.run(db, objects.llmEngine, nightAt, objects.turns.lastTalk()) {
-                        whyModelCannotRun(applicationContext)
-                    }
-                    noteMirror(db, nightAt, outcome)
-                } else {
-                    null
-                }
-                // Выводы из снов — там же и при тех же условиях, после зеркала
-                // (см. ConclusionStep). Условия модели переспрашиваются перед
-                // каждым вызовом внутри шага.
-                val conclusions = if (dreamFirst) {
-                    // Словарь для проверки выводов — как в ночи без кнопки.
+                // Ночь и суд — вне главного потока: очередь суда строится разбором
+                // словаря на каждую запись, и на главном она держала экран до
+                // ANR. Словарь лемм грузится до суда одним грузом, как перед
+                // ночными шагами ниже: без него «слова разных людей о себе» в
+                // очереди решались бы правилами окончаний — не теми, что днём
+                // при сохранении, и ночной суд расходился бы с дневной проверкой.
+                withContext(Dispatchers.Default) {
+                    val nightLine = loadForNight()
                     withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
-                    val outcome = ConclusionStep.run(db, objects.llmEngine, nightAt) {
-                        whyModelCannotRun(applicationContext)
+                    val judged = JudgeLauncher(applicationContext, objects.llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id }
+                        .runAndReport(modelIdentity, budgetMs) { done ->
+                            val now = System.currentTimeMillis()
+                            _state.value = RunState.Running(startedAt, done, now, self)
+                            withContext(Dispatchers.Main) { showProgress(startedAt, done, now) }
+                        }
+                    judgedReport = judged
+                    finishJudgeStatus(SelfJudgeDecision.endHeadline(judged, judged))
+                    // Строка о себе — в ночи по кнопке после судьи (см. SelfLineStep);
+                    // ночь без кнопки получает её заходом шагов (startNightSteps).
+                    // Условия модели переспрашиваются перед вызовом: судья шёл
+                    // долго. «Разбор уже идёт» не в счёт — идёт наш.
+                    val selfLine = if (dreamFirst) {
+                        val outcome = SelfLineStep.run(db, objects.mediator, objects.llmEngine) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                        noteSelfLine(db, nightAt, outcome)
+                    } else {
+                        null
                     }
-                    noteConclusions(db, nightAt, outcome)
-                } else {
-                    null
-                }
-                // Темы снов — после выводов и при тех же условиях (см. DreamTopicStep).
-                val dreamTopics = if (dreamFirst) {
-                    DreamTopicStep.run(db, objects.llmEngine, nightAt) {
-                        whyModelCannotRun(applicationContext)
+                    // Зеркало — там же и при тех же условиях, после строки о себе
+                    // (см. MirrorStep). Лента читается на главном потоке точечным
+                    // перескоком: ход ложится в неё на нём же (ConversationTurns.run),
+                    // так что копия снимается без замка хода и без ожидания; пустая — архив
+                    // (ConversationTurns.lastTalk).
+                    val mirror = if (dreamFirst) {
+                        val talk = withContext(Dispatchers.Main) { objects.turns.lastTalk() }
+                        val outcome = MirrorStep.run(db, objects.llmEngine, nightAt, talk) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                        noteMirror(db, nightAt, outcome)
+                    } else {
+                        null
                     }
-                } else {
-                    null
-                }
-                // Факты о собеседниках — после тем снов и при тех же условиях (см. FactMarkStep).
-                val facts = if (dreamFirst) {
-                    FactMarkStep.run(db, objects.llmEngine, ChatPrefs.owner(applicationContext)?.key?.id) {
-                        whyModelCannotRun(applicationContext)
+                    // Выводы из снов — там же и при тех же условиях, после зеркала
+                    // (см. ConclusionStep). Условия модели переспрашиваются перед
+                    // каждым вызовом внутри шага.
+                    val conclusions = if (dreamFirst) {
+                        // Словарь для проверки выводов — как в ночи без кнопки.
+                        withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
+                        val outcome = ConclusionStep.run(db, objects.llmEngine, nightAt) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                        noteConclusions(db, nightAt, outcome)
+                    } else {
+                        null
                     }
-                } else {
-                    null
-                }
-                // Устаревшее — сразу за разметкой и при тех же условиях (см. FactAgingStep).
-                val aging = if (dreamFirst) {
-                    withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
-                    FactAgingStep.run(db, objects.llmEngine, ChatPrefs.owner(applicationContext)?.key?.id, LemmaHolder.loaded) {
-                        whyModelCannotRun(applicationContext)
+                    // Темы снов — после выводов и при тех же условиях (см. DreamTopicStep).
+                    val dreamTopics = if (dreamFirst) {
+                        DreamTopicStep.run(db, objects.llmEngine, nightAt) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                    } else {
+                        null
                     }
-                } else {
-                    null
-                }
-                // Куски записей — последними и на дневной загрузке (см.
-                // RecordChunkStep); finally ниже вернёт её ещё раз даром.
-                val chunks = if (dreamFirst) {
-                    backToDay()
-                    RecordChunkStep.run(RecordChunkStore.get(applicationContext), objects.llmEngine, System.currentTimeMillis()) {
-                        whyModelCannotRun(applicationContext)
+                    // Факты о собеседниках — после тем снов и при тех же условиях (см. FactMarkStep).
+                    val facts = if (dreamFirst) {
+                        FactMarkStep.run(db, objects.llmEngine, ChatPrefs.owner(applicationContext)?.key?.id) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                    } else {
+                        null
                     }
-                } else {
-                    null
+                    // Устаревшее — сразу за разметкой и при тех же условиях (см. FactAgingStep).
+                    val aging = if (dreamFirst) {
+                        withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
+                        FactAgingStep.run(db, objects.llmEngine, ChatPrefs.owner(applicationContext)?.key?.id, LemmaHolder.loaded) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                    } else {
+                        null
+                    }
+                    // Куски записей — последними и на дневной загрузке (см.
+                    // RecordChunkStep); finally ниже вернёт её ещё раз даром.
+                    val chunks = if (dreamFirst) {
+                        backToDay()
+                        RecordChunkStep.run(RecordChunkStore.get(applicationContext), objects.llmEngine, System.currentTimeMillis()) {
+                            whyModelCannotRun(applicationContext)
+                        }
+                    } else {
+                        null
+                    }
+                    listOfNotNull(nightLine, judged, selfLine, mirror, conclusions, dreamTopics, facts, aging, chunks).joinToString("\n\n")
                 }
-                listOfNotNull(nightLine, judged, selfLine, mirror, conclusions, dreamTopics, facts, aging, chunks).joinToString("\n\n")
             } catch (failed: NightLoadFailed) {
                 finishJudgeStatus(NIGHT_LOAD_FAILED)
                 NIGHT_LOAD_FAILED
@@ -1215,8 +1241,12 @@ class AgentService : Service() {
     private suspend fun loadForNight(): String {
         val objects = ProcessObjects.get(applicationContext)
         val uri = ModelPrefs.lastModelUri(applicationContext)?.let(Uri::parse) ?: throw NightLoadFailed()
-        currentText = "Загружаю модель для ночи"
-        updateNotificationText()
+        // Уведомление — на главном, точечным перескоком: прогон может идти
+        // в Default, а текст шторки — дело главного потока.
+        withContext(Dispatchers.Main) {
+            currentText = "Загружаю модель для ночи"
+            updateNotificationText()
+        }
         if (!objects.llmEngine.loadModelFromUri(uri, AdapterFile.Role.NIGHT)) throw NightLoadFailed()
         return objects.llmEngine.getNightAdapterReport() ?: throw NightLoadFailed()
     }
@@ -1235,7 +1265,7 @@ class AgentService : Service() {
      * ЧЕГО НЕ УМЕЕТ. Если процесс умер посреди ночи, вернуть некому; после
      * комы модель не загружена вовсе, и первая же загрузка идёт дневной.
      */
-    private suspend fun backToDay() = withContext(NonCancellable) {
+    private suspend fun backToDay() = withContext(NonCancellable + Dispatchers.Default) {
         val uri = ModelPrefs.lastModelUri(applicationContext)?.let(Uri::parse) ?: return@withContext
         ProcessObjects.get(applicationContext).llmEngine.loadModelFromUri(uri, AdapterFile.Role.DAY)
     }

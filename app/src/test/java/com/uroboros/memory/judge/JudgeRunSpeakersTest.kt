@@ -93,7 +93,8 @@ class JudgeRunSpeakersTest {
         { it() }, stickers(records), verdicts, object : MemoryJudge.Llm {
             override suspend fun answer(system: String, request: String) = answer()
         }, MemoryTimeouts(), null,
-    ) { ownerKey }
+        ownerKey = { ownerKey },
+    )
 
     private class MemoryTimeouts : JudgeTimeoutDao {
         private val rows = mutableMapOf<JudgePairIds, JudgeTimeout>()

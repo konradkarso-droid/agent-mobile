@@ -403,8 +403,23 @@ object RiskTrigger {
         otherContent: String,
     ): Boolean {
         if (oneSpeaker == null || otherSpeaker == null || oneSpeaker == otherSpeaker) return false
-        return OwnCorrection.aboutSelf(oneContent) && OwnCorrection.aboutSelf(otherContent)
+        return differentPeopleAboutSelf(oneSpeaker, OwnCorrection.aboutSelf(oneContent), otherSpeaker, OwnCorrection.aboutSelf(otherContent))
     }
+
+    /**
+     * То же правило с уже посчитанным «о себе» — для ночного суда (JudgeRun.queue),
+     * где разбор записи словарём делается один раз на запись, а не заново на
+     * каждую пару: пар квадрат, записей — нет. «О себе» считается
+     * [OwnCorrection.aboutSelf] — то же место, что и у остальных вызовов.
+     */
+    fun differentPeopleAboutSelf(
+        oneSpeaker: PersonKey?,
+        oneAboutSelf: Boolean,
+        otherSpeaker: PersonKey?,
+        otherAboutSelf: Boolean,
+    ): Boolean =
+        oneSpeaker != null && otherSpeaker != null && oneSpeaker != otherSpeaker &&
+            oneAboutSelf && otherAboutSelf
 
     /**
      * Близки ли два текста настолько, что правило вообще берётся их

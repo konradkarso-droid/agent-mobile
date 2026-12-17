@@ -168,7 +168,7 @@ class JudgeLauncher(
     private suspend fun run(modelIdentity: String): JudgeRun = JudgeRun(
         engine::withDeterministicSampling, stickers, verdicts, EngineJudgeLlm(engine), timeouts,
         DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean),
-        ownerKey,
+        ownerKey = ownerKey,
     )
 
     /**
@@ -193,7 +193,7 @@ class JudgeLauncher(
     suspend fun runAndReport(
         modelIdentity: String,
         budgetMs: Long,
-        onProgress: (done: Int) -> Unit = {},
+        onProgress: suspend (done: Int) -> Unit = {},
     ): String {
         carry(modelIdentity)
         return describe(run(modelIdentity).run(fingerprint(modelIdentity), budgetMs, onProgress)) +
