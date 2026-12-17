@@ -168,7 +168,7 @@ class JudgeLauncher(
     private suspend fun run(modelIdentity: String): JudgeRun = JudgeRun(
         engine::withDeterministicSampling, stickers, verdicts, EngineJudgeLlm(engine), timeouts,
         DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean),
-        ownerKey,
+        ownerKey = ownerKey,
     )
 
     /**
