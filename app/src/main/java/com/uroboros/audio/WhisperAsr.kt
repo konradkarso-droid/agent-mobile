@@ -1,5 +1,6 @@
 package com.uroboros.audio
 
+import com.uroboros.audio.android.AudioNative
 import com.uroboros.whisper_lib.WhisperEngine
 
 /**
@@ -26,7 +27,11 @@ import com.uroboros.whisper_lib.WhisperEngine
  */
 class WhisperAsr(private val engine: WhisperEngine? = null) : Engines.AsrEngine {
 
-    override fun transcribe(pcm: DoubleArray): Engines.AsrText {
+    override fun transcribe(pcm: DoubleArray): Engines.AsrText = AudioNative.run {
+        transcribeLocked(pcm)
+    }
+
+    private fun transcribeLocked(pcm: DoubleArray): Engines.AsrText {
         val e = engine ?: return Engines.AsrText(
             null, "модель слов не загружена — см. docs/audio.md, п. 5", "нет", 0,
         )

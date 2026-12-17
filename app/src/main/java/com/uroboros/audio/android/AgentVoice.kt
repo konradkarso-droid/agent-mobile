@@ -8,10 +8,14 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import com.uroboros.ProcessObjects
+import com.uroboros.audio.AudioGate
 import com.uroboros.audio.AudioKind
 import com.uroboros.audio.Engines
 import com.uroboros.audio.MicLine
 import com.uroboros.audio.Speech
+import com.uroboros.safety.SafetyZone
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Голос агента на телефоне: конвейер «закрытый ответ → фразы → синтез →
@@ -151,6 +155,14 @@ object AgentVoice {
             lastMeter = null
             return
         }
+        val zone = ProcessObjects.get(app).watchdog.zone
+        refusal(zone.value)?.let { reason ->
+            current?.on = true
+            current = Cancel().apply { on = true }
+            speaking = false
+            lastMeter = Speech.meter(Speech.Said(null, 0, 0, 0.0, 0.0, null, reason))
+            return
+        }
         // Токен — у каждого ответа свой: прошлый конвейер, оставшись на
         // общем флаге, договорил бы старое поверх нового после сброса.
         current?.on = true
@@ -163,14 +175,19 @@ object AgentVoice {
         Thread {
             val engine = pickEngine(app)
             if (engine == null) {
-                speaking = false
-                lastMeter = Speech.meter(Speech.Said(null, 0, 0, 0.0, 0.0, null, whySilent(app)))
+                if (current === token) {
+                    speaking = false
+                    lastMeter = Speech.meter(Speech.Said(null, 0, 0, 0.0, 0.0, null, whySilent(app)))
+                }
                 return@Thread
             }
-            speak(app, engine, phrases, token)
+            speak(app, engine, phrases, token, zone)
         }.start()
-        listenWhileSpeaking(app)
+        listenWhileSpeaking(app, zone)
     }
+
+    private fun refusal(zone: SafetyZone): String? =
+        (AudioGate.of(zone, speaking = true) as? AudioGate.Decision.Refuse)?.reason
 
     /** Первый эшелон, за ним второй; null — молчим (причина [whySilent]). */
     private fun pickEngine(app: Context): Engines.TtsEngine? {
@@ -197,7 +214,13 @@ object AgentVoice {
     }
 
     /** Конвейер: синтез вперёд на пару фраз, звук следом за ним. */
-    private fun speak(app: Context, engine: Engines.TtsEngine, phrases: List<String>, token: Cancel) {
+    private fun speak(
+        app: Context,
+        engine: Engines.TtsEngine,
+        phrases: List<String>,
+        token: Cancel,
+        zone: StateFlow<SafetyZone>,
+    ) {
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val player = SpeechPlayer(audio)
         val queue = java.util.concurrent.ArrayBlockingQueue<Engines.Spoken>(3)
@@ -208,8 +231,24 @@ object AgentVoice {
         val synth = Thread {
             for (phrase in phrases) {
                 if (token.on) break
+                val reason = refusal(zone.value)
+                if (reason != null) {
+                    interruptedBy = reason
+                    token.on = true
+                    break
+                }
                 val started = System.nanoTime()
-                val spoken = engine.speak(phrase) { token.on }
+                val spoken = engine.speak(phrase) {
+                    if (token.on) {
+                        true
+                    } else {
+                        refusal(zone.value)?.let {
+                            interruptedBy = it
+                            token.on = true
+                        }
+                        token.on
+                    }
+                }
                 synthSeconds[0] += (System.nanoTime() - started) / 1e9
                 if (spoken.reason != null) {
                     // «отменено» — не жалоба; всё остальное — движок молчит
@@ -229,6 +268,10 @@ object AgentVoice {
         try {
             var opened = false
             while (true) {
+                refusal(zone.value)?.let {
+                    interruptedBy = it
+                    token.on = true
+                }
                 if (token.on) break
                 // Синтез кончился и очередь пуста — говорить больше нечего.
                 if (!synth.isAlive && queue.isEmpty()) break
@@ -247,18 +290,20 @@ object AgentVoice {
             }
         } finally {
             player.release()
-            speaking = false
-            lastMeter = Speech.meter(
-                Speech.Said(
-                    engine = engine.name,
-                    spokenPhrases = spokenCount[0],
-                    totalPhrases = phrases.size,
-                    synthSeconds = synthSeconds[0],
-                    audioSeconds = audioSeconds[0],
-                    interruptedBy = interruptedBy,
-                    silentReason = null,
+            if (current === token) {
+                speaking = false
+                lastMeter = Speech.meter(
+                    Speech.Said(
+                        engine = engine.name,
+                        spokenPhrases = spokenCount[0],
+                        totalPhrases = phrases.size,
+                        synthSeconds = synthSeconds[0],
+                        audioSeconds = audioSeconds[0],
+                        interruptedBy = interruptedBy,
+                        silentReason = null,
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -271,7 +316,8 @@ object AgentVoice {
      * объявленные (см. KDoc объекта). Уже идёт запись или нет наушников —
      * молча не слушает: кнопка и новый вопрос работают и так.
      */
-    private fun listenWhileSpeaking(app: Context) {
+    private fun listenWhileSpeaking(app: Context, zone: StateFlow<SafetyZone>) {
+        if (refusal(zone.value) != null) return
         if (!hasHeadphones(app)) return
         if (MicRecorder.isRecording) return
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO)
@@ -283,6 +329,10 @@ object AgentVoice {
             var silenceMs = 0
             var triggered = false
             while (MicRecorder.isRecording && (speaking || triggered)) {
+                if (refusal(zone.value) != null) {
+                    MicRecorder.end()
+                    return@Thread
+                }
                 Thread.sleep(300)
                 val heard = MicRecorder.soFar(AudioKind.SAMPLE_RATE * 6 / 5) ?: break
                 val kind = AudioKind.meter(heard.first, AudioKind.SAMPLE_RATE).kind
