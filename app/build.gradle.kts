@@ -6,6 +6,17 @@ plugins {
 android {
     namespace = "com.uroboros"
     compileSdk = 34
+    // Правка 2026-12-17: тот же пин NDK, что у трёх нативных модулей. Без него
+    // таск :app:stripReleaseDebugSymbols не находит llvm-strip (AGP ищет
+    // свой дефолтный NDK, которого на машине сборки нет — 27.3 ставится только
+    // ради externalNativeBuild библиотек) и сдаётся с тихим предупреждением:
+    // "Unable to strip the following libraries, packaging them as they are".
+    // Проверено первым release-прогоном CI (#1586): все шесть .so, включая
+    // пресобранную libc++_shared.so, уехали в APK нестрипнутыми — 225 МБ
+    // вместо ~65. Пин в app — не прихоть: именно прикладной модуль стрипает
+    // и линкует итоговый APK, библиотечные модули свой NDK на этот шаг
+    // не передают.
+    ndkVersion = "27.3.13750724"
     defaultConfig {
         applicationId = "com.uroboros"
         minSdk = 29
