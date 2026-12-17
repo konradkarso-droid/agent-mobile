@@ -8,7 +8,7 @@ import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.AgentService
 import com.uroboros.ModelPrefs
 import com.uroboros.ProcessObjects
-import com.uroboros.audio.Heard
+import com.uroboros.audio.Heard as AudioHeard
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
@@ -327,8 +327,8 @@ object ChatLink {
         } else null
         val tasks = ProcessObjects.get(app).tasks
         // Просьбы разбираются по словам человека, а не по строке приборов о записи
-        // (Heard.ownerWords): иначе слова из причины молчания движка слов шли за просьбу.
-        val ownerRaw = m.text?.let(Heard::ownerWords)
+        // (AudioHeard.ownerWords): иначе слова из причины молчания движка слов шли за просьбу.
+        val ownerRaw = m.text?.let(AudioHeard::ownerWords)
         val ownerText = ownerRaw.orEmpty()
         val taskText = ownerText.trimStart().let { text ->
             val first = text.takeWhile { !it.isWhitespace() }
