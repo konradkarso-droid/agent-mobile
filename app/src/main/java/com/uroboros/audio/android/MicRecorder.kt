@@ -1,5 +1,7 @@
 package com.uroboros.audio.android
 
+import com.uroboros.audio.PcmTail
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioFormat
@@ -68,6 +70,9 @@ object MicRecorder {
     private val lock = Any()
     private var sink: ArrayList<ShortArray>? = null
     private var startedAt = 0L
+
+    /** Потолок длины записи: дальше слушать нечем, а heap растёт. Объявлено. */
+    const val MAX_RECORD_MS = 60_000L
 
     /** Идёт ли запись — кнопка рисует это состояние. */
     val isRecording: Boolean get() = recording
@@ -159,6 +164,7 @@ object MicRecorder {
                     if (s === chunks) s.add(chunk.copyOf(n))
                 }
                 if (n < 0) break
+                if (SystemClock.elapsedRealtime() - startedAt >= MAX_RECORD_MS) break
             }
             runCatching { record.stop() }
             noise?.let { runCatching { it.release() } }
@@ -214,15 +220,15 @@ object MicRecorder {
      * кнопки. Срез — копия, запись идёт дальше; стереть или закончить её
      * может только [end].
      */
-    fun soFar(): Pair<DoubleArray, Long>? {
+    fun soFar(tailSamples: Int? = null): Pair<DoubleArray, Long>? {
         if (!recording) return null
         val chunks = synchronized(lock) {
             sink?.toList() ?: return null
         }
         val millis = SystemClock.elapsedRealtime() - startedAt
-        val out = DoubleArray(chunks.sumOf { it.size })
-        var pos = 0
-        for (c in chunks) for (s in c) out[pos++] = s / 32768.0
+        // Окно вместо всей записи: прерыванию нужен хвост, а не минуты PCM.
+        val out = if (tailSamples != null) PcmTail.tail(chunks, tailSamples)
+                  else PcmTail.tail(chunks, Int.MAX_VALUE)
         return out to millis
     }
 }
