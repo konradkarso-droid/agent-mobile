@@ -8,6 +8,7 @@ import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.AgentService
 import com.uroboros.ModelPrefs
 import com.uroboros.ProcessObjects
+import com.uroboros.audio.AudioGate
 import com.uroboros.audio.Heard as AudioHeard
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.audio.android.AgentVoice
@@ -1607,6 +1608,11 @@ object ChatLink {
 
     /** Голосовой выход — только после подтверждённой отправки текста. */
     private suspend fun voiceReply(app: Context, job: Job, kept: String, textMessageId: Long): String {
+        val zone = ProcessObjects.get(app).watchdog.zone.value
+        when (val decision = AudioGate.of(zone, speaking = true)) {
+            AudioGate.Decision.Allow -> Unit
+            is AudioGate.Decision.Refuse -> return "молчу — ${decision.reason}"
+        }
         val (ogg, refusal) = voiceOgg(app, kept)
         if (ogg == null) return "не отправлен — ${refusal ?: "кодек не вернул Ogg"}"
         val sent = sendReply(
