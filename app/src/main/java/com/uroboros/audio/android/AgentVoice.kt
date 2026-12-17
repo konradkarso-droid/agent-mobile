@@ -284,9 +284,8 @@ object AgentVoice {
             var triggered = false
             while (MicRecorder.isRecording && (speaking || triggered)) {
                 Thread.sleep(300)
-                val heard = MicRecorder.soFar() ?: break
-                val window = lastWindow(heard.first, AudioKind.SAMPLE_RATE) ?: continue
-                val kind = AudioKind.meter(window, AudioKind.SAMPLE_RATE).kind
+                val heard = MicRecorder.soFar(AudioKind.SAMPLE_RATE * 6 / 5) ?: break
+                val kind = AudioKind.meter(heard.first, AudioKind.SAMPLE_RATE).kind
                 if (!triggered) {
                     speechMs = if (kind == AudioKind.Kind.SPEECH) speechMs + 300 else 0
                     if (speechMs >= 600) {
@@ -307,12 +306,6 @@ object AgentVoice {
     }
 
     /** Хвост записи: последние ~1,2 с — окно суда прибора; null — короче полсекунды. */
-    private fun lastWindow(pcm: DoubleArray, sampleRate: Int): DoubleArray? {
-        if (pcm.size < sampleRate / 2) return null
-        val need = sampleRate * 6 / 5
-        return if (pcm.size <= need) pcm else pcm.copyOfRange(pcm.size - need, pcm.size)
-    }
-
     /** Есть ли наушники: закрытый звук — эху взяться не откуда. */
     fun hasHeadphones(app: Context): Boolean {
         val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
