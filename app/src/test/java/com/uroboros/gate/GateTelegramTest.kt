@@ -104,4 +104,20 @@ class GateTelegramTest {
         assertEquals(null, GateTelegram.chatId(GateTelegram.userKey(412244782L)))
         assertEquals(null, GateTelegram.chatId(PersonKey("tg:chat:")))
     }
+
+    @Test
+    fun `звук качается в своих пределах, а не в конвертных врат`() {
+        // Голосовое в 13647 Б прежде отвергалось: предел был 12 КБ, как у служебного пакета.
+        assertTrue(!GateTelegram.worthFetching(13_647L, GateIntake.Limits.DECLARED.copy(maxBytes = GateIntake.Limits.DECLARED.maxKonvertBytes)))
+        assertTrue(GateTelegram.worthFetching(13_647L, GateTelegram.SOUND_LIMITS))
+        assertTrue(GateTelegram.worthFetching(GateTelegram.SOUND_MAX_BYTES.toLong(), GateTelegram.SOUND_LIMITS))
+        assertTrue(!GateTelegram.worthFetching(GateTelegram.SOUND_MAX_BYTES + 1L, GateTelegram.SOUND_LIMITS))
+        assertTrue(GateTelegram.worthFetching(null, GateTelegram.SOUND_LIMITS))
+    }
+
+    @Test
+    fun `пределы звука меняют только размер, остальное как у врат`() {
+        val d = GateIntake.Limits.DECLARED
+        assertEquals(d.copy(maxBytes = GateTelegram.SOUND_MAX_BYTES), GateTelegram.SOUND_LIMITS)
+    }
 }

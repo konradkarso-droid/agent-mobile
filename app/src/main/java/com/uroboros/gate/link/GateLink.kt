@@ -392,8 +392,8 @@ object GateLink {
     }
 
     /**
-     * Звуковое вложение (голосовое или аудио): скачать в пределах конвертных
-     * пределов, померить приборами (audio.Heard) и пустить в ленту строкой —
+     * Звуковое вложение (голосовое или аудио): скачать в пределах
+     * [GateTelegram.SOUND_MAX_BYTES], померить приборами (audio.Heard) и пустить в ленту строкой —
      * тем же порядком, что документ без подписи (ARCHITECTURE.md §5: тихих
      * потерь не бывает). У голосового строка несёт и вердикт слуха, и при
      * «речь» — слова записи: декод — платформенный шов (audio.android.OpusMediaCodec),
@@ -407,12 +407,12 @@ object GateLink {
      */
     private suspend fun heardSound(app: Context, s: Session, m: GateBotApi.Message, sound: GateBotApi.Doc) {
         val kind = if (m.voice != null) "Голосовое" else "Аудио"
-        if (!GateTelegram.worthFetching(sound.size, KONVERT_LIMITS)) {
-            note("$kind не принято: ${sound.size} Б больше предела врат")
+        if (!GateTelegram.worthFetching(sound.size, GateTelegram.SOUND_LIMITS)) {
+            note("$kind не принято: ${sound.size} Б больше предела звука (${GateTelegram.SOUND_MAX_BYTES} Б)")
             return
         }
         val bytes = try {
-            fetch(s, sound.fileId)
+            fetch(s, sound.fileId, GateTelegram.SOUND_MAX_BYTES)
         } catch (e: IOException) {
             note("$kind не принято: ${GateBotApi.scrub(e.message.orEmpty(), s.token)}")
             return
