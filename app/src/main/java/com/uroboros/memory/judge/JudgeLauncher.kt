@@ -193,7 +193,7 @@ class JudgeLauncher(
     suspend fun runAndReport(
         modelIdentity: String,
         budgetMs: Long,
-        onProgress: (done: Int) -> Unit = {},
+        onProgress: suspend (done: Int) -> Unit = {},
     ): String {
         carry(modelIdentity)
         return describe(run(modelIdentity).run(fingerprint(modelIdentity), budgetMs, onProgress)) +

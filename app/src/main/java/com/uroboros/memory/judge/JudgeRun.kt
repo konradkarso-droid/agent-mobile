@@ -1,6 +1,9 @@
 package com.uroboros.memory.judge
 
 import com.uroboros.memory.nav.AddressSorter
+import com.uroboros.memory.nav.Coordinates
+import com.uroboros.memory.nav.OwnCorrection
+import com.uroboros.memory.nav.PersonKey
 import com.uroboros.llm.GenerationEnd
 import com.uroboros.memory.HOT_LAYERS
 import com.uroboros.memory.HourglassMemory
@@ -159,6 +162,13 @@ class JudgeRun internal constructor(
     private val llm: MemoryJudge.Llm,
     private val timeouts: JudgeTimeoutDao,
     private val direct: PairSieve? = null,
+    /**
+     * «О себе» записи (OwnCorrection.aboutSelf) — тяжёлый разбор словарём на
+     * каждое слово. Приходит функцией, как остальное: прогон не знает ни
+     * словаря, ни телефона, очередь кэширует ответ на построение ([queue]),
+     * а тест подменяет и считает вызовы (JudgeRunTest).
+     */
+    private val selfWord: (Sticker) -> Boolean = { OwnCorrection.aboutSelf(it.content) },
     /** Ключ владельца в канале — для разделения слов разных людей (см. шапку). */
     private val ownerKey: () -> String? = { null },
 ) {
@@ -178,12 +188,14 @@ class JudgeRun internal constructor(
      * (с вердиктом или с нечитаемым ответом), и получает их число за этот
      * прогон. Нужен тому, кто показывает ход работы снаружи: по моменту
      * последнего вызова видно, идёт ли прогон или стоит. Пары, пропущенные
-     * как уже разобранные, и пара, оборванная часовым, его не зовут.
+     * как уже разобранные, и пара, оборванная часовым, его не зовут. Зовётся
+     * suspend: показывающий перекидывает ход в него на главный поток, и этот
+     * перескок — часть прогона, а не отдельная гонка с ним.
      */
     suspend fun run(
         fingerprint: String,
         budgetMs: Long,
-        onProgress: (done: Int) -> Unit = {},
+        onProgress: suspend (done: Int) -> Unit = {},
     ): JudgeRunReport {
         val startedAt = System.currentTimeMillis()
         verdicts.forgetVerdictsOfDeletedStickers()
@@ -386,17 +398,34 @@ class JudgeRun internal constructor(
      * шапку класса). Одна на прогон и на подсчёт остатка, чтобы остаток
      * считался по той же очереди, что и работа, а не по второй, своей.
      *
-     * Основы слов считаются один раз на запись: пар квадрат, записей — нет.
+     * Основы слов, говорящий и «о себе» считаются один раз на запись: пар
+     * квадрат, записей — нет. «О себе» — тяжёлое из трёх: разбор словарём
+     * на каждое слово записи (LemmaDictionary.analyze внутри
+     * OwnCorrection.aboutSelf → PersonForm.of), и без кэша он пересчитывался
+     * бы заново на каждую пару с разными говорящими — на главном потоке
+     * службы это и был стек ANR (LemmaDictionary.collect ← analyze ←
+     * JudgeRun.run). Кэш — на ПОСТРОЕНИЕ очереди ([run] и [hasPending] строят
+     * каждый свою), не на процесс: содержание записи меняется между
+     * прогонами, и кэш на процесс носил бы «о себе» прежнего её текста.
      */
     private fun queue(pool: List<Sticker>): Queue {
         val stems = pool.map { RiskTrigger.significantStems(it.content) }
         val key = ownerKey()
+        val speakerOf = HashMap<Long, PersonKey?>(pool.size)
+        fun speaker(record: Sticker): PersonKey? =
+            speakerOf.getOrPut(record.id) { Coordinates.speakerOf(record, key) }
+        val aboutSelf = HashMap<Long, Boolean>(pool.size)
+        fun selfWords(record: Sticker): Boolean =
+            aboutSelf.getOrPut(record.id) { selfWord(record) }
         val byRing = JudgeRing.entries.associateWith { mutableListOf<Pair<Sticker, Sticker>>() }
         var outside = 0
         for (i in pool.indices) {
             for (k in i + 1 until pool.size) {
                 if (RiskTrigger.bothAgentReports(pool[i].source, pool[k].source)) continue
-                if (RiskTrigger.differentPeopleAboutSelf(pool[i], pool[k], key)) continue
+                if (speaker(pool[i]) != speaker(pool[k]) && RiskTrigger.differentPeopleAboutSelf(
+                        speaker(pool[i]), selfWords(pool[i]), speaker(pool[k]), selfWords(pool[k]),
+                    )
+                ) continue
                 val ring = JudgeSieve.ring(stems[i], stems[k])
                 if (ring == null) {
                     outside++
