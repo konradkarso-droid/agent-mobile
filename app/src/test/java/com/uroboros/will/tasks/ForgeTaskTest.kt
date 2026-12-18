@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -72,5 +73,63 @@ class ForgeTaskTest {
         val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
         assertEquals(0, end.report?.attempts)
         assertEquals("прогон отменён", end.reason)
+    }
+
+    @Test fun `симуляция занимает тот же слот отменяется и не вызывает живую кузницу`() = runBlocking {
+        var realRuns = 0
+        val task = ForgeTask(this, safety, { true }) { _, _, _ -> realRuns++; error("live") }
+        val scenario = ForgeDiagnostic.Scenario.COOLING_FIRST
+        assertTrue(task.startDiagnostic(scenario))
+        val waiting = withTimeout(1000) { task.observation.first { it.thermal == ForgeTask.Thermal.WAITING } }
+        assertEquals(scenario, waiting.diagnostic)
+        assertEquals(ForgeDiagnostic.Calls(), waiting.diagnosticCalls)
+        assertEquals(0, waiting.report!!.attempts)
+        assertFalse(task.start(request))
+        assertFalse(task.startDiagnostic(scenario))
+        task.stop()
+        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        assertEquals(scenario, end.diagnostic)
+        assertEquals(ForgeDiagnostic.Calls(), end.diagnosticCalls)
+        assertEquals(0, realRuns)
+        assertEquals(ForgeTask.Thermal.REFUSED, end.thermal)
+        assertEquals("прогон отменён", end.reason)
+    }
+
+    @Test fun `реальный запрет не запускает даже симуляцию`() = runBlocking {
+        val task = ForgeTask(this, safety, { false }) { _, _, _ -> error("live") }
+        val scenario = ForgeDiagnostic.Scenario.LIMIT
+        assertTrue(task.startDiagnostic(scenario))
+        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        assertEquals(scenario, end.diagnostic)
+        assertEquals(ForgeDiagnostic.Calls(), end.diagnosticCalls)
+        assertNull(end.report)
+        assertTrue(end.reason!!.contains("реальный допуск"))
+    }
+
+    @Test fun `наблюдатель видит RUNNING подставного компилятора и новый живой режим сбрасывает метку`() = runBlocking {
+        var realRuns = 0
+        val task = ForgeTask(this, safety, { true }) { r, cooled, observe ->
+            realRuns++
+            ForgeRun.run(r.designMd, r.auditMapJson, r.newFiles, r.initialDraft,
+                compile = { null }, beforeCompile = cooled, onReport = observe)
+        }
+        val scenario = ForgeDiagnostic.Scenario.LIMIT
+        assertTrue(task.startDiagnostic(scenario))
+        val running = withTimeout(1000) { task.observation.first {
+            it.report?.compilation == ForgeRun.Compilation.RUNNING && it.diagnosticCalls.compiles == 1
+        } }
+        assertEquals(1, running.report!!.attempts)
+        assertEquals(scenario, running.diagnostic)
+        assertEquals(0, running.diagnosticCalls.repairs)
+        assertEquals(0, realRuns)
+        task.stop()
+        withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        yield()
+        assertTrue(task.start(request))
+        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.FINISHED } }
+        assertNull(end.diagnostic)
+        assertEquals(ForgeDiagnostic.Calls(), end.diagnosticCalls)
+        assertTrue(end.report!!.compiled)
+        assertEquals(1, realRuns)
     }
 }

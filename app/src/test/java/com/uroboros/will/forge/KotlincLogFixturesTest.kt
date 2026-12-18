@@ -86,6 +86,23 @@ class KotlincLogFixturesTest {
     }
 
     @Test
+    fun `L1 разбирает сырой живой лог не удаляя шум из показания`() = runBlocking {
+        var compiles = 0
+        val original = "fun main(){val x:Int=\"s\"}"
+        val report = ForgeRun.run("- [x] id:a", "{}", emptyList(), original,
+            compile = { compiles++; realErrLog })
+        assertEquals(1, compiles)
+        assertFalse(report.compiled)
+        assertEquals(ForgeRun.Stop.REPAIR_DISABLED, report.stop)
+        assertEquals(1, report.errors.size)
+        assertEquals("bad.kt", report.errors.single().file)
+        assertEquals(21, report.errors.single().col)
+        assertEquals(original, report.draft)
+        assertTrue(report.draftTested)
+        assertEquals(realErrLog, report.diagnosticLog)
+    }
+
+    @Test
     fun `сбой вызова Termux проходит через L2 как аномалия без модели`() = runBlocking {
         var compiles = 0
         var repairs = 0

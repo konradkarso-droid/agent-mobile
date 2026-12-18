@@ -87,6 +87,7 @@ class ForgeRunTest {
         assertEquals(ForgeRepair.MAX_ATTEMPTS, calls)
         assertEquals(calls, result.attempts)
         assertEquals(calls - 1, repairs)
+        assertEquals(ForgeRun.Stop.LIMIT, result.stop)
         assertFalse(result.compiled)
         assertEquals("fun fixed() = missing", result.draft)
         assertEquals(ForgeRepair.parseErrors(log), result.errors)
@@ -112,6 +113,8 @@ class ForgeRunTest {
         assertEquals(ForgeRepair.parseErrors(log), result.errors)
         assertFalse(result.compiled)
         assertEquals(1, result.attempts)
+        assertEquals(ForgeRun.Stop.COOLING, result.stop)
+        assertTrue(result.draftTested)
         assertNotNull(result.stopReason)
         assertTrue(result.refused.isEmpty())
     }

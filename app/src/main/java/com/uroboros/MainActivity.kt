@@ -176,6 +176,7 @@ import com.uroboros.will.SimplePendingQuerySource
 import com.uroboros.will.TermuxKotlinCompiler
 import com.uroboros.will.tasks.KotlinCodingTask
 import com.uroboros.will.tasks.ForgeTask
+import com.uroboros.will.tasks.ForgeDiagnostic
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.search.LinkOrigin
@@ -3928,6 +3929,12 @@ class MainActivity : AppCompatActivity() {
     private fun renderForge(state: ForgeTask.Observation) {
         val report = state.report
         binding.buttonForgeProbe.isEnabled = state.phase != ForgeTask.Phase.RUNNING
+        val diagnostic = state.diagnostic
+        binding.textForgeMode.text = if (diagnostic == null) "Режим: живой прогон" else
+            "СИМУЛЯЦИЯ: ${diagnostic.title} (без Termux и модели; тепло подставное)"
+        binding.textForgeDiagnosticCalls.visibility = if (diagnostic == null) View.GONE else View.VISIBLE
+        binding.textForgeDiagnosticCalls.text = if (diagnostic == null) "" else
+            "Подставных вызовов: компиляция ${state.diagnosticCalls.compiles} · ремонт ${state.diagnosticCalls.repairs}"
         binding.textForgeGates.text = "Ворота: " + when {
             report == null -> "не проверены"
             report.refused.isNotEmpty() -> "отказов ${report.refused.size}: " + report.refused.joinToString("; ")
@@ -3963,11 +3970,15 @@ class MainActivity : AppCompatActivity() {
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
                 report.stopReason?.let { appendLine("Причина остановки: $it") }
                 report.errors.forEach { appendLine("${it.file}:${it.line}:${it.col}: ${it.message}") }
-                report.diagnosticLog?.let { appendLine("stderr последнего вызова kotlinc:\n$it") }
+                report.diagnosticLog?.let {
+                    val source = if (diagnostic == null) "stderr последнего вызова kotlinc" else "Подставной stderr"
+                    appendLine("$source:\n$it")
+                }
                 appendLine("Черновик: " + if (report.draft.isBlank()) "нет" else if (report.draftTested) "1, последний испытанный" else "1, ещё не испытан")
                 appendLine(report.draft)
             }
-            append("CI и проверка поведения программы — отдельно.")
+            append(if (diagnostic == null) "CI и проверка поведения программы — отдельно."
+                else "Симуляция проверяет отчёт, не сборку программы и не датчик температуры.")
         }
     }
 
@@ -3975,7 +3986,12 @@ class MainActivity : AppCompatActivity() {
     private fun chooseForgeProbe() {
         AlertDialog.Builder(this).setTitle("Проба Кузницы")
             .setItems(arrayOf("Исправный фрагмент", "Ошибка kotlinc и ремонт",
-                "Незакрытый пункт", "Необъявленный слой", "Цикл зависимостей")) { _, choice ->
+                "Незакрытый пункт", "Необъявленный слой", "Цикл зависимостей",
+                "Симуляция редких состояний…")) { _, choice ->
+                if (choice == 5) {
+                    chooseForgeDiagnostic()
+                    return@setItems
+                }
                 val design = when (choice) {
                     2 -> "- [ ] id:sample"
                     4 -> "- [x] id:a depends:b\n- [x] id:b depends:a"
@@ -3988,6 +4004,16 @@ class MainActivity : AppCompatActivity() {
                     design, audit, listOf(sample), draft,
                     "Тестовый фрагмент: функция answer должна возвращать целое число 42."))
                 if (!started) Toast.makeText(this, "Кузница уже работает", Toast.LENGTH_SHORT).show()
+            }.show()
+    }
+
+    /** Фиксированные сценарии, явно отличимые от живого запуска даже после завершения. */
+    private fun chooseForgeDiagnostic() {
+        val scenarios = ForgeDiagnostic.Scenario.entries
+        AlertDialog.Builder(this).setTitle("Симуляция Кузницы (без компилятора)")
+            .setItems(scenarios.map { it.title }.toTypedArray()) { _, choice ->
+                if (!processObjects.forge.startDiagnostic(scenarios[choice]))
+                    Toast.makeText(this, "Кузница уже работает", Toast.LENGTH_SHORT).show()
             }.show()
     }
 

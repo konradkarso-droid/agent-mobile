@@ -69,7 +69,8 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
-        while (report.attempts < ForgeRepair.MAX_ATTEMPTS) {
+        // Единственный выход по потолку — после подтверждённой ошибки и до ремонта.
+        while (true) {
             if (!beforeCompile()) return finish(Stop.COOLING, "компиляция остановлена тепловым гейтом")
             report = report.copy(attempts = report.attempts + 1, compilation = Compilation.RUNNING)
             onReport(report)
@@ -107,6 +108,5 @@ object ForgeRun {
                 return finish(Stop.REPAIR_STOPPED, "ремонт не вернул новый Kotlin-черновик по схеме")
             candidate = checkNotNull(revised)
         }
-        return finish(Stop.LIMIT, "исчерпан потолок попыток")
     }
 }
