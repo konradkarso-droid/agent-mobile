@@ -46,3 +46,10 @@ FetchContent_Declare(onnxruntime
 )
 
 add_subdirectory(sherpa-onnx ${CMAKE_CURRENT_BINARY_DIR}/sherpa)
+
+# Sherpa 1.13.8 на Android API >= 27 безусловно ссылается на NNAPI API.
+# CPU-only ORT не экспортирует его: локальный адаптер сообщает об отсутствии
+# провайдера, чтобы sherpa штатно продолжил на CPU. Подмодуль не изменяем.
+if(ANDROID)
+  target_sources(sherpa-onnx-core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/ort_cpu_only_nnapi.cc")
+endif()
