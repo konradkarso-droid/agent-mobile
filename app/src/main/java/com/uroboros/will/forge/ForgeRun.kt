@@ -26,7 +26,7 @@ object ForgeRun {
         val stopReason: String? = null,
         val compilation: Compilation = Compilation.NOT_STARTED,
         val draftTested: Boolean = false,
-        /** Последний stderr испытанного черновика, не причина отказа среды. */
+        /** Последний stderr вызова, включая аномалию; errors относятся к сохранённому черновику. */
         val diagnosticLog: String? = null,
     )
 
@@ -80,20 +80,21 @@ object ForgeRun {
                 return finish(Stop.COMPILER, refusal.message ?: "компилятор отказал")
             }
             val errors = log?.let(ForgeRepair::parseErrors).orEmpty()
+            val anomaly = ForgeRepair.isAnomaly(failed = log != null, errors = errors)
+            // Например, "no source files" не доказывает даже попытку проверить
+            // исходник. Не замещаем испытанный текст/его ошибки кандидатом;
+            // сам непрочитанный stderr сохраняем как отдельное показание.
+            if (anomaly) {
+                report = report.copy(compilation = Compilation.UNRECOGNIZED, diagnosticLog = log)
+                return finish(Stop.NO_DIAGNOSTICS, "kotlinc вернул не-null лог без распознанных ошибок; формат или среда требуют проверки")
+            }
             report = report.copy(
                 compiled = log == null, errors = errors, draft = candidate,
                 draftTested = true, diagnosticLog = log,
-                compilation = when {
-                    log == null -> Compilation.SUCCEEDED
-                    errors.isEmpty() -> Compilation.UNRECOGNIZED
-                    else -> Compilation.FAILED
-                },
+                compilation = if (log == null) Compilation.SUCCEEDED else Compilation.FAILED,
             )
             onReport(report)
             if (log == null) return finish()
-            // Аномалия — даже если ремонт выключен.
-            if (errors.isEmpty())
-                return finish(Stop.NO_DIAGNOSTICS, "kotlinc вернул не-null лог без распознанных ошибок; формат или среда требуют проверки")
             if (repair == null) return finish(Stop.REPAIR_DISABLED, "ремонт выключен")
             if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                 return finish(Stop.LIMIT, "исчерпан потолок попыток")

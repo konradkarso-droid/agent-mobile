@@ -68,7 +68,7 @@ class ForgeRunTest {
             inputs.add(it); if (it == "fun fixed() = 42") null else log
         }, repair = { prompt ->
             repairs++
-            assertTrue(prompt.contains("/tmp/Sample.kt:1: Unresolved reference: x"))
+            assertTrue(prompt.contains("/tmp/Sample.kt:1:12: Unresolved reference: x"))
             assertTrue(prompt.contains("broken"))
             "fun fixed() = 42"
         })
@@ -229,8 +229,8 @@ class ForgeRunTest {
             assertTrue(it == original || it == repaired)
             if (it == repaired) null else stderr
         }, repair = { prompt ->
-            assertTrue(prompt.contains("ForgeProbe.kt:1: unresolved reference 'missing'."))
-            assertTrue(prompt.contains("ForgeProbe.kt:2: return type mismatch:"))
+            assertTrue(prompt.contains("ForgeProbe.kt:1:21: unresolved reference 'missing'."))
+            assertTrue(prompt.contains("ForgeProbe.kt:2:22: return type mismatch:"))
             repaired
         })
         assertEquals(2, calls.size)

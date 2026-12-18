@@ -3943,7 +3943,7 @@ class MainActivity : AppCompatActivity() {
                 ForgeRun.Compilation.REFUSED -> "инструмент отказал"
             }
             "Компиляция: $status · попыток ${report.attempts}/${ForgeRepair.MAX_ATTEMPTS}" +
-                " · ошибок последнего испытания ${report.errors.size}"
+                " · ошибок сохранённого черновика ${report.errors.size}"
         }
         binding.textForgeThermal.text = "Тепловой гейт: " + when (state.thermal) {
             ForgeTask.Thermal.NOT_CHECKED -> "не проверен"
@@ -3962,8 +3962,8 @@ class MainActivity : AppCompatActivity() {
             if (report != null) {
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
                 report.stopReason?.let { appendLine("Причина остановки: $it") }
-                report.errors.forEach { appendLine("${it.file}:${it.line}: ${it.message}") }
-                report.diagnosticLog?.let { appendLine("stderr kotlinc:\n$it") }
+                report.errors.forEach { appendLine("${it.file}:${it.line}:${it.col}: ${it.message}") }
+                report.diagnosticLog?.let { appendLine("stderr последнего вызова kotlinc:\n$it") }
                 appendLine("Черновик: " + if (report.draft.isBlank()) "нет" else if (report.draftTested) "1, последний испытанный" else "1, ещё не испытан")
                 appendLine(report.draft)
             }
