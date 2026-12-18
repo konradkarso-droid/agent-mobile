@@ -37,11 +37,12 @@ set(SHERPA_ONNX_ENABLE_WEBSOCKET OFF CACHE BOOL "" FORCE)
 # Подмена ORT на CPU-only сборку кузницы (релиз ort-cpu-1.28.2): без NNAPI EP
 # и ML-опсов, contrib и полный opset сохранены. FetchContent-объявление ДО
 # add_subdirectory: первое объявление выигрывает, пин SHA256 не даёт молча
-# подменить содержимое. Размер 6764071 байт против 22249560 официального.
+# подменить содержимое. Размер 6777154 байт против 22249560 официального;
+# хэш — пересборка релиза после #301 (в паке все session-заголовки).
 include(FetchContent)
 FetchContent_Declare(onnxruntime
   URL https://github.com/konradkarso-droid/agent-mobile/releases/download/ort-cpu-1.28.2/onnxruntime-android-arm64-cpu-only-1.28.2.zip
-  URL_HASH SHA256=68c328578251b4f32022392534790a2d6c90313571d678840f73b0e8160d731d
+  URL_HASH SHA256=b0e60037816a1feefd0e36fa59698314fcfb8200c8810ee2da13140ed71439e5
 )
 
 add_subdirectory(sherpa-onnx ${CMAKE_CURRENT_BINARY_DIR}/sherpa)
