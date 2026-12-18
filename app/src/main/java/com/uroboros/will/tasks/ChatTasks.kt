@@ -318,6 +318,15 @@ internal class ChatTasks(
                 if (!cooled()) return
                 raw = infer(instruction, JSONObject().put("поручение", request).put("контекст", row.getString("context")).toString())
                 plan = raw?.let { ChatTaskPlan.validate(it, queries.size) }
+                // Ремонт вместо немедленного отказа: один целевой второй проход,
+                // чтобы не гонять модель полным re-plan после паузы/повтора.
+                if (plan == null && raw != null) {
+                    if (!cooled()) return
+                    val raw2 = infer(ChatTaskPlan.repairInstruction(raw, queries.size),
+                        JSONObject().put("поручение", request).toString())
+                    plan = raw2?.let { ChatTaskPlan.validate(it, queries.size) }
+                    if (plan != null) raw = raw2
+                }
             }
             if (plan == null) {
                 synchronized(this) { if (current()) {
@@ -353,9 +362,10 @@ internal class ChatTasks(
                 test = StepTest { result -> StepOutcome(!result.isNullOrBlank(), !result.isNullOrBlank(), tool,
                     awaitingFirstAttempt = result == null) },
                 operate = StepOperate { _, _ ->
+                    // Тепловой гейт на каждый шаг: модель/компиляция не молотят в нагрев.
+                    if (!cooled()) return@StepOperate null
                     when (tool) {
                         "document" -> {
-                            if (!cooled()) return@StepOperate null
                             val source = row.optJSONObject("source")
                             val content = ChatDocuments.local(request, source, allowRead = recipient != null) ?: run {
                                 require(modelReady()) { "Для свободной правки или сочинения текста загрузите модель" }
