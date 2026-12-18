@@ -49,7 +49,7 @@ class ForgeWiringTest {
             if (draft == "fun fixed() = 42") CompileResult.Success("") else CompileResult.CompileFailure("", log, 1)
         }, { prompt, material ->
             yield()
-            assertTrue(prompt.contains("/tmp/Sample.kt:1: Unresolved reference: x"))
+            assertTrue(prompt.contains("/tmp/Sample.kt:1:2: Unresolved reference: x"))
             assertEquals("material", material)
             events += "repair"
             "fun fixed() = 42"
