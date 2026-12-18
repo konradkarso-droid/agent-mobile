@@ -106,14 +106,21 @@ jobs:
           sha256sum onnxruntime-android-arm64-cpu-only-1.28.2.zip
 
       # Идемпотентно: повторный запуск заменяет релиз, а не плодит второй.
+      - name: Upload zip as artifact (backup)
+        uses: actions/upload-artifact@v4
+        with:
+          name: onnxruntime-cpu-only
+          path: ort/onnxruntime-android-arm64-cpu-only-1.28.2.zip
+          retention-days: 7
+
       - name: Publish to release ort-cpu-1.28.2
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd ort
           SIZE=$(stat -c %s onnxruntime-android-arm64-cpu-only-1.28.2.zip)
-          gh release delete ort-cpu-1.28.2 --yes --cleanup-tag || true
-          gh release create ort-cpu-1.28.2 \
+          gh release delete ort-cpu-1.28.2 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create ort-cpu-1.28.2 --repo "$GITHUB_REPOSITORY" \
             onnxruntime-android-arm64-cpu-only-1.28.2.zip \
             --title "onnxruntime 1.28.2 — Android arm64, CPU-only" \
             --notes "Замена официального onnxruntime-android-1.28.2.zip (22.2 МБ): без NNAPI EP и ML-опсов. Contrib-опсы и полный opset сохранены. NDK 27.3.13750724, cmake 3.31.4, STL c++_shared — те же, что у tts_lib. Размер: ${SIZE} байт."
