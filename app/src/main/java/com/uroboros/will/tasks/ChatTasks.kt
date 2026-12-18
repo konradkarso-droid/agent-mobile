@@ -2,8 +2,6 @@ package com.uroboros.will.tasks
 
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
-import com.uroboros.safety.SafetyZone
-import kotlinx.coroutines.flow.first
 import com.uroboros.search.*
 import com.uroboros.will.*
 import kotlinx.coroutines.*
@@ -265,9 +263,8 @@ internal class ChatTasks(
             it.optInt("version") == version && it.getString("id") == row.getString("id")
         } == true }
         suspend fun cooled(): Boolean {
-            if (watchdog.zone.value != SafetyZone.COMFORT) {
+            awaitTaskComfort(watchdog, ::current) {
                 synchronized(this) { if (current()) save(key, row.put("cooling", true)) }
-                watchdog.zone.first { it == SafetyZone.COMFORT || !current() }
             }
             if (row.optBoolean("cooling")) synchronized(this) {
                 if (current()) {

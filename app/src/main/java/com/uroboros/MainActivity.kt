@@ -175,6 +175,9 @@ import com.uroboros.util.wordSpots
 import com.uroboros.will.SimplePendingQuerySource
 import com.uroboros.will.TermuxKotlinCompiler
 import com.uroboros.will.tasks.KotlinCodingTask
+import com.uroboros.will.tasks.ForgeTask
+import com.uroboros.will.forge.ForgeRun
+import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.search.LinkOrigin
 import com.uroboros.search.MAX_QUERY_LENGTH
 import com.uroboros.search.SearchCommand
@@ -3921,6 +3924,63 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Отдельные показания в существующей диагностике, не текст прогресса чата. */
+    private fun renderForge(state: ForgeTask.Observation) {
+        val report = state.report
+        binding.buttonForgeProbe.isEnabled = state.phase != ForgeTask.Phase.RUNNING
+        binding.textForgeGates.text = "Ворота: " + when {
+            report == null -> "не проверены"
+            report.stop == ForgeRun.Stop.GATES -> "отказ: " + report.refused.joinToString("; ")
+            else -> "пройдены"
+        }
+        binding.textForgeCompile.text = if (report == null) "Компиляция: не начата" else
+            "Компиляция: " + (if (report.compiled) "успех" else "успех не подтверждён") +
+                " · ошибок ${report.errors.size} · попыток ${report.attempts}/${ForgeRepair.MAX_ATTEMPTS}"
+        binding.textForgeThermal.text = "Тепловой гейт: " + when (state.thermal) {
+            ForgeTask.Thermal.NOT_CHECKED -> "не проверен"
+            ForgeTask.Thermal.WAITING -> "жду остывания"
+            ForgeTask.Thermal.ALLOWED -> "допуск получен"
+            ForgeTask.Thermal.REFUSED -> "отказ"
+        }
+        binding.textForgeReport.text = buildString {
+            appendLine("Кузница: " + when (state.phase) {
+                ForgeTask.Phase.IDLE -> "прогон не запущен"
+                ForgeTask.Phase.RUNNING -> "прогон идёт"
+                ForgeTask.Phase.FINISHED -> "прогон завершён"
+                ForgeTask.Phase.STOPPED -> "прогон остановлен"
+            })
+            state.reason?.let { appendLine(it) }
+            if (report != null) {
+                appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
+                if (report.stop != ForgeRun.Stop.GATES) report.refused.forEach { appendLine(it) }
+                report.errors.forEach { appendLine("${it.file}:${it.line}: ${it.message}") }
+                appendLine("Черновик: " + if (report.draft.isNotBlank()) "1" else "0")
+                appendLine(report.draft)
+            }
+            append("CI и проверка поведения программы — отдельно.")
+        }
+    }
+
+    /** Диагностическая проба компилирует только выбранный пример; не запускает его и не пушит. */
+    private fun chooseForgeProbe() {
+        AlertDialog.Builder(this).setTitle("Проба Кузницы")
+            .setItems(arrayOf("Исправный фрагмент", "Ошибка kotlinc и ремонт",
+                "Незакрытый пункт", "Необъявленный слой", "Цикл зависимостей")) { _, choice ->
+                val design = when (choice) {
+                    2 -> "- [ ] id:sample"
+                    4 -> "- [x] id:a depends:b\n- [x] id:b depends:a"
+                    else -> "- [x] id:sample depends:design\n- [x] id:design"
+                }
+                val sample = "will/forge/Sample.kt"
+                val audit = if (choice == 3) "{}" else "{\"$sample\":\"L1\"}"
+                val draft = if (choice == 1) "fun answer(): Int = missing" else "fun answer(): Int = 42"
+                val started = processObjects.forge.start(ForgeTask.Request(
+                    design, audit, listOf(sample), draft,
+                    "Тестовый фрагмент: функция answer должна возвращать целое число 42."))
+                if (!started) Toast.makeText(this, "Кузница уже работает", Toast.LENGTH_SHORT).show()
+            }.show()
+    }
+
     /**
      * Раскрыть или свернуть шторку с диагностикой.
      *
@@ -4841,6 +4901,10 @@ class MainActivity : AppCompatActivity() {
         // Память, сторож и движок — одни на процесс, см. ProcessObjects. Экран,
         // созданный заново, получает те же объекты, а не заводит свои.
         processObjects = ProcessObjects.get(applicationContext)
+        binding.buttonForgeProbe.setOnClickListener { chooseForgeProbe() }
+        lifecycleScope.launch {
+            processObjects.forge.observation.collect { renderForge(it) }
+        }
         lifecycleScope.launch {
             processObjects.tasks.appStatus.collect { task ->
                 if (task != null) journal.showTask(task.id, task.question, task.answer)
@@ -4929,6 +4993,7 @@ class MainActivity : AppCompatActivity() {
             // что-то ещё успело бы пройти через гейт.
             EmergencyStop.triggerManual("Остановлено вручную кнопкой на экране.")
             toteJob?.cancel()
+            processObjects.forge.stop()
             AgentService.stop(applicationContext)
             Toast.makeText(this, "Аварийный стоп взведён", Toast.LENGTH_SHORT).show()
         }
