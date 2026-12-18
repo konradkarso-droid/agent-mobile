@@ -255,4 +255,5 @@ will/forge/ForgeGates.kt
 will/forge/ForgeRepair.kt
 will/forge/ForgeRun.kt
 will/tasks/ForgeTask.kt
+will/tasks/ForgeDiagnostic.kt
 will/tasks/TaskReview.kt

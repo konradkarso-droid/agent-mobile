@@ -269,6 +269,26 @@
                     android:textAllCaps="false"/>
 
                 <TextView
+                    android:id="@+id/textForgeMode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    android:textColor="#3A6470"
+                    android:textIsSelectable="true"/>
+
+                <TextView
+                    android:id="@+id/textForgeDiagnosticCalls"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp"
+                    android:textColor="#3A6470"
+                    android:visibility="gone"
+                    android:textIsSelectable="true"/>
+
+                <TextView
                     android:id="@+id/textForgeGates"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
