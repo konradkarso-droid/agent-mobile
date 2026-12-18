@@ -96,4 +96,14 @@ internal object ChatTaskPlan {
         steps
     }.getOrNull()
 
+
+    /**
+     * Короткий промпт ремонта плана: схема + прежний ответ срезом. Второй проход
+     * чинит формат, а не пересочиняет план с нуля — меньше токенов и вызовов.
+     */
+    fun repairInstruction(previous: String, webCount: Int): String =
+        "Прежний план не прошёл проверку. Верни исправленный JSON-массив из 1–3 объектов " +
+            "с полями tool и goal; tool только memory, web или write; последний пункт write; " +
+            "goal от 3 до 180 знаков; пунктов web ровно $webCount. " +
+            "Прежний ответ: " + previous.take(600)
 }
