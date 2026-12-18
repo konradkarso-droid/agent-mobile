@@ -77,7 +77,7 @@ internal class ForgeTask(
                     test = StepTest { report ->
                         val success = report?.let { it.compiled && it.refused.isEmpty() } == true
                         StepOutcome(success, success, report?.stop?.name ?: "forge",
-                            detail = report?.refused?.joinToString("; ").orEmpty(), awaitingFirstAttempt = report == null)
+                            detail = report?.let { (it.refused + listOfNotNull(it.stopReason)).joinToString("; ") }.orEmpty(), awaitingFirstAttempt = report == null)
                     },
                     operate = StepOperate { _, _ ->
                         runForge(request, ::cooled) { report -> publish { it.copy(report = report) } }

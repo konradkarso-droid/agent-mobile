@@ -21,7 +21,7 @@ class ForgeTaskTest {
             runs++
             ForgeRun.run(r.designMd, r.auditMapJson, r.newFiles, r.initialDraft,
                 compile = { compiles++; "e: /tmp/S.kt:1:2 ошибка" },
-                beforeCompile = cooled, repair = { "fixed" }, onReport = observe)
+                beforeCompile = cooled, repair = { "fun fixed() = 42" }, onReport = observe)
         }
         assertTrue(task.start(request))
         val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }

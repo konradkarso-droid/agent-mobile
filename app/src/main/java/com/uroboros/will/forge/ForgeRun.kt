@@ -1,6 +1,18 @@
 package com.uroboros.will.forge
 
-/** Чистый suspend-конвейер: граф и ворота раньше затрат; ремонт ограничен здесь, не в шве. */
+import com.uroboros.util.PromptBudget
+
+/**
+ * Чистый suspend-конвейер: граф и ворота раньше затрат; ремонт ограничен здесь.
+ * Не пушит, не гоняет CI, не исполняет и не верифицирует поведение программы.
+ * Только null компилятора подтверждает сборку; новый/неразобранный формат stderr
+ * даёт NO_DIAGNOSTICS с самим логом, не успех и не запрос модели.
+ * Ремонт best-effort: отбраковка явно мусорного ответа не доказывает синтаксис
+ * или сохранность смысла; нераспознанную (даже настоящую) ошибку не чиним.
+ * Объём ограничен до дорогих операций, без тихой обрезки. Уже выделенную
+ * вызывающим память и OOM внутри компилятора этот лимит не контролирует.
+ * Отсутствие Termux L1 не определяет: L2 обязан вернуть явный CompilerRefusal.
+ */
 object ForgeRun {
     data class ForgeReport(
         val refused: List<String>,
@@ -8,11 +20,24 @@ object ForgeRun {
         val compiled: Boolean,
         val attempts: Int,
         val errors: List<ForgeRepair.ForgeError>,
+        /** Последний испытанный черновик; до испытания — исходный, если в лимите. */
         val draft: String,
         val stop: Stop? = null,
+        val stopReason: String? = null,
+        val compilation: Compilation = Compilation.NOT_STARTED,
+        val draftTested: Boolean = false,
+        /** Последний stderr испытанного черновика, не причина отказа среды. */
+        val diagnosticLog: String? = null,
     )
 
-    enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT }
+    enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE }
+    enum class Compilation { NOT_STARTED, RUNNING, SUCCEEDED, FAILED, UNRECOGNIZED, REFUSED }
+
+    // Тот же уже объявленный (не измеренный) бюджет компонента, а не новый порог.
+    const val MAX_DRAFT_BYTES = PromptBudget.DEFAULT_MAX_COMPONENT_BYTES
+
+    private fun fitsDraft(draft: String): Boolean =
+        draft.length <= MAX_DRAFT_BYTES && PromptBudget.fits(draft, MAX_DRAFT_BYTES)
 
     /** Отказ среды, не ошибка исходника. Не превращать в промпт ремонта. */
     class CompilerRefusal(message: String) : Exception(message)
@@ -30,35 +55,56 @@ object ForgeRun {
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
             ForgeGates.gates(designMd, auditMapJson, newFiles)
-        var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), initialDraft)
+        val fits = fitsDraft(initialDraft)
+        var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "")
         fun finish(stop: Stop? = null, reason: String? = null): ForgeReport {
-            report = report.copy(stop = stop, refused = report.refused + listOfNotNull(reason))
+            report = report.copy(stop = stop, stopReason = reason)
             onReport(report)
             return report
         }
         if (refused.isNotEmpty()) return finish(Stop.GATES)
+        if (!fits) return finish(Stop.SIZE, "исходный черновик превышает $MAX_DRAFT_BYTES байт UTF-8; компиляции не было")
         onReport(report)
 
+        // Кандидат живёт только до следующего результата. Пока не испытан,
+        // он не перетирает отчёт с последним проверенным черновиком и ошибками.
+        var candidate = initialDraft
         while (report.attempts < ForgeRepair.MAX_ATTEMPTS) {
             if (!beforeCompile()) return finish(Stop.COOLING, "компиляция остановлена тепловым гейтом")
-            report = report.copy(attempts = report.attempts + 1)
+            report = report.copy(attempts = report.attempts + 1, compilation = Compilation.RUNNING)
             onReport(report)
             val log = try {
-                compile(report.draft)
+                compile(candidate)
             } catch (refusal: CompilerRefusal) {
+                report = report.copy(compilation = Compilation.REFUSED)
                 return finish(Stop.COMPILER, refusal.message ?: "компилятор отказал")
             }
-            report = report.copy(compiled = log == null, errors = log?.let(ForgeRepair::parseErrors).orEmpty())
+            val errors = log?.let(ForgeRepair::parseErrors).orEmpty()
+            report = report.copy(
+                compiled = log == null, errors = errors, draft = candidate,
+                draftTested = true, diagnosticLog = log,
+                compilation = when {
+                    log == null -> Compilation.SUCCEEDED
+                    errors.isEmpty() -> Compilation.UNRECOGNIZED
+                    else -> Compilation.FAILED
+                },
+            )
             onReport(report)
             if (log == null) return finish()
+            // Аномалия — даже если ремонт выключен.
+            if (errors.isEmpty())
+                return finish(Stop.NO_DIAGNOSTICS, "kotlinc вернул не-null лог без распознанных ошибок; формат или среда требуют проверки")
             if (repair == null) return finish(Stop.REPAIR_DISABLED, "ремонт выключен")
-            val prompt = ForgeRepair.repairPrompt(report.errors, report.draft, report.attempts)
-                ?: return finish(Stop.NO_DIAGNOSTICS, "нет распознанных ошибок kotlinc для ремонта")
             if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                 return finish(Stop.LIMIT, "исчерпан потолок попыток")
+            val prompt = ForgeRepair.repairPrompt(report.errors, report.draft, report.attempts)
+                ?: return finish(Stop.REPAIR_STOPPED, "не получен промпт ремонта")
             val revised = repair(prompt)
-            if (revised.isNullOrBlank()) return finish(Stop.REPAIR_STOPPED, "ремонт не вернул исправленный черновик")
-            report = report.copy(draft = revised)
+            if (revised != null && !fitsDraft(revised))
+                return finish(Stop.SIZE, "кандидат ремонта превышает $MAX_DRAFT_BYTES байт UTF-8; не испытан")
+            if (!ForgeRepair.isRepairCandidate(revised, report.draft))
+                return finish(Stop.REPAIR_STOPPED, "ремонт не вернул новый Kotlin-черновик по схеме")
+            candidate = checkNotNull(revised)
         }
         return finish(Stop.LIMIT, "исчерпан потолок попыток")
     }

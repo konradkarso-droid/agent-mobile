@@ -3930,12 +3930,21 @@ class MainActivity : AppCompatActivity() {
         binding.buttonForgeProbe.isEnabled = state.phase != ForgeTask.Phase.RUNNING
         binding.textForgeGates.text = "Ворота: " + when {
             report == null -> "не проверены"
-            report.stop == ForgeRun.Stop.GATES -> "отказ: " + report.refused.joinToString("; ")
-            else -> "пройдены"
+            report.refused.isNotEmpty() -> "отказов ${report.refused.size}: " + report.refused.joinToString("; ")
+            else -> "пройдены · отказов 0"
         }
-        binding.textForgeCompile.text = if (report == null) "Компиляция: не начата" else
-            "Компиляция: " + (if (report.compiled) "успех" else "успех не подтверждён") +
-                " · ошибок ${report.errors.size} · попыток ${report.attempts}/${ForgeRepair.MAX_ATTEMPTS}"
+        binding.textForgeCompile.text = if (report == null) "Компиляция: не начата" else {
+            val status = when (report.compilation) {
+                ForgeRun.Compilation.NOT_STARTED -> "не начата"
+                ForgeRun.Compilation.RUNNING -> if (state.phase == ForgeTask.Phase.STOPPED) "вызов прерван, результат не получен" else "идёт"
+                ForgeRun.Compilation.SUCCEEDED -> "скомпилировано чисто"
+                ForgeRun.Compilation.FAILED -> if (report.stop == ForgeRun.Stop.LIMIT) "исчерпаны попытки" else "ошибка компиляции"
+                ForgeRun.Compilation.UNRECOGNIZED -> "АНОМАЛИЯ: лог без распознанных ошибок"
+                ForgeRun.Compilation.REFUSED -> "инструмент отказал"
+            }
+            "Компиляция: $status · попыток ${report.attempts}/${ForgeRepair.MAX_ATTEMPTS}" +
+                " · ошибок последнего испытания ${report.errors.size}"
+        }
         binding.textForgeThermal.text = "Тепловой гейт: " + when (state.thermal) {
             ForgeTask.Thermal.NOT_CHECKED -> "не проверен"
             ForgeTask.Thermal.WAITING -> "жду остывания"
@@ -3952,9 +3961,10 @@ class MainActivity : AppCompatActivity() {
             state.reason?.let { appendLine(it) }
             if (report != null) {
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
-                if (report.stop != ForgeRun.Stop.GATES) report.refused.forEach { appendLine(it) }
+                report.stopReason?.let { appendLine("Причина остановки: $it") }
                 report.errors.forEach { appendLine("${it.file}:${it.line}: ${it.message}") }
-                appendLine("Черновик: " + if (report.draft.isNotBlank()) "1" else "0")
+                report.diagnosticLog?.let { appendLine("stderr kotlinc:\n$it") }
+                appendLine("Черновик: " + if (report.draft.isBlank()) "нет" else if (report.draftTested) "1, последний испытанный" else "1, ещё не испытан")
                 appendLine(report.draft)
             }
             append("CI и проверка поведения программы — отдельно.")

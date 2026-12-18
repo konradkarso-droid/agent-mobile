@@ -4,7 +4,14 @@ import com.uroboros.util.PromptBudget
 import com.uroboros.will.CompileResult
 import com.uroboros.will.TermuxKotlinCompiler
 
-/** Шов к настоящему kotlinc и модели; ожидание и бюджет остаются снаружи L1. */
+/**
+ * Шов к настоящему kotlinc и модели; охлаждение и бюджет остаются снаружи L1.
+ * Не пушит/не гоняет CI, не запускает код и не проверяет его смысл на устройстве.
+ * Отсутствие Termux, запрет и сбой среды — громкий CompilerRefusal, не null.
+ * Termux ограничивает вывод; ForgeRun ограничивает черновик, не гарантируя
+ * отсутствие OOM в чужом процессе. Ремонт best-effort, неизвестный формат
+ * диагностики завершает прогон без ложного зелёного света.
+ */
 class ForgeWiring internal constructor(
     private val compile: suspend (String) -> CompileResult,
     private val infer: suspend (String, String) -> String?,
