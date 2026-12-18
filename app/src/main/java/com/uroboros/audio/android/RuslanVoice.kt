@@ -98,11 +98,10 @@ object RuslanVoice {
     private class Mounted(private val tts: OfflineTts) : Engines.TtsEngine {
         override val name = "ruslan"
 
-        override fun speak(phrase: String, cancelled: () -> Boolean): Engines.Spoken = AudioNative.run {
-            speakLocked(phrase, cancelled)
-        }
+        override fun speak(phrase: String, cancelled: () -> Boolean): Engines.Spoken =
+            synthesize(phrase, cancelled)
 
-        private fun speakLocked(phrase: String, cancelled: () -> Boolean): Engines.Spoken {
+        private fun synthesize(phrase: String, cancelled: () -> Boolean): Engines.Spoken {
             if (cancelled()) return Engines.Spoken.silent("отменено")
             var aborted = false
             val audio = tts.generateWithCallback(phrase) {

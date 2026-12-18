@@ -94,11 +94,10 @@ object SystemVoice {
 
         override val name = "системный"
 
-        override fun speak(phrase: String, cancelled: () -> Boolean): Engines.Spoken = AudioNative.run {
-            speakLocked(phrase, cancelled)
-        }
+        override fun speak(phrase: String, cancelled: () -> Boolean): Engines.Spoken =
+            synthesize(phrase, cancelled)
 
-        private fun speakLocked(phrase: String, cancelled: () -> Boolean): Engines.Spoken {
+        private fun synthesize(phrase: String, cancelled: () -> Boolean): Engines.Spoken {
             if (cancelled()) return Engines.Spoken.silent("отменено")
             val file = File.createTempFile("voice", ".wav", cache)
             try {
