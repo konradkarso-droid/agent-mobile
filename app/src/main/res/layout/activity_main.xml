@@ -261,6 +261,49 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
+                <Button
+                    android:id="@+id/buttonForgeProbe"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Проба Кузницы"
+                    android:textAllCaps="false"/>
+
+                <TextView
+                    android:id="@+id/textForgeGates"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp"
+                    android:textColor="#3A6470"
+                    android:textIsSelectable="true"/>
+
+                <TextView
+                    android:id="@+id/textForgeCompile"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp"
+                    android:textColor="#3A6470"
+                    android:textIsSelectable="true"/>
+
+                <TextView
+                    android:id="@+id/textForgeThermal"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp"
+                    android:textColor="#3A6470"
+                    android:textIsSelectable="true"/>
+
+                <TextView
+                    android:id="@+id/textForgeReport"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textSize="12sp"
+                    android:textColor="#3A6470"
+                    android:textIsSelectable="true"/>
+
                 <TextView
                     android:id="@+id/textMetrics"
                     android:layout_width="match_parent"

@@ -1,6 +1,10 @@
 package com.uroboros
 
 import com.uroboros.will.tasks.ChatTasks
+import com.uroboros.will.tasks.ForgeTask
+import com.uroboros.will.forge.ForgeWiring
+import com.uroboros.will.TermuxKotlinCompiler
+import com.uroboros.memory.EmergencyStop
 import com.uroboros.will.tasks.forProcess
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
@@ -71,6 +75,7 @@ object ProcessObjects {
         val turns: ConversationTurns,
         internal val search: SearchPlatform,
         internal val tasks: ChatTasks,
+        internal val forge: ForgeTask,
     ) {
         internal val documentDraft = MutableStateFlow<ChatDocuments.Attachment?>(null)
         internal var lastSentDocument: ChatDocuments.SentAttachment? = null
@@ -150,6 +155,17 @@ object ProcessObjects {
                 } catch (_: JudgeGenerationException) { null }
             }
         }
+        val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer)
+        val forge = ForgeTask(processScope, watchdog, safeToWork = {
+            !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&
+                watchdog.longRunBlockReason() == null
+        }) { request, cooled, observe ->
+            forgeWiring.run(request.designMd, request.auditMapJson, request.newFiles,
+                request.initialDraft, request.material, cooled, observe)
+        }
+        processScope.launch {
+            EmergencyStop.active.collect { if (it) forge.stop() }
+        }
         // «Дом» (safety.HomeEvents): выход из нормы и обрыв сторожем пишутся на
         // диск, чтобы пережить кому, — о них агент потом расскажет фактом.
         val home = HomeEventStore(app)
@@ -174,6 +190,7 @@ object ProcessObjects {
             turns = turns,
             search = search,
             tasks = tasks,
+            forge = forge,
         )
     }
 }
