@@ -22,7 +22,7 @@ class ChecklistGraphTest {
     }
 
     @Test
-    fun `состояния: blocked, ready, needs-answer`() {
+    fun `состояния — blocked, ready, needs-answer`() {
         val g = ChecklistGraph.parse(md)
         assertEquals(ChecklistGraph.State.READY, ChecklistGraph.state(g, "compile"))
         assertEquals(ChecklistGraph.State.BLOCKED, ChecklistGraph.state(g, "live"))
@@ -46,9 +46,9 @@ class ChecklistGraphTest {
     }
 
     @Test
-    fun `спор: evidence побеждает, конфликт вопросов виден, ложная ветка валится`() {
-        val a = ChecklistGraph.parse("- [x] id:x gate:ci evidence:green\n- [ ] id:q gate:human ask:"A?"\n- [ ] id:f assumes:y")
-        val b = ChecklistGraph.parse("- [ ] id:x gate:ci\n- [ ] id:q gate:human ask:"B?"\n- [ ] id:y gate:ci")
+    fun `спор — evidence побеждает, конфликт вопросов виден, ложная ветка валится`() {
+        val a = ChecklistGraph.parse("- [x] id:x gate:ci evidence:green\n- [ ] id:q gate:human ask:\"A?\"\n- [ ] id:f assumes:y")
+        val b = ChecklistGraph.parse("- [ ] id:x gate:ci\n- [ ] id:q gate:human ask:\"B?\"\n- [ ] id:y gate:ci")
         val c = ChecklistGraph.reconcile(a, b)
         assertTrue("x" in c.closed)
         assertEquals(listOf("q"), c.conflicts)
