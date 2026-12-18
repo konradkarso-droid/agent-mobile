@@ -7,7 +7,9 @@ package com.uroboros.will.forge
  *
  * Два агента с чеклистами над одной задачей спорят обоснованно: reconcile
  * сводит графы, evidence побеждает открытость, конфликтующие уточняющие
- * вопросы видны как спор, а ветки с ложной предпосылкой (assumes) разваливаются.
+ * вопросы и порядок-конфликт зависимостей одной пары видны как спор, пункты
+ * только одной стороны — развилка разбиения, не закрываются молча (divergent),
+ * а ветки с ложной предпосылкой (assumes) разваливаются.
  *
  * Чистая логика L1: ни Android, ни модели. Оракулы (CI/kotlinc/тесты) и
  * аттестации владельца приходят извне как evidence; код лишь считает состояния.
@@ -34,6 +36,7 @@ object ChecklistGraph {
     data class Consensus(
         val closed: Set<String>,
         val conflicts: List<String>,
+        val divergent: List<String>,
         val dismantled: List<String>,
     )
 
@@ -107,23 +110,37 @@ object ChecklistGraph {
         return if (order.size == g.items.size) order else null
     }
 
-    /** Спор двух агентов: evidence побеждает открытость; конфликт вопросов виден;
+    /** Спор двух агентов: evidence побеждает открытость; конфликт вопросов и
+     *  порядок-конфликт зависимостей одной пары видны как спор; пункты только
+     *  одной стороны — развилка разбиения (divergent), не закрываются молча;
      *  ветки с ложной предпосылкой (assumes не закрыт) разваливаются. */
     fun reconcile(a: Graph, b: Graph): Consensus {
         val closed = mutableSetOf<String>()
         val conflicts = mutableListOf<String>()
+        val divergent = mutableListOf<String>()
         for (id in a.byId.keys + b.byId.keys) {
             val x = a.byId[id]; val y = b.byId[id]
-            val xc = x?.closed == true && !x.evidence.isNullOrBlank()
-            val yc = y?.closed == true && !y.evidence.isNullOrBlank()
+            if (x == null || y == null) {
+                divergent.add(id)
+                continue
+            }
+            val xc = x.closed && !x.evidence.isNullOrBlank()
+            val yc = y.closed && !y.evidence.isNullOrBlank()
             if (xc || yc) closed.add(id)
-            else if (x != null && y != null && !x.closed && !y.closed &&
-                x.ask != null && y.ask != null && x.ask != y.ask
-            ) conflicts.add(id)
+            else if (!x.closed && !y.closed && x.ask != null && y.ask != null && x.ask != y.ask)
+                conflicts.add(id)
+        }
+        // Порядок-конфликт: у одной стороны x depends:y, у другой y depends:x.
+        for (x in a.items) for (dep in x.depends) {
+            val opposite = b.byId[dep]?.depends?.contains(x.id) == true
+            val own = a.byId[dep]?.depends?.contains(x.id) == true
+            val pair = "${x.id}/$dep"
+            if (opposite && !own && pair !in conflicts) conflicts.add(pair)
         }
         val dismantled = (a.items + b.items)
             .filter { !it.closed && it.assumes != null && it.assumes !in closed }
             .map { it.id }
-        return Consensus(closed, conflicts, dismantled)
+            .distinct()
+        return Consensus(closed, conflicts, divergent, dismantled)
     }
 }
