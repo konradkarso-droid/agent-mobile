@@ -86,16 +86,10 @@ jobs:
           mkdir -p pack/headers pack/jni/arm64-v8a
           S=include/onnxruntime/core/session
           P=include/onnxruntime/core/providers
-          for h in onnxruntime_c_api.h onnxruntime_cxx_api.h \
-                   onnxruntime_cxx_inline.h onnxruntime_float16.h \
-                   onnxruntime_run_options_config_keys.h \
-                   onnxruntime_session_options_config_keys.h \
-                   onnxruntime_env_config_keys.h \
-                   onnxruntime_lite_custom_op.h \
-                   onnxruntime_ep_c_api.h \
-                   onnxruntime_ep_device_ep_metadata_keys.h; do
-            cp "$S/$h" pack/headers/
-          done
+          # Все публичные заголовки session, а не фикс-список: c_api.h включает
+          # новые заголовки (onnxruntime_error_code.h в 1.28.2) — фикс-список
+          # молча терял их и сборка tts_lib падала 'file not found'.
+          cp "$S"/*.h pack/headers/
           cp "$P/cpu/cpu_provider_factory.h" \
              "$P/nnapi/nnapi_provider_factory.h" \
              "$P/webgpu/webgpu_provider_factory.h" pack/headers/
