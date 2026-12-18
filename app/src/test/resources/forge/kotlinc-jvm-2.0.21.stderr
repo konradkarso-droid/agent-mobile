@@ -1,0 +1,6 @@
+ForgeProbe.kt:1:21: error: unresolved reference 'missing'.
+fun answer(): Int = missing
+                    ^^^^^^^
+ForgeProbe.kt:2:22: error: return type mismatch: expected 'kotlin.String', actual 'kotlin.Int'.
+fun text(): String = 42
+                     ^^

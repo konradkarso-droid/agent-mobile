@@ -54,4 +54,25 @@ class ForgeRepairTest {
         assertFalse(prompt.contains("НЕВИДИМЫЙ_ХВОСТ"))
         assertTrue(prompt.contains("обрезан до 1500 знаков"))
     }
+
+    @Test fun `снятый stderr kotlinc JVM 1 9 22`() {
+        val stderr = javaClass.getResource("/forge/kotlinc-jvm-1.9.22.stderr")!!.readText()
+        assertEquals(listOf(
+            ForgeRepair.ForgeError("ForgeProbe.kt", 1, "unresolved reference: missing"),
+            ForgeRepair.ForgeError("ForgeProbe.kt", 2, "the integer literal does not conform to the expected type String")
+        ), ForgeRepair.parseErrors(stderr))
+    }
+
+    @Test fun `снятый stderr kotlinc JVM 2 0 21`() {
+        val stderr = javaClass.getResource("/forge/kotlinc-jvm-2.0.21.stderr")!!.readText()
+        assertEquals(listOf(
+            ForgeRepair.ForgeError("ForgeProbe.kt", 1, "unresolved reference 'missing'."),
+            ForgeRepair.ForgeError("ForgeProbe.kt", 2, "return type mismatch: expected 'kotlin.String', actual 'kotlin.Int'.")
+        ), ForgeRepair.parseErrors(stderr))
+    }
+
+    @Test fun `допустимая декларация после комментариев пакета и импортов`() {
+        val candidate = "/* outer /* nested */ */\npackage sample\nimport kotlin.math.abs\n// note\nfun answer() = abs(-42)"
+        assertTrue(ForgeRepair.isRepairCandidate(candidate, "fun broken() = missing"))
+    }
 }
