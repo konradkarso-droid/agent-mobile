@@ -34,4 +34,14 @@ set(SHERPA_ONNX_ENABLE_WEBSOCKET OFF CACHE BOOL "" FORCE)
 
 # Подмодуль (пин v1.13.8 — как whisper.cpp у whisper_lib). Итог сборки —
 # libsherpa-onnx-jni.so (ядро sherpa внутри) и libonnxruntime.so рядом.
+# Подмена ORT на CPU-only сборку кузницы (релиз ort-cpu-1.28.2): без NNAPI EP
+# и ML-опсов, contrib и полный opset сохранены. FetchContent-объявление ДО
+# add_subdirectory: первое объявление выигрывает, пин SHA256 не даёт молча
+# подменить содержимое. Размер 6764071 байт против 22249560 официального.
+include(FetchContent)
+FetchContent_Declare(onnxruntime
+  URL https://github.com/konradkarso-droid/agent-mobile/releases/download/ort-cpu-1.28.2/onnxruntime-android-arm64-cpu-only-1.28.2.zip
+  URL_HASH SHA256=68c328578251b4f32022392534790a2d6c90313571d678840f73b0e8160d731d
+)
+
 add_subdirectory(sherpa-onnx ${CMAKE_CURRENT_BINARY_DIR}/sherpa)
