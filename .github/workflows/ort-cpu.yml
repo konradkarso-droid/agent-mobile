@@ -1,0 +1,119 @@
+name: Build ORT CPU-only
+
+# Правка 2026-12-18: ручная сборка урезанного onnxruntime 1.28.2 для tts_lib.
+# Причина: официальный пресборт onnxruntime-android-1.28.2.zip, который качает
+# подмодуль sherpa-onnx, весит 22.2 МБ — 42% релизного APK — и несёт лишнее:
+#   - NNAPI EP: приложение всегда запускает TTS на CPU (provider = "cpu" в
+#     Tts.kt, оба вызова), а у шерпы на недоступный EP есть явный fallback
+#     ("Failed to enable NNAPI ... Fallback to cpu").
+#   - ML-опсы (домен ai.onnx.ml): TTS-модели vits/matcha их не используют.
+# Что НЕ вырезается: contrib-опсы (vits/matcha живут на MultiHeadAttention
+# и других contrib) и полный opset (MINIMAL_BUILD ломает совместимость).
+# Рецепт прогнан на машине: configure с этими флагами проходит, цель
+# libonnxruntime.so генерируется, CMakeCache подтверждает все опции.
+# Запуск только руками (workflow_dispatch). Результат — zip в отдельном
+# релизе ort-cpu-1.28.2. Конвейер агента не меняется, пока tts_lib
+# отдельно не переключат на этот zip.
+on:
+  workflow_dispatch:
+
+# Разовая операция: два нажатия подряд смысла не имеют, второй прогон
+# отменяет первый и забирает его релиз-тег.
+concurrency:
+  group: build-ort-cpu
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # 4 ядра runner'а собирают ORT ~40-70 минут. Предел с запасом, но не
+    # бездонный: зависший шаг не должен жечь часы.
+    timeout-minutes: 90
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      # Тот же NDK, что у tts_lib (27.3.13750724) — движок и обёртка
+      # собираются одним тулчейном, чтобы не ловить расхождения STL.
+      - name: Install NDK 27.3.13750724
+        run: |
+          yes | sdkmanager --install "ndk;27.3.13750724" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"
+
+      - name: Install build tools (cmake как у tts_lib)
+        run: pip install cmake==3.31.4 ninja
+
+      # Тег может быть перемещён его владельцем; коммит зафиксирован по факту
+      # проверки рецепта. Изменился — сборка стоп, содержимое смотреть глазами.
+      - name: Clone onnxruntime v1.28.2
+        run: |
+          git clone --depth 1 --branch v1.28.2 https://github.com/microsoft/onnxruntime.git ort
+          cd ort
+          test "$(git rev-parse HEAD)" = "33ca9628233dc8f002435e868d4c2e9f82766ca1" \
+            || { echo "Коммит тега v1.28.2 изменился — проверить перед сборкой"; exit 1; }
+          # Нужен только onnx (прото-схемы). emsdk и libprotobuf-mutator для
+          # Android-сборки не требуются — проверено configure'ом без них.
+          git submodule update --init --depth 1 cmake/external/onnx
+
+      - name: Build (CPU-only, без NNAPI, без ML-опсов)
+        run: |
+          cd ort
+          ./build.sh --config Release --build_shared_lib \
+            --android --android_abi arm64-v8a --android_api 29 \
+            --android_sdk_path "$ANDROID_HOME" \
+            --android_ndk_path "$ANDROID_NDK_HOME" \
+            --android_cpp_shared \
+            --parallel --skip_tests --skip_submodule_sync \
+            --disable_ml_ops
+
+      # Состав zip повторяет официальный onnxruntime-android-1.28.2.zip:
+      # headers/ с публичными заголовками (шерпа включает
+      # nnapi_provider_factory.h при сборке под Android — фабрики EP
+      # остаются в заголовках, хотя сами EP из .so вырезаны) и
+      # jni/arm64-v8a/libonnxruntime.so.
+      - name: Strip and pack
+        run: |
+          cd ort
+          SO=build/Android/Release/libonnxruntime.so
+          [ -f "$SO" ] || SO=$(find build/Android/Release -name "libonnxruntime.so*" | head -1)
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" "$SO"
+          mkdir -p pack/headers pack/jni/arm64-v8a
+          S=include/onnxruntime/core/session
+          P=include/onnxruntime/core/providers
+          for h in onnxruntime_c_api.h onnxruntime_cxx_api.h \
+                   onnxruntime_cxx_inline.h onnxruntime_float16.h \
+                   onnxruntime_run_options_config_keys.h \
+                   onnxruntime_session_options_config_keys.h \
+                   onnxruntime_env_config_keys.h \
+                   onnxruntime_lite_custom_op.h \
+                   onnxruntime_ep_c_api.h \
+                   onnxruntime_ep_device_ep_metadata_keys.h; do
+            cp "$S/$h" pack/headers/
+          done
+          cp "$P/cpu/cpu_provider_factory.h" \
+             "$P/nnapi/nnapi_provider_factory.h" \
+             "$P/webgpu/webgpu_provider_factory.h" pack/headers/
+          cp -L "$SO" pack/jni/arm64-v8a/libonnxruntime.so
+          (cd pack && zip -qr ../onnxruntime-android-arm64-cpu-only-1.28.2.zip .)
+          echo "Оригинальный пресборт: 22249560 байт (22.2 МБ)"
+          stat -c "Новая сборка: %s байт" onnxruntime-android-arm64-cpu-only-1.28.2.zip
+          sha256sum onnxruntime-android-arm64-cpu-only-1.28.2.zip
+
+      # Идемпотентно: повторный запуск заменяет релиз, а не плодит второй.
+      - name: Publish to release ort-cpu-1.28.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd ort
+          SIZE=$(stat -c %s onnxruntime-android-arm64-cpu-only-1.28.2.zip)
+          gh release delete ort-cpu-1.28.2 --yes --cleanup-tag || true
+          gh release create ort-cpu-1.28.2 \
+            onnxruntime-android-arm64-cpu-only-1.28.2.zip \
+            --title "onnxruntime 1.28.2 — Android arm64, CPU-only" \
+            --notes "Замена официального onnxruntime-android-1.28.2.zip (22.2 МБ): без NNAPI EP и ML-опсов. Contrib-опсы и полный opset сохранены. NDK 27.3.13750724, cmake 3.31.4, STL c++_shared — те же, что у tts_lib. Размер: ${SIZE} байт."
