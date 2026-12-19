@@ -35,4 +35,17 @@ class DebateRoundTest {
     fun `тождество - NO_PROGRESS - стоп спора`() {
         assertEquals(DebateOutcome.NO_PROGRESS, DebateRound.outcome(rev3, rev3))
     }
+
+    @Test
+    fun `нет материала для сравнения даже если добавлен инвариант`() {
+        assertEquals(DebateOutcome.BOTH_EMPTY, DebateRound.outcome(emptyList(), emptyList()))
+        assertEquals(DebateOutcome.BOTH_EMPTY, DebateRound.outcome(listOf("  "), listOf("\t"), listOf("проверить")))
+        assertEquals(DebateOutcome.BOTH_EMPTY, DebateRound.outcome(emptyList(), emptyList(), listOf("проверить")))
+    }
+
+    @Test
+    fun `одна пустая редакция сохраняет направление изменения`() {
+        assertEquals(DebateOutcome.INVARIANT_ADDED, DebateRound.outcome(emptyList(), rev1))
+        assertEquals(DebateOutcome.STEP_REMOVED, DebateRound.outcome(rev1, emptyList()))
+    }
 }
