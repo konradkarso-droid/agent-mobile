@@ -3,6 +3,7 @@ import com.intellij.psi.PsiErrorElement
 import com.intellij.psi.TokenType
 import com.intellij.psi.util.PsiTreeUtil
 import com.uroboros.util.LexemeSpectrum
+import com.uroboros.util.FragmentContracts
 import org.jetbrains.kotlin.cli.jvm.compiler.EnvironmentConfigFiles
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.config.CompilerConfiguration
@@ -22,13 +23,13 @@ private data class Lexeme(val type: String, val offset: Int)
 private data class UnitOfCode(val kind: String, val name: String, val start: Int, val end: Int, val tokens: List<Lexeme>)
 private data class Symbol(val kind: String, val name: String, val start: Int, val end: Int)
 private data class Statement(val owner: String, val kind: String, val start: Int, val end: Int)
-private data class Parsed(val units: List<UnitOfCode>, val symbols: List<Symbol>, val statements: List<Statement>, val errors: Int)
+private data class Parsed(val units: List<UnitOfCode>, val symbols: List<Symbol>, val statements: List<Statement>, val contracts: List<FragmentContracts.Contract>, val errors: Int)
 
 private class KotlinAnalysis(private val factory: KtPsiFactory) {
-    fun read(name: String, source: String): Parsed {
+    fun read(name: String, source: String, path: String = name, sha: String = hash(source.toByteArray())): Parsed {
         val file = factory.createFile(name, source)
         val errors = PsiTreeUtil.findChildrenOfType(file, PsiErrorElement::class.java).size
-        if (errors != 0) return Parsed(emptyList(), emptyList(), emptyList(), errors)
+        if (errors != 0) return Parsed(emptyList(), emptyList(), emptyList(), emptyList(), errors)
         val units = file.declarations.mapNotNull { declaration ->
             val start = declaration.textRange.startOffset
             val end = declaration.textRange.endOffset
@@ -59,7 +60,34 @@ private class KotlinAnalysis(private val factory: KtPsiFactory) {
             val owner = PsiTreeUtil.getParentOfType(block, KtNamedDeclaration::class.java)?.name.orEmpty()
             block.statements.map { Statement(owner, it.javaClass.simpleName, it.textRange.startOffset, it.textRange.endOffset) }
         }
-        return Parsed(units, symbols, statements, 0)
+        val contracts = PsiTreeUtil.findChildrenOfType(file, KtNamedFunction::class.java).mapNotNull { function ->
+            val n = function.name ?: return@mapNotNull null
+            val owner = generateSequence(function.parent) { it.parent }.filterIsInstance<KtNamedDeclaration>()
+                .mapNotNull { it.name }.toList().asReversed().joinToString(".")
+            val calls = PsiTreeUtil.findChildrenOfType(function, KtCallExpression::class.java)
+                .mapNotNull { (it.calleeExpression as? KtNameReferenceExpression)?.getReferencedName() }
+                .distinct().sorted()
+            val marks = buildSet {
+                if (function.parent is KtFile) add(FragmentContracts.Mark.TOP_LEVEL)
+                if (function.hasModifier(KtTokens.PRIVATE_KEYWORD)) add(FragmentContracts.Mark.PRIVATE)
+                if (function.typeParameters.isNotEmpty()) add(FragmentContracts.Mark.GENERIC)
+                if (!function.hasBody()) add(FragmentContracts.Mark.NO_BODY)
+                if (function.hasModifier(KtTokens.SUSPEND_KEYWORD)) add(FragmentContracts.Mark.SUSPEND)
+                if (PsiTreeUtil.findChildOfType(function, KtReturnExpression::class.java) != null) add(FragmentContracts.Mark.RETURN)
+                if (PsiTreeUtil.findChildOfType(function, KtThrowExpression::class.java) != null) add(FragmentContracts.Mark.THROW)
+                if (PsiTreeUtil.findChildrenOfType(function, KtBinaryExpression::class.java)
+                        .any { KtTokens.ALL_ASSIGNMENTS.contains(it.operationToken) }) add(FragmentContracts.Mark.ASSIGNMENT)
+                if (calls.any { it in setOf("require", "requireNotNull", "check", "checkNotNull") })
+                    add(FragmentContracts.Mark.GUARD_LIKE)
+            }
+            FragmentContracts.Contract(path, sha, function.textRange.startOffset, function.textRange.endOffset,
+                owner, n, function.receiverTypeReference?.text, function.typeReference?.text, marks,
+                function.valueParameters.map { p ->
+                    FragmentContracts.Parameter(p.name ?: "<destructured>", p.typeReference?.text,
+                        p.isVarArg, p.hasDefaultValue())
+                }, calls)
+        }
+        return Parsed(units, symbols, statements, contracts, 0)
     }
 }
 
@@ -103,12 +131,38 @@ private fun selfTest(analysis: KotlinAnalysis) {
     check(tokens.count { it == "fun" } == 2)
     val mul = tokens.indexOf("MUL")
     check(mul >= 0 && tokens[mul + 1] == "INTEGER_LITERAL")
+    val signatures = analysis.read("Signatures.kt", """
+        fun parse(source: String): Int { require(source.isNotEmpty()); return source.length }
+        fun format(number: Int): Long = number.toLong()
+        fun inferred() = 3
+        private fun hidden(): Long = 1L
+        fun <T> generic(value: T): T = value
+        suspend fun waiting(): Long = 1L
+        fun String.extension(n: Int = 0): Boolean = n == 0
+    """.trimIndent())
+    check(signatures.errors == 0)
+    val parse = signatures.contracts.single { it.name == "parse" }
+    check(parse.parameters.single().type == "String" && parse.output == "Int")
+    check("require" in parse.calls && FragmentContracts.Mark.GUARD_LIKE in parse.marks)
+    check(signatures.contracts.single { it.name == "inferred" }.output == null)
+    val ext = signatures.contracts.single { it.name == "extension" }
+    check(ext.receiver == "String" && ext.parameters.single().default)
+    val index = FragmentContracts.Index.read(sequenceOf(FragmentContracts.header(KotlinCompilerVersion.VERSION)) +
+        signatures.contracts.asSequence().flatMap { FragmentContracts.encode(it).asSequence() } +
+        sequenceOf(FragmentContracts.footer(signatures.contracts.size)))
+    val plan = index.plan("Long", setOf("String"), 3, 10)
+    check(plan.status == FragmentContracts.PlanStatus.CANDIDATE && plan.steps.map { it.name } == listOf("parse", "format"))
     val broken = analysis.read("Broken.kt", "fun broken( {")
     check(broken.errors > 0 && broken.units.isEmpty())
-    println("Штатный KotlinLexer/PSI: вложенный комментарий, строка, функция, оператор, ошибка — OK")
+    println("Штатный KotlinLexer/PSI: лексемы, границы, ошибка, паспорта и план от результата — OK")
 }
 
 fun main(args: Array<String>) {
+    System.getenv("KOTLIN_ANALYSIS_EXPECTED")?.let { expected ->
+        require(KotlinCompilerVersion.VERSION == expected) {
+            "Версия PSI ${KotlinCompilerVersion.VERSION} не совпадает с пином $expected"
+        }
+    }
     if (args.contentEquals(arrayOf("--self-test"))) {
         val disposable = Disposer.newDisposable()
         try {
@@ -136,9 +190,12 @@ fun main(args: Array<String>) {
         require(held.errors == 0 && held.units.isNotEmpty()) { "Контрольный файл не разобран: ошибок PSI ${held.errors}, единиц ${held.units.size}" }
         val trainer = LexemeSpectrum.Trainer()
         var files = 0; var rejected = 0; var excluded = 0; var units = 0; var tokens = 0L
+        var contractCount = 0; var unknownOutputs = 0
         output.resolve("manifest.tsv").bufferedWriter().use { manifest ->
             output.resolve("symbols.tsv").bufferedWriter().use { symbols ->
                 output.resolve("statements.tsv").bufferedWriter().use { statements ->
+                  output.resolve("contracts.tsv").bufferedWriter().use { contracts ->
+                    contracts.appendLine(FragmentContracts.header(KotlinCompilerVersion.VERSION))
                     manifest.appendLine(row("compiler", KotlinCompilerVersion.VERSION))
                     manifest.appendLine(row("holdout", holdout.name, heldHash))
                     manifest.appendLine(row("status", "path", "sha256", "detail"))
@@ -161,7 +218,7 @@ fun main(args: Array<String>) {
                             continue
                         }
                         val lines = Lines(text)
-                        val parsed = analysis.read(file.name, text)
+                        val parsed = analysis.read(file.name, text, rel, sha)
                         if (parsed.errors != 0 || parsed.units.isEmpty()) {
                             rejected++
                             manifest.appendLine(row("not-trained", rel, sha, "ошибок PSI ${parsed.errors}, единиц ${parsed.units.size}"))
@@ -174,11 +231,18 @@ fun main(args: Array<String>) {
                             trainer.accept(unit.tokens.map { it.type })
                             tokens += unit.tokens.size
                         }
+                        for (contract in parsed.contracts) {
+                            FragmentContracts.encode(contract).forEach { contracts.appendLine(it) }
+                            contractCount++
+                            if (contract.output == null) unknownOutputs++
+                        }
                         for (symbol in parsed.symbols) symbols.appendLine(row(rel, symbol.kind, symbol.name,
                             lines.at(symbol.start), lines.at((symbol.end - 1).coerceAtLeast(symbol.start)), symbol.start, symbol.end))
                         for (statement in parsed.statements) statements.appendLine(row(rel, statement.owner, statement.kind,
                             lines.at(statement.start), lines.at((statement.end - 1).coerceAtLeast(statement.start)), statement.start, statement.end))
                     }
+                    contracts.appendLine(FragmentContracts.footer(contractCount))
+                  }
                 }
             }
         }
@@ -208,6 +272,7 @@ fun main(args: Array<String>) {
             Kotlin ${KotlinCompilerVersion.VERSION}; корпус: $files файлов, $units деклараций, $tokens лексем.
             Не обучались: $rejected файлов (нет разобранных единиц); контрольный файл/копии исключены: $excluded.
             Типов лексем: ${spectrum.lexemes().size}; контекстов продолжения: ${spectrum.contexts().size}.
+            Паспортов функций: $contractCount; выход не объявлен: $unknownOutputs.
             Отложенный ${holdout.name}: ${held.units.size} единиц, ${score.total} точек (включая конец единицы).
             Совпало ${score.matches}; разошлось ${score.deviations}; ничья ${score.ties}; неизвестно ${score.unknown}.
             Это частоты токенов, НЕ предсказание смысла, компиляции или допустимости.
