@@ -171,9 +171,11 @@ object ProcessObjects {
         val forge = ForgeTask(processScope, watchdog, safeToWork = {
             !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&
                 watchdog.longRunBlockReason() == null
+        }, asset = { name ->
+            app.assets.open("forge-orders/$name").use { it.readBytes().decodeToString(throwOnInvalidSequence = true) }
         }) { request, cooled, observe ->
             forgeWiring.run(request.designMd, request.auditMapJson, request.newFiles,
-                request.initialDraft, request.material, cooled, observe)
+                request.initialDraft, request.material, cooled, observe, stagedOrder = true)
         }
         processScope.launch {
             EmergencyStop.active.collect { if (it) forge.stop() }

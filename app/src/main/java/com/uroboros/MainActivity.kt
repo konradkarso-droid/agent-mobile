@@ -178,6 +178,9 @@ import com.uroboros.will.SimplePendingQuerySource
 import com.uroboros.will.TermuxKotlinCompiler
 import com.uroboros.will.tasks.KotlinCodingTask
 import com.uroboros.will.tasks.ForgeTask
+import com.uroboros.will.tasks.ChatTaskPlan
+import com.uroboros.will.forge.ForgeIntake
+import com.uroboros.will.forge.ForgeLayout
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.search.LinkOrigin
@@ -3926,6 +3929,69 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
+    private fun confirmForge(text: String, id: String? = ForgeOrder.selectedId(text)) {
+        val forge = processObjects.forge
+        lifecycleScope.launch {
+            fun blocked() = isToteRunning || EmergencyStop.isActive() ||
+                MoveState.holdReason(this@MainActivity) != null
+            if (blocked()) {
+                journal.showDocumentReply(text, "Кузница не запущена. Проверьте стоп, переезд и активный прогон.", null)
+                return@launch
+            }
+            if (id == null) {
+                val choices = withContext(Dispatchers.IO) {
+                    try {
+                        assets.list("forge-orders").orEmpty().filter { it.endsWith(".md") }
+                            .map { it.removeSuffix(".md") }.filter(ForgeLayout::validOrderId).sorted()
+                    } catch (_: java.io.IOException) { emptyList() }
+                }
+                if (choices.isEmpty()) {
+                    journal.showDocumentReply(text, "Не удалось найти заказы в этой сборке. Кузница не запущена.", null)
+                } else {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Какой заказ проверить для сборки?")
+                        .setItems(choices.toTypedArray()) { _, index -> confirmForge(text, choices[index]) }
+                        .setNegativeButton("Отмена", null).show()
+                }
+                return@launch
+            }
+            val input = try {
+                withContext(Dispatchers.IO) { forge.prepare(id) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val reason = if (e is java.io.FileNotFoundException) "В сборке отсутствует файл: ${e.message}"
+                    else e.message ?: e.javaClass.simpleName
+                journal.showDocumentReply(text, "Кузница · $id. Пауза до запуска.\n$reason", null)
+                return@launch
+            }
+            val summary = buildString {
+                appendLine("Снимок ${input.intake.orderSha?.take(12)} · ${input.source}")
+                appendLine(input.material)
+                appendLine("Порядок: " + input.plan.joinToString(" → "))
+                if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
+                ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
+                append("Компиляция в Termux, при ошибке возможен ремонт моделью. Код не исполняется.")
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Кузница · $id")
+                .setMessage(summary)
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Собрать") { _, _ ->
+                    lifecycleScope.launch {
+                        val started = !blocked() && withContext(Dispatchers.IO) { processObjects.forge.start(input) }
+                        val answer = when {
+                            started -> "Заказ $id передан Кузнице. Ход работы и результат — на экране Кузницы."
+                            blocked() -> "Кузница не запущена. Проверьте стоп, переезд и активный прогон."
+                            else -> forge.observation.value.reason ?: "Другой прогон ещё не завершён."
+                        }
+                        journal.showDocumentReply(text, answer, null)
+                    }
+                }.show()
+        }
+    }
+
     /** Отдельные показания в существующей диагностике, не текст прогресса чата. */
     private fun renderForge(state: ForgeTask.Observation) {
         val report = state.report
@@ -3933,13 +3999,15 @@ class MainActivity : AppCompatActivity() {
             append("Постановка: ")
             append(when {
                 state.phase == ForgeTask.Phase.IDLE -> "не передана; реальный прогон не запущен"
-                state.intakeMissing.isEmpty() -> "предусловия заполнены (наблюдение, не аттестация)"
-                else -> "не допущена (наблюдение, пока не блокирует): " + state.intakeMissing.joinToString("; ")
+                state.intakeMissing.isEmpty() -> "условия запуска выполнены"
+                else -> "отказ до запуска: " + state.intakeMissing.joinToString("; ")
             })
+            if (state.pending.isNotEmpty()) append("\nОткрытая приёмка: " + state.pending.joinToString())
             state.intakeWarnings.forEach { append("\nПредупреждение: $it") }
         }
         binding.textForgeGates.text = "Ворота: " + when {
-            report == null -> "не проверены"
+            state.intakeMissing.isNotEmpty() -> "нет допуска"
+            report == null -> "нет отчёта прогона"
             report.refused.isNotEmpty() -> "отказов ${report.refused.size}: " + report.refused.joinToString("; ")
             else -> "пройдены · отказов 0"
         }
@@ -5490,6 +5558,12 @@ class MainActivity : AppCompatActivity() {
             val outputFile = ChatDocuments.requestsAppFile(userText)
             if (document != null && isToteRunning && !outputFile) {
                 Toast.makeText(this, "Дождитесь завершения прогона, чтобы отправить документ", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (draft == null && document == null && !outputFile && ChatTaskPlan.forgeRequest(userText)) {
+                binding.editTextInput.text.clear()
+                backToConversation()
+                confirmForge(userText)
                 return@setOnClickListener
             }
             val orderId = ForgeOrder.requested(userText)

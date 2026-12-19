@@ -4,6 +4,7 @@ import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.ForgeOrder
 import com.uroboros.search.SearchCommand
 import com.uroboros.search.SearchIntent
 
@@ -36,6 +37,30 @@ internal object ChatTaskPlan {
     }
 
     private val tokens = Regex("""[\p{L}]+""")
+
+    // Сходство слов предлагает проверку. Даже точное совпадение не запускает сборку.
+    private val forgeTopic = Regex("""(?<!\p{L})кузниц[аыеуой]*(?!\p{L})""")
+    private val action = setOf("запусти", "запускай", "собери", "собирай", "скомпилируй",
+        "выполни", "выполняй", "прогони", "продолжи", "возобнови")
+    private val discussion = Regex("""(?<!\p{L})(не|без|если|как|зачем|почему|обсуди|объясни|расскажи|покажи|напиши|опиши|обзор|сводку|информацию|сведения)(?!\p{L})""")
+
+    fun forgeRequest(text: String): Boolean {
+        val phrase = TextFold.fold(text.trim())
+        if (ForgeOrder.requested(phrase) != null) return false
+        if (!forgeTopic.containsMatchIn(phrase) && !ForgeOrder.mentionsOrder(phrase)) return false
+        if ('?' in phrase || quoted.containsMatchIn(phrase) || discussion.containsMatchIn(phrase) ||
+            SearchIntent.hasLink(phrase)) return false
+        val words = tokens.findAll(phrase).map { it.value }.toList()
+        if (words.any { it in action }) return true
+        val meaning = SemanticFeatures.available() ?: return false
+        val goals = meaning.words(listOf("собрать", "запустить", "скомпилировать", "выполнить"))
+        return meaning.words(words).any { it.imperative && meaning.matches(it, goals, 0.60) }
+    }
+
+    /** Проверяем и дополнения сохранённого поручения. Старая версия плана
+     * и просьба продолжить не заменяют подтверждение в приложении. */
+    fun needsForgeConfirmation(request: String): Boolean =
+        request.split("\nУточнение: ").any(::forgeRequest)
 
     fun control(text: String, active: Boolean, awaitingDetail: Boolean): String? {
         if (text.length > 1600 || quoted.containsMatchIn(text)) return null

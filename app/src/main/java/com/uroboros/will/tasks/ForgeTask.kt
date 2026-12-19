@@ -7,8 +7,7 @@ import com.uroboros.will.StepOperate
 import com.uroboros.will.StepTest
 import com.uroboros.will.ToteEngine
 import com.uroboros.will.ToteResult
-import com.uroboros.will.forge.ChecklistGraph
-import com.uroboros.will.forge.ForgeGates
+import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeRun
 import kotlinx.coroutines.CancellationException
@@ -37,16 +36,9 @@ internal class ForgeTask(
     private val scope: CoroutineScope,
     private val watchdog: SafetyZoneSource,
     private val safeToWork: () -> Boolean,
-    private val runForge: suspend (Request, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
+    private val asset: (String) -> String,
+    private val runForge: suspend (ForgeAdmission.Input, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
 ) {
-    data class Request(
-        val designMd: String,
-        val auditMapJson: String,
-        val newFiles: List<String>,
-        val initialDraft: String,
-        val material: String,
-        val intake: ForgeIntake.Record? = null,
-    )
     enum class Phase { IDLE, RUNNING, FINISHED, STOPPED }
     enum class Thermal { NOT_CHECKED, WAITING, ALLOWED, REFUSED }
     data class Observation(
@@ -55,23 +47,36 @@ internal class ForgeTask(
         val report: ForgeRun.ForgeReport? = null,
         val reason: String? = null,
         val intakeMissing: List<String> = emptyList(),
+        val pending: List<String> = emptyList(),
         val intakeWarnings: List<String> = emptyList(),
     )
 
     private val mutableObservation = MutableStateFlow(Observation())
     val observation: StateFlow<Observation> = mutableObservation
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
 
-    /** Один активный прогон; постановка пока только наблюдается, не блокирует.
-     * Источник Record и включение её ворот — отдельный шаг, не из ленты чата. */
-    fun start(request: Request): Boolean {
+    /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
+    fun prepare(id: String) = ForgeAdmission.read(id, asset)
+
+    private fun refuse(reason: String): Boolean {
+        mutableObservation.value = Observation(phase = Phase.STOPPED, reason = reason,
+            intakeMissing = listOf(reason))
+        return false
+    }
+
+    /** Согласие относится к показанному снимку. Повторно читаем доверенный
+     * источник, даже если переданная запись внутренне согласована. */
+    @Synchronized fun start(confirmed: ForgeAdmission.Input): Boolean {
         if (job?.isCompleted == false) return false
-        val plan = ChecklistGraph.design(ChecklistGraph.parse(request.designMd))
-        val refused = ForgeGates.gates(request.designMd, request.auditMapJson, request.newFiles)
-        val missing = ForgeIntake.missing(request.intake, ForgeIntake.Stage.PLAN, refused, plan) +
-            if (request.intake != null && request.intake.designMd != request.designMd)
-                listOf("заказ: граф постановки не совпадает с запросом") else emptyList()
-        return launchObservation(Observation(phase = Phase.RUNNING, intakeMissing = missing,
+        val request = try {
+            prepare(confirmed.intake.orderId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return refuse(e.message ?: "Не удалось прочитать заказ")
+        }
+        if (request != confirmed) return refuse("Снимок заказа изменился. Проверьте и подтвердите его заново.")
+        return launchObservation(Observation(phase = Phase.RUNNING, pending = request.pending,
             intakeWarnings = ForgeIntake.warnings(request.intake))) { publish ->
             suspend fun cooled(): Boolean {
                 awaitTaskComfort(watchdog, { job?.isActive == true }) {
@@ -138,5 +143,5 @@ internal class ForgeTask(
         return true
     }
 
-    fun stop() { job?.cancel() }
+    @Synchronized fun stop() { job?.cancel() }
 }
