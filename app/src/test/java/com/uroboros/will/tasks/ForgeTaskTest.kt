@@ -3,6 +3,7 @@ package com.uroboros.will.tasks
 import com.uroboros.safety.SafetyZone
 import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.will.forge.ForgeRun
+import com.uroboros.will.forge.ForgeIntake
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -75,61 +76,65 @@ class ForgeTaskTest {
         assertEquals("прогон отменён", end.reason)
     }
 
-    @Test fun `симуляция занимает тот же слот отменяется и не вызывает живую кузницу`() = runBlocking {
-        var realRuns = 0
-        val task = ForgeTask(this, safety, { true }) { _, _, _ -> realRuns++; error("live") }
-        val scenario = ForgeDiagnostic.Scenario.COOLING_FIRST
-        assertTrue(task.startDiagnostic(scenario))
-        val waiting = withTimeout(1000) { task.observation.first { it.thermal == ForgeTask.Thermal.WAITING } }
-        assertEquals(scenario, waiting.diagnostic)
-        assertEquals(ForgeDiagnostic.Calls(), waiting.diagnosticCalls)
-        assertEquals(0, waiting.report!!.attempts)
-        assertFalse(task.start(request))
-        assertFalse(task.startDiagnostic(scenario))
-        task.stop()
-        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
-        assertEquals(scenario, end.diagnostic)
-        assertEquals(ForgeDiagnostic.Calls(), end.diagnosticCalls)
-        assertEquals(0, realRuns)
-        assertEquals(ForgeTask.Thermal.REFUSED, end.thermal)
-        assertEquals("прогон отменён", end.reason)
-    }
-
-    @Test fun `реальный запрет не запускает даже симуляцию`() = runBlocking {
-        val task = ForgeTask(this, safety, { false }) { _, _, _ -> error("live") }
-        val scenario = ForgeDiagnostic.Scenario.LIMIT
-        assertTrue(task.startDiagnostic(scenario))
-        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
-        assertEquals(scenario, end.diagnostic)
-        assertEquals(ForgeDiagnostic.Calls(), end.diagnosticCalls)
-        assertNull(end.report)
-        assertTrue(end.reason!!.contains("реальный допуск"))
-    }
-
-    @Test fun `наблюдатель видит RUNNING подставного компилятора и новый живой режим сбрасывает метку`() = runBlocking {
-        var realRuns = 0
+    @Test fun `незаписанная постановка видна до компиляции но не блокирует шаг A`() = runBlocking {
+        var compiles = 0
         val task = ForgeTask(this, safety, { true }) { r, cooled, observe ->
-            realRuns++
+            ForgeRun.run(r.designMd, r.auditMapJson, r.newFiles, r.initialDraft,
+                compile = { compiles++; null }, beforeCompile = cooled, onReport = observe)
+        }
+        assertTrue(task.start(request))
+        val initial = task.observation.value
+        assertEquals(0, compiles)
+        assertTrue(initial.intakeMissing.any { it.startsWith("обсуждение") })
+        assertTrue(initial.intakeMissing.any { it.startsWith("прогон") })
+        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.FINISHED } }
+        assertEquals(1, compiles)
+        assertTrue(end.report!!.compiled)
+        assertEquals(initial.intakeMissing, end.intakeMissing)
+    }
+
+    @Test fun `заполненная постановка отдельна от предупреждения о плане`() = runBlocking {
+        val md = "## 1. Вопрос"
+        val record = ForgeIntake.Record("order-test", orderSha = "a".repeat(40),
+            discussion = listOf(ForgeIntake.Entry("владелец", ForgeIntake.EntryKind.THESIS, "задача", "order:1")),
+            singleAgentReason = "один исполнитель", designMd = request.designMd,
+            checklistMd = md, checklistRef = ForgeIntake.checklistRef(md),
+            progon = mapOf(1 to "ответ"), boundaries = listOf("граница"), silenceChecks = listOf("тест"))
+        val task = ForgeTask(this, safety, { true }) { r, cooled, observe ->
             ForgeRun.run(r.designMd, r.auditMapJson, r.newFiles, r.initialDraft,
                 compile = { null }, beforeCompile = cooled, onReport = observe)
         }
-        val scenario = ForgeDiagnostic.Scenario.LIMIT
-        assertTrue(task.startDiagnostic(scenario))
+        assertTrue(task.start(request.copy(intake = record)))
+        assertTrue(task.observation.value.intakeMissing.isEmpty())
+        assertTrue(task.observation.value.intakeWarnings.single().contains("перечитать"))
+        withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.FINISHED } }
+        yield()
+        assertTrue(task.start(request.copy(intake = record.copy(designMd = "- [x] id:other"))))
+        assertTrue(task.observation.value.intakeMissing.any { it.contains("не совпадает") })
+        withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.FINISHED } }
+        Unit
+    }
+
+    @Test fun `наблюдатель видит RUNNING и отмену реального вызова затем новый запуск`() = runBlocking {
+        var calls = 0
+        val task = ForgeTask(this, safety, { true }) { r, cooled, observe ->
+            ForgeRun.run(r.designMd, r.auditMapJson, r.newFiles, r.initialDraft,
+                compile = { if (++calls == 1) kotlinx.coroutines.awaitCancellation() else null },
+                beforeCompile = cooled, onReport = observe)
+        }
+        assertTrue(task.start(request))
         val running = withTimeout(1000) { task.observation.first {
-            it.report?.compilation == ForgeRun.Compilation.RUNNING && it.diagnosticCalls.compiles == 1
+            it.report?.compilation == ForgeRun.Compilation.RUNNING
         } }
         assertEquals(1, running.report!!.attempts)
-        assertEquals(scenario, running.diagnostic)
-        assertEquals(0, running.diagnosticCalls.repairs)
-        assertEquals(0, realRuns)
+        assertFalse(task.start(request))
         task.stop()
-        withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        assertEquals("прогон отменён", end.reason)
         yield()
         assertTrue(task.start(request))
-        val end = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.FINISHED } }
-        assertNull(end.diagnostic)
-        assertEquals(ForgeDiagnostic.Calls(), end.diagnosticCalls)
-        assertTrue(end.report!!.compiled)
-        assertEquals(1, realRuns)
+        val complete = withTimeout(1000) { task.observation.first { it.phase == ForgeTask.Phase.FINISHED } }
+        assertTrue(complete.report!!.compiled)
+        assertEquals(2, calls)
     }
 }

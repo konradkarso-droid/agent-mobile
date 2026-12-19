@@ -4,6 +4,7 @@ import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
 import com.uroboros.search.*
 import com.uroboros.will.*
+import com.uroboros.will.forge.ForgeIntake
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
@@ -85,7 +86,11 @@ internal class ChatTasks(
         TaskReview.record(events, id, tool, outcome)
     }
 
-    private fun status(row: JSONObject): String {
+    // Шаг A: заказ пока не читается из репозитория. Не реконструируем его из ленты
+    // и не выдаём текстовый план за допущенную постановку.
+    private fun intakeMissing() = JSONArray(ForgeIntake.missing(null, ForgeIntake.Stage.PLAN))
+
+    private fun status(row: JSONObject, includeIntake: Boolean = false): String {
         val steps = row.optJSONArray("plan")
         val done = row.getJSONArray("results")
         val plan = steps?.let { list ->
@@ -94,13 +99,21 @@ internal class ChatTasks(
                 "$mark ${list.getJSONObject(i).getString("goal")}"
             }
         }
-        return when (row.getString("state")) {
+        val status = when (row.getString("state")) {
             "done", "ready" -> if (row.has("format")) "Готов файл result.${row.getString("format")}" else done.optString(done.length() - 1)
             "sending" -> "Результат готов. Доставка в Telegram пока не подтверждена."
             "cancelled" -> "Поручение отменено."
             "paused" -> "Пауза. ${row.optString("why")} Выполнено пунктов: ${done.length()}."
             else -> if (steps == null) (if (row.optBoolean("cooling")) "Жду охлаждения перед составлением плана." else "Составляю короткий план…") else (if (row.optBoolean("cooling")) "Жду охлаждения телефона.\n" else "") + "План\n$plan"
         }
+        // Итоговый текст/файл остаётся отдельным предметом; по запросу состояния
+        // можно увидеть и постановку, даже после завершения.
+        if (!includeIntake && row.getString("state") !in setOf("work", "paused")) return status
+        val missing = row.optJSONArray("intakeMissing") ?: intakeMissing()
+        val reasons = (0 until missing.length()).map(missing::getString)
+        return status + "\nПостановка Кузницы: " +
+            if (reasons.isEmpty()) "предусловия заполнены (наблюдение)" else
+                "не записана (наблюдение, не блокирует план): " + reasons.joinToString("; ")
     }
 
     @Synchronized fun ownsTelegramMessage(lineId: Long): Boolean =
@@ -130,7 +143,7 @@ internal class ChatTasks(
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old), TaskReview.hint(old.getJSONArray("events"))).filter(String::isNotBlank).joinToString("\n")
+                "status" -> return listOf(status(old, includeIntake = true), TaskReview.hint(old.getJSONArray("events"))).filter(String::isNotBlank).joinToString("\n")
                 "cancel" -> {
                     old.put("version", old.optInt("version") + 1)
                     save(key, old.put("state", "cancelled"))
@@ -162,6 +175,7 @@ internal class ChatTasks(
         val row = JSONObject().put("request", text).put("context", context.takeLast(2200))
             .put("events", old?.optJSONArray("events") ?: JSONArray())
             .put("id", UUID.randomUUID().toString()).put("state", "work").put("results", JSONArray())
+            .put("intakeMissing", intakeMissing())
         val document = if (target == null) ChatDocuments.requestsAppFile(text) else {
             val hasSource = sourceKey?.let { !it.endsWith(":empty") } ?: hasAttachment(key)
             ChatDocuments.requested(text, hasSource)
@@ -292,6 +306,9 @@ internal class ChatTasks(
             return
         }
         row.put("state", "work").put("attempts", row.optInt("attempts") + 1)
+        // Сохраняется и публикуется до обеих веток планирования (включая
+        // детерминированную). Никаких дополнительных вызовов модели.
+        if (!row.has("plan")) row.put("intakeMissing", intakeMissing())
         if (!checkpoint()) return
         val request = row.getString("request")
         val savedQueries = row.optJSONArray("queries")
