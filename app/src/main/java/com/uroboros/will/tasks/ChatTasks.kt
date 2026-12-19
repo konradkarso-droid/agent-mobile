@@ -27,6 +27,7 @@ internal class ChatTasks(
     private val attachment: (String) -> JSONObject? = { null },
     private val sendFile: suspend (DeferredSearchTelegram, String, ByteArray, () -> Boolean) -> Boolean = { _, _, _, _ -> false },
     private val inferProse: suspend (String, String) -> String? = infer,
+    private val modelId: () -> String? = { null },
 ) {
     @Synchronized fun hasAppFile() = completedAppFile() != null
 
@@ -144,7 +145,7 @@ internal class ChatTasks(
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old, includeIntake = true), TaskReview.hint(old.getJSONArray("events"))).filter(String::isNotBlank).joinToString("\n")
+                "status" -> return listOf(status(old, includeIntake = true), TaskReview.hint(old.getJSONArray("events")), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
                 "cancel" -> {
                     old.put("version", old.optInt("version") + 1)
                     TaskTrajectory.interrupt(old)
@@ -260,7 +261,7 @@ internal class ChatTasks(
         val recipient = target(row) ?: return
         if (row.optString("state") != "paused" || row.optString("id") != id || row.optInt("version") != version ||
             row.optBoolean("retry") || !safeToWork(recipient)) return
-        val notice = status(row) + "\n" + TaskTrajectory.summary(row)
+        val notice = status(row) + "\n" + TaskTrajectory.compact(row)
         synchronized(this) {
             val latest = read(key) ?: return
             if (latest.optString("id") != id || latest.optInt("version") != version ||
@@ -363,7 +364,7 @@ internal class ChatTasks(
         val results = row.getJSONArray("results")
         // Маршрут фиксируется до первой операции, не после неё. При возобновлении
         // незавершённое измерение остаётся отдельным исходом, а прежняя ставка — прежней.
-        TaskTrajectory.prepare(row)
+        TaskTrajectory.prepare(row, modelId())
         if (!checkpoint()) return
         val budget = EnergyBudget()
         while (results.length() < steps.length()) {
@@ -375,7 +376,7 @@ internal class ChatTasks(
             if (recipient != null && row.optString("progressNotice") != progressKey) {
                 row.put("progressNotice", progressKey)
                 if (!checkpoint()) return
-                deliver(recipient, status(row) + "\n" + TaskTrajectory.summary(row)) { current() && safe() }
+                deliver(recipient, status(row) + "\n" + TaskTrajectory.compact(row)) { current() && safe() }
                 if (!current() || !safe()) return
             }
             val step = steps.getJSONObject(index)
@@ -384,7 +385,7 @@ internal class ChatTasks(
             var localMiss = false
             var operated = false
             var thermalDenied = false
-            val trajectoryId = TaskTrajectory.begin(row, index, tool, watchdog.zone.value.name, modelReady())
+            val trajectoryId = TaskTrajectory.begin(row, index, tool, watchdog.zone.value.name, modelReady(), modelId())
             // Если ставка не сохранена, не начинаем новый вызов. Старые ворота
             // остаются единственным разрешением; это тот же штатный checkpoint.
             if (!checkpoint()) return
@@ -479,14 +480,14 @@ internal class ChatTasks(
                 synchronized(this) { if (current()) {
                     val actual = if (!operated || thermalDenied || !safe())
                         ActionTrajectory.Outcome.INTERRUPTED else ActionTrajectory.Outcome.UNCONFIRMED
-                    TaskTrajectory.finish(row, trajectoryId, actual, watchdog.zone.value.name)
+                    TaskTrajectory.finish(row, trajectoryId, actual, watchdog.zone.value.name, modelId())
                     if (safe() && modelReady() && tool != "write") record(row, tool, "missing")
                     pause(key, row.put("ask", tool == "memory"),
                     if (tool == "memory") "Что именно нужно вспомнить для пункта «$goal»?" else "Пункт «$goal» остался без подтверждённого результата.", !safe() || !modelReady()) } }
                 return
             }
             TaskTrajectory.finish(row, trajectoryId, if (localMiss) ActionTrajectory.Outcome.FALLBACK
-                else ActionTrajectory.Outcome.CONFIRMED, watchdog.zone.value.name)
+                else ActionTrajectory.Outcome.CONFIRMED, watchdog.zone.value.name, modelId())
             record(row, tool, if (localMiss) "missing" else "ok")
             results.put(value)
             row.remove("draft")

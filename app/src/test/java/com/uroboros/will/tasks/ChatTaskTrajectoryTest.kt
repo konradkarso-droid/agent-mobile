@@ -24,7 +24,7 @@ class ChatTaskTrajectoryTest {
     private fun task(scope: CoroutineScope, recall: suspend () -> String?, generate: suspend (String) -> String?) =
         ChatTasks(scope, guard, store, { true }, { true },
             { _, _ -> recall() }, { _, _ -> error("web") }, { _, _, _ -> error("telegram") },
-            { "1" }, { _, material -> generate(material) })
+            { "1" }, { _, material -> generate(material) }, modelId = { "model-a" })
 
     @Test fun traceExistsBeforeToolAndNextTaskLearnsWithoutExtraModelCalls() = runBlocking {
         val calls = AtomicInteger()
@@ -61,11 +61,14 @@ class ChatTaskTrajectoryTest {
     @Test fun watchdogCutIsNotAResultOrANegativeTrainingExample() = runBlocking {
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
         val agent = task(this, {
-            entered.complete(Unit)
-            release.await()
-            "поздний результат"
-        }) { plan }
+            if (calls.getAndIncrement() == 0) {
+                entered.complete(Unit)
+                release.await()
+                "поздний результат"
+            } else "новый результат"
+        }) { material -> if (material.contains("материалы")) "Итог" else plan }
         agent.submit("Вспомни запись и подготовь итог", "")
         withTimeout(5000) { entered.await() }
         assertFalse(row().getJSONArray("trajectoryTrace").getJSONObject(0).has("actual"))
@@ -75,5 +78,76 @@ class ChatTaskTrajectoryTest {
             assertEquals(0, row().getJSONArray("results").length())
             assertTrue(TaskTrajectory.summary(row()).contains("не измерено 1"))
         } finally { release.complete(Unit) }
+        until { agent.recover(); row().optString("state") == "done" }
+        val trace = row().getJSONArray("trajectoryTrace")
+        assertEquals(3, trace.length())
+        assertEquals("INTERRUPTED", trace.getJSONObject(0).getString("actual"))
+        assertEquals("CONFIRMED", trace.getJSONObject(1).getString("actual"))
+        assertNotEquals(trace.getJSONObject(0).getString("id"), trace.getJSONObject(1).getString("id"))
+        assertEquals("новый результат", row().getJSONArray("results").getString(0))
+    }
+    @Test fun manualResumeChangesVersionAndPreservesBothFacts() = runBlocking {
+        var fail = true
+        val agent = task(this, { if (fail) null else "Запись" }) { material ->
+            if (material.contains("материалы")) "Итог" else plan
+        }
+        agent.submit("Вспомни запись и подготовь итог", "")
+        until { row().optString("state") == "paused" }
+        val first = row().getJSONArray("trajectoryTrace").getJSONObject(0)
+        assertEquals("UNCONFIRMED", first.getString("actual"))
+        fail = false
+        agent.submit("Продолжи", "")
+        until { row().optString("state") == "done" }
+        val trace = row().getJSONArray("trajectoryTrace")
+        assertEquals(3, trace.length())
+        val retry = trace.getJSONObject(1)
+        assertEquals(first.getInt("version") + 1, retry.getInt("version"))
+        assertNotEquals(first.getString("id"), retry.getString("id"))
+        assertEquals("CONFIRMED", retry.getString("actual"))
+        assertEquals("UNCONFIRMED", trace.getJSONObject(0).getString("actual"))
+    }
+
+    @Test fun recoveryAfterProcessDeathChangesAttemptAndPreservesBothRecords() = runBlocking {
+        val initialScope = CoroutineScope(Job())
+        val entered = CompletableDeferred<Unit>()
+        task(initialScope, {
+            entered.complete(Unit)
+            awaitCancellation()
+        }) { plan }.submit("Вспомни запись и подготовь итог", "")
+        withTimeout(5000) { entered.await() }
+        val pending = row().getJSONArray("trajectoryTrace").getJSONObject(0)
+        assertFalse(pending.has("actual"))
+        initialScope.coroutineContext.job.cancelAndJoin()
+        val restored = task(this, { "Запись" }) { material ->
+            if (material.contains("материалы")) "Итог" else error("План уже сохранён")
+        }
+        restored.recover()
+        until { row().optString("state") == "done" }
+        val trace = row().getJSONArray("trajectoryTrace")
+        assertEquals(3, trace.length())
+        assertEquals("INTERRUPTED", trace.getJSONObject(0).getString("actual"))
+        val retry = trace.getJSONObject(1)
+        assertEquals(pending.getInt("version"), retry.getInt("version"))
+        assertNotEquals(pending.getString("id"), retry.getString("id"))
+        assertEquals("CONFIRMED", retry.getString("actual"))
+        assertEquals(0, retry.getJSONObject("forecast").getInt("confirmed"))
+    }
+
+    @Test fun terminalTelegramStatusHasLastComparisonWithoutFullRoute() = runBlocking {
+        val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val tg = com.uroboros.search.DeferredSearchTelegram(7, 8, 9, "grant")
+        val agent = ChatTasks(this, guard, store, { true }, { true },
+            { _, _ -> "Запись" }, { _, _ -> error("web") }, { _, text, _ -> messages.add(text); true },
+            { "1" }, { _, material -> if (material.contains("материалы")) "Итог" else plan },
+            modelId = { "model-a" })
+        agent.submit("Вспомни запись и подготовь итог", "", tg)
+        until { JSONObject(requireNotNull(store.read("tg:7:8"))).optString("state") == "done" }
+        assertEquals(3, messages.size)
+        assertEquals("Итог", messages.last())
+        assertTrue(messages.first().contains("Траектория: точка 1"))
+        assertFalse(messages.first().contains("прогноз до действий"))
+        val status = agent.submit("Как задача?", "", tg.copy(messageId = 10))
+        assertTrue(status.contains("Последняя точка 2: подтверждён · не было ставки"))
+        assertFalse(status.contains("прогноз до действий"))
     }
 }

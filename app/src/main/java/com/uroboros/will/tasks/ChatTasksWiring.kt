@@ -32,6 +32,7 @@ import java.util.UUID
 internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope, watchdog: DeviceSafetyWatchdog,
                search: SearchPlatform, ready: () -> Boolean, infer: suspend (String, String) -> String?,
                inferProse: suspend (String, String) -> String?,
+               modelId: () -> String?,
                judge: suspend (String) -> String?): ChatTasks {
     val prefs = app.getSharedPreferences("chat_task_plans", Context.MODE_PRIVATE)
     val storage = object : ChatTasks.Storage {
@@ -59,5 +60,5 @@ internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope,
         attachment = { key -> ChatDocuments.latest(app, key) }, sendFile = { target, name, bytes, safe ->
             val sent = ChatLink.sendTaskFile(app, target, name, bytes, safe)
             sent.failure == null && sent.messageId != null
-        }, inferProse = inferProse)
+        }, inferProse = inferProse, modelId = modelId)
 }
