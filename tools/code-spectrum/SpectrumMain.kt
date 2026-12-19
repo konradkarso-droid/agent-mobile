@@ -1,0 +1,219 @@
+import com.intellij.openapi.util.Disposer
+import com.intellij.psi.PsiErrorElement
+import com.intellij.psi.TokenType
+import com.intellij.psi.util.PsiTreeUtil
+import com.uroboros.util.LexemeSpectrum
+import org.jetbrains.kotlin.cli.jvm.compiler.EnvironmentConfigFiles
+import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
+import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.config.KotlinCompilerVersion
+import org.jetbrains.kotlin.lexer.KotlinLexer
+import org.jetbrains.kotlin.lexer.KtTokens
+import org.jetbrains.kotlin.psi.*
+import java.io.File
+import java.security.MessageDigest
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.file.Files
+
+/** Desktop only: работа с установленным Kotlin compiler, не с APK.
+ * PSI даёт синтаксические границы, не резолвит типы и не исполняет исходник. */
+private data class Lexeme(val type: String, val offset: Int)
+private data class UnitOfCode(val kind: String, val name: String, val start: Int, val end: Int, val tokens: List<Lexeme>)
+private data class Symbol(val kind: String, val name: String, val start: Int, val end: Int)
+private data class Statement(val owner: String, val kind: String, val start: Int, val end: Int)
+private data class Parsed(val units: List<UnitOfCode>, val symbols: List<Symbol>, val statements: List<Statement>, val errors: Int)
+
+private class KotlinAnalysis(private val factory: KtPsiFactory) {
+    fun read(name: String, source: String): Parsed {
+        val file = factory.createFile(name, source)
+        val errors = PsiTreeUtil.findChildrenOfType(file, PsiErrorElement::class.java).size
+        if (errors != 0) return Parsed(emptyList(), emptyList(), emptyList(), errors)
+        val units = file.declarations.mapNotNull { declaration ->
+            val start = declaration.textRange.startOffset
+            val end = declaration.textRange.endOffset
+            val lexer = KotlinLexer()
+            lexer.start(source, start, end)
+            val tokens = buildList {
+                while (lexer.tokenType != null) {
+                    val type = lexer.tokenType!!
+                    if (type != TokenType.WHITE_SPACE && !KtTokens.COMMENTS.contains(type))
+                        add(Lexeme(type.toString(), lexer.tokenStart))
+                    lexer.advance()
+                }
+            }
+            tokens.takeIf { it.isNotEmpty() }?.let {
+                UnitOfCode(declaration.javaClass.simpleName, (declaration as? KtNamedDeclaration)?.name.orEmpty(),
+                    start, end, it)
+            }
+        }
+        val symbols = PsiTreeUtil.findChildrenOfType(file, KtNamedDeclaration::class.java).mapNotNull { declaration ->
+            if (declaration !is KtNamedFunction && declaration !is KtClassOrObject &&
+                declaration !is KtProperty && declaration !is KtTypeAlias) return@mapNotNull null
+            val n = declaration.name ?: return@mapNotNull null
+            Symbol(declaration.javaClass.simpleName, n, declaration.textRange.startOffset, declaration.textRange.endOffset)
+        }
+        // Вложенные предложения индексируются отдельно (не второй раз в обучении):
+        // прямые операторы каждого PSI-блока, с областью именованного объявления.
+        val statements = PsiTreeUtil.findChildrenOfType(file, KtBlockExpression::class.java).flatMap { block ->
+            val owner = PsiTreeUtil.getParentOfType(block, KtNamedDeclaration::class.java)?.name.orEmpty()
+            block.statements.map { Statement(owner, it.javaClass.simpleName, it.textRange.startOffset, it.textRange.endOffset) }
+        }
+        return Parsed(units, symbols, statements, 0)
+    }
+}
+
+private fun hash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)
+    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+// TSV fields never contain embedded line/column separators; raw string and comment
+// contents are not passed here. Declaration names may legally use backticks.
+private fun field(value: Any?) = value.toString().replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+private fun row(vararg fields: Any?) = fields.joinToString("\t") { field(it) }
+private class Lines(text: String) {
+    private val starts = buildList {
+        add(0)
+        text.forEachIndexed { index, c -> if (c == '\n') add(index + 1) }
+    }
+    fun at(offset: Int): Int {
+        val found = starts.binarySearch(offset)
+        return if (found >= 0) found + 1 else -found - 1
+    }
+}
+private fun utf8(bytes: ByteArray): String = Charsets.UTF_8.newDecoder()
+    .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+    .decode(ByteBuffer.wrap(bytes)).toString()
+
+private fun selfTest(analysis: KotlinAnalysis) {
+    val parsed = analysis.read("Probe.kt", """
+        /* fun falseName() {} /* nested */ */
+        class Probe {
+            fun answer(): Int {
+                val text = "fun alsoFalse() {}"
+                return 6 * 7
+            }
+        }
+        fun second() = 42
+    """.trimIndent())
+    check(parsed.errors == 0 && parsed.units.size == 2)
+    check(parsed.symbols.any { it.name == "answer" && it.kind == "KtNamedFunction" })
+    check(parsed.symbols.none { it.name == "falseName" || it.name == "alsoFalse" })
+    check(parsed.statements.any { it.owner == "answer" && it.kind == "KtReturnExpression" })
+    val tokens = parsed.units.flatMap { it.tokens.map(Lexeme::type) }
+    check(tokens.count { it == "fun" } == 2)
+    val mul = tokens.indexOf("MUL")
+    check(mul >= 0 && tokens[mul + 1] == "INTEGER_LITERAL")
+    val broken = analysis.read("Broken.kt", "fun broken( {")
+    check(broken.errors > 0 && broken.units.isEmpty())
+    println("Штатный KotlinLexer/PSI: вложенный комментарий, строка, функция, оператор, ошибка — OK")
+}
+
+fun main(args: Array<String>) {
+    if (args.contentEquals(arrayOf("--self-test"))) {
+        val disposable = Disposer.newDisposable()
+        try {
+            val env = KotlinCoreEnvironment.createForProduction(disposable, CompilerConfiguration(), EnvironmentConfigFiles.JVM_CONFIG_FILES)
+            selfTest(KotlinAnalysis(KtPsiFactory(env.project, false)))
+        } finally { Disposer.dispose(disposable) }
+        return
+    }
+    require(args.size == 3) { "Использование: <каталог корпуса> <отложенный .kt> <каталог вывода>" }
+    val root = File(args[0]).canonicalFile
+    val holdout = File(args[1]).canonicalFile
+    val output = File(args[2]).canonicalFile
+    require(root.isDirectory && holdout.isFile && holdout.extension == "kt") { "Нужны каталог и один контрольный .kt" }
+    require(!output.isFile && (output.isDirectory || output.mkdirs())) { "Не удалось создать каталог вывода" }
+    require(output.list()?.isEmpty() == true) { "Каталог вывода должен быть пуст, чтобы не принять старый отчёт за новый" }
+    val heldBytes = holdout.readBytes()
+    val heldHash = hash(heldBytes)
+    val heldText = utf8(heldBytes)
+    val heldLines = Lines(heldText)
+    val disposable = Disposer.newDisposable()
+    try {
+        val env = KotlinCoreEnvironment.createForProduction(disposable, CompilerConfiguration(), EnvironmentConfigFiles.JVM_CONFIG_FILES)
+        val analysis = KotlinAnalysis(KtPsiFactory(env.project, false))
+        val held = analysis.read(holdout.name, heldText)
+        require(held.errors == 0 && held.units.isNotEmpty()) { "Контрольный файл не разобран: ошибок PSI ${held.errors}, единиц ${held.units.size}" }
+        val trainer = LexemeSpectrum.Trainer()
+        var files = 0; var rejected = 0; var excluded = 0; var units = 0; var tokens = 0L
+        output.resolve("manifest.tsv").bufferedWriter().use { manifest ->
+            output.resolve("symbols.tsv").bufferedWriter().use { symbols ->
+                output.resolve("statements.tsv").bufferedWriter().use { statements ->
+                    manifest.appendLine(row("compiler", KotlinCompilerVersion.VERSION))
+                    manifest.appendLine(row("holdout", holdout.name, heldHash))
+                    manifest.appendLine(row("status", "path", "sha256", "detail"))
+                    symbols.appendLine(row("path", "kind", "name", "startLine", "endLine", "startOffset", "endOffset"))
+                    statements.appendLine(row("path", "owner", "kind", "startLine", "endLine", "startOffset", "endOffset"))
+                    for (file in root.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }
+                        .filter { it.isFile && it.extension == "kt" && !Files.isSymbolicLink(it.toPath()) }
+                        .sortedBy { it.relativeTo(root).path }) {
+                        val rel = file.relativeTo(root).invariantSeparatorsPath
+                        val bytes = file.readBytes()
+                        val sha = hash(bytes)
+                        if (file.canonicalFile == holdout || sha == heldHash) {
+                            excluded++
+                            manifest.appendLine(row("holdout-excluded", rel, sha, "контрольный файл/точная копия"))
+                            continue
+                        }
+                        val text = try { utf8(bytes) } catch (_: java.nio.charset.CharacterCodingException) {
+                            rejected++
+                            manifest.appendLine(row("not-trained", rel, sha, "некорректный UTF-8"))
+                            continue
+                        }
+                        val lines = Lines(text)
+                        val parsed = analysis.read(file.name, text)
+                        if (parsed.errors != 0 || parsed.units.isEmpty()) {
+                            rejected++
+                            manifest.appendLine(row("not-trained", rel, sha, "ошибок PSI ${parsed.errors}, единиц ${parsed.units.size}"))
+                            continue
+                        }
+                        files++
+                        units += parsed.units.size
+                        manifest.appendLine(row("trained", rel, sha, "единиц ${parsed.units.size}"))
+                        for (unit in parsed.units) {
+                            trainer.accept(unit.tokens.map { it.type })
+                            tokens += unit.tokens.size
+                        }
+                        for (symbol in parsed.symbols) symbols.appendLine(row(rel, symbol.kind, symbol.name,
+                            lines.at(symbol.start), lines.at((symbol.end - 1).coerceAtLeast(symbol.start)), symbol.start, symbol.end))
+                        for (statement in parsed.statements) statements.appendLine(row(rel, statement.owner, statement.kind,
+                            lines.at(statement.start), lines.at((statement.end - 1).coerceAtLeast(statement.start)), statement.start, statement.end))
+                    }
+                }
+            }
+        }
+        require(files > 0) { "Нет обучающего корпуса; прогноз не построен" }
+        val spectrum = trainer.snapshot()
+        output.resolve("lexemes.tsv").bufferedWriter().use { out ->
+            out.appendLine(row("compiler", KotlinCompilerVersion.VERSION))
+            out.appendLine(row("kind", "previous2", "previous", "token", "count"))
+            for (l in spectrum.lexemes()) out.appendLine(row("lexeme", "", "", l.token, l.count))
+            for ((context, candidates) in spectrum.contexts())
+                for (candidate in candidates)
+                    out.appendLine(row("continuation", context.previous2 ?: "", context.previous, candidate.token, candidate.count))
+        }
+        var score = LexemeSpectrum.Score()
+        output.resolve("trace.tsv").bufferedWriter().use { out ->
+            out.appendLine(row("file", "unit", "line", "tokenIndex", "previous2", "previous", "contextLength", "expected", "observations", "actual", "comparison"))
+            for (unit in held.units) {
+                score += spectrum.evaluate(unit.tokens.map { it.type }) { point ->
+                    val offset = unit.tokens.getOrNull(point.index)?.offset ?: unit.end
+                    out.appendLine(row(holdout.name, "${unit.kind}:${unit.name}", heldLines.at(offset), point.index,
+                        point.context.previous2, point.context.previous, point.prediction.contextLength, point.prediction.expected ?: "", point.prediction.observations,
+                        point.actual, point.comparison.name))
+                }
+            }
+        }
+        val summary = """
+            Kotlin ${KotlinCompilerVersion.VERSION}; корпус: $files файлов, $units деклараций, $tokens лексем.
+            Не обучались: $rejected файлов (нет разобранных единиц); контрольный файл/копии исключены: $excluded.
+            Типов лексем: ${spectrum.lexemes().size}; контекстов продолжения: ${spectrum.contexts().size}.
+            Отложенный ${holdout.name}: ${held.units.size} единиц, ${score.total} точек (включая конец единицы).
+            Совпало ${score.matches}; разошлось ${score.deviations}; ничья ${score.ties}; неизвестно ${score.unknown}.
+            Это частоты токенов, НЕ предсказание смысла, компиляции или допустимости.
+        """.trimIndent()
+        output.resolve("summary.txt").writeText(summary + "\n")
+        println(summary)
+        println("Библиотека и сверка: ${output.path}")
+    } finally { Disposer.dispose(disposable) }
+}

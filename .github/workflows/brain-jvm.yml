@@ -53,6 +53,9 @@ jobs:
           fi
           echo "$HOME/kotlinc/kotlinc/bin" >> "$GITHUB_PATH"
 
+      - name: Спектрометр Kotlin — проверка штатного лексера и PSI
+        run: tools/code-spectrum/run.sh --self-test
+
       - name: Библиотека org.json
         run: |
           mkdir -p "$HOME/libs"
