@@ -246,6 +246,7 @@ util/PromptBudget.kt
 util/StructuralBoundary.kt
 util/TextFold.kt
 util/WordSpots.kt
+will/ActionTrajectory.kt
 will/EnergyBudget.kt
 will/PendingQuerySource.kt
 will/QueryUrgencyClassifier.kt
@@ -258,3 +259,4 @@ will/tasks/ForgeTask.kt
 will/forge/ForgeLayout.kt
 will/forge/ForgeIntake.kt
 will/tasks/TaskReview.kt
+will/tasks/TaskTrajectory.kt

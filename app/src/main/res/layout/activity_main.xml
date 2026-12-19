@@ -315,6 +315,16 @@
                     android:textIsSelectable="true"/>
 
                 <TextView
+                    android:id="@+id/textTaskTrajectory"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="Траектория: нет поручения"
+                    android:textSize="12sp"
+                    android:textColor="#3A6470"
+                    android:textIsSelectable="true"/>
+
+                <TextView
                     android:id="@+id/textMetrics"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
