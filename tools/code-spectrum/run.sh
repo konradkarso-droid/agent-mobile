@@ -3,14 +3,24 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-kotlinc="$(command -v kotlinc)" || { echo "Нужен установленный kotlinc 1.9.22" >&2; exit 1; }
-home="$(cd "$(dirname "$(readlink -f "$kotlinc")")/.." && pwd)"
+kotlinc="$(command -v kotlinc)" || { echo "Нужен установленный kotlinc" >&2; exit 1; }
+home="${KOTLIN_HOME:-$(cd "$(dirname "$(readlink -f "$kotlinc")")/.." && pwd)}"
 compiler="$home/lib/kotlin-compiler.jar"
-test -f "$compiler" || { echo "Не найден kotlin-compiler.jar в установленном Kotlin" >&2; exit 1; }
+test -f "$compiler" || { echo "Нет kotlin-compiler.jar; укажите KOTLIN_HOME" >&2; exit 1; }
 if [[ "$#" != 3 && "${1:-}" != --self-test ]]; then echo "Использование: $0 <корпус> <отложенный .kt> <вывод> | --self-test" >&2; exit 64; fi
 version="$("$kotlinc" -version 2>&1)"
-[[ "$version" == *"1.9.22"* ]] || { echo "Версия анализатора должна совпадать с проектом: $version" >&2; exit 1; }
-tmp="$(mktemp -d)"
+expected="${KOTLIN_ANALYSIS_VERSION:-1.9.22}"
+[[ "$version" == *"kotlinc-jvm $expected "* ]] || { echo "Ожидается явная версия анализатора $expected, получено: $version" >&2; exit 1; }
+if [[ -n "${PREFIX:-}" && -d "$PREFIX/tmp" ]]; then
+    tmp="$(mktemp -d "$PREFIX/tmp/uroboros-spectrum.XXXXXXXX")"
+else
+    tmp="$(mktemp -d)"
+fi
 trap 'rm -rf "$tmp"' EXIT
-"$kotlinc" -cp "$compiler" -d "$tmp" "$repo/app/src/main/java/com/uroboros/util/LexemeSpectrum.kt" "$here/SpectrumMain.kt"
-"$home/bin/kotlin" -cp "$tmp:$compiler" SpectrumMainKt "$@"
+"$kotlinc" -cp "$compiler" -d "$tmp" "$repo/app/src/main/java/com/uroboros/util/LexemeSpectrum.kt" "$repo/app/src/main/java/com/uroboros/util/FragmentContracts.kt" "$here/SpectrumMain.kt"
+# 192m — измеренный на стенде бюджет кучи, не лимит всего процесса или аттестация телефона.
+heap="${KOTLIN_ANALYSIS_HEAP:-192m}"
+KOTLIN_ANALYSIS_EXPECTED="$expected" java "-Xmx$heap" -cp "$tmp:$home/lib/*" SpectrumMainKt --self-test
+if [[ "${1:-}" != --self-test ]]; then
+    KOTLIN_ANALYSIS_EXPECTED="$expected" java "-Xmx$heap" -cp "$tmp:$home/lib/*" SpectrumMainKt "$@"
+fi
