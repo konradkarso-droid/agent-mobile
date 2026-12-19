@@ -46,6 +46,28 @@ class ChatTasksTest {
         assertFalse(ChatTaskPlan.accepts("Я уже сказал его имя, а ты вместо файла в своем репо Библию открыл. Передам в работу, пусть поправят) а то во время кодинга может выйти неловко)"))
     }
 
+    @Test fun intakeIsRecordedBeforeModelPlanWithoutBlockingTextResult() = runBlocking {
+        val observed = CompletableDeferred<JSONObject>()
+        val proceed = CompletableDeferred<Unit>()
+        val worker = tasks(this) { material ->
+            if (material.contains("материалы")) "Итог" else {
+                observed.complete(JSONObject(requireNotNull(store.read("app"))))
+                proceed.await()
+                plan
+            }
+        }
+        val accepted = worker.submit(request, "")
+        val before = withTimeout(5000) { observed.await() }
+        try {
+            assertFalse(before.has("plan"))
+            assertTrue(before.getJSONArray("intakeMissing").length() > 0)
+            assertTrue(accepted.contains("Постановка Кузницы: не записана"))
+            assertTrue(worker.appStatus.value!!.answer.contains("не блокирует план"))
+        } finally { proceed.complete(Unit) }
+        until { state() == "done" }
+        assertEquals("Итог", worker.appStatus.value?.answer)
+    }
+
     @Test fun planMayHaveProseButMayNotContainTwoCompetingPlans() {
         assertNotNull(ChatTaskPlan.validate("Вот план.\n$plan\nГотово.", 0))
         assertNull(ChatTaskPlan.validate("$plan $plan", 0))
@@ -61,6 +83,7 @@ class ChatTasksTest {
         agent.submit(task, "", appDocument = ChatDocuments.Attachment("Срок.docx", "docx", "Срок завтра"),
             newAppAttachment = true)
         until { state() == "done" }
+        assertTrue(JSONObject(requireNotNull(store.read("app"))).getJSONArray("intakeMissing").length() > 0)
         val file = requireNotNull(agent.appFile())
         assertEquals("result.docx", file.first)
         assertEquals("Срок сегодня", com.uroboros.documents.DocumentText.read("docx", file.second))
