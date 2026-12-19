@@ -34,11 +34,13 @@ class ForgeWiring internal constructor(
         material: String,
         cooled: suspend () -> Boolean,
         onReport: (ForgeRun.ForgeReport) -> Unit = {},
+        stagedOrder: Boolean = false,
     ): ForgeRun.ForgeReport {
         val study = newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
+            stagedOrder = stagedOrder,
             compile = { draft ->
                 when (val result = compile(draft)) {
                     is CompileResult.Success -> null

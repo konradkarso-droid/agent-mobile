@@ -52,10 +52,13 @@ object ForgeRun {
         beforeCompile: suspend () -> Boolean = { true },
         repair: (suspend (String) -> String?)? = null,
         onReport: (ForgeReport) -> Unit = {},
+        stagedOrder: Boolean = false,
     ): ForgeReport {
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
-            ForgeGates.gates(designMd, auditMapJson, newFiles)
+            if (stagedOrder) ForgeGates.stages(designMd).refused +
+                ForgeGates.auditUncovered(auditMapJson, newFiles).map { "слой не объявлен: $it" }
+            else ForgeGates.gates(designMd, auditMapJson, newFiles)
         val fits = fitsDraft(initialDraft)
         var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "")
         fun finish(stop: Stop? = null, reason: String? = null): ForgeReport {

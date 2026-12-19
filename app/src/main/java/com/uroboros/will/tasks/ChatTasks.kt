@@ -111,6 +111,7 @@ internal class ChatTasks(
         // Итоговый текст/файл остаётся отдельным предметом; по запросу состояния
         // можно увидеть и постановку, даже после завершения.
         if (!includeIntake && row.getString("state") !in setOf("work", "paused")) return status
+        if (row.optString("why") == forgePause) return status
         val missing = row.optJSONArray("intakeMissing") ?: intakeMissing()
         val reasons = (0 until missing.length()).map(missing::getString)
         return status + "\nПостановка Кузницы: " +
@@ -127,18 +128,25 @@ internal class ChatTasks(
         val key = key(target)
         val row = read(key)?.takeIf { target != null || appTask(it) }
         val document = if (target == null) ChatDocuments.requestsAppFile(text) else ChatDocuments.requested(text, hasAttachment(key))
-        return (row != null && control(text, row) != null) || document || ChatTaskPlan.accepts(text)
+        return (row != null && control(text, row) != null) || document ||
+            ChatTaskPlan.forgeRequest(text) || ChatTaskPlan.accepts(text)
     }
 
     private fun control(text: String, row: JSONObject) = ChatTaskPlan.control(
         text, row.getString("state") !in setOf("done", "cancelled", "sending"), row.optBoolean("ask"),
     )
 
+    private val forgePause = "Кузница не запущена. Укажите один заказ и подтвердите сборку в чате приложения."
+
     @Synchronized fun submit(
         text: String, context: String, target: DeferredSearchTelegram? = null, lineId: Long? = null, sourceKey: String? = null,
         appDocument: ChatDocuments.Attachment? = null, newAppAttachment: Boolean = false,
     ): String {
         val key = key(target)
+        if (ChatTaskPlan.forgeRequest(text) && appDocument == null &&
+            !(if (target == null) ChatDocuments.requestsAppFile(text) else ChatDocuments.requested(text, hasAttachment(key)))) {
+            return forgePause
+        }
         val old = read(key)?.takeIf { target != null || appTask(it) }
         if (old != null && target != null && old.optLong("message") == target.messageId) return status(old)
         if (old != null) {
@@ -301,6 +309,18 @@ internal class ChatTasks(
             true
         }
         val document = row.has("format")
+        if (!document && ChatTaskPlan.needsForgeConfirmation(row.getString("request"))) {
+            synchronized(this) {
+                if (current()) {
+                    row.remove("plan")
+                    row.remove("queries")
+                    row.remove("draft")
+                    row.remove("repair")
+                    pause(key, row, forgePause, false)
+                }
+            }
+            return
+        }
         val needsModel = !document && row.optJSONArray("plan")?.length() != row.getJSONArray("results").length()
         if (!safe() || (needsModel && !modelReady())) {
             if (row.getString("state") !in setOf("ready", "paused")) synchronized(this) {

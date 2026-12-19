@@ -12,10 +12,25 @@ if ! revision=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null); then
     exit 0
 fi
 git show "$revision:CHECKLIST.md" > "$out/CHECKLIST.md"
+# Карта в workflow — последовательность пар с завершающей запятой.
+# Оставляем весь блок, в том числе ошибки. Проверяет читатель в приложении.
+git show "$revision:.github/workflows/audit.yml" | awk '
+    /^      MAP: \|$/ { active=1; next }
+    active && /^        / { print; next }
+    active { active=0 }
+' > "$out/audit.map"
 git ls-tree -r --name-only "$revision" -- docs/orders/ | while IFS= read -r path; do
     [[ "$path" =~ ^docs/orders/[a-z0-9][a-z0-9-]{2,63}\.md$ ]] || continue
     if git grep -q '^~~~forge-intake$' "$revision" -- "$path"; then
-        git show "$revision:$path" > "$out/${path##*/}"
+        order="$out/${path##*/}"
+        git show "$revision:$path" > "$order"
+        draft=$(sed -n '/^~~~forge-intake$/,/^~~~$/s/^draft: //p' "$order")
+        if [[ "$draft" =~ ^([a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt$ ]]; then
+            source_path="app/src/main/java/com/uroboros/$draft"
+            if git cat-file -e "$revision:$source_path" 2>/dev/null; then
+                git show "$revision:$source_path" > "${order%.md}.kt"
+            fi
+        fi
     fi
 done
 printf '%s\n' "$revision" > "$out/revision"

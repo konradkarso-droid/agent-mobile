@@ -42,6 +42,48 @@ class ChatTasksTest {
     private suspend fun until(test: () -> Boolean) = withTimeout(5000) { while (!test()) delay(5) }
     private fun state(key: String = "app") = store.read(key)?.let(::JSONObject)?.optString("state")
 
+    @Test fun forgeNeedsAnActionAndLocalConsent() = runBlocking {
+        val worker = tasks(this) { error("модель") }
+        val run = "Собери в Кузнице заказ forge-stage-admission"
+        for (text in listOf(run, "Запусти Кузницу", "Выполни заказ forge-stage-admission")) {
+            assertTrue(text, ChatTaskPlan.forgeRequest(text))
+            assertTrue(worker.accepts(text))
+            assertTrue(worker.submit(text, "").contains("подтвердите"))
+        }
+        for (text in listOf("Кто вызывает ForgeTask.start?", "Проверь постановку заказа forge-stage-admission",
+            "Не запускай Кузницу", "Объясни, как запустить Кузницу", "«$run»", "Собери обзор по Kotlin", "Собери информацию о Кузнице")) {
+            assertFalse(text, ChatTaskPlan.forgeRequest(text))
+        }
+        val telegram = DeferredSearchTelegram(1, 2, 3, "grant")
+        assertTrue(worker.submit(run, "", telegram).contains("в чате приложения"))
+        assertTrue(store.keys().isEmpty())
+    }
+
+    @Test fun recoveredForgeRequestPausesBeforeAnyAttemptEvenAfterAmendment() = runBlocking {
+        val calls = AtomicInteger()
+        val worker = ChatTasks(this, guard, store, { true }, { calls.incrementAndGet(); true },
+            { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("отправка") },
+            { error("суд") }, { _, _ -> calls.incrementAndGet(); null })
+        val row = JSONObject().put("id", "old").put("version", 4).put("state", "work")
+            .put("request", "Составь обзор\nУточнение: Запусти Кузницу для заказа forge-stage-admission")
+            .put("plan", JSONArray(plan)).put("attempts", 1).put("results", JSONArray())
+            .put("events", JSONArray()).put("context", "")
+        store.write("app", row.toString())
+        worker.recover()
+        until { state() == "paused" }
+        val paused = JSONObject(store.read("app")!!)
+        assertFalse(paused.has("plan"))
+        assertEquals(1, paused.getInt("attempts"))
+        assertFalse(paused.getBoolean("retry"))
+        assertTrue(paused.getString("why").contains("подтвердите"))
+        worker.submit("Продолжи", "")
+        until { state() == "paused" }
+        val again = JSONObject(store.read("app")!!)
+        assertEquals(5, again.getInt("version"))
+        assertEquals(0, again.getInt("attempts"))
+        assertEquals(0, calls.get())
+    }
+
     @Test fun aReportOfAnEarlierMistakeIsNotANewAssignment() {
         assertFalse(ChatTaskPlan.accepts("Я уже сказал его имя, а ты вместо файла в своем репо Библию открыл. Передам в работу, пусть поправят) а то во время кодинга может выйти неловко)"))
     }

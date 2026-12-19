@@ -14,16 +14,24 @@ object ForgeOrder {
     private val pin = Regex("""checklist:\s*(sha256:[a-f0-9]{64})""")
     private val answer = Regex("""([1-9][0-9]*)\.\s*(.*)""")
 
+    fun mentionsOrder(text: String) = id.containsMatchIn(text.lowercase())
+
+    fun selectedId(text: String): String? =
+        id.findAll(text.lowercase()).singleOrNull()?.groupValues?.get(1)?.takeIf(ForgeLayout::validOrderId)
+
     fun requested(text: String): String? {
         if (text.length > 300 || '\n' in text || "://" in text) return null
         val lower = text.lowercase()
         if ("постановк" !in lower && "чек-лист" !in lower && "допуск" !in lower) return null
         if (!Regex("провер|свер|готов|покаж|хватает|заполн").containsMatchIn(lower) ||
             Regex("запуст|выполн|составь|исправ|добав|перепиш|измени|создай").containsMatchIn(lower)) return null
-        return id.findAll(lower).singleOrNull()?.groupValues?.get(1)?.takeIf(ForgeLayout::validOrderId)
+        return selectedId(lower)
     }
 
-    data class Check(val record: ForgeIntake.Record, val points: List<Int>, val missing: List<String>) {
+    data class Check(
+        val record: ForgeIntake.Record, val points: List<Int>, val missing: List<String>,
+        val draft: String?, val material: String?, val newFiles: String?,
+    ) {
         fun summary(): String = buildString {
             appendLine("Постановка ${record.orderId} · " + if (missing.isEmpty()) "условия до ворот заполнены" else "есть препятствия")
             appendLine("Снимок репозитория в APK · ${record.orderSha?.take(12)}")
@@ -77,7 +85,7 @@ object ForgeOrder {
                 }
                 "boundary" -> boundaries.add(value)
                 "silence" -> checks.add(value)
-                "solo","fork","assumption","changed","origin" ->
+                "solo","fork","assumption","changed","origin","draft","material","new-files" ->
                     require(fields.put(key,value) == null) { "Повтор поля $key" }
                 else -> error("Неизвестное поле постановки, строка ${i+1}")
             }
@@ -99,6 +107,6 @@ object ForgeOrder {
             addAll(ForgeIntake.missing(record,ForgeIntake.Stage.BOUNDARIES))
             for (extra in answers.keys - points.toSet()) add("В этой редакции нет пункта $extra")
         }
-        return Check(record, points, missing)
+        return Check(record, points, missing, fields["draft"], fields["material"], fields["new-files"])
     }
 }
