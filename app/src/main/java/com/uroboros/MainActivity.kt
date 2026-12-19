@@ -83,6 +83,7 @@ import com.uroboros.memory.DisputeCluster
 import com.uroboros.memory.DisputeNotice
 import com.uroboros.memory.DolmenCircle
 import com.uroboros.memory.EmergencyStop
+import com.uroboros.project.ProjectGraph
 import com.uroboros.move.MoveState
 import com.uroboros.memory.HourglassMemory
 import com.uroboros.memory.MemoryDatabase
@@ -3968,6 +3969,7 @@ class MainActivity : AppCompatActivity() {
             })
             state.reason?.let { appendLine(it) }
             if (report != null) {
+                report.learning?.let { appendLine("Опыт ремонта: $it") }
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
                 report.stopReason?.let { appendLine("Причина остановки: $it") }
                 report.errors.forEach { appendLine("${it.file}:${it.line}:${it.col}: ${it.message}") }
@@ -4840,7 +4842,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshSendWithoutModel() {
         if (llmEngine.isLoaded || turns.busy.value) return
         val phrase = binding.editTextInput.text.toString()
-        binding.buttonSend.isEnabled = documentFor(phrase) != null || processObjects.tasks.accepts(phrase) ||
+        binding.buttonSend.isEnabled = documentFor(phrase) != null || ProjectGraph.accepts(phrase) ||
+            processObjects.tasks.accepts(phrase) ||
             SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null))
     }
@@ -5486,6 +5489,18 @@ class MainActivity : AppCompatActivity() {
             val outputFile = ChatDocuments.requestsAppFile(userText)
             if (document != null && isToteRunning && !outputFile) {
                 Toast.makeText(this, "Дождитесь завершения прогона, чтобы отправить документ", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (draft == null && document == null && !outputFile && !isToteRunning &&
+                ProjectGraph.accepts(userText)) {
+                binding.editTextInput.text.clear()
+                binding.textProjectStudy.text = "Анализирую код на устройстве"
+                backToConversation()
+                lifecycleScope.launch {
+                    val answer = processObjects.project.answer(userText)
+                    binding.textProjectStudy.text = answer.lineSequence().take(2).joinToString("\n")
+                    journal.showDocumentReply(userText, answer, null)
+                }
                 return@setOnClickListener
             }
             val repositoryUrl = if (document == null && !SearchIntent.forbidsSearch(userText))

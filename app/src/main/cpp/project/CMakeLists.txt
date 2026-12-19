@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.22)
+project(uroboros_graph C)
+set(src "${CMAKE_CURRENT_LIST_DIR}/../../../../../build/graph-src")
+if(NOT EXISTS "${src}/core/lib/src/lib.c")
+    message(FATAL_ERROR "Run tools/project-graph/sources.sh before assembling the app")
+endif()
+add_library(uroboros_graph SHARED tree.c "${src}/core/lib/src/lib.c"
+    "${src}/fwcd/src/parser.c" "${src}/fwcd/src/scanner.c")
+target_include_directories(uroboros_graph PRIVATE "${src}/core/lib/include" "${src}/core/lib/src" "${src}/fwcd/src")
+target_compile_options(uroboros_graph PRIVATE -Os -fvisibility=hidden)
+target_link_options(uroboros_graph PRIVATE "-Wl,-z,max-page-size=16384")

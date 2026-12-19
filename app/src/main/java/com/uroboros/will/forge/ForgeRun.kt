@@ -28,6 +28,7 @@ object ForgeRun {
         val draftTested: Boolean = false,
         /** Последний stderr вызова, включая аномалию; errors относятся к сохранённому черновику. */
         val diagnosticLog: String? = null,
+        val learning: String? = null,
     )
 
     enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE }

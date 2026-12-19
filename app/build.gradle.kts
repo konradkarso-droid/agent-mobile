@@ -5,6 +5,13 @@ plugins {
 }
 android {
     namespace = "com.uroboros"
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/project/CMakeLists.txt")
+            version = "3.31.4"
+        }
+    }
+    sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/project/assets"))
     compileSdk = 34
     // Правка 2026-12-17: тот же пин NDK, что у трёх нативных модулей. Без него
     // таск :app:stripReleaseDebugSymbols не находит llvm-strip (AGP ищет
@@ -99,4 +106,30 @@ dependencies {
     implementation(project(":tts_lib"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+}
+
+// Независимая конфигурация только для рабочего компьютера. Компилятор не
+// входит в зависимости приложения. Стенд и APK используют один разборщик.
+val graphTools by configurations.creating
+dependencies {
+    add(graphTools.name, "org.jetbrains.kotlin:kotlin-compiler-embeddable:1.9.22")
+    add(graphTools.name, "org.jetbrains.kotlin:kotlin-stdlib:1.9.22")
+}
+val buildProjectGraph by tasks.registering(Exec::class) {
+    workingDir(rootDir)
+    commandLine("bash", "tools/project-graph/build.sh")
+    doFirst {
+        environment("GRAPH_COMPILER_CP", graphTools.asPath)
+        environment("JAVA_HOME", System.getProperty("java.home"))
+    }
+}
+tasks.configureEach {
+    if (name == "preBuild" || name.startsWith("configureCMake") ||
+        name.startsWith("buildCMake") || (name.startsWith("merge") && name.endsWith("Assets"))) {
+        dependsOn(buildProjectGraph)
+    }
+}
+tasks.withType<Test>().configureEach {
+    dependsOn(buildProjectGraph)
+    systemProperty("java.library.path", rootProject.file("build").absolutePath)
 }

@@ -1,6 +1,9 @@
 package com.uroboros
 
 import com.uroboros.will.tasks.ChatTasks
+import com.uroboros.project.ProjectReader
+import com.uroboros.project.RepairStudy
+import com.uroboros.safety.SafetyZone
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.forge.ForgeWiring
 import com.uroboros.will.TermuxKotlinCompiler
@@ -76,6 +79,7 @@ object ProcessObjects {
         internal val search: SearchPlatform,
         internal val tasks: ChatTasks,
         internal val forge: ForgeTask,
+        internal val project: ProjectReader,
     ) {
         internal val documentDraft = MutableStateFlow<ChatDocuments.Attachment?>(null)
         internal var lastSentDocument: ChatDocuments.SentAttachment? = null
@@ -156,7 +160,14 @@ object ProcessObjects {
                 } catch (_: JudgeGenerationException) { null }
             }
         }
-        val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer)
+        val projectMemory = MemoryDatabase.getInstance(app).projectMemory()
+        fun canStudy() = !EmergencyStop.isActive() && watchdog.zone.value == SafetyZone.COMFORT &&
+            watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null
+        val project = ProjectReader({ app.assets.open("project.graph.gz") }, projectMemory,
+            { app.assets.open("project.tokens.gz") }, ::canStudy)
+        val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer).apply {
+            newStudy = { RepairStudy(projectMemory, ::canStudy) }
+        }
         val forge = ForgeTask(processScope, watchdog, safeToWork = {
             !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&
                 watchdog.longRunBlockReason() == null
@@ -192,6 +203,7 @@ object ProcessObjects {
             search = search,
             tasks = tasks,
             forge = forge,
+            project = project,
         )
     }
 }
