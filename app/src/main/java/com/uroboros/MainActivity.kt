@@ -84,6 +84,7 @@ import com.uroboros.memory.DisputeNotice
 import com.uroboros.memory.DolmenCircle
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.project.ProjectGraph
+import com.uroboros.will.forge.ForgeOrder
 import com.uroboros.move.MoveState
 import com.uroboros.memory.HourglassMemory
 import com.uroboros.memory.MemoryDatabase
@@ -4842,7 +4843,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshSendWithoutModel() {
         if (llmEngine.isLoaded || turns.busy.value) return
         val phrase = binding.editTextInput.text.toString()
-        binding.buttonSend.isEnabled = documentFor(phrase) != null || ProjectGraph.accepts(phrase) ||
+        binding.buttonSend.isEnabled = documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
             processObjects.tasks.accepts(phrase) ||
             SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null))
@@ -5489,6 +5490,33 @@ class MainActivity : AppCompatActivity() {
             val outputFile = ChatDocuments.requestsAppFile(userText)
             if (document != null && isToteRunning && !outputFile) {
                 Toast.makeText(this, "Дождитесь завершения прогона, чтобы отправить документ", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val orderId = ForgeOrder.requested(userText)
+            if (orderId != null && draft == null && document == null && !outputFile) {
+                if (isToteRunning) {
+                    Toast.makeText(this, "Дождитесь завершения прогона для проверки постановки", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                binding.editTextInput.text.clear()
+                backToConversation()
+                lifecycleScope.launch {
+                    val answer = withContext(Dispatchers.IO) {
+                        try {
+                            ForgeOrder.read(orderId) { name ->
+                                assets.open("forge-orders/$name").use {
+                                    it.readBytes().decodeToString(throwOnInvalidSequence = true)
+                                }
+                            }.summary()
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: java.io.FileNotFoundException) {
+                            "Постановка $orderId не проверена. Заказ или источник отсутствует в снимке этой сборки."
+                        } catch (e: Exception) {
+                            "Постановка $orderId не проверена. " + (e.message ?: e.javaClass.simpleName).take(200)
+                        }
+                    }
+                    journal.showDocumentReply(userText, answer, null)
+                }
                 return@setOnClickListener
             }
             if (draft == null && document == null && !outputFile && !isToteRunning &&

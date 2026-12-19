@@ -6,6 +6,7 @@ tools/project-graph/native.sh
 u=app/src/main/java/com/uroboros
 out=app/build/generated/project/assets
 mkdir -p "$out"
+tools/forge/pack-orders.sh
 cp build/graph-src/core/LICENSE "$out/tree-sitter-LICENSE.txt"
 cp build/graph-src/fwcd/LICENSE "$out/fwcd-LICENSE.txt"
 if [[ -n "${GRAPH_COMPILER_CP:-}" ]]; then
