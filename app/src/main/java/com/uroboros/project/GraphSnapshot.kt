@@ -1,6 +1,7 @@
 package com.uroboros.project
 
 import com.uroboros.util.LexemeSpectrum
+import com.uroboros.util.FragmentContracts
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -44,7 +45,25 @@ object GraphSnapshot {
             model
         }
 
-    private const val MAGIC = "KOTLIN_GRAPH_1"
+    /** Подмножество паспортов готовится при сборке. На телефоне читается
+     * только для поиска по типам, отдельно от всего графа. */
+    fun writeRoutes(revision: String, rows: List<FragmentContracts.Contract>, output: OutputStream) {
+        GZIPOutputStream(output.buffered()).bufferedWriter().use { writer ->
+            fun row(value: String) { writer.write(value); writer.newLine() }
+            row(FragmentContracts.header("fwcd-d6af96d@$revision"))
+            rows.forEach { FragmentContracts.encode(it).forEach(::row) }
+            row(FragmentContracts.footer(rows.size))
+        }
+    }
+
+    fun readRoutes(input: InputStream): FragmentContracts.Index =
+        GZIPInputStream(input.buffered()).bufferedReader().useLines {
+            FragmentContracts.Index.read(it).also { index ->
+                require(index.compiler.startsWith("fwcd-d6af96d@") && index.size > 0) { "Нет паспортов текущего формата" }
+            }
+        }
+
+    private const val MAGIC = "KOTLIN_GRAPH_2"
     fun write(graph: ProjectGraph, output: OutputStream) {
         DataOutputStream(GZIPOutputStream(output.buffered())).use { out ->
             fun strings(values: List<String>) { out.writeInt(values.size); values.forEach(out::writeUTF) }
@@ -62,7 +81,7 @@ object GraphSnapshot {
                     strings(n.inputs); out.writeUTF(n.receiver.orEmpty()); out.writeUTF(n.output.orEmpty())
                     out.writeUTF(n.shape.orEmpty()); out.writeUTF(n.digest); out.writeBoolean(n.partial)
                     out.writeInt(n.calls.size)
-                    n.calls.forEach { out.writeUTF(it.name); out.writeUTF(it.qualifier); out.writeInt(it.line) }
+                    n.calls.forEach { out.writeUTF(it.name); out.writeUTF(it.qualifier); out.writeInt(it.line); out.writeUTF(it.via.orEmpty()) }
                 }
             }
             out.writeInt(graph.mentions.size)
@@ -80,7 +99,7 @@ object GraphSnapshot {
                 strings(), List(count()) {
                     ProjectGraph.Node(stream.readUTF(), stream.readUTF(), stream.readInt(), stream.readInt(),
                         strings(), opt(), opt(), opt(), stream.readUTF(), stream.readBoolean(),
-                        List(count()) { ProjectGraph.Site(stream.readUTF(), stream.readUTF(), stream.readInt()) })
+                        List(count()) { ProjectGraph.Site(stream.readUTF(), stream.readUTF(), stream.readInt(), opt()) })
                 })
         }, buildMap {
             repeat(count()) { require(put(stream.readUTF(), strings()) == null) }

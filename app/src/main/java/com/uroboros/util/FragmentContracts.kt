@@ -144,7 +144,7 @@ object FragmentContracts {
          * существование конкретного значения или его смысл. Доступность
          * suspend-контекста, импортов и эффектов проверить отдельно. */
         fun plan(goal: String, available: Set<String>, maxSteps: Int, maxInspections: Int,
-                 allowSuspend: Boolean = false): Plan {
+                 allowSuspend: Boolean = false, requireInput: Boolean = false): Plan {
             require(goal.isNotBlank() && available.all(String::isNotBlank))
             require(maxSteps in 0..MAX_PLAN_DEPTH && maxInspections >= 0)
             var inspections = 0
@@ -159,6 +159,10 @@ object FragmentContracts {
                     inspections++
                     val required = requiredTypes(candidate) ?: continue
                     if (!allowSuspend && Mark.SUSPEND in candidate.marks) continue
+                    // Для вопроса «из A в B» не подходит константа B или цепочка,
+                    // у которой есть независимый от A источник. Иначе поиск может
+                    // вернуть готовый B, даже ни разу не рассмотрев A.
+                    if (requireInput && required.isEmpty()) continue
                     var next = state
                     var possible = true
                     for (input in required) {

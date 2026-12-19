@@ -1,6 +1,7 @@
 package com.uroboros.project
 
 import com.uroboros.memory.*
+import com.uroboros.util.LexemeSpectrum
 import com.uroboros.will.CompileResult
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.ForgeWiring
@@ -10,6 +11,62 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectGraphTest {
+    @Test fun doNotSplitTiesToFillThreeSeats() {
+        val trainer = LexemeSpectrum.Trainer()
+        listOf("a","a","b","b","c","d").forEach { trainer.accept(listOf("fun",it)) }
+        val p = trainer.snapshot().predict(LexemeSpectrum.START,"fun")
+        assertNull(p.expected)
+        assertTrue(p.shortlist(1).isEmpty())
+        assertEquals(listOf("a","b"), p.shortlist(3).map { it.token })
+        assertEquals(4,p.shortlist(4).size)
+    }
+    @Test fun projectedRouteNotAPlanOrExecution() = runBlocking {
+        val lookup = "Подбери функции Kotlin из Source в Target"
+        assertEquals(ProjectGraph.Route("Source","Target"),ProjectGraph.route(lookup))
+        assertEquals(ProjectGraph.Route("Source","Target"),ProjectGraph.route("Как в Kotlin получить Source → Target?"))
+        assertEquals(ProjectGraph.Route("String","List<String>"),ProjectGraph.route("Подбери функции Kotlin из String в List<String>"))
+        assertNull(ProjectGraph.route("Исправь функции Kotlin из Source в Target"))
+        assertNull(ProjectGraph.route("Как добраться из Madrid в Paris?"))
+        val source = KotlinTree.read("app/src/main/java/T.kt", """
+            fun constant(): Target = Target()
+            private fun hidden(x: Source): Target = Target()
+            suspend fun load(x: Source): Target = Target()
+            fun <T> convert(x: T): Target = Target()
+            fun parse(x: Source): Middle = Middle()
+            fun finish(x: Middle): Target = Target()
+            class Excluded { fun other(x: Source): Target = Target() }
+        """.trimIndent())
+        val rows = KotlinTree.routeContracts(source)
+        assertEquals(listOf("constant","parse","finish"), rows.map { it.name })
+        assertTrue(KotlinTree.routeContracts(source.copy(errors=listOf(1))).isEmpty())
+        assertTrue(KotlinTree.routeContracts(source.copy(path="app/src/test/java/T.kt")).isEmpty())
+        val bytes = ByteArrayOutputStream().also { GraphSnapshot.writeRoutes("one",rows,it) }.toByteArray()
+        val db = Store()
+        val reader = ProjectReader({error("snapshot")},db,routes = { bytes.inputStream() }) { true }
+        val answer = reader.answer(lookup)
+        assertTrue(answer, answer.contains("1. parse") && answer.contains("2. finish") && !answer.contains("constant"))
+        assertTrue(reader.answer("Подбери функции Kotlin из Unknown в Target").contains("не найдено"))
+        assertTrue(reader.answer("Подбери функции Kotlin из Target в Target").contains("уже дан"))
+        assertTrue(db.forecasts.isEmpty() && db.repairs.isEmpty())
+        assertTrue(runCatching { GraphSnapshot.readRoutes(bytes.copyOf(bytes.size-5).inputStream()) }.isFailure)
+    }
+    @Test fun typedReceiverIsEvidenceNotNameGuess() {
+        val service = KotlinTree.read("Service.kt","class Reader { fun answer(): Int = 1 }")
+        val holder = KotlinTree.read("Holder.kt","object Objects { class Held(val reader: Reader) }")
+        fun inspect(arg: String = "", duplicate: Boolean = false): List<ProjectGraph.Link> {
+            val ui = KotlinTree.read("Screen.kt","class Screen { lateinit var state: Objects.Held\nfun show($arg): Int = state.reader.answer() }")
+            val sources = listOf(service,holder,ui)
+            assertTrue(sources.all { it.errors.isEmpty() })
+            val fields = sources.flatMap { it.fields } + if (duplicate) holder.fields else emptyList()
+            val files = KotlinTree.bind(sources.map { with(KotlinTree) { it.fileNode() } },fields)
+            val g = GraphSnapshot.read(bytes(ProjectGraph("sample","1",files)).inputStream())
+            return g.impact(g.find("Reader.answer").single()).steps
+        }
+        val evidence = inspect().single().site.via!!
+        assertTrue(evidence.contains("Objects.Held") && evidence.contains("Holder.kt:1"))
+        assertTrue(inspect("state: Another").isEmpty())
+        assertTrue(inspect(duplicate=true).isEmpty())
+    }
     @Test fun originAndQuestionMatter() {
         assertNull(ProjectGraph.question("Где зеркало в ванной?"))
         assertEquals(listOf("MirrorChecker.check"), ProjectGraph.question("Где в твоём коде зеркало сверяет прогноз?"))

@@ -8,7 +8,7 @@ package com.uroboros.project
  */
 class ProjectGraph(val project: String, val revision: String, val files: List<FileNode>,
                    val mentions: Map<String,List<String>> = emptyMap()) {
-    data class Site(val name: String, val qualifier: String, val line: Int)
+    data class Site(val name: String, val qualifier: String, val line: Int, val via: String? = null)
     data class FileNode(val path: String, val hash: String, val errors: List<Int>,
                         val imports: List<String>, val functions: List<Node>) {
         val test get() = path.startsWith("app/src/test/") || path.startsWith("app/src/androidTest/")
@@ -58,6 +58,7 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
             return local.ifEmpty { pool }
         }
         if (site.qualifier == "?") return emptyList()
+        if (site.via != null) return pool.filter { it.node.owner == site.qualifier }
         val direct = pool.filter { it.node.owner.substringAfterLast('.') == site.qualifier }
         if (direct.isNotEmpty()) return direct
         return pool.filter { it.node.owner.substringAfterLast('.').equals(site.qualifier, true) }
@@ -125,7 +126,8 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
         val app = callers.filterNot { it.origin.file.test }
         val tests = callers.filter { it.origin.file.test }
         fun show(items: List<Link>) = items.distinctBy { it.origin.id }.take(4).joinToString {
-            it.origin.node.symbol + " (" + it.origin.file.path.substringAfterLast('/') + ":" + it.site.line + ")"
+            it.origin.node.symbol + " (" + it.origin.file.path.substringAfterLast('/') + ":" + it.site.line + ")" +
+                it.site.via?.let { trace -> " по полям $trace" }.orEmpty()
         }.ifEmpty { "не найдены" }
         appendLine("Возможные вызовы из приложения: " + show(app))
         appendLine("Из тестов: " + show(tests))
@@ -150,6 +152,8 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
         if (impact.limited) append(" Достигнут предел обхода.")
     }
 
+    data class Route(val from: String, val to: String)
+
     companion object {
         // Для распознавания вопроса нужны и предмет, и намерение. Текст правки
         // или ссылка остаются у обычного обработчика поручений и поиска.
@@ -160,7 +164,20 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
         private val subject = Regex("""kotlin|котлин|функци|фрагмент""")
         private val change = Regex("""(?<!\p{L})(?:исправь|переделай|реализуй|добавь|перепиши|удали|создай|поменяй|измени)(?!\p{L})""")
 
-        fun accepts(text: String) = question(text) != null || snippet(text) != null
+        private val pair = Regex("""(?:^|\s)(?:из\s+)?([A-Z]\w*(?:<[A-Z]\w*\??>)?\??)\s*(?:→|->|\sв\s+)\s*([A-Z]\w*(?:<[A-Z]\w*\??>)?\??)(?=$|\s|[.!])""")
+        private val lookup = Regex("""подбер|найд|покаж|каки|кака|как |ищу|есть ли|помог""")
+        fun route(text: String): Route? {
+            if (text.length > 256 || '\n' in text || "://" in text) return null
+            val lower = text.lowercase()
+            if (change.containsMatchIn(lower) || !lookup.containsMatchIn(lower) ||
+                !Regex("""kotlin|котлин|функци|по типам""").containsMatchIn(lower)) return null
+            // Вопросительный знак в конце фразы — пунктуация. Для nullable
+            // результата можно продолжить фразу, например «String → Int? в Kotlin».
+            val groups = pair.findAll(text.trim().removeSuffix("?")).singleOrNull()?.groupValues ?: return null
+            return Route(groups[1],groups[2])
+        }
+
+        fun accepts(text: String) = question(text) != null || snippet(text) != null || route(text) != null
         fun snippet(text: String): String? {
             val end = text.indexOf('\n')
             if (end !in 1..160) return null

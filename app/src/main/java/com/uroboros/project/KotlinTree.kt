@@ -19,11 +19,52 @@ object KotlinTree {
     data class Source(val path: String, val hash: String, val errors: List<Int>,
                       val imports: List<String>, val functions: List<Function>,
                       val initializers: List<ProjectGraph.Node>,
-                      val units: List<List<String>>)
+                      val units: List<List<String>>, val fields: List<Field>)
+    data class Field(val owner: String, val name: String, val type: String?, val location: String)
+
+    /**
+     * Читаем только явные свойства класса, включая параметры val/var конструктора.
+     * Для a.b.f ищем объявленный тип a, в нём b и только затем владельца f.
+     * Без вывода типов, наследования, разрешения пакетов и неявных получателей.
+     * Одинаковые ключи не сливаем. Объявление с неизвестным типом блокирует выбор.
+     * Таблица нужна при сборке, в APK сохраняем только след выбранных переходов.
+     */
+    fun bind(files: List<ProjectGraph.FileNode>, fields: List<Field>): List<ProjectGraph.FileNode> {
+        val members = fields.groupBy { it.owner to it.name }
+        fun resolve(owner: String, site: ProjectGraph.Site): ProjectGraph.Site {
+            if ('.' !in site.qualifier) return site
+            val unknown = site.copy(qualifier = "?")
+            val path = site.qualifier.split('.')
+            val trace = mutableListOf<String>()
+            var current = owner
+            for (name in path) {
+                val field = members[current to name]?.singleOrNull() ?: return unknown
+                current = field.type ?: return unknown
+                trace += "$name → $current (${field.location})"
+            }
+            return site.copy(qualifier = current, via = trace.joinToString())
+        }
+        return files.map { file ->
+            file.copy(functions = file.functions.map { node ->
+                node.copy(calls = node.calls.map { resolve(node.owner,it) })
+            })
+        }
+    }
+
     data class Function(
         val contract: FragmentContracts.Contract, val line: Int, val shape: String,
         val digest: String, val sites: List<ProjectGraph.Site>, val incomplete: Boolean,
     )
+
+    fun routeContracts(source: Source): List<FragmentContracts.Contract> {
+        if (source.errors.isNotEmpty() || !source.path.startsWith("app/src/main/")) return emptyList()
+        return source.functions.map { it.contract }.filter { c ->
+            c.output != null && c.owner.isEmpty() && FragmentContracts.Mark.TOP_LEVEL in c.marks &&
+                c.marks.none { it in setOf(FragmentContracts.Mark.SUSPEND, FragmentContracts.Mark.NO_BODY,
+                    FragmentContracts.Mark.PRIVATE, FragmentContracts.Mark.GENERIC) } &&
+                c.parameters.none { it.vararg || it.type == null }
+        }
+    }
 
     fun Source.fileNode() = ProjectGraph.FileNode(path, hash, errors, imports, functions.map { f ->
         val c = f.contract
@@ -58,15 +99,24 @@ object KotlinTree {
             }
             if (spectrum != null && src.units.isNotEmpty()) {
                 var example: LexemeSpectrum.Point? = null
+                var hits = 0
+                var abstained = 0
                 val score = src.units.fold(LexemeSpectrum.Score()) { total, unit ->
                     total + spectrum.evaluate(unit) { point ->
+                        val choices = point.prediction.shortlist(3)
+                        if (choices.isEmpty()) abstained++
+                        else if (choices.any { it.token == point.actual }) hits++
                         if (example == null && point.comparison == LexemeSpectrum.Comparison.DEVIATION) example = point
                     }
                 }
                 appendLine("Переходы по словарю приложения с концом функции: совпало ${score.matches}, " +
                     "разошлось ${score.deviations}, ничьих ${score.ties}, неизвестных ${score.unknown}.")
+                appendLine("До трёх вариантов: попали $hits из ${score.total}, без ставки $abstained.")
                 example?.let { appendLine("После ${it.context.previous} ожидалось ${it.prediction.expected}, " +
-                    "встретилось ${it.actual}. Редкость сама по себе не ошибка.") }
+                    "встретилось ${it.actual}. Редкость сама по себе не ошибка.")
+                    appendLine("Варианты по числу наблюдений: " +
+                        it.prediction.shortlist(3).joinToString { c -> "${c.token} (${c.count})" })
+                }
             }
             append("Роль за пределами фрагмента и поведение не установлены.")
         }
@@ -107,16 +157,34 @@ object KotlinTree {
         val initializers = mutableListOf<ProjectGraph.Node>()
         // Только прямое присваивание val/var x = Type(...). Область блока и
         // предшествующая позиция обязательны. Это подсказка, а не вывод типов.
+        val fields = mutableListOf<Field>()
+        val plainType = Regex("""[A-Z]\w*(?:\.[A-Z]\w*)*""")
+        val simplePath = Regex("""[a-z_]\w*(?:\.[a-z_]\w*)+""")
+        fun recordField(i: Int) {
+            if (owners.isEmpty()) return
+            val id = child(i,"simple_identifier") ?: return
+            val colon = child(i,":")
+            val type = colon?.let {
+                val until = child(i,"=")?.let(::start) ?: end(i)
+                source.substring(end(it),until).trim().takeIf(plainType::matches)
+            }
+            fields.add(Field(owners.joinToString(".") { it.second }, text(id),type,
+                path.substringAfterLast('/') + ":" + line(id)))
+        }
         val constructor = Regex("""(?:val|var)\s+(\w+)\s*=\s*([A-Z]\w*)\s*[(\{]""")
         fun sitesIn(root: Int): List<ProjectGraph.Site> = buildList {
             val locals = mutableMapOf<String, Pair<String, Int>>()
             val scopes = mutableListOf<Int>()
+            // Даже совпадение вне ближайшего блока лучше пропустить, чем приписать
+            // вызов одноимённому полю вместо параметра или локальной переменной.
+            val shadow = mutableSetOf<String>()
             var j = root + 1
             while (j < next(root)) {
                 while (scopes.isNotEmpty() && scopes.last() <= j) scopes.removeAt(scopes.lastIndex)
                 when (tag(j)) {
                     "function_declaration" -> { j = next(j); continue }
                     "statements" -> scopes.add(next(j))
+                    "variable_declaration", "parameter" -> child(j,"simple_identifier")?.let { shadow.add(text(it)) }
                     "property_declaration" -> {
                         val match = constructor.matchAt(source, start(j))
                         if (match != null) locals[match.groupValues[1]] =
@@ -131,8 +199,12 @@ object KotlinTree {
                             else -> null
                         }
                         if (id != null) {
-                            val receiver = if (callee == id) "" else children(callee).firstOrNull()
-                                ?.takeIf { tag(it) in identifiers }?.let(::text) ?: "?"
+                            val prefix = if (callee == id) "" else source.substring(start(callee), start(id)).trim().removeSuffix(".").trim()
+                            val receiver = when {
+                                callee == id -> ""
+                                simplePath.matches(prefix) -> if (prefix.substringBefore('.') in shadow) "?" else prefix
+                                else -> children(callee).firstOrNull()?.takeIf { tag(it) in identifiers }?.let(::text) ?: "?"
+                            }
                             val owner = locals[receiver]?.takeIf { j < it.second }?.first ?: receiver
                             add(ProjectGraph.Site(text(id).trim('`'), owner, line(id)))
                         }
@@ -150,7 +222,9 @@ object KotlinTree {
                 "ERROR" -> errors += line(i)
                 "import_header" -> imports += text(i).removePrefix("import").trim()
                 in classes -> owners += next(i) to (child(i, "type_identifier")?.let(::text) ?: "Companion")
+                "class_parameter" -> if (i >= functionEnd && child(i,"binding_pattern_kind") != null) recordField(i)
                 "property_declaration" -> if (i >= functionEnd) {
+                    child(i,"variable_declaration")?.let(::recordField)
                     val sites = sitesIn(i)
                     if (sites.isNotEmpty()) {
                         val variable = child(i, "variable_declaration")?.let { child(it, "simple_identifier") }
@@ -214,7 +288,7 @@ object KotlinTree {
                 }
             }
         }
-        return Source(path, hash, errors.distinct(), imports, functions, initializers, units)
+        return Source(path, hash, errors.distinct(), imports, functions, initializers, units, fields)
     }
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
