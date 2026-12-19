@@ -14,7 +14,8 @@ import java.io.InputStream
 /** Чтение по вопросу владельца. Снимок загружается на время запроса,
  * без обхода GitHub и вызовов модели. История — отдельный канал от ленты. */
 class ProjectReader(private val open: () -> InputStream, private val memory: ProjectMemory,
-                    private val dictionary: (() -> InputStream)? = null, private val allowed: () -> Boolean) {
+                    private val dictionary: (() -> InputStream)? = null,
+                    private val routes: (() -> InputStream)? = null, private val allowed: () -> Boolean) {
     private val lock = Mutex()
     private fun guard() = check(allowed()) { "нет допуска устройства или включён стоп" }
     private fun paths(raw: String) = if (raw.isEmpty()) emptySet() else raw.lines().toSet()
@@ -24,6 +25,11 @@ class ProjectReader(private val open: () -> InputStream, private val memory: Pro
         try {
             lock.withLock {
                 guard()
+                ProjectGraph.route(text)?.let { query ->
+                    val index = checkNotNull(routes) { "Паспорта недоступны" }.invoke().use(GraphSnapshot::readRoutes)
+                    guard()
+                    return@withLock ProjectStudy.route(index,query).also { guard() }
+                }
                 ProjectGraph.snippet(text)?.let { code ->
                     val spectrum = dictionary?.invoke()?.use(GraphSnapshot::readSpectrum)
                     guard()

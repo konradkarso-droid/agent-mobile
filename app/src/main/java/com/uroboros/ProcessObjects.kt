@@ -164,7 +164,7 @@ object ProcessObjects {
         fun canStudy() = !EmergencyStop.isActive() && watchdog.zone.value == SafetyZone.COMFORT &&
             watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null
         val project = ProjectReader({ app.assets.open("project.graph.gz") }, projectMemory,
-            { app.assets.open("project.tokens.gz") }, ::canStudy)
+            { app.assets.open("project.tokens.gz") }, { app.assets.open("project.routes.gz") }, ::canStudy)
         val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer).apply {
             newStudy = { RepairStudy(projectMemory, ::canStudy) }
         }

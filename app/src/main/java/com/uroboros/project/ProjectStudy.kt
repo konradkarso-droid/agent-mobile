@@ -1,5 +1,7 @@
 package com.uroboros.project
 
+import com.uroboros.util.FragmentContracts
+
 /**
  * Прогноз делается только на вопрос об изменении. Цель сверки — непосредственно
  * наблюдаемое изменение файлов между снимками, а не утверждение о причине.
@@ -14,6 +16,35 @@ object ProjectStudy {
                       val unchanged: Set<String>, val outside: Set<String>)
     data class Answer(val text: String, val forecast: Forecast? = null, val review: Review? = null)
     private val prediction = Regex("(?i)затрон|влия|если .*измен|последств|прогноз|проверить при")
+
+    /**
+     * Навигация по типам. Не запуск задачи. Не доказывает назначение, наличие
+     * нужного значения или отсутствие эффектов. Объявленные пробные бюджеты
+     * действуют на поиск после загрузки паспортов, не на чтение gzip.
+     */
+    fun route(index: FragmentContracts.Index, query: ProjectGraph.Route): String {
+        val plan = index.plan(query.to, setOf(query.from), maxSteps = 4,
+            maxInspections = 256, requireInput = true)
+        return buildString {
+            appendLine("Поиск по типам · ${query.from} → ${query.to} · " + index.compiler.substringAfter('@').take(12))
+            appendLine("Паспортов ${index.size}, просмотрено кандидатов ${plan.inspected}.")
+            when (plan.status) {
+                FragmentContracts.PlanStatus.PRESENT -> appendLine("Тип уже дан. Нужное преобразование по типам не определить.")
+                FragmentContracts.PlanStatus.LIMIT -> appendLine("Достигнут предел поиска. Возможность пути остаётся открытой.")
+                FragmentContracts.PlanStatus.NO_CANDIDATE -> appendLine("В доступных паспортах подходящей цепочки не найдено.")
+                FragmentContracts.PlanStatus.CANDIDATE -> {
+                    appendLine("Возможная цепочка по записи типов")
+                    plan.steps.forEachIndexed { i,c ->
+                        val receiver = c.receiver?.let { "$it." }.orEmpty()
+                        val args = c.parameters.joinToString { it.name + ": " + it.type + if (it.default) " = …" else "" }
+                        appendLine("${i+1}. $receiver${c.name}($args) → ${c.output} · " +
+                            c.path.substringAfterLast('/') + ", позиция ${c.start}")
+                    }
+                }
+            }
+            append("Только функции верхнего уровня с явным выходом. Назначение, значения и побочные эффекты требуют проверки. Код не запускался.")
+        }
+    }
 
     fun assess(old: Forecast, graph: ProjectGraph): Review? {
         require(old.project == graph.project) { "Другая библиотека проекта" }

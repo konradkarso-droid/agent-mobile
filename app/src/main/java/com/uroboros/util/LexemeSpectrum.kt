@@ -35,6 +35,13 @@ class LexemeSpectrum private constructor(
     data class Context(val previous2: String?, val previous: String)
     data class Candidate(val token: String, val count: Long)
     data class Prediction(val contextLength: Int, val candidates: List<Candidate>) {
+        /** Бюджет вариантов фиксируем до факта. Если на границе ничья,
+         * не решаем её по алфавиту и не подглядываем в продолжение. */
+        fun shortlist(limit: Int): List<Candidate> {
+            require(limit > 0)
+            val outside = candidates.getOrNull(limit)?.count ?: return candidates
+            return candidates.takeWhile { it.count > outside }
+        }
         val observations: Long get() = candidates.sumOf { it.count }
         val expected: String? get() = candidates.firstOrNull()?.takeIf {
             candidates.getOrNull(1)?.count != it.count
