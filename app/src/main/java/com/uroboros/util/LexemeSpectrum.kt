@@ -16,6 +16,20 @@ class LexemeSpectrum private constructor(
     companion object {
         const val START = "<START>"
         const val END = "<END>"
+
+        /** Восстановление только из собственной сборки, без обучения на проверяемом тексте. */
+        fun restore(contexts: Map<Context,Map<String,Long>>): LexemeSpectrum {
+            require(contexts.isNotEmpty())
+            val vocab = mutableMapOf<String,Long>()
+            for ((ctx, counts) in contexts) {
+                require(counts.isNotEmpty() && counts.values.all { it > 0 })
+                if (ctx.previous2 == null) for ((token,n) in counts) {
+                    if (token != END) vocab[token] = vocab.getOrDefault(token,0L) + n
+                }
+            }
+            require(vocab.isNotEmpty())
+            return LexemeSpectrum(vocab, contexts.mapValues { it.value.toMap() })
+        }
     }
 
     data class Context(val previous2: String?, val previous: String)

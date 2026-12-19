@@ -1,5 +1,6 @@
 package com.uroboros.will.forge
 
+import com.uroboros.project.RepairStudy
 import com.uroboros.util.PromptBudget
 import com.uroboros.will.CompileResult
 import com.uroboros.will.TermuxKotlinCompiler
@@ -23,6 +24,8 @@ class ForgeWiring internal constructor(
     constructor(compiler: TermuxKotlinCompiler, infer: suspend (String, String) -> String?) :
         this(compiler::compile, infer)
 
+    internal var newStudy: (() -> RepairStudy)? = null
+
     suspend fun run(
         designMd: String,
         auditMapJson: String,
@@ -31,22 +34,38 @@ class ForgeWiring internal constructor(
         material: String,
         cooled: suspend () -> Boolean,
         onReport: (ForgeRun.ForgeReport) -> Unit = {},
-    ): ForgeRun.ForgeReport = ForgeRun.run(
-        designMd, auditMapJson, newFiles, initialDraft,
-        compile = { draft ->
-            when (val result = compile(draft)) {
-                is CompileResult.Success -> null
-                // Termux уже отделил шум; не переформулируем диагностику.
-                is CompileResult.CompileFailure -> result.stderr
-                is CompileResult.Unavailable -> throw ForgeRun.CompilerRefusal("компилятор недоступен: ${result.reason}")
-                is CompileResult.Denied -> throw ForgeRun.CompilerRefusal("компиляция запрещена: ${result.reason}")
-            }
-        },
-        beforeCompile = cooled,
-        repair = { prompt ->
-            if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
-            else infer(prompt, material)
-        },
-        onReport = onReport,
-    )
+    ): ForgeRun.ForgeReport {
+        val study = newStudy?.invoke()
+        var latest: ForgeRun.ForgeReport? = null
+        val final = ForgeRun.run(
+            designMd, auditMapJson, newFiles, initialDraft,
+            compile = { draft ->
+                when (val result = compile(draft)) {
+                    is CompileResult.Success -> null
+                    // Termux уже отделил шум; не переформулируем диагностику.
+                    is CompileResult.CompileFailure -> result.stderr
+                    is CompileResult.Unavailable -> throw ForgeRun.CompilerRefusal("компилятор недоступен: ${result.reason}")
+                    is CompileResult.Denied -> throw ForgeRun.CompilerRefusal("компиляция запрещена: ${result.reason}")
+                }
+            },
+            beforeCompile = cooled,
+            repair = { prompt ->
+                if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
+                else {
+                    val failed = latest
+                    val hint = if (study != null && failed != null && failed.errors.isNotEmpty())
+                        study.prior(failed.draft, failed.errors.map { it.message }) else null
+                    val enriched = hint?.let { "$it\n$prompt" }?.takeIf { PromptBudget.fits(it) } ?: prompt
+                    if (study != null && !cooled()) null else infer(enriched, material)
+                }
+            },
+            onReport = { latest = it; onReport(it) },
+        )
+        if (study == null) return final
+        if (final.attempts == 2 && final.draftTested &&
+            (final.compiled || final.stop == ForgeRun.Stop.LIMIT)) {
+            study.finish(final.draft, final.compiled)
+        }
+        return final.copy(learning = study.status).also(onReport)
+    }
 }

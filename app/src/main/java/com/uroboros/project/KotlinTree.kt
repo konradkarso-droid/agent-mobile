@@ -1,0 +1,222 @@
+package com.uroboros.project
+
+import com.uroboros.util.LexemeSpectrum
+
+import com.uroboros.util.FragmentContracts
+import java.security.MessageDigest
+
+/**
+ * Один и тот же fwcd на стенде и в приложении. Буфер и дерево принадлежат одному разбору.
+ * Дерево передаёт байты UTF-8, паспорта — позиции UTF-16. Не определяет перегрузки,
+ * типы по выражениям и динамические переходы. Восстановленный после ошибки участок
+ * помечен, отсутствие связи в нём не доказательство. Объявленные пределы см. tree.c.
+ */
+object KotlinTree {
+    private external fun symbols(): Array<String>
+    private external fun nodes(source: ByteArray): IntArray?
+    private val names by lazy { System.loadLibrary("uroboros_graph"); symbols() }
+
+    data class Source(val path: String, val hash: String, val errors: List<Int>,
+                      val imports: List<String>, val functions: List<Function>,
+                      val initializers: List<ProjectGraph.Node>,
+                      val units: List<List<String>>)
+    data class Function(
+        val contract: FragmentContracts.Contract, val line: Int, val shape: String,
+        val digest: String, val sites: List<ProjectGraph.Site>, val incomplete: Boolean,
+    )
+
+    fun Source.fileNode() = ProjectGraph.FileNode(path, hash, errors, imports, functions.map { f ->
+        val c = f.contract
+        ProjectGraph.Node(c.owner, c.name, f.line, c.start, c.parameters.map { it.type ?: "?" },
+            c.receiver, c.output, f.shape.takeUnless { FragmentContracts.Mark.NO_BODY in c.marks },
+            f.digest, f.incomplete, f.sites)
+    } + initializers)
+
+    /** Только явно переданный фрагмент. Не запускаем его и не добавляем в снимок приложения. */
+    fun inspect(code: String, spectrum: LexemeSpectrum? = null): String {
+        if (code.length > 6000 || code.toByteArray().size > 6000)
+            return "Фрагмент превышает 6000 байт UTF-8. Пришлите одну или две функции."
+        val src = read("Фрагмент.kt", code)
+        if (src.errors.isNotEmpty()) return "Частичный разбор Kotlin, строки: " + src.errors.take(8).joinToString() +
+            ". Сопоставление пропущено."
+        if (src.functions.isEmpty()) return "В этом фрагменте объявлений функций не найдено."
+        val file = src.fileNode()
+        val g = ProjectGraph("local", src.hash, listOf(file))
+        val addresses = file.functions.take(src.functions.size).map { ProjectGraph.Address(file,it) }
+        return buildString {
+            appendLine("Локальный разбор Kotlin. Функций: " + addresses.size + ". Код не запускался.")
+            for (a in addresses.take(6)) {
+                appendLine(a.title + " " + a.node.signature)
+                appendLine("Вызовы внутри: " + a.node.calls.map { it.name }.distinct().take(6).joinToString().ifEmpty { "не видны" })
+            }
+            if (addresses.size > 6) appendLine("Показаны первые шесть.")
+            if (addresses.size == 2) {
+                val match = g.compare(addresses.first(), addresses.last())
+                fun verdict(v: Boolean?) = when(v) { true -> "совпадают"; false -> "различаются"; null -> "нет данных" }
+                appendLine("Формы тел: " + verdict(match.sameShape))
+                appendLine("Явные типы входа и выхода: " + verdict(match.sameContract))
+            }
+            if (spectrum != null && src.units.isNotEmpty()) {
+                var example: LexemeSpectrum.Point? = null
+                val score = src.units.fold(LexemeSpectrum.Score()) { total, unit ->
+                    total + spectrum.evaluate(unit) { point ->
+                        if (example == null && point.comparison == LexemeSpectrum.Comparison.DEVIATION) example = point
+                    }
+                }
+                appendLine("Переходы по словарю приложения с концом функции: совпало ${score.matches}, " +
+                    "разошлось ${score.deviations}, ничьих ${score.ties}, неизвестных ${score.unknown}.")
+                example?.let { appendLine("После ${it.context.previous} ожидалось ${it.prediction.expected}, " +
+                    "встретилось ${it.actual}. Редкость сама по себе не ошибка.") }
+            }
+            append("Роль за пределами фрагмента и поведение не установлены.")
+        }
+    }
+
+    fun read(path: String, source: String): Source {
+        val tags = names
+        val bytes = source.toByteArray()
+        val tree = nodes(bytes) ?: error("Разбор недоступен или превышен лимит дерева: $path")
+        val hash = digest(bytes)
+        val offsets = IntArray(bytes.size + 1)
+        var pos = 0
+        for (i in bytes.indices) {
+            offsets[i] = pos
+            val b = bytes[i].toInt() and 255
+            if (b !in 128..191) pos += if (b >= 240) 2 else 1
+        }
+        offsets[bytes.size] = pos
+        require(pos == source.length)
+        fun tag(i: Int) = tags.getOrNull(tree[i * 5]) ?: "ERROR"
+        fun start(i: Int) = offsets[tree[i * 5 + 1]]
+        fun end(i: Int) = offsets[tree[i * 5 + 2]]
+        fun line(i: Int) = tree[i * 5 + 3]
+        fun next(i: Int) = tree[i * 5 + 4]
+        fun text(i: Int) = source.substring(start(i), end(i))
+        fun children(i: Int): List<Int> = buildList {
+            var c = i + 1
+            while (c < next(i)) { add(c); c = next(c) }
+        }
+        fun child(i: Int, type: String) = children(i).firstOrNull { tag(it) == type }
+        val errors = mutableListOf<Int>()
+        val functions = mutableListOf<Function>()
+        val imports = mutableListOf<String>()
+        val owners = mutableListOf<Pair<Int, String>>()
+        val comments = setOf("line_comment", "multiline_comment")
+        val classes = setOf("class_declaration", "object_declaration", "companion_object")
+        val identifiers = setOf("simple_identifier", "type_identifier")
+        val initializers = mutableListOf<ProjectGraph.Node>()
+        // Только прямое присваивание val/var x = Type(...). Область блока и
+        // предшествующая позиция обязательны. Это подсказка, а не вывод типов.
+        val constructor = Regex("""(?:val|var)\s+(\w+)\s*=\s*([A-Z]\w*)\s*[(\{]""")
+        fun sitesIn(root: Int): List<ProjectGraph.Site> = buildList {
+            val locals = mutableMapOf<String, Pair<String, Int>>()
+            val scopes = mutableListOf<Int>()
+            var j = root + 1
+            while (j < next(root)) {
+                while (scopes.isNotEmpty() && scopes.last() <= j) scopes.removeAt(scopes.lastIndex)
+                when (tag(j)) {
+                    "function_declaration" -> { j = next(j); continue }
+                    "statements" -> scopes.add(next(j))
+                    "property_declaration" -> {
+                        val match = constructor.matchAt(source, start(j))
+                        if (match != null) locals[match.groupValues[1]] =
+                            match.groupValues[2] to (scopes.lastOrNull() ?: next(root))
+                    }
+                    "call_expression" -> {
+                        val callee = j + 1
+                        val id = when (tag(callee)) {
+                            "simple_identifier" -> callee
+                            "navigation_expression" -> children(callee).lastOrNull()
+                                ?.let { child(it, "simple_identifier") }
+                            else -> null
+                        }
+                        if (id != null) {
+                            val receiver = if (callee == id) "" else children(callee).firstOrNull()
+                                ?.takeIf { tag(it) in identifiers }?.let(::text) ?: "?"
+                            val owner = locals[receiver]?.takeIf { j < it.second }?.first ?: receiver
+                            add(ProjectGraph.Site(text(id).trim('`'), owner, line(id)))
+                        }
+                    }
+                }
+                j++
+            }
+        }
+        val units = mutableListOf<List<String>>()
+        var functionEnd = -1
+        val range = 0 until tree.size / 5
+        for (i in range) {
+            while (owners.isNotEmpty() && owners.last().first <= i) owners.removeAt(owners.lastIndex)
+            when (tag(i)) {
+                "ERROR" -> errors += line(i)
+                "import_header" -> imports += text(i).removePrefix("import").trim()
+                in classes -> owners += next(i) to (child(i, "type_identifier")?.let(::text) ?: "Companion")
+                "property_declaration" -> if (i >= functionEnd) {
+                    val sites = sitesIn(i)
+                    if (sites.isNotEmpty()) {
+                        val variable = child(i, "variable_declaration")?.let { child(it, "simple_identifier") }
+                        val name = variable?.let(::text) ?: "строка " + line(i)
+                        initializers += ProjectGraph.Node(owners.joinToString(".") { it.second }, "<val $name>",
+                            line(i), start(i), emptyList(), null, null, null, digest(text(i).toByteArray()),
+                            (i until next(i)).any { tag(it) == "ERROR" }, sites)
+                    }
+                }
+                "function_declaration" -> {
+                    // Вложенное объявление уже учтено внутри внешнего. Значений
+                    // идентификаторов и литералов в словаре нет, только типы листьев.
+                    if (i >= functionEnd) {
+                        val leaves = (i until next(i)).filter { next(it) == it+1 && tag(it) !in comments }
+                            .map { tag(it) }
+                        if (leaves.isNotEmpty()) units.add(leaves)
+                    }
+                    functionEnd = maxOf(functionEnd, next(i))
+                    val nameId = child(i, "simple_identifier") ?: run { errors.add(line(i)); -1 }
+                    if (nameId < 0) continue
+                    val name = text(nameId).trim('`')
+                    val owner = owners.joinToString(".") { it.second }
+                    owners += next(i) to name
+                    val args = child(i, "function_value_parameters")
+                    if (args == null || name.isBlank()) { errors += line(i); continue }
+                    val parts = children(args).filterNot { tag(it) in comments }
+                    val params = parts.mapIndexedNotNull { index, p ->
+                        if (tag(p) != "parameter") return@mapIndexedNotNull null
+                        val field = child(p, "simple_identifier")?.let(::text) ?: "?"
+                        val type = child(p, ":")?.let { source.substring(end(it), end(p)).trim().ifBlank { null } }
+                        val vararg = parts.getOrNull(index - 1)?.let {
+                            tag(it) == "parameter_modifiers" && text(it).contains("vararg")
+                        } == true
+                        FragmentContracts.Parameter(field, type, vararg, parts.getOrNull(index + 1)?.let(::tag) == "=")
+                    }
+                    val body = child(i, "function_body")
+                    val colon = child(i, ":")
+                    val typeEnd = child(i, "type_constraints") ?: body
+                    val output = colon?.let {
+                        source.substring(end(it), typeEnd?.let(::start) ?: end(i)).trim().ifBlank { null }
+                    }
+                    val receiver = child(i, "receiver_type")?.let(::text)
+                    val calls = sitesIn(i)
+                    val shape = StringBuilder()
+                    val bad = (i until next(i)).any { tag(it) == "ERROR" }
+                    if (body != null) for (j in body until next(body)) {
+                        if (tag(j) !in comments) shape.append(tag(j)).append(' ')
+                    }
+                    val modifiers = child(i, "modifiers")?.let { text(it).split(Regex("\\s+")) }.orEmpty()
+                    val marks = buildSet {
+                        if (owner.isEmpty()) add(FragmentContracts.Mark.TOP_LEVEL)
+                        if ("private" in modifiers) add(FragmentContracts.Mark.PRIVATE)
+                        if ("suspend" in modifiers) add(FragmentContracts.Mark.SUSPEND)
+                        if (child(i, "type_parameters") != null) add(FragmentContracts.Mark.GENERIC)
+                        if (body == null) add(FragmentContracts.Mark.NO_BODY)
+                    }
+                    val contract = FragmentContracts.Contract(path, hash, start(i), end(i), owner, name,
+                        receiver, output, marks, params, calls.map { it.name }.distinct())
+                    functions += Function(contract, line(i), digest(shape.toString().toByteArray()),
+                        digest(text(i).toByteArray()), calls, bad)
+                }
+            }
+        }
+        return Source(path, hash, errors.distinct(), imports, functions, initializers, units)
+    }
+
+    private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
+        .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+}

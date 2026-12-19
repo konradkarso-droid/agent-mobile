@@ -30,11 +30,12 @@ import com.uroboros.util.TextFold
 
 @Database(
     entities = [
+        ProjectForecast::class, ProjectCheck::class, SourceSnapshot::class, CodeRepair::class,
         StickerRow::class, ActionEvidence::class, LastStableSnapshot::class, JudgeVerdictRow::class,
         DreamRow::class, DreamNightRow::class, MirrorVariantRow::class, ConclusionRow::class, JudgeSieveRow::class,
         FactMarkRow::class, FactPairRow::class, JudgeTimeoutRow::class, TrackLibraryRow::class,
     ],
-    version = 35,
+    version = 36,
     exportSchema = false
 )
 abstract class MemoryDatabase : RoomDatabase(), MemoryDaos {
@@ -51,6 +52,7 @@ abstract class MemoryDatabase : RoomDatabase(), MemoryDaos {
     abstract override fun conclusionDao(): ConclusionDao
     abstract override fun factMarkDao(): FactMarkDao
     abstract override fun factPairDao(): FactPairDao
+    abstract fun projectMemory(): ProjectMemory
     abstract fun trackLibraryDao(): TrackLibraryDao
 
     companion object {
@@ -549,6 +551,15 @@ abstract class MemoryDatabase : RoomDatabase(), MemoryDaos {
             }
         }
 
+        val MIGRATION_35_36 = object : Migration(35, 36) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE project_snapshots (project TEXT NOT NULL, revision TEXT NOT NULL, hashes TEXT NOT NULL, PRIMARY KEY(project, revision))")
+                db.execSQL("CREATE TABLE project_forecasts (project TEXT NOT NULL, revision TEXT NOT NULL, symbol TEXT NOT NULL, path TEXT NOT NULL, digest TEXT NOT NULL, expected TEXT NOT NULL, limited INTEGER NOT NULL, PRIMARY KEY(project, revision, symbol))")
+                db.execSQL("CREATE TABLE project_checks (project TEXT NOT NULL, revision TEXT NOT NULL, symbol TEXT NOT NULL, observed TEXT NOT NULL, hit TEXT NOT NULL, unchanged TEXT NOT NULL, outside TEXT NOT NULL, PRIMARY KEY(project, revision, symbol))")
+                db.execSQL("CREATE TABLE code_repairs (runId TEXT NOT NULL PRIMARY KEY, context TEXT NOT NULL, beforeShape TEXT NOT NULL, afterShape TEXT NOT NULL, compiled INTEGER NOT NULL, behavior INTEGER)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MemoryDatabase? = null
         fun getInstance(context: Context): MemoryDatabase {
@@ -557,7 +568,7 @@ abstract class MemoryDatabase : RoomDatabase(), MemoryDaos {
                     context.applicationContext,
                     MemoryDatabase::class.java,
                     "uroboros_memory.db"
-                ).addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35)
+                ).addMigrations(MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27, MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36)
                  .addCallback(FILL_FOLDED)
                  .build().also { INSTANCE = it }
             }

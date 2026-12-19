@@ -104,6 +104,7 @@ memory/LastStableSnapshotDao.kt
 memory/MemoryCanary.kt
 memory/MemoryDaos.kt
 memory/Prism.kt
+memory/ProjectMemory.kt
 memory/ProvenanceLabels.kt
 memory/RecallLines.kt
 memory/RecordChunks.kt
@@ -224,6 +225,12 @@ move/MoveKeys.kt
 move/MoveManifest.kt
 move/MovePrefs.kt
 move/MoveSession.kt
+project/GraphSnapshot.kt
+project/KotlinTree.kt
+project/ProjectGraph.kt
+project/ProjectReader.kt
+project/ProjectStudy.kt
+project/RepairStudy.kt
 safety/BodyLine.kt
 safety/DeviceSafetyWatchdog.kt
 safety/HomeEvents.kt
@@ -241,6 +248,7 @@ search/WebSearch.kt
 util/DataSieve.kt
 util/EnvironmentNoise.kt
 util/ErrorSignature.kt
+util/FragmentContracts.kt
 util/ImperativeForm.kt
 util/LexemeSpectrum.kt
 util/PromptBudget.kt
@@ -254,10 +262,10 @@ will/QueryUrgencyClassifier.kt
 will/ToteEngine.kt
 will/forge/ChecklistGraph.kt
 will/forge/ForgeGates.kt
+will/forge/ForgeIntake.kt
+will/forge/ForgeLayout.kt
 will/forge/ForgeRepair.kt
 will/forge/ForgeRun.kt
 will/tasks/ForgeTask.kt
-will/forge/ForgeLayout.kt
-will/forge/ForgeIntake.kt
 will/tasks/TaskReview.kt
 will/tasks/TaskTrajectory.kt
