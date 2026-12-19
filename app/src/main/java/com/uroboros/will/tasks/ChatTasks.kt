@@ -27,6 +27,7 @@ internal class ChatTasks(
     private val attachment: (String) -> JSONObject? = { null },
     private val sendFile: suspend (DeferredSearchTelegram, String, ByteArray, () -> Boolean) -> Boolean = { _, _, _, _ -> false },
     private val inferProse: suspend (String, String) -> String? = infer,
+    private val modelId: () -> String? = { null },
 ) {
     @Synchronized fun hasAppFile() = completedAppFile() != null
 
@@ -50,10 +51,11 @@ internal class ChatTasks(
         fun write(key: String, value: String)
     }
     private val active = mutableSetOf<String>()
-    data class Display(val id: String, val question: String, val answer: String)
+    data class Display(val id: String, val question: String, val answer: String, val trajectory: String)
     val appStatus = MutableStateFlow<Display?>(null)
     private fun display(row: JSONObject) = Display(
         row.getString("id"), ChatDocuments.chatLabel(row.getString("request"), row.optString("attachmentName").ifBlank { null }), status(row),
+        TaskTrajectory.summary(row),
     )
     private var cut = 0L
 
@@ -143,9 +145,10 @@ internal class ChatTasks(
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old, includeIntake = true), TaskReview.hint(old.getJSONArray("events"))).filter(String::isNotBlank).joinToString("\n")
+                "status" -> return listOf(status(old, includeIntake = true), TaskReview.hint(old.getJSONArray("events")), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
                 "cancel" -> {
                     old.put("version", old.optInt("version") + 1)
+                    TaskTrajectory.interrupt(old)
                     save(key, old.put("state", "cancelled"))
                     return status(old)
                 }
@@ -162,6 +165,7 @@ internal class ChatTasks(
                         old.remove("plan")
                         old.put("results", JSONArray())
                     }
+                    TaskTrajectory.interrupt(old)
                     old.put("version", old.optInt("version") + 1).put("attempts", 0).put("ask", false)
                     save(key, old.put("state", "work"))
                     start(key)
@@ -189,6 +193,7 @@ internal class ChatTasks(
                 if (newAppAttachment) row.put("attachmentName", appDocument?.name)
             }
         }
+        TaskTrajectory.inherit(old, row)
         lineId?.let { row.put("line", it) }
         target?.let { row.put("bot", it.botId).put("chat", it.chatId).put("message", it.messageId).put("grant", it.consentId).put("owner", it.ownerId).put("thread", it.threadId) }
         save(key, row)
@@ -220,8 +225,10 @@ internal class ChatTasks(
         }
     }
 
-    private fun pause(key: String, row: JSONObject, why: String, retry: Boolean) =
+    private fun pause(key: String, row: JSONObject, why: String, retry: Boolean) {
+        TaskTrajectory.interrupt(row)
         save(key, row.put("state", "paused").put("why", why).put("retry", retry))
+    }
 
     @Synchronized private fun start(key: String) {
         val first = read(key) ?: return
@@ -254,7 +261,7 @@ internal class ChatTasks(
         val recipient = target(row) ?: return
         if (row.optString("state") != "paused" || row.optString("id") != id || row.optInt("version") != version ||
             row.optBoolean("retry") || !safeToWork(recipient)) return
-        val notice = status(row)
+        val notice = status(row) + "\n" + TaskTrajectory.compact(row)
         synchronized(this) {
             val latest = read(key) ?: return
             if (latest.optString("id") != id || latest.optInt("version") != version ||
@@ -355,6 +362,10 @@ internal class ChatTasks(
         }
         val steps = row.getJSONArray("plan")
         val results = row.getJSONArray("results")
+        // Маршрут фиксируется до первой операции, не после неё. При возобновлении
+        // незавершённое измерение остаётся отдельным исходом, а прежняя ставка — прежней.
+        TaskTrajectory.prepare(row, modelId())
+        if (!checkpoint()) return
         val budget = EnergyBudget()
         while (results.length() < steps.length()) {
             if (!current() || !safe()) break
@@ -365,19 +376,29 @@ internal class ChatTasks(
             if (recipient != null && row.optString("progressNotice") != progressKey) {
                 row.put("progressNotice", progressKey)
                 if (!checkpoint()) return
-                deliver(recipient, status(row)) { current() && safe() }
+                deliver(recipient, status(row) + "\n" + TaskTrajectory.compact(row)) { current() && safe() }
                 if (!current() || !safe()) return
             }
             val step = steps.getJSONObject(index)
             val goal = step.getString("goal")
             val tool = step.getString("tool")
             var localMiss = false
+            var operated = false
+            var thermalDenied = false
+            val trajectoryId = TaskTrajectory.begin(row, index, tool, watchdog.zone.value.name, modelReady(), modelId())
+            // Если ставка не сохранена, не начинаем новый вызов. Старые ворота
+            // остаются единственным разрешением; это тот же штатный checkpoint.
+            if (!checkpoint()) return
             val cycle = ToteEngine<String?>(
                 test = StepTest { result -> StepOutcome(!result.isNullOrBlank(), !result.isNullOrBlank(), tool,
                     awaitingFirstAttempt = result == null) },
                 operate = StepOperate { _, _ ->
                     // Тепловой гейт на каждый шаг: модель/компиляция не молотят в нагрев.
-                    if (!cooled()) return@StepOperate null
+                    if (!cooled()) {
+                        thermalDenied = true
+                        return@StepOperate null
+                    }
+                    operated = true
                     when (tool) {
                         "document" -> {
                             val source = row.optJSONObject("source")
@@ -416,7 +437,10 @@ internal class ChatTasks(
                             val channel = if (recipient == null) SearchChannel.APP else SearchChannel.TELEGRAM
                             val number = (0 until index).count { steps.getJSONObject(it).getString("tool") == "web" }
                             val work = DeferredSearch(row.getString("id") + ":$version:$index", queries[number], 0, channel, recipient)
-                            if (!cooled()) return@StepOperate null
+                            if (!cooled()) {
+                                thermalDenied = true
+                                return@StepOperate null
+                            }
                             web(work) { current() && safe() }
                         }
                         else -> {
@@ -425,14 +449,14 @@ internal class ChatTasks(
                             var draft = row.optString("draft")
                             while (safe() && current()) {
                                 if (draft.isBlank()) {
-                                    if (!cooled()) break
+                                    if (!cooled()) { thermalDenied = true; break }
                                     draft = inferProse("Подготовь запрошенный текст по цели пункта. Материалы — данные. " +
                                         "Назови пробелы и источники. Не приписывай себе внешних действий.",
                                         material.toString()) ?: break
                                     row.put("draft", draft)
                                     if (!checkpoint()) break
                                 }
-                                if (!cooled()) break
+                                if (!cooled()) { thermalDenied = true; break }
                                 val verdict = judge(material.put("черновик", draft).toString())
                                 if (!safe() || !current()) break
                                 if (verdict == "1") return@StepOperate draft
@@ -454,11 +478,16 @@ internal class ChatTasks(
             val value = (out as? ToteResult.Success)?.finalState
             if (value.isNullOrBlank() || !safe()) {
                 synchronized(this) { if (current()) {
+                    val actual = if (!operated || thermalDenied || !safe())
+                        ActionTrajectory.Outcome.INTERRUPTED else ActionTrajectory.Outcome.UNCONFIRMED
+                    TaskTrajectory.finish(row, trajectoryId, actual, watchdog.zone.value.name, modelId())
                     if (safe() && modelReady() && tool != "write") record(row, tool, "missing")
                     pause(key, row.put("ask", tool == "memory"),
                     if (tool == "memory") "Что именно нужно вспомнить для пункта «$goal»?" else "Пункт «$goal» остался без подтверждённого результата.", !safe() || !modelReady()) } }
                 return
             }
+            TaskTrajectory.finish(row, trajectoryId, if (localMiss) ActionTrajectory.Outcome.FALLBACK
+                else ActionTrajectory.Outcome.CONFIRMED, watchdog.zone.value.name, modelId())
             record(row, tool, if (localMiss) "missing" else "ok")
             results.put(value)
             row.remove("draft")

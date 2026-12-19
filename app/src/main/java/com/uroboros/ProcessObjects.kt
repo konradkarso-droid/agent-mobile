@@ -144,7 +144,8 @@ object ProcessObjects {
             modelHalted = { if (!llmEngine.isLoaded) "модель не загружена" else null },
             infer = inferProse,
         )
-        val tasks = ChatTasks.forProcess(app, processScope, watchdog, search, { llmEngine.isLoaded }, infer, inferProse) { material ->
+        val tasks = ChatTasks.forProcess(app, processScope, watchdog, search, { llmEngine.isLoaded }, infer, inferProse,
+            modelId = { if (llmEngine.isLoaded) llmEngine.loadFingerprint else "no-model" }) { material ->
             turns.aside("проверка задания") {
                 try {
                     llmEngine.withDeterministicSampling {

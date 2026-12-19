@@ -4907,6 +4907,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             processObjects.tasks.appStatus.collect { task ->
                 if (task != null) journal.showTask(task.id, task.question, task.answer)
+                binding.textTaskTrajectory.text = task?.trajectory ?: "Траектория: нет поручения"
                 binding.saveChatDocument.visibility = if (processObjects.tasks.hasAppFile()) View.VISIBLE else View.GONE
             }
         }
