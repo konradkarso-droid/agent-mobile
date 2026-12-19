@@ -242,6 +242,7 @@ util/DataSieve.kt
 util/EnvironmentNoise.kt
 util/ErrorSignature.kt
 util/ImperativeForm.kt
+util/FragmentContracts.kt
 util/LexemeSpectrum.kt
 util/PromptBudget.kt
 util/StructuralBoundary.kt
