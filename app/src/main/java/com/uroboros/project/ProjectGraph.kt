@@ -151,7 +151,7 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
                 possible.joinToString { it.title })
         }
         val adjacent = impact.steps.map { it.origin.file.path }.distinct().filter { it != a.file.path }
-        appendLine("При правке проверить: " + adjacent.take(6).joinToString { it.substringAfterLast('/') }
+        appendLine("При правке проверить: " + ProjectContext.names(ProjectContext(listOf(impact)).select(adjacent, 6))
             .ifEmpty { "соседи не установлены" })
         append("Неоднозначных или неразрешённых мест на обходе: ${impact.uncertain}.")
         if (impact.limited) append(" Достигнут предел обхода.")

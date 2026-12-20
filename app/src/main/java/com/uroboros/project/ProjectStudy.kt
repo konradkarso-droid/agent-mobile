@@ -116,8 +116,10 @@ object ProjectStudy {
             } else if (old != null) append("\nПредыдущий прогноз сохранён. Нет сопоставимой смены функции.")
             if (requested && !usable) append("\nПрогноз не записан: тестовый файл или частичный разбор.")
             if (forecast != null) {
-                append("\nПрогноз затронутых файлов: " + samples(expected) + " (всего ${expected.size}).")
-                if (prior.isNotEmpty()) append(" Сначала показаны ранее совпадавшие соседи.")
+                val shown = ProjectContext(listOf(impact)).select(expected.toList(), 4, prior.keys,
+                    review?.outside.orEmpty())
+                append("\nПрогноз затронутых файлов: " + samples(shown) + " (всего ${expected.size}).")
+                if (shown.firstOrNull() in prior.keys) append(" Сначала показаны ранее совпадавшие соседи.")
             }
         }, forecast, review)
     }

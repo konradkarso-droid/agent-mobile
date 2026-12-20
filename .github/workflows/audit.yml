@@ -127,7 +127,7 @@ jobs:
         "search/SearchPlatform.kt":"L2","search/SearchWords.kt":"L2","search/WebCrawler.kt":"L2","search/WebFeeds.kt":"L2",
         "search/WebRefreshJobService.kt":"L4","search/WebRefreshSchedule.kt":"L2","search/WebSearch.kt":"L2","search/WebSemantics.kt":"L2",
         "search/WebSitemap.kt":"L2",
-        "memory/ProjectMemory.kt":"L0","project/KotlinTree.kt":"L2","project/ProjectGraph.kt":"L1","project/GraphSnapshot.kt":"L2","project/ProjectStudy.kt":"L1","project/ProjectReader.kt":"L2","project/RepairStudy.kt":"L2",
+        "memory/ProjectMemory.kt":"L0","project/KotlinTree.kt":"L2","project/ProjectGraph.kt":"L1","project/ProjectContext.kt":"L1","project/GraphSnapshot.kt":"L2","project/ProjectStudy.kt":"L1","project/ProjectReader.kt":"L2","project/RepairStudy.kt":"L2",
         "stand/PhoneStand.kt":"L2",
         "util/DataSieve.kt":"L1","util/EnvironmentNoise.kt":"L1","util/ErrorSignature.kt":"L1","util/ImperativeForm.kt":"L1","util/LexemeSpectrum.kt":"L1","util/LocalContinuation.kt":"L1","util/FragmentContracts.kt":"L1",
         "util/PromptBudget.kt":"L1","util/StructuralBoundary.kt":"L1","util/TextFold.kt":"L1","util/WordSpots.kt":"L1",
