@@ -8,7 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Один выбранный каталог и один неизменяемый снимок в памяти. Разрешение
  * проверяется до обхода, до открытия каждого файла и перед выдачей.
- * Здесь нет доступа к графу, прогнозам, маршрутам и словарю основного проекта.
+ * Только явный запрос аналога открывает граф из APK. Словарь, история
+ * прогнозов и маршруты остаются за пределами сеанса.
  */
 internal class LocalProject(private val root: String, private val allowed: () -> Boolean) {
     data class Source(val path: String, val open: () -> InputStream)
@@ -18,8 +19,14 @@ internal class LocalProject(private val root: String, private val allowed: () ->
     private val started = AtomicBoolean(false)
     @Volatile private var snapshot: ProjectGraph? = null
 
+    // Один контрпример только в этом окне, без накопления голосов.
+    @Volatile private var alternative: TestAnalogy.Alternative? = null
+    @Volatile private var lastComparison: Pair<Address, String>? = null
+
     fun revoke() {
         revoked.set(true)
+        lastComparison = null
+        alternative = null
         snapshot = null
     }
 
@@ -90,13 +97,43 @@ internal class LocalProject(private val root: String, private val allowed: () ->
         }.also { guard() }
     }
 
-    fun describe(target: Address): String {
-        val graph = graph()
+    private fun resolve(graph: ProjectGraph, target: Address): ProjectGraph.Address {
         require(target.project == graph.project && target.revision == graph.revision) { "Другой проект или редакция" }
-        val node = graph.find(target.symbol).single {
+        return graph.find(target.symbol).single {
             it.file.path == target.path && it.node.start == target.start && it.node.symbol == target.symbol &&
                 it.node.signature == target.signature
         }
+    }
+
+    /** Переспрос в том же снимке не создаёт второго наблюдения. При отзыве
+     * теряем и сравнение. Отказ чтения не мешает просматривать сам проект. */
+    fun compareTest(target: Address, open: () -> InputStream): String {
+        val local = graph()
+        val node = resolve(local, target)
+        lastComparison?.takeIf { it.first == target }?.let { guard(); return it.second }
+        if (!TestAnalogy.eligible(node)) return "Нужна функция с явными типами, вызовами и полным разбором."
+        guard()
+        val source = open().use { guard(); GraphSnapshot.read(it) }
+        guard()
+        require(source.project != local.project) { "Нужен другой проект" }
+        val guess = TestAnalogy.forecast(source, node, ::guard)
+        guard()
+        val verdict = guess?.let { TestAnalogy.verify(it, local, node, alternative) }
+        val answer = verdict?.report() ?: "В графе агента нет однозначного аналога с отдельной проверкой."
+        guard()
+        if (verdict?.outcome == TestAnalogy.Outcome.OTHER && verdict.prior == null) {
+            alternative = TestAnalogy.Alternative(verdict.guess, node.id, node.node.symbol, requireNotNull(verdict.actual))
+        }
+        val report = "${target.path} · ${target.symbol} · ${target.revision.take(12)}\n$answer"
+        lastComparison = target to report
+        if (revoked.get()) revoke()
+        guard()
+        return report
+    }
+
+    fun describe(target: Address): String {
+        val graph = graph()
+        val node = resolve(graph, target)
         return (summary() + "\n" + target.path + "\n" + graph.describe(node, graph.impact(node))).also { guard() }
     }
 

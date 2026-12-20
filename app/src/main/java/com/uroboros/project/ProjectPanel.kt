@@ -24,6 +24,7 @@ internal class ProjectPanel(
 ) {
     private val folder = ProjectFolder(activity.applicationContext, tree)
     private val project = LocalProject(tree.toString()) { safe() && folder.permitted() }
+    private var selected: LocalProject.Address? = null
     private var work: Job? = null
     private var choices: AlertDialog? = null
     private val result = TextView(activity).apply { setTextIsSelectable(true) }
@@ -40,6 +41,7 @@ internal class ProjectPanel(
             addView(query)
             addView(ScrollView(activity).apply { addView(result) })
         })
+        .setNeutralButton("Аналог теста", null)
         .setPositiveButton("Найти", null)
         .setNegativeButton("Отключить") { _, _ -> close() }
         .create()
@@ -48,10 +50,23 @@ internal class ProjectPanel(
         dialog.setOnCancelListener { disconnect() }
         dialog.setOnDismissListener { disconnect() }
         dialog.show()
+        val compare = dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+        compare.isEnabled = false
+        compare.setOnClickListener {
+            val hit = selected ?: return@setOnClickListener
+            runQuery({
+                try {
+                    project.compareTest(hit) { activity.assets.open("project.graph.gz") }
+                } catch (_: java.io.IOException) {
+                    "Не удалось прочитать граф агента"
+                }
+            }) { result.text = it }
+        }
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val symbol = query.text.toString().trim()
             if (symbol.length !in 1..256) query.error = "Введите имя функции до 256 знаков"
             else runQuery({ project.find(symbol) }) { hits ->
+                selected = null
                 when (hits.size) {
                     0 -> result.text = "Такой функции в снимке нет"
                     1 -> describe(hits.single())
@@ -67,11 +82,16 @@ internal class ProjectPanel(
     }
 
     private fun describe(hit: LocalProject.Address) =
-        runQuery({ project.describe(hit) }) { result.text = it }
+        runQuery({ project.describe(hit) }) {
+            selected = hit
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = true
+            result.text = it + "\n«Аналог теста» сравнит эту функцию с графом агента из APK."
+        }
 
     private fun <T> runQuery(read: () -> T, show: (T) -> Unit) {
         if (!dialog.isShowing || !visible() || !safe()) return close()
         val search = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).isEnabled = false
         search.isEnabled = false
         result.text = "Проверяю локальный проект…"
         work = activity.lifecycleScope.launch {
@@ -99,6 +119,7 @@ internal class ProjectPanel(
 
     private fun disconnect() {
         project.revoke()
+        selected = null
         work?.cancel()
         choices?.dismiss()
         choices = null
