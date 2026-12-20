@@ -43,6 +43,8 @@ object ForgeRun {
         val stringRepair: Boolean = false,
         val repairChecks: Int = 0,
         val handoffs: Int = 0,
+        /** Прогноз и его сверка не являются проверками самой программы. */
+        val mirror: String? = null,
     )
 
     internal data class Prepared(

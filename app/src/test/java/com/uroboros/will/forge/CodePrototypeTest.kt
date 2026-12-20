@@ -104,6 +104,11 @@ class CodePrototypeTest {
         assertTrue(row.getBoolean("previousCompiled"))
         assertTrue(row.isNull("behavior"))
         assertTrue(second.describe().contains("Поведение не проверено"))
+        val prior = JSONObject(File(second.dir, ForgeArchive.FORECAST).readText())
+        assertEquals("PROTOTYPE", prior.getString("basis"))
+        assertTrue(prior.getBoolean("build"))
+        assertTrue(prior.isNull("control"))
+        assertEquals("MATCH", JSONObject(File(second.dir, "report.json").readText()).getString("buildForecast"))
         val entries = ZipInputStream(second.exportZip().inputStream()).use { zip ->
             buildMap { while (true) { val part = zip.nextEntry ?: break; put(part.name,zip.readBytes().decodeToString()) } }
         }

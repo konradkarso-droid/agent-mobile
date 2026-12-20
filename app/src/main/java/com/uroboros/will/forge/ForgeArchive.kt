@@ -19,8 +19,10 @@ import java.util.zip.ZipOutputStream
  */
 internal class ForgeArchive private constructor(val dir: File) {
     private var count = 0
+    private var forecastHash: String? = null
 
     companion object {
+        const val FORECAST = "forecast-2.json"
         private val runName = Regex("""[0-9]+-[a-f0-9-]{36}""")
 
         fun begin(files: File, input: ForgeAdmission.Input): ForgeArchive {
@@ -95,12 +97,60 @@ internal class ForgeArchive private constructor(val dir: File) {
         return n
     }
 
-    fun observe(input: ForgeAdmission.Input, draft: String, capture: CodePrototype.Draft) {
+    fun observe(input: ForgeAdmission.Input, draft: String, capture: CodePrototype.Draft): Boolean? {
         check(count == 2)
         val row = try { PrototypeBook.snapshot(dir, input, draft, capture) }
             catch (_: LinkageError) { JSONObject().put("skip", "парсер не загружен") }
             catch (_: Exception) { JSONObject().put("skip", "эталон недоступен") }
         write(PrototypeBook.FILE, row.toString())
+        if (!row.optBoolean("sameShape") || !row.optBoolean("sameLexical")) return null
+        return row.getBoolean("previousCompiled")
+    }
+
+    /** Записывается до вызова компилятора. Ни входов, ни текста заказа, ни вектора. */
+    fun forecast(draft: String, prediction: RepairMirror) {
+        check(count == 2 && !File(dir, "result-2.json").exists())
+        val data = JSONObject().put("run", dir.name).put("draft", ForgeIntake.checklistRef(draft))
+            .put("basis", prediction.basis.name).put("build", prediction.build ?: JSONObject.NULL)
+            .put("control", prediction.control ?: JSONObject.NULL).toString()
+        write(FORECAST, data)
+        forecastHash = ForgeIntake.checklistRef(data)
+    }
+
+    // Читаем именно записанное ожидание. Если в отчёте остался первый
+    // испытанный текст, его зелёные проверки нельзя присваивать второму.
+    private fun review(row: JSONObject): RepairMirror.Review? = try {
+        val file = File(dir, FORECAST)
+        require(file.length() in 1..1024)
+        val data = file.readText()
+        require(row.getString("forecastHash") == ForgeIntake.checklistRef(data))
+        val prior = JSONObject(data)
+        val draft = File(dir, "draft-2.kt")
+        require(prior.getString("run") == dir.name && draft.length() in 1..ForgeRun.MAX_DRAFT_BYTES.toLong())
+        require(prior.getString("draft") == ForgeIntake.checklistRef(draft.readText()))
+        fun expected(key: String) = if (prior.get(key) == JSONObject.NULL) null else prior.getBoolean(key)
+        val mirror = RepairMirror(RepairMirror.Basis.valueOf(prior.getString("basis")),
+            expected("build"), expected("control"))
+        val tested = row.getString("state") == "FINISHED" && row.optInt("lastTested") == 2
+        val compiled = if (tested) {
+            require(row.getString("finalHash") == prior.getString("draft"))
+            val result = outcome(2)
+            require(result in setOf("SUCCEEDED", "FAILED") && result == row.getString("compilation"))
+            require(row.getBoolean("compiled") == (result == "SUCCEEDED"))
+            result == "SUCCEEDED"
+        } else null
+        val passed = if (compiled == true && !row.isNull("controlMatches"))
+            row.getInt("controlMatches") == row.getInt("controlCases") else null
+        mirror.compare(compiled, passed)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun mirrorText(row: JSONObject): String {
+        val review = review(row)
+        return if (review != null && row.optString("buildForecast") == review.build.verdict &&
+            row.optString("controlForecast") == review.control.verdict) review.describe()
+        else "Зеркало ремонта · запись повреждена, нет сверки"
     }
 
     fun after(n: Int, result: CompileResult) {
@@ -125,7 +175,7 @@ internal class ForgeArchive private constructor(val dir: File) {
 
     /** Записывается последним. Неизвестная диагностика второго кандидата
      * не превращает его в последний испытанный текст. */
-    fun finish(report: ForgeRun.ForgeReport?, state: String) {
+    fun finish(report: ForgeRun.ForgeReport?, state: String): String? {
         val row = JSONObject().put("state", state).put("attempts", count)
             .put("compiled", report?.compiled == true).put("behavior", JSONObject.NULL)
         if (report != null) {
@@ -159,7 +209,15 @@ internal class ForgeArchive private constructor(val dir: File) {
                 row.put("lastTested", last).put("finalHash", ForgeIntake.checklistRef(report.draft))
             }
         }
+        val summary = forecastHash?.let {
+            row.put("forecastHash", it)
+            val checked = review(row)
+            row.put("buildForecast", checked?.build?.verdict ?: "INVALID")
+            row.put("controlForecast", checked?.control?.verdict ?: "INVALID")
+            checked?.describe() ?: "Зеркало ремонта · запись повреждена, нет сверки"
+        }
         write("report.json", row.toString())
+        return summary
     }
 
     private fun json(name: String) = JSONObject(File(dir, name).readText())
@@ -275,6 +333,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             appendLine()
         }
         if (!File(dir, "report.json").isFile) {
+            if (File(dir, FORECAST).isFile) appendLine("Зеркало ремонта · исход неизвестен")
             appendLine("Нет итогового отчёта. Прогон не завершён или запись оборвалась.")
         } else {
             val row = json("report.json")
@@ -282,6 +341,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             if ((isFileRepair || row.optString("stop") == "REPAIR_STOPPED" || meta.getString("orderId") == ForgeAdmission.TASK_ORDER) && !row.isNull("reason"))
                 appendLine(row.getString("reason"))
             if (row.has("controlCases") && !row.isNull("learning")) appendLine(row.getString("learning"))
+            if (row.has("forecastHash")) appendLine(mirrorText(row))
             row.optJSONArray("samples")?.let { samples ->
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }

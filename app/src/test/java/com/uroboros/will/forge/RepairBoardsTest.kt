@@ -93,6 +93,7 @@ class RepairBoardsTest {
             assertEquals(1, result.handoffs)
             assertEquals(3, result.exampleMatches)
             assertEquals(1, result.controlMatches)
+            assertTrue("Скрытый контроль · прогноз да, факт да · совпало" in requireNotNull(result.mirror))
             assertEquals(if (selected == null) 1 else 0, calls)
             assertEquals(listOf(selected ?: code, selected?.replace(code, fixed) ?: fixed), drafts)
             val entry = ForgeArchive.history(dir).single()

@@ -4238,6 +4238,7 @@ class MainActivity : AppCompatActivity() {
             state.reason?.let { appendLine(it) }
             if (report != null) {
                 report.learning?.let { appendLine("Опыт ремонта: $it") }
+                report.mirror?.let { appendLine(it) }
                 report.samples.forEach { appendLine("Проверка · $it") }
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
                 report.stopReason?.let { appendLine("Причина остановки: $it") }
