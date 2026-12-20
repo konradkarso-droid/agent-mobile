@@ -12,6 +12,7 @@ import org.jetbrains.kotlin.lexer.KotlinLexer
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.*
 import java.io.File
+import java.util.Base64
 import java.security.MessageDigest
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -26,9 +27,13 @@ private data class Statement(val owner: String, val kind: String, val start: Int
 private data class Parsed(val units: List<UnitOfCode>, val symbols: List<Symbol>, val statements: List<Statement>, val contracts: List<FragmentContracts.Contract>, val errors: Int)
 
 private class KotlinAnalysis(private val factory: KtPsiFactory) {
-    fun read(name: String, source: String, path: String = name, sha: String = hash(source.toByteArray())): Parsed {
+    fun parse(name: String, source: String): Pair<KtFile, Int> {
         val file = factory.createFile(name, source)
-        val errors = PsiTreeUtil.findChildrenOfType(file, PsiErrorElement::class.java).size
+        return file to PsiTreeUtil.findChildrenOfType(file, PsiErrorElement::class.java).size
+    }
+
+    fun read(name: String, source: String, path: String = name, sha: String = hash(source.toByteArray())): Parsed {
+        val (file, errors) = parse(name, source)
         if (errors != 0) return Parsed(emptyList(), emptyList(), emptyList(), emptyList(), errors)
         val units = file.declarations.mapNotNull { declaration ->
             val start = declaration.textRange.startOffset
@@ -157,17 +162,43 @@ private fun selfTest(analysis: KotlinAnalysis) {
     println("Штатный KotlinLexer/PSI: лексемы, границы, ошибка, паспорта и план от результата — OK")
 }
 
+// Один процесс на снимок. Кузница передаёт содержимое выбранных файлов
+// без путей. Имена в Base64 не могут добавить строку отчёта.
+private fun inventory(analysis: KotlinAnalysis) {
+    val decoder = Base64.getDecoder()
+    val encoder = Base64.getEncoder()
+    var total = 0
+    System.`in`.bufferedReader(Charsets.US_ASCII).forEachLine { row ->
+        val bytes = decoder.decode(row)
+        total += bytes.size
+        require(bytes.size <= 256 * 1024 && total <= 2 * 1024 * 1024)
+        val text = utf8(bytes).removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+        val (file, errors) = analysis.parse("Source.kt", text)
+        val functions = if (errors == 0) PsiTreeUtil.findChildrenOfType(file, KtNamedFunction::class.java)
+            .filter { it.name != null } else emptyList()
+        val lines = Lines(text)
+        println("${errors}\t${functions.size}")
+        for (fn in functions) {
+            // Начало диапазона PSI может захватить комментарий перед объявлением.
+            val start = fn.funKeyword?.textOffset ?: fn.textOffset
+            val name = encoder.encodeToString(requireNotNull(fn.name).toByteArray())
+            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name")
+        }
+    }
+}
+
 fun main(args: Array<String>) {
     System.getenv("KOTLIN_ANALYSIS_EXPECTED")?.let { expected ->
         require(KotlinCompilerVersion.VERSION == expected) {
             "Версия PSI ${KotlinCompilerVersion.VERSION} не совпадает с пином $expected"
         }
     }
-    if (args.contentEquals(arrayOf("--self-test"))) {
+    if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory"))) {
         val disposable = Disposer.newDisposable()
         try {
             val env = KotlinCoreEnvironment.createForProduction(disposable, CompilerConfiguration(), EnvironmentConfigFiles.JVM_CONFIG_FILES)
-            selfTest(KotlinAnalysis(KtPsiFactory(env.project, false)))
+            val analysis = KotlinAnalysis(KtPsiFactory(env.project, false))
+            if (args[0] == "--inventory") inventory(analysis) else selfTest(analysis)
         } finally { Disposer.dispose(disposable) }
         return
     }
