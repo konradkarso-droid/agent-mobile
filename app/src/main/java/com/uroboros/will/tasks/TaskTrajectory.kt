@@ -189,6 +189,7 @@ internal object TaskTrajectory {
         append("\nНе учат из-за отпечатка: ${entries.count {
             outcome(it)?.measured == true && (model(it) == null || model(it) != model(it, "modelIdAfter"))
         }}")
+        TaskReview.feedback(row).takeIf { it.isNotEmpty() }?.let { append("\n$it") }
         append(anomalies(row))
     }
 
@@ -210,6 +211,7 @@ internal object TaskTrajectory {
             append("\nПоследняя точка ${it.optInt("index") + 1}: ${actual?.let(::outcomeName) ?: "ещё нет"} · ")
             append(comparisonText(ActionTrajectory.compare(forecast(it.optJSONObject("forecast")), actual)))
         }
+        TaskReview.feedback(row).takeIf { it.isNotEmpty() }?.let { append("\n$it") }
         if (row.optLong(LOST_PENDING) != 0L || row.optLong(MISSING_FINISH) != 0L) append(anomalies(row))
     }
 }

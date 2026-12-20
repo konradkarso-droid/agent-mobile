@@ -151,4 +151,32 @@ class ChatTaskTrajectoryTest {
         assertTrue(status.contains("Постановка Кузницы:"))
         assertFalse(status.contains("прогноз до действий"))
     }
+
+    @Test fun oneHintAfterTwoSeparateMissesAndNoExtraCalls() = runBlocking {
+        val prompts = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val calls = AtomicInteger()
+        var recall: String? = null
+        val agent = ChatTasks(this, guard, store, { true }, { true },
+            { _, _ -> recall }, { _, _ -> error("web") }, { _, _, _ -> error("telegram") },
+            { "1" }, { instruction, material ->
+                calls.incrementAndGet()
+                if ("материалы" in material) "Итог" else { prompts.add(instruction); plan }
+            }, modelId = { "model-a" })
+        repeat(2) {
+            agent.submit("Вспомни запись $it и подготовь итог", "")
+            until { row().optString("state") == "paused" }
+            agent.submit("Отмени", "")
+            until { row().optString("state") == "cancelled" }
+        }
+        recall = "Запись"
+        agent.submit("Вспомни следующую запись и подготовь итог", "")
+        until { row().optString("state") == "done" }
+        assertTrue("memory · шаг дал результат" in TaskTrajectory.summary(row()))
+        assertTrue("Влияние подсказки не установлено" in TaskTrajectory.compact(row()))
+        agent.submit("Вспомни новую запись и подготовь итог", "")
+        until { row().optString("state") == "done" }
+        assertEquals(listOf(false, false, true, false), prompts.map { "Уточни предмет воспоминания" in it })
+        assertEquals(6, calls.get())
+        assertFalse(row().getJSONArray("events").toString().contains("Вспомни"))
+    }
 }
