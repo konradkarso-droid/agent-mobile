@@ -41,6 +41,8 @@ object ForgeRun {
         val lessonApplied: Boolean = false,
         val expressionType: String? = null,
         val stringRepair: Boolean = false,
+        val repairChecks: Int = 0,
+        val handoffs: Int = 0,
     )
 
     internal data class Prepared(
@@ -196,7 +198,7 @@ object ForgeRun {
             val function = if (fileRepair) {
                 FileRepair.read(candidate, requireNotNull(spec))?.function ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             } else candidate
-            val failure = if (log == null && spec != null && spec.count > 0) {
+            val visible = if (log == null && spec != null && spec.count > 0) {
                 val checked = spec.check(function, hidden = false)
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
@@ -211,8 +213,9 @@ object ForgeRun {
                         return finish(Stop.SAMPLES, "Примеры совпали, скрытый контроль не пройден. " +
                             held.firstError)
                 }
-                checked.firstError
+                checked
             } else null
+            val failure = visible?.firstError
             onReport(report)
             if (log == null && mismatch == null && failure == null) {
                 if (selected != null) {
@@ -231,7 +234,13 @@ object ForgeRun {
                     return finish(Stop.LIMIT, "После ремонта остались ошибки компиляции")
                 if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к ремонту")
                 if (failure != null && spec is StringExamples.Spec) {
-                    val proposed = StringExamples.repair(function, spec.examples)
+                    val trial = visible.firstIndex?.let { RepairBoards.trial(function, spec.examples, it) }
+                    if (trial != null) {
+                        report = report.copy(repairChecks = trial.spent, handoffs = trial.moves.size - 1,
+                            samples = report.samples + trial.describe())
+                        onReport(report)
+                    }
+                    val proposed = if (trial == null) StringExamples.repair(function, spec.examples) else trial.draft
                     val local = if (selected == null) proposed else proposed?.let { selected.apply(it, spec) }
                     if (local != null) {
                         report = report.copy(stringRepair = true,

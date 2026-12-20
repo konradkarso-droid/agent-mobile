@@ -15,12 +15,16 @@ internal object StringExamples {
             val cases = if (hidden) controls else examples
             var matched = 0
             var first: String? = null
+            var index: Int? = null
             for ((input, expected) in cases) {
                 val actual = operation(input)
                 if (actual == expected) matched++
-                else if (first == null) first = "вход \"$input\", ожидалось \"$expected\", получено \"$actual\""
+                else if (first == null) {
+                    if (!hidden) index = matched
+                    first = "вход \"$input\", ожидалось \"$expected\", получено \"$actual\""
+                }
             }
-            return TaskExamples.Result(cases.size, matched, first)
+            return TaskExamples.Result(cases.size, matched, first, index)
         }
     }
 
@@ -62,6 +66,26 @@ internal object StringExamples {
     )
 
     fun parse(code: String): ((String) -> String)? = read(code, null)
+
+    /** Только после полной сверки выражения. Две независимые замены
+     * на одну букву. Первая не создаёт входов для второй и наоборот. */
+    fun pair(code: String): List<Int>? {
+        val s = code.trim()
+        val h = header.matchAt(s, 0) ?: return null
+        val op = unary.matchAt(s, h.range.last + 1) ?: return null
+        if (op.groupValues[1] != "lowercase") return null
+        val a = replace.matchAt(s, op.range.last + 1) ?: return null
+        val b = replace.matchAt(s, a.range.last + 1) ?: return null
+        if (s.substring(b.range.last + 1).trim() != (if (h.groups[1] == null) "" else "}")) return null
+        val x = a.groupValues[2].singleOrNull() ?: return null
+        val y = b.groupValues[2].singleOrNull() ?: return null
+        val z = a.groupValues[3].singleOrNull() ?: return null
+        if (b.groupValues[3] != z.toString() || z != z.lowercaseChar() || !z.isLowerCase()) return null
+        if (!x.isUpperCase() || !y.isUpperCase() || x.lowercase().length != 1 || y.lowercase().length != 1 ||
+            x.lowercaseChar() == x || y.lowercaseChar() == y ||
+            setOf(x.lowercaseChar(), y.lowercaseChar(), z).size != 3) return null
+        return listOf(a.groups[2]!!.range.first, b.groups[2]!!.range.first)
+    }
 
     /** Проверяем максимум одну правку на операцию. Скрытые входы сюда не передаются.
      * Если примеры допускают разные правки, выбор остаётся за моделью. */

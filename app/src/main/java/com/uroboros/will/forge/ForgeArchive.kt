@@ -139,6 +139,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             if (report.exampleCount > 0) {
                 row.put("expressionType", report.expressionType)
                 if (report.stringRepair) row.put("stringRepair", true)
+                if (report.repairChecks > 0) {
+                    row.put("repairChecks", report.repairChecks).put("handoffs", report.handoffs)
+                }
                 row.put("expressionCases", report.exampleCount)
                 row.put("expressionMatches", report.exampleMatches ?: JSONObject.NULL)
             }
@@ -223,10 +226,20 @@ internal class ForgeArchive private constructor(val dir: File) {
         val before = FileRepair.read(original, spec) ?: return null
         if (row.optBoolean("stringRepair")) {
             if (spec !is StringExamples.Spec) return null
-            val change = StringExamples.repair(before.function, spec.examples) ?: return null
+            val change = replayRepair(row, spec, before.function) ?: return null
             if (before.apply(change, spec) != code) return null
         }
         return before.diff(code, spec)
+    }
+
+    // В старых архивах был доступен только одиночный ремонт. Для нового
+    // решения воспроизводим выбор на открытых входах без чтения контроля.
+    private fun replayRepair(row: JSONObject, spec: StringExamples.Spec, original: String): String? {
+        if (!row.has("repairChecks")) return StringExamples.repair(original, spec.examples)
+        val index = spec.check(original, hidden = false)?.firstIndex ?: return null
+        val trial = RepairBoards.trial(original, spec.examples, index) ?: return null
+        if (trial.spent != row.getInt("repairChecks") || trial.moves.size - 1 != row.getInt("handoffs")) return null
+        return trial.draft
     }
 
     private fun changeOrNull(): String? = try {
@@ -322,6 +335,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             receipt.put("expressionCases", row.getInt("expressionCases"))
             receipt.put("expressionMatches", row.get("expressionMatches"))
         }
+        if (row.has("repairChecks")) {
+            receipt.put("repairChecks", row.getInt("repairChecks")).put("handoffs", row.getInt("handoffs"))
+        }
         if (row.has("controlCases")) {
             receipt.put("controlCases", row.getInt("controlCases"))
             receipt.put("controlMatches", row.get("controlMatches"))
@@ -349,7 +365,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 val task = File(dir, "task.txt").readText()
                 val spec = TaskExamples.parse(task) as? StringExamples.Spec
                 val first = File(dir, "draft-1.kt").readText()
-                check(n == 2 && spec != null && StringExamples.repair(first, spec.examples) == code) {
+                check(n == 2 && spec != null && replayRepair(row, spec, first) == code) {
                     "Не подтверждено происхождение строковой правки"
                 }
                 "CORE"

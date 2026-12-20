@@ -4,7 +4,7 @@ package com.uroboros.will.forge
 internal sealed class TaskExamples(
     val goal: String, val prompt: String, val count: Int, val controlCount: Int, val type: String,
 ) {
-    data class Result(val total: Int, val matched: Int, val firstError: String?) {
+    data class Result(val total: Int, val matched: Int, val firstError: String?, val firstIndex: Int? = null) {
         fun describe() = "по выражению совпало $matched/$total" +
             (firstError?.let { " · $it" } ?: "")
     }
