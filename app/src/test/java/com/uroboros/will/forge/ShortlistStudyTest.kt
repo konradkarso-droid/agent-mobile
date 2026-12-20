@@ -67,6 +67,12 @@ class ShortlistStudyTest {
         assertTrue(phone.search.nodes in 1..43)
         assertTrue(phone.search.rejected > 0)
         assertEquals(9, phone.controls)
+        assertEquals(2, phone.candidates)
+        assertEquals(4, phone.probes)
+        assertEquals(phone.search.nodes + 2 * phone.probes + 1, phone.spent)
+        assertTrue(phone.spent <= mobile.budget)
+        assertTrue(phone.witnesses.single().contains("[1, 1] · лимит 1"))
+        assertTrue(phone.witnesses.single().contains("по правилу 0 без лидера"))
         assertTrue(phone.draft.startsWith(template))
         val added = phone.draft.removePrefix(template)
         assertTrue("getOrNull(limit)?.count ?: return candidates" in added)
@@ -92,6 +98,8 @@ class ShortlistStudyTest {
         assertTrue(report.samples.any { "9/9" in it })
         assertFalse(report.samples.any { "TextFold" in it })
         val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(report.samples.any { "[1, 1]" in it })
+        assertTrue(entry.describe().contains("[1, 1]"))
         val files = mutableMapOf<String,String>()
         ZipInputStream(entry.exportZip().inputStream()).use { zip ->
             while (true) {
