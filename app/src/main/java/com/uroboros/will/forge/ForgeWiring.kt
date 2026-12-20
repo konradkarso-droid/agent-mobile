@@ -27,7 +27,11 @@ class ForgeWiring internal constructor(
     private val infer: suspend (String, String) -> String?,
 ) {
     constructor(compiler: TermuxKotlinCompiler, infer: suspend (String, String) -> String?) :
-        this(compiler::compile, infer)
+        this(compiler::compile, infer) {
+            compileTogether = compiler::compileTogether
+        }
+
+    internal var compileTogether: (suspend (String, List<String>) -> CompileResult)? = null
 
     internal var observeRepair: (suspend (String, String) -> CodePrototype.Draft)? = null
     internal var newStudy: (() -> RepairStudy)? = null
@@ -59,7 +63,12 @@ class ForgeWiring internal constructor(
                 attempt
             }
             // Пауза записи могла изменить физический допуск.
-            val result = if (cooled()) compile(draft) else CompileResult.Denied("допуск отозван после записи")
+            val result = when {
+                !cooled() -> CompileResult.Denied("допуск отозван после записи")
+                input.dependencies.isEmpty() -> compile(draft)
+                else -> compileTogether?.invoke(draft, input.dependencies.map { it.text })
+                    ?: CompileResult.Unavailable("нет совместного компилятора")
+            }
             withContext(NonCancellable + Dispatchers.IO) { archive.after(n, result) }
             result
         }, { prompt, material ->
@@ -86,6 +95,7 @@ class ForgeWiring internal constructor(
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
+                compileOnly = input.dependencies.isNotEmpty(),
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result
@@ -117,8 +127,9 @@ class ForgeWiring internal constructor(
         textFoldStudy: Boolean = false,
         coreOrder: ForgeRun.LocalOrder? = null,
         firstProbe: ShortlistProbe? = null,
+        compileOnly: Boolean = false,
     ): ForgeRun.ForgeReport {
-        val study = if (textFoldStudy || coreOrder != null) null else newStudy?.invoke()
+        val study = if (compileOnly || textFoldStudy || coreOrder != null) null else newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
@@ -134,7 +145,7 @@ class ForgeWiring internal constructor(
                 }
             },
             beforeCompile = cooled,
-            repair = repairExample@ { prompt ->
+            repair = if (compileOnly) null else repairExample@ { prompt ->
                 if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
                 else {
                     val failed = latest
