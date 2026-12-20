@@ -114,6 +114,8 @@ internal class ForgeArchive private constructor(val dir: File) {
                     JSONObject().put("file", it.file).put("line", it.line).put("col", it.col).put("message", it.message)
                 }))
             if (report.exampleCount > 0) {
+                row.put("expressionType", report.expressionType)
+                if (report.stringRepair) row.put("stringRepair", true)
                 row.put("expressionCases", report.exampleCount)
                 row.put("expressionMatches", report.exampleMatches ?: JSONObject.NULL)
             }
@@ -202,6 +204,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
             receipt.put(key, row.get(key))
         if (row.has("expressionCases")) {
+            receipt.put("expressionType", row.optString("expressionType", "Int"))
             receipt.put("expressionCases", row.getInt("expressionCases"))
             receipt.put("expressionMatches", row.get("expressionMatches"))
         }
@@ -226,6 +229,15 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             n == 1 -> meta.getString("origin")
+            row.optBoolean("stringRepair") -> {
+                val task = File(dir, "task.txt").readText()
+                val spec = TaskExamples.parse(task) as? StringExamples.Spec
+                val first = File(dir, "draft-1.kt").readText()
+                check(n == 2 && spec != null && StringExamples.repair(first, spec.examples) == code) {
+                    "Не подтверждено происхождение строковой правки"
+                }
+                "CORE"
+            }
             row.optBoolean("lessonApplied") -> "LESSON"
             else -> "MODEL"
         }

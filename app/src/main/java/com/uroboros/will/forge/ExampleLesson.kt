@@ -12,7 +12,7 @@ internal class ExampleLesson private constructor(
     companion object {
         private val literal = Regex("""(?<![a-zA-Z_0-9])[0-9]+""")
         fun open(dir: File, input: ForgeAdmission.Input): ExampleLesson? {
-            val spec = input.spec ?: return null
+            val spec = input.spec as? IntExamples.Spec ?: return null
             val revision = input.intake.orderSha ?: return null
             if (input.intake.orderId != ForgeAdmission.TASK_ORDER || spec.controls.isEmpty()) return null
             return ExampleLesson(dir, spec, revision)

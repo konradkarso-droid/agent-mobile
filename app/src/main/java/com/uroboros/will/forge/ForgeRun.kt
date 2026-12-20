@@ -39,6 +39,8 @@ object ForgeRun {
         val controlCount: Int = 0,
         val controlMatches: Int? = null,
         val lessonApplied: Boolean = false,
+        val expressionType: String? = null,
+        val stringRepair: Boolean = false,
     )
 
     internal data class Prepared(
@@ -115,11 +117,10 @@ object ForgeRun {
         if (refused.isNotEmpty()) return finish(Stop.GATES)
         val spec = if (task == null) null else {
             if (!ForgeRepair.validTask(task)) return finish(Stop.GENERATION, "Некорректная задача Kotlin")
-            IntExamples.spec(task) ?: return finish(Stop.SAMPLES, "Некорректные примеры или контроль")
+            TaskExamples.parse(task) ?: return finish(Stop.SAMPLES, "Некорректные примеры или контроль")
         }
-        val cases = spec?.examples.orEmpty()
-        val controls = spec?.controls.orEmpty()
-        report = report.copy(exampleCount = cases.size, controlCount = controls.size)
+        report = report.copy(exampleCount = spec?.count ?: 0, controlCount = spec?.controlCount ?: 0,
+            expressionType = spec?.takeIf { it.count > 0 }?.type)
         if (!fits) return finish(Stop.SIZE, "исходный черновик превышает $MAX_DRAFT_BYTES байт UTF-8; компиляции не было")
         onReport(report)
 
@@ -130,9 +131,12 @@ object ForgeRun {
             if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к созданию кода")
             report = report.copy(samples = listOf("Создание первого черновика по задаче"))
             onReport(report)
-            val instruction = if (cases.isEmpty()) ForgeRepair.CREATE else ForgeRepair.CREATE +
-                " Одна функция fun с одним параметром Int и результатом Int, тело через =, без импортов. " +
-                "Используй целую арифметику, minOf, maxOf или coerceIn. Реши общее правило."
+            val instruction = ForgeRepair.CREATE + when {
+                spec.count == 0 -> ""
+                spec is StringExamples.Spec -> " " + ForgeRepair.STRING_FORM
+                else -> " Одна функция fun с одним параметром Int и результатом Int, тело через =, без импортов. " +
+                    "Используй целую арифметику, minOf, maxOf или coerceIn. Реши общее правило."
+            }
             val first = ForgeRepair.code(author(instruction, spec.prompt))
             if (first != null && !fitsDraft(first)) return finish(Stop.SIZE, "первый ответ больше $MAX_DRAFT_BYTES байт")
             ForgeRepair.taskRejection(first)?.let { return finish(Stop.GENERATION, it) }
@@ -180,22 +184,22 @@ object ForgeRun {
                 if (check == null) return finish(Stop.SAMPLES, "Сопоставить текст с образцом не удалось")
                 check.failures.firstOrNull()
             } else null
-            val failure = if (log == null && cases.isNotEmpty()) {
-                val checked = IntExamples.check(candidate, cases)
+            val failure = if (log == null && spec != null && spec.count > 0) {
+                val checked = spec.check(candidate, hidden = false)
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
                     samples = report.samples + "Попытка ${report.attempts} · ${checked.describe()}")
-                if (controls.isNotEmpty()) {
-                    val held = IntExamples.check(candidate, controls)
+                if (spec.controlCount > 0) {
+                    val held = spec.check(candidate, hidden = true)
                         ?: return finish(Stop.SAMPLES, "Контроль не проверен. Выражение не определено на входе.")
                     report = report.copy(controlMatches = held.matched,
                         samples = report.samples + "Попытка ${report.attempts} · скрытый контроль ${held.matched}/${held.total}")
                     // При утечке контрольной пары в запрос она перестанет быть независимой.
-                    if (checked.failures.isEmpty() && held.failures.isNotEmpty())
+                    if (checked.firstError == null && held.firstError != null)
                         return finish(Stop.SAMPLES, "Примеры совпали, скрытый контроль не пройден. " +
-                            held.failures.first().describe())
+                            held.firstError)
                 }
-                checked.failures.firstOrNull()
+                checked.firstError
             } else null
             onReport(report)
             if (log == null && mismatch == null && failure == null) return finish()
@@ -206,13 +210,27 @@ object ForgeRun {
             if (spec != null && author != null) {
                 if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                     return finish(Stop.LIMIT, "После ремонта остались ошибки компиляции")
-                val request = ForgeRepair.taskRepair(spec.prompt, candidate, errors, failure?.describe())
-                    ?: return finish(Stop.REPAIR_STOPPED, "Полный исходник с задачей и ошибками не помещается в запрос")
                 if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к ремонту")
+                if (failure != null && spec is StringExamples.Spec) {
+                    val local = StringExamples.repair(candidate, spec.examples)
+                    if (local != null) {
+                        report = report.copy(stringRepair = true,
+                            samples = report.samples + "Замена в строковом выражении без запроса модели ремонта")
+                        onReport(report)
+                        candidate = local
+                        continue
+                    }
+                }
+                val request = ForgeRepair.taskRepair(spec.prompt, candidate, errors, failure)
+                    ?: return finish(Stop.REPAIR_STOPPED, "Полный исходник с задачей и ошибками не помещается в запрос")
                 val reason = if (failure == null) "Ремонт по диагностике kotlinc" else "Ремонт по контрпримеру"
                 report = report.copy(samples = report.samples + reason)
                 onReport(report)
-                val instruction = if (failure == null) ForgeRepair.FIX else ForgeRepair.FIX_EXAMPLE
+                val instruction = when {
+                    failure == null -> ForgeRepair.FIX
+                    spec is StringExamples.Spec -> ForgeRepair.FIX_STRING
+                    else -> ForgeRepair.FIX_EXAMPLE
+                }
                 val fixed = ForgeRepair.code(author(instruction, request))
                 if (fixed != null && !fitsDraft(fixed)) return finish(Stop.SIZE, "ремонт превысил бюджет исходника")
                 ForgeRepair.taskRejection(fixed, candidate)?.let { return finish(Stop.REPAIR_STOPPED, it) }

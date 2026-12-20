@@ -34,9 +34,9 @@ internal object ForgeAdmission {
         val task: String? = null,
     ) {
         val designMd get() = intake.designMd
-        val spec by lazy { task?.let(IntExamples::spec) }
-        val exampleCount get() = spec?.examples?.size ?: 0
-        val controlCount get() = spec?.controls?.size ?: 0
+        val spec by lazy { task?.let(TaskExamples::parse) }
+        val exampleCount get() = spec?.count ?: 0
+        val controlCount get() = spec?.controlCount ?: 0
     }
 
     private val path = Regex("""(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt""")
@@ -51,8 +51,8 @@ internal object ForgeAdmission {
         require((id == TASK_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
         if (task != null) {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
-            require(IntExamples.parse(task) != null) {
-                "Укажите до 12 разных входов Int. Сначала «Примеры: -1 → 0, 7 → 7», затем при желании «Контроль: 105 → 100»."
+            require(TaskExamples.parse(task) != null) {
+                "Укажите до 12 разных входов одного типа. Примеры: -1 → 0 или строки в кавычках «Ёж» → «еж». Затем при желании добавьте контроль."
             }
         }
         val local = id == FILE_ORDER

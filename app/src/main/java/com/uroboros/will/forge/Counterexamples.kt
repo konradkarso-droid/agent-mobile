@@ -32,10 +32,10 @@ internal object Counterexamples {
 
     fun check(draft: String): Check? {
         if (draft.length > PromptBudget.DEFAULT_MAX_COMPONENT_BYTES) return null
-        val match = shape.matchEntire(draft) ?: return null
-        val (a, b) = match.destructured
+        if (!shape.matches(draft)) return null
+        val fold = StringExamples.parse(draft) ?: return null
         return Check(cases.mapNotNull { (input, expected) ->
-            val actual = input.lowercaseChar().let { if (it == a.single() || it == b.single()) 'е' else it }
+            val actual = fold(input.toString()).singleOrNull() ?: return null
             if (actual == expected) null else Failure(input, expected, actual)
         })
     }

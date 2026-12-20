@@ -4055,7 +4055,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (id == ForgeAdmission.TASK_ORDER && task == null) {
                 val field = android.widget.EditText(this@MainActivity).apply {
-                    hint = "Что должна делать функция? Для Int → Int можно добавить «Примеры: -1 → 0, 5 → 5» и «Контроль: 200 → 100»."
+                    hint = "Что должна делать функция? Примеры: -1 → 0 или «Ёж» → «еж». В конце можно добавить контроль."
                     minLines = 3
                 }
                 AlertDialog.Builder(this@MainActivity).setTitle("Новая задача Kotlin").setView(field)
@@ -4096,10 +4096,13 @@ class MainActivity : AppCompatActivity() {
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
                 if (task != null) {
                     appendLine("Локальная модель создаст код. До двух компиляций в Termux и один общий ремонт.")
-                    if (input.exampleCount > 0) appendLine("Сверка выражения Int → Int, примеров ${input.exampleCount}. " +
+                    val type = input.spec?.type
+                    if (input.exampleCount > 0) appendLine("Сверка выражения $type → $type, примеров ${input.exampleCount}. " +
                         "Расхождение может вызвать ремонт. Неподдерживаемая форма остановит проверку.")
-                    if (input.controlCount > 0) appendLine("Скрытых входов: ${input.controlCount}. " +
-                        "Модель их не увидит. Кузница может запомнить и повторно проверить замену одного числа.")
+                    if (input.controlCount > 0) {
+                        appendLine("Скрытых входов: ${input.controlCount}. Модель их не увидит.")
+                        if (type == "Int") appendLine("Кузница может запомнить и повторно проверить замену одного числа.")
+                    }
                     appendLine("Задача, код и диагностика сохранятся в архиве. Код не исполняется.")
                     appendLine()
                     append(task)
