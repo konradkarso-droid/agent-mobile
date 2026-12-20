@@ -17,7 +17,7 @@ import java.security.MessageDigest
 object ForgeIntake {
     enum class Stage { DISCUSSION, ORDER, PROGON, BOUNDARIES, GATES, PLAN, DRAFT }
     enum class EntryKind { THESIS, OBJECTION, ACCEPTANCE }
-    enum class Origin { MODEL, HUMAN, TEMPLATE, UNKNOWN }
+    enum class Origin { MODEL, HUMAN, TEMPLATE, UNKNOWN, LOCAL_FILE }
 
     data class Entry(val author: String, val kind: EntryKind, val claim: String, val evidenceRef: String?)
     data class Record(

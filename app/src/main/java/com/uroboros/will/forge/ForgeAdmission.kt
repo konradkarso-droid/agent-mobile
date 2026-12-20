@@ -3,11 +3,21 @@ package com.uroboros.will.forge
 import com.uroboros.util.PromptBudget
 
 /**
- * Снимок для одного подтверждения в приложении. Доверяем только чтению из APK.
+ * Снимок для одного подтверждения в приложении. Правила всегда из APK.
+ * Только forge-file принимает отдельно выбранный исходник как данные.
  * Сравнение при повторном чтении включает полные тексты, а не только id или SHA.
  * Не подтверждает авторство, актуальность удалённой ветки и поведение программы.
  */
 internal object ForgeAdmission {
+    const val FILE_ORDER = "forge-file"
+
+    fun selectedFile(bytes: ByteArray): String {
+        require(bytes.size in 1..ForgeRun.MAX_DRAFT_BYTES) { "Ожидается от 1 до 6000 байт Kotlin" }
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        require(text.isNotBlank() && '\u0000' !in text) { "Нужен непустой текст Kotlin в UTF-8" }
+        return text
+    }
+
     data class Dependency(val path: String, val text: String)
 
     data class Input(
@@ -28,7 +38,13 @@ internal object ForgeAdmission {
     private val entry = Regex(""""([a-zA-Z0-9_/]+\.(?:kt|java))":"L[0-5]"""")
 
     /** Сначала условия входа, только затем порядок и точный черновик. */
-    fun read(id: String, asset: (String) -> String): Input {
+    fun read(id: String, asset: (String) -> String) = read(id, null, asset)
+
+    fun read(id: String, selected: String?, asset: (String) -> String): Input {
+        val local = id == FILE_ORDER
+        require(local == (selected != null)) {
+            if (local) "Выберите файл .kt через «+» в чате" else "Подмена исходника этого заказа запрещена"
+        }
         val check = ForgeOrder.read(id, asset)
         require(check.missing.isEmpty()) { check.missing.joinToString("\n") }
         val record = check.record
@@ -49,7 +65,13 @@ internal object ForgeAdmission {
         val keys = pairs.map { entry.matchEntire(it)?.groupValues?.get(1) ?: error("Повреждена карта аудита") }
         require(keys.distinct() == keys) { "Повтор в карте аудита" }
         val map = pairs.joinToString(",", "{", "}")
-        val uncovered = ForgeGates.auditUncovered(map, files + source)
+        // Изолированный файл не добавляется в репозиторий. Не присваиваем ему
+        // слой другого файла, даже если его настоящее имя совпадает с проектным.
+        if (local) require(record.draftOrigin == ForgeIntake.Origin.LOCAL_FILE &&
+            source == "Selected.kt" && files.isEmpty() && check.dependencies.isEmpty()) {
+            "Ожидается изолированный файл без изменений проекта"
+        }
+        val uncovered = ForgeGates.auditUncovered(map, if (local) emptyList() else files + source)
         require(uncovered.isEmpty()) { "Слой не объявлен: ${uncovered.joinToString()}" }
 
         val plan = requireNotNull(ChecklistGraph.design(ChecklistGraph.parse(record.designMd))) {
@@ -57,8 +79,13 @@ internal object ForgeAdmission {
         }
         val missing = ForgeIntake.missing(record, ForgeIntake.Stage.DRAFT, plan = plan)
         require(missing.isEmpty()) { missing.joinToString("\n") }
-        require(record.draftOrigin == ForgeIntake.Origin.TEMPLATE) { "Ожидается исходник из сборки (TEMPLATE)" }
-        val draft = asset("$id.kt")
+        val draft = if (selected != null) {
+            require('\u0000' !in selected) { "Ожидается текст Kotlin" }
+            selected
+        } else {
+            require(record.draftOrigin == ForgeIntake.Origin.TEMPLATE) { "Ожидается исходник из сборки (TEMPLATE)" }
+            asset("$id.kt")
+        }
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
         if (id == Counterexamples.ORDER || id == Counterexamples.CORE_ORDER) {
             require(source == "util/TextFold.kt" && ForgeIntake.checklistRef(draft) == Counterexamples.FIXTURE) {

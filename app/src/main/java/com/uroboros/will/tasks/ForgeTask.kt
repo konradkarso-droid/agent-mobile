@@ -56,7 +56,7 @@ internal class ForgeTask(
     @Volatile private var job: Job? = null
 
     /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
-    fun prepare(id: String) = ForgeAdmission.read(id, asset)
+    fun prepare(id: String, selected: String? = null) = ForgeAdmission.read(id, selected, asset)
 
     private fun refuse(reason: String): Boolean {
         mutableObservation.value = Observation(phase = Phase.STOPPED, reason = reason,
@@ -66,10 +66,10 @@ internal class ForgeTask(
 
     /** Согласие относится к показанному снимку. Повторно читаем доверенный
      * источник, даже если переданная запись внутренне согласована. */
-    @Synchronized fun start(confirmed: ForgeAdmission.Input): Boolean {
+    @Synchronized fun start(confirmed: ForgeAdmission.Input, reread: String? = null): Boolean {
         if (job?.isCompleted == false) return false
         val request = try {
-            prepare(confirmed.intake.orderId)
+            prepare(confirmed.intake.orderId, reread)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
