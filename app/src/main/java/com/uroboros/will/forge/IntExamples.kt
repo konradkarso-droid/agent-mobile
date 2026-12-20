@@ -17,13 +17,28 @@ internal object IntExamples {
     }
 
     private val marker = Regex("""(?:^|\s)пример(?:ы)?\s*:""", RegexOption.IGNORE_CASE)
+    private val control = Regex("""(?:^|\s)контроль\s*:""", RegexOption.IGNORE_CASE)
     private val pair = Regex("""(-?[0-9]{1,10})\s*(?:→|->|=>)\s*(-?[0-9]{1,10})""")
 
-    /** Пусто — без примеров, null — отказ. Нельзя тихо потерять один из входов. */
-    fun parse(task: String): List<Case>? {
-        val start = marker.find(task) ?: return emptyList()
-        if (task.substring(0, start.range.first).isBlank()) return null
-        val data = task.substring(start.range.last + 1).trim().removeSuffix(".").replace('−', '-')
+    data class Spec(val goal: String, val prompt: String, val examples: List<Case>, val controls: List<Case>)
+
+    fun parse(task: String): List<Case>? = spec(task)?.examples
+
+    /** Отложенные пары видит только проверка. Неверный блок не отправляем модели как текст. */
+    fun spec(task: String): Spec? {
+        val hidden = control.find(task)
+        val prompt = if (hidden == null) task else task.substring(0, hidden.range.first).trimEnd()
+        val start = marker.find(prompt) ?: return if (hidden == null) Spec(task, task, emptyList(), emptyList()) else null
+        val goal = prompt.substring(0, start.range.first).trimEnd()
+        if (goal.isBlank()) return null
+        val examples = rows(prompt.substring(start.range.last + 1)) ?: return null
+        val controls = if (hidden == null) emptyList() else rows(task.substring(hidden.range.last + 1)) ?: return null
+        if (examples.size + controls.size > 12 || controls.any { c -> examples.any { it.input == c.input } }) return null
+        return Spec(goal, prompt, examples, controls)
+    }
+
+    private fun rows(text: String): List<Case>? {
+        val data = text.trim().removeSuffix(".").replace('−', '-')
         val rows = data.split(Regex("""[,;]\s*|\r?\n"""))
         if (rows.size !in 1..12) return null
         val result = mutableListOf<Case>()
