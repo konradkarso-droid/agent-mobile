@@ -31,16 +31,12 @@ internal object ShortlistStudy {
 
     private data class Case(val counts: List<Long>, val limit: Int)
     private fun sample(limit: Int, vararg counts: Long) = Case(counts.toList(), limit)
-    // Два одинаковых лимита, разные требования при ничьей на границе.
-    private val training = listOf(sample(2, 9, 7, 5, 3), sample(2, 9, 7, 7, 3), sample(1, 4, 4))
     private val heldOut = listOf(
         sample(3), sample(3, 5), sample(3, 8, 8), sample(3, 8, 7, 6),
         sample(3, 8, 7, 6, 6), sample(3, 8, 7, 7, 7), sample(3, 8, 8, 8, 8),
         sample(1, Long.MAX_VALUE, Long.MAX_VALUE - 1), sample(4, 5, 4, 3, 2, 1),
     )
 
-    // Проверяем только заполненные части. Условия поиска задаём независимо
-    // от рабочего класса — по размеру целых групп с одинаковой частотой.
     private fun kept(c: Case, picks: List<Int>): Int {
         val outside = c.counts.getOrNull(c.limit + Boundary.entries[picks[0]].shift) ?: return c.counts.size
         return c.counts.takeWhile { Test.entries[picks[1]].accepts(it, outside) }.size
@@ -51,11 +47,35 @@ internal object ShortlistStudy {
         return (first == c.counts.getOrNull(1)) == (Leader.entries[picks[2]] == Leader.TIED)
     }
 
-    private fun possible(picks: List<Int>): Boolean = picks.size < 2 || training.all { c ->
-        val size = c.counts.count { score -> c.counts.count { it >= score } <= c.limit }
-        kept(c, picks) == size && (picks.size < 3 ||
-            leader(c, picks) == (c.counts.count { it == c.counts.first() } == 1))
+    private data class Answer(val kept: Int, val leader: Boolean) {
+        fun describe() = "$kept " + if (leader) "с лидером" else "без лидера"
     }
+
+    // В префиксе пока нет условия выбора лидера. Отсекаем только по длине.
+    private val initial = sample(2, 9, 7, 5, 3)
+    private fun rule(c: Case): Answer {
+        val size = c.counts.count { score -> c.counts.count { it >= score } <= c.limit }
+        val first = c.counts.firstOrNull()
+        return Answer(size, first != null && c.counts.count { it == first } == 1)
+    }
+    private val target = rule(initial)
+    private fun possible(picks: List<Int>): Boolean = picks.size < 2 ||
+        (kept(initial, picks) == target.kept && (picks.size < 3 || leader(initial, picks) == target.leader))
+
+    // Условия используют лишь порядок и равенство. Бит задаёт строгий перепад
+    // между соседями. По одному представителю каждого порядка, короткие первыми.
+    private fun inputs() = sequence {
+        for (size in 1..4) {
+            for (mask in (1 shl (size - 1)) - 1 downTo 0) {
+                val counts = List(size) { i -> 1L + (mask shr i).countOneBits() }
+                for (limit in 1..size) yield(Case(counts, limit))
+            }
+        }
+    }
+
+    private fun ForgeCore.Witness<Case, Answer>.describe() =
+        "Частоты ${input.counts} · лимит ${input.limit} · варианты оставляют " +
+            answers.joinToString(" или ") { it.describe() } + " · по правилу ${required.describe()}"
 
     // Эти случаи не участвуют ни в подборе, ни в устранении неоднозначности.
     private fun agrees(c: Case, picks: List<Int>): Boolean {
@@ -82,16 +102,26 @@ internal object ShortlistStudy {
         }
     """.trimIndent()
 
-    data class Local(val draft: String, val search: ForgeCore.Selection, val controls: Int)
+    data class Local(
+        val draft: String, val search: ForgeCore.Selection, val controls: Int,
+        val candidates: Int, val probes: Int, val spent: Int, val witnesses: List<String>,
+    ) {
+        fun evidence(profile: ForgeCore.Profile) =
+            listOf("После первого примера осталось вариантов $candidates · проверено входов $probes · бюджет $spent/${profile.budget}") +
+                witnesses
+    }
 
     fun local(template: String, profile: ForgeCore.Profile): Local? {
         if (!PromptBudget.fits(template) || ForgeIntake.checklistRef(template) != FIXTURE) return null
         val widths = listOf(Boundary.entries.size, Test.entries.size, Leader.entries.size)
-        val search = ForgeCore.select(widths, profile, possible = ::possible)
+        val trial = ForgeCore.distinguish(widths, profile, possible = ::possible, inputs = inputs(),
+            predict = { picks, c -> Answer(kept(c, picks), leader(c, picks)) }, required = ::rule)
+        val search = trial.selection
         if (search.decision != ForgeCore.Decision.UNIQUE) return null
         if (!heldOut.all { agrees(it, search.picks) }) return null
         val draft = template + "\n" + render(search.picks) + "\n"
         if (!PromptBudget.fits(draft)) return null
-        return Local(draft, search, heldOut.size)
+        return Local(draft, search, heldOut.size, trial.candidates, trial.probes,
+            search.nodes + trial.evaluations, trial.witnesses.map { it.describe() })
     }
 }

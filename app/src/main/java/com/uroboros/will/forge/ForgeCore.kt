@@ -128,38 +128,94 @@ internal object ForgeCore {
     enum class Decision { UNIQUE, AMBIGUOUS, EXHAUSTED, BUDGET }
     data class Selection(val decision: Decision, val picks: List<Int>, val nodes: Int, val rejected: Int)
 
-    /**
-     * По одному варианту на позицию типизированного шаблона. Опровергать
-     * префикс можно лишь по уже определённым выражениям. Первое совпадение
-     * остаётся гипотезой, пока не исключены остальные. Общих поддеревьев нет.
-     */
+    private data class Pool(
+        val options: List<List<Int>>, val nodes: Int, val rejected: Int, val cut: Boolean,
+    ) {
+        fun selection(left: List<List<Int>> = options, incomplete: Boolean = cut): Selection {
+            val decision = when {
+                incomplete -> Decision.BUDGET
+                left.isEmpty() -> Decision.EXHAUSTED
+                left.size == 1 -> Decision.UNIQUE
+                else -> Decision.AMBIGUOUS
+            }
+            return Selection(decision, if (decision == Decision.UNIQUE) left.single() else emptyList(),
+                nodes, rejected)
+        }
+    }
+
+    /** Без проверяющего второе решение уже устанавливает неоднозначность. */
     fun select(widths: List<Int>, profile: Profile, budget: Int = profile.budget,
-               possible: (List<Int>) -> Boolean): Selection {
+               possible: (List<Int>) -> Boolean): Selection =
+        enumerate(widths, profile, budget, 2, possible).selection()
+
+    private fun enumerate(widths: List<Int>, profile: Profile, budget: Int, stopAt: Int,
+                          possible: (List<Int>) -> Boolean): Pool {
         require(widths.size in 1..7 && widths.all { it in 1..12 })
         require(budget in 0..profile.budget)
         var nodes = 0
         var rejected = 0
-        var winner: List<Int>? = null
-        fun visit(prefix: List<Int>): Decision? {
-            if (nodes >= budget) return Decision.BUDGET
+        var cut = false
+        val options = mutableListOf<List<Int>>()
+        fun visit(prefix: List<Int>) {
+            if (nodes >= budget) { cut = true; return }
             nodes++
             if (!possible(prefix)) {
                 rejected++
-                return null
+                return
             }
             if (prefix.size == widths.size) {
-                if (winner != null) return Decision.AMBIGUOUS
-                winner = prefix
-                return null
+                options += prefix
+                return
             }
             for (i in 0 until widths[prefix.size]) {
-                visit(prefix + i)?.let { return it }
+                visit(prefix + i)
+                if (cut || options.size >= stopAt) return
             }
-            return null
         }
-        val decision = visit(emptyList()) ?:
-            if (winner == null) Decision.EXHAUSTED else Decision.UNIQUE
-        return Selection(decision, if (decision == Decision.UNIQUE) winner.orEmpty() else emptyList(),
-            nodes, rejected)
+        visit(emptyList())
+        return Pool(options, nodes, rejected, cut)
+    }
+
+    data class Witness<I, A>(val input: I, val answers: List<A>, val required: A, val left: Int)
+    data class Trial<I, A>(
+        val selection: Selection, val candidates: Int, val probes: Int, val evaluations: Int,
+        val witnesses: List<Witness<I, A>>,
+    )
+
+    /**
+     * Проверяющая сторона получает только варианты, прошедшие первичный отсев.
+     * Один узел, один прогноз одного варианта и один запрос к правилу стоят по
+     * единице общего бюджета. Правило запрашиваем только при расхождении.
+     * null означает отсутствие ответа. Уже исключённые варианты не возвращаются.
+     */
+    fun <I, A : Any> distinguish(
+        widths: List<Int>, profile: Profile, budget: Int = profile.budget,
+        possible: (List<Int>) -> Boolean, inputs: Sequence<I>,
+        predict: (List<Int>, I) -> A, required: (I) -> A?,
+    ): Trial<I, A> {
+        val pool = enumerate(widths, profile, budget, Int.MAX_VALUE, possible)
+        var left = pool.options
+        val witnesses = mutableListOf<Witness<I, A>>()
+        var probes = 0
+        var evaluations = 0
+        fun finish(cut: Boolean) = Trial(pool.selection(left, cut), pool.options.size,
+            probes, evaluations, witnesses.toList())
+        if (pool.cut || left.size < 2) return finish(pool.cut)
+        val iterator = inputs.iterator()
+        while (left.size > 1) {
+            if (budget - pool.nodes - evaluations < left.size) return finish(true)
+            if (!iterator.hasNext()) break
+            val input = iterator.next()
+            probes++
+            val answers = left.map { predict(it, input) }
+            evaluations += answers.size
+            if (answers.all { it == answers.first() }) continue
+            if (pool.nodes + evaluations >= budget) return finish(true)
+            evaluations++
+            val target = required(input) ?: continue
+            left = left.filterIndexed { i, _ -> answers[i] == target }
+            witnesses += Witness(input, answers.distinct(), target, left.size)
+        }
+        return finish(false)
     }
 }

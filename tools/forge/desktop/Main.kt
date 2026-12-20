@@ -57,9 +57,10 @@ fun main(args: Array<String>) {
             }
             args.contentEquals(arrayOf("shortlist")) -> {
                 val result = shortlist(ForgeCore.Profile.DESKTOP)
-                check(result.draft == shortlist(ForgeCore.Profile.MOBILE).draft)
+                check(result == shortlist(ForgeCore.Profile.MOBILE))
                 println("LocalContinuation · совпали обе копии · ${result.search.decision}")
                 println("Узлов ${result.search.nodes} · отсев ${result.search.rejected} · проверок ${result.controls}")
+                result.evidence(ForgeCore.Profile.MOBILE).forEach(::println)
                 println("Сверены условия. Для проверки скомпилированного кода нужен отдельный запуск.")
             }
             args.contentEquals(arrayOf("shortlist-source")) ->

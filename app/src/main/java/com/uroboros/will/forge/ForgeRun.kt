@@ -49,8 +49,9 @@ object ForgeRun {
                     summary(it.search.nodes, it.search.rejected)))
             }
             SHORTLIST -> ShortlistStudy.local(template, ForgeCore.Profile.MOBILE)?.let {
-                Prepared(it.draft, listOf(summary(it.search.nodes, it.search.rejected),
-                    "До компиляции · shortlist и expected · сверка с классом ${it.controls}/${it.controls}"))
+                Prepared(it.draft, listOf(summary(it.search.nodes, it.search.rejected)) +
+                    it.evidence(ForgeCore.Profile.MOBILE) +
+                    "До компиляции · shortlist и expected · сверка с классом ${it.controls}/${it.controls}")
             }
         }
 
