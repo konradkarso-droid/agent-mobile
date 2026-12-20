@@ -181,6 +181,9 @@ import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.tasks.ChatTaskPlan
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeLayout
+import com.uroboros.will.forge.ForgeArchive
+import android.content.ContentValues
+import android.provider.MediaStore
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.search.LinkOrigin
@@ -3929,6 +3932,84 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun archiveAction(action: suspend () -> Unit) {
+        lifecycleScope.launch {
+            try {
+                checkArchiveAccess()
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(this@MainActivity, "Архив Кузницы: ${e.message ?: e.javaClass.simpleName}",
+                    Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun checkArchiveAccess() {
+        check(!EmergencyStop.isActive() && MoveState.holdReason(this) == null &&
+            watchdog.zone.value != SafetyZone.CRITICAL) { "Работа с файлами остановлена" }
+    }
+
+    private fun browseForgeArchive() = archiveAction {
+        val history = withContext(Dispatchers.IO) { ForgeArchive.history(filesDir) }
+        if (history.isEmpty()) {
+            Toast.makeText(this, "В архиве пока нет прогонов", Toast.LENGTH_SHORT).show()
+            return@archiveAction
+        }
+        val stamp = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault())
+        val choices = history.map { entry ->
+            val name = entry.dir.name
+            val date = name.substringBefore('-').toLongOrNull()?.let { stamp.format(Date(it)) } ?: "?"
+            "${entry.dir.parentFile?.name} · $date · ${name.takeLast(6)}"
+        }
+        AlertDialog.Builder(this).setTitle("Прогоны Кузницы")
+            .setItems(choices.toTypedArray()) { _, index -> showForgeArchive(history[index]) }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun showForgeArchive(entry: ForgeArchive) = archiveAction {
+        val (text, available) = withContext(Dispatchers.IO) {
+            entry.describe() to entry.canExport()
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Кузница · ${entry.dir.name.takeLast(6)}")
+            .setNegativeButton("Закрыть", null)
+        if (available) {
+            dialog.setMessage("$text\n\nСохранить в Download последний испытанный код и краткий отчёт? " +
+                "Код может содержать ошибки. Логи и переписка останутся на устройстве.")
+            dialog.setPositiveButton("Сохранить ZIP") { _, _ -> exportForgeArchive(entry) }
+        } else dialog.setMessage("$text\n\nНет итогового файла для выдачи.")
+        dialog.show()
+    }
+
+    private fun exportForgeArchive(entry: ForgeArchive) = archiveAction {
+        val name = "forge-${entry.dir.parentFile?.name}-${entry.dir.name.takeLast(8)}.zip"
+        withContext(Dispatchers.IO) {
+            val bytes = entry.exportZip()
+            checkArchiveAccess()
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = contentResolver
+            val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)) {
+                "Система отказала в записи"
+            }
+            try {
+                checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+                checkArchiveAccess()
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                check(resolver.update(uri, values, null, null) == 1) { "Не удалось опубликовать ZIP" }
+            } catch (e: Exception) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw e
+            }
+        }
+        Toast.makeText(this, "Сохранено в Download: $name", Toast.LENGTH_LONG).show()
+    }
+
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
     private fun confirmForge(text: String, id: String? = ForgeOrder.selectedId(text)) {
         val forge = processObjects.forge
@@ -5059,6 +5140,7 @@ class MainActivity : AppCompatActivity() {
         // от случайного нажатия здесь другая, физическая — кнопка стоит в дальнем
         // верхнем правом углу, самой труднодостижимой точке для большого пальца
         // левой руки. Осознанно дотянуться можно, задеть — почти нет.
+        binding.buttonForgeArchive.setOnClickListener { browseForgeArchive() }
         binding.buttonStop.setOnClickListener {
             // Порядок важен: сначала запрет, потом обрыв. Если оборвать корутину
             // первой, между обрывом и взводом флага остаётся окно, в котором

@@ -174,8 +174,7 @@ object ProcessObjects {
         }, asset = { name ->
             app.assets.open("forge-orders/$name").use { it.readBytes().decodeToString(throwOnInvalidSequence = true) }
         }) { request, cooled, observe ->
-            forgeWiring.run(request.designMd, request.auditMapJson, request.newFiles,
-                request.initialDraft, request.material, cooled, observe, stagedOrder = true)
+            forgeWiring.runArchived(app.filesDir, request, cooled, observe)
         }
         processScope.launch {
             EmergencyStop.active.collect { if (it) forge.stop() }
