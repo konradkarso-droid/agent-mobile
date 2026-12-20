@@ -57,6 +57,7 @@ gate/store/GateDao.kt
 gate/store/GateRows.kt
 initiative/CuriositySource.kt
 initiative/FirstOfSources.kt
+initiative/ForgeInitiative.kt
 initiative/GapCuriosity.kt
 initiative/InitiativeDecision.kt
 initiative/InitiativeHolder.kt

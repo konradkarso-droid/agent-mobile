@@ -136,6 +136,14 @@ class ForgeWiring internal constructor(
         } finally {
             val mirror = withContext(NonCancellable + Dispatchers.IO) { archive.finish(latest, state) }
             if (mirror != null) latest = latest?.copy(mirror = mirror)
+            if (state == "FINISHED" && input.pending.isNotEmpty() && latest?.stop == null) {
+                try {
+                    withContext(NonCancellable + Dispatchers.IO) { ForgeBoard.publish(archive) }
+                } catch (e: Exception) {
+                    // Прогон уже записан. Не выдаём сбой доски за отказ компилятора.
+                    latest = latest?.let { it.copy(samples = it.samples + "Не удалось обновить доску проверок") }
+                }
+            }
             val done = latest
             if (state == "FINISHED" && revision != null && done?.compiled == true &&
                 done.stop == null && done.draftTested && done.nextProbe != null) {

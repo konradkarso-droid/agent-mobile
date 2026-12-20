@@ -183,6 +183,7 @@ import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeLayout
 import com.uroboros.will.forge.ForgeArchive
+import com.uroboros.will.forge.ForgeBoard
 import android.content.ContentValues
 import android.provider.MediaStore
 import com.uroboros.will.forge.ForgeRun
@@ -2011,7 +2012,8 @@ class MainActivity : AppCompatActivity() {
                 section(conclusionView.section(), headed = true)
                 // Доска — сразу за выводами: собирается и из них, и тоже без
                 // кнопок — пункты не хранятся, вычёркивать нечего (см. Desk).
-                section(runCatching { deskView.section() }.getOrElse { "ДОСКА\nне собралась — ${it.javaClass.simpleName}" }, headed = true)
+                val desk = runCatching { deskView.section() }.getOrElse { "ДОСКА\nне собралась — ${it.javaClass.simpleName}" }
+                section(listOf(desk, boardLine).filter { it.isNotBlank() }.joinToString("\n"), headed = true)
                 // Облака — после выводов: считаются из записей при открытии
                 // раздела, в модель не идут (см. Clouds).
                 section(cloudsSection(), headed = true)
@@ -3951,6 +3953,110 @@ class MainActivity : AppCompatActivity() {
             watchdog.zone.value != SafetyZone.CRITICAL) { "Работа с файлами остановлена" }
     }
 
+    // Событие прогона и открытие экрана вместо таймера. Карточка не является
+    // сообщением в ленте и не создаёт разрешения на действие.
+    private var boardJob: Job? = null
+    private var boardVisible = false
+    private var boardReady = false
+    private var boardLine = ""
+    private var offeredCheck: ForgeBoard.Card? = null
+
+    private fun boardAllowed() = boardVisible && presenceLock.isUnlocked &&
+        !EmergencyStop.isActive() && MoveState.holdReason(this) == null &&
+        watchdog.zone.value == SafetyZone.COMFORT && watchdog.zoneObservation().powerLastAtMs != null &&
+        processObjects.forge.observation.value.phase != ForgeTask.Phase.RUNNING
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && boardVisible && !boardReady && boardAllowed()) refreshForgeBoard()
+    }
+
+    private fun refreshForgeBoard() {
+        boardJob?.cancel()
+        boardReady = boardAllowed()
+        if (!boardReady) {
+            binding.buttonForgeOffer.visibility = View.GONE
+            return
+        }
+        boardJob = lifecycleScope.launch {
+            try {
+                val board = withContext(Dispatchers.IO) { ForgeBoard.load(filesDir) }
+                if (!boardAllowed()) return@launch
+                boardLine = board.status + board.cards.firstOrNull()?.let { "\n${it.line}" }.orEmpty()
+                binding.buttonForgeChecks.text = board.status
+                val next = board.cards.firstOrNull()
+                val visible = next != null && (next == offeredCheck ||
+                    withContext(Dispatchers.IO) { ForgeBoard.claim(next) })
+                if (!boardAllowed()) return@launch
+                offeredCheck = next.takeIf { visible }
+                binding.buttonForgeOffer.visibility = if (visible) View.VISIBLE else View.GONE
+                if (visible && next != null) {
+                    binding.buttonForgeOffer.text = "Кузница · ${next.step.title} →"
+                    binding.buttonForgeOffer.setOnClickListener { showForgeCheck(next) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                binding.buttonForgeChecks.text = "Не удалось прочитать проверки Кузницы"
+                binding.buttonForgeOffer.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun browseForgeChecks() = archiveAction {
+        check(boardAllowed()) { "Доска доступна в зоне нормы после завершения прогона" }
+        val board = withContext(Dispatchers.IO) { ForgeBoard.load(filesDir) }
+        if (!boardAllowed()) return@archiveAction
+        if (board.cards.isEmpty()) {
+            Toast.makeText(this, board.status, Toast.LENGTH_SHORT).show()
+            return@archiveAction
+        }
+        AlertDialog.Builder(this).setTitle(board.status)
+            .setItems(board.cards.map { it.line }.toTypedArray()) { _, i -> showForgeCheck(board.cards[i]) }
+            .setNegativeButton("Закрыть", null).show()
+    }
+
+    private fun showForgeCheck(card: ForgeBoard.Card) = archiveAction {
+        check(boardAllowed()) { "Нет допуска к проверке" }
+        if (offeredCheck != card) {
+            withContext(Dispatchers.IO) { ForgeBoard.claim(card) }
+            if (!boardAllowed()) return@archiveAction
+        } else {
+            offeredCheck = null
+            binding.buttonForgeOffer.visibility = View.GONE
+        }
+        AlertDialog.Builder(this).setTitle(card.step.title)
+            .setMessage("${card.label}\n\n${card.step.plan}\n\nОткрытие архива не закрывает проверку.")
+            .setNeutralButton("Архив") { _, _ -> showForgeArchive(card.archive()) }
+            .setNegativeButton("Позже", null)
+            .setPositiveButton("Есть результат") { _, _ -> recordForgeCheck(card) }
+            .show()
+    }
+
+    private fun recordForgeCheck(card: ForgeBoard.Card) {
+        if (!boardAllowed()) return
+        val note = android.widget.EditText(this).apply {
+            hint = "Что проверили и что получили"
+            setSingleLine()
+        }
+        fun save(passed: Boolean) = archiveAction {
+            check(boardAllowed()) { "Нет допуска к записи" }
+            val text = note.text.toString()
+            withContext(Dispatchers.IO) {
+                checkArchiveAccess()
+                ForgeBoard.record(card, passed, text)
+            }
+            Toast.makeText(this, "Результат владельца сохранён в архиве", Toast.LENGTH_SHORT).show()
+            refreshForgeBoard()
+        }
+        AlertDialog.Builder(this).setTitle(card.step.title)
+            .setMessage("${card.label}\nЗапишите фактический итог. Это отметка владельца. Код не запускается.")
+            .setView(note)
+            .setNegativeButton("Отмена", null)
+            .setNeutralButton("Ошибка") { _, _ -> save(false) }
+            .setPositiveButton("Прошло") { _, _ -> save(true) }.show()
+    }
+
     private fun browseForgeArchive() = archiveAction {
         val history = withContext(Dispatchers.IO) { ForgeArchive.history(filesDir) }
         if (history.isEmpty()) {
@@ -4201,7 +4307,7 @@ class MainActivity : AppCompatActivity() {
                 state.intakeMissing.isEmpty() -> "условия запуска выполнены"
                 else -> "отказ до запуска: " + state.intakeMissing.joinToString("; ")
             })
-            if (state.pending.isNotEmpty()) append("\nОткрытая приёмка: " + state.pending.joinToString())
+            if (state.pending.isNotEmpty()) append("\nПриёмка на старте: " + state.pending.joinToString())
             state.intakeWarnings.forEach { append("\nПредупреждение: $it") }
         }
         binding.textForgeGates.text = "Ворота: " + when {
@@ -5178,7 +5284,10 @@ class MainActivity : AppCompatActivity() {
         // созданный заново, получает те же объекты, а не заводит свои.
         processObjects = ProcessObjects.get(applicationContext)
         lifecycleScope.launch {
-            processObjects.forge.observation.collect { renderForge(it) }
+            processObjects.forge.observation.collect {
+                renderForge(it)
+                if (boardVisible && (it.phase != ForgeTask.Phase.RUNNING || boardReady)) refreshForgeBoard()
+            }
         }
         lifecycleScope.launch {
             processObjects.tasks.appStatus.collect { task ->
@@ -5264,6 +5373,7 @@ class MainActivity : AppCompatActivity() {
         // верхнем правом углу, самой труднодостижимой точке для большого пальца
         // левой руки. Осознанно дотянуться можно, задеть — почти нет.
         binding.buttonForgeArchive.setOnClickListener { browseForgeArchive() }
+        binding.buttonForgeChecks.setOnClickListener { browseForgeChecks() }
         binding.buttonStop.setOnClickListener {
             // Порядок важен: сначала запрет, потом обрыв. Если оборвать корутину
             // первой, между обрывом и взводом флага остаётся окно, в котором
@@ -5281,7 +5391,10 @@ class MainActivity : AppCompatActivity() {
         // Разница принципиальная: так полоса появится и в том случае, если стоп
         // взведёт что-то внутри системы, а не палец пользователя.
         lifecycleScope.launch {
-            EmergencyStop.active.collect { active -> renderStopState(active) }
+            EmergencyStop.active.collect { active ->
+                renderStopState(active)
+                if (boardVisible && boardReady != boardAllowed()) refreshForgeBoard()
+            }
         }
 
         // Строка про железо обновляется из потоков, а не по нажатию. Разница
@@ -5411,7 +5524,10 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             combine(watchdog.zone, watchdog.power) { _, _ -> Unit }
-                .collect { renderMetricsPanel() }
+                .collect {
+                    renderMetricsPanel()
+                    if (boardVisible && boardReady != boardAllowed()) refreshForgeBoard()
+                }
         }
 
         // Ходы на диск пишет ConversationTurns сам, и без экрана тоже. Экран
@@ -7392,6 +7508,8 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         presenceLock.onScreenShown()
+        boardVisible = true
+        refreshForgeBoard()
         // При открытом экране модель по сигналу памяти не выгружается, а
         // выгруженная, пока экрана не было, поднимается здесь (safety.MemoryWatch).
         MemoryWatch.screenShown = true
@@ -7419,6 +7537,9 @@ class MainActivity : AppCompatActivity() {
         MemoryWatch.screenShown = false
         // Первой строкой, до выхода по пустой ленте: замок встаёт при любом
         // уходе с экрана, а не только когда есть что сохранять.
+        boardVisible = false
+        offeredCheck = null
+        refreshForgeBoard()
         presenceLock.onScreenLeft()
         if (!::llmEngine.isInitialized || journal.isEmpty) return
 
