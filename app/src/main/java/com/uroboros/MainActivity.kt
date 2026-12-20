@@ -4053,6 +4053,8 @@ class MainActivity : AppCompatActivity() {
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
+                if (id == com.uroboros.will.forge.Counterexamples.ORDER)
+                    appendLine("Учебный шаблон. Даже после чистой сборки расхождение на шести буквах может вызвать один ремонт моделью.")
                 appendLine("Компиляция в Termux, при ошибке возможен ремонт моделью. Код не исполняется.")
                 append("При ремонте в закрытом архиве может сохраниться вектор начала ответа. В ZIP он не входит.")
             }
@@ -4121,6 +4123,7 @@ class MainActivity : AppCompatActivity() {
             state.reason?.let { appendLine(it) }
             if (report != null) {
                 report.learning?.let { appendLine("Опыт ремонта: $it") }
+                report.samples.forEach { appendLine("Модель замен · $it") }
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
                 report.stopReason?.let { appendLine("Причина остановки: $it") }
                 report.errors.forEach { appendLine("${it.file}:${it.line}:${it.col}: ${it.message}") }

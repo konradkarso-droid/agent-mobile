@@ -27,6 +27,10 @@ git ls-tree -r --name-only "$revision" -- docs/orders/ | while IFS= read -r path
         draft=$(sed -n '/^~~~forge-intake$/,/^~~~$/s/^draft: //p' "$order")
         if [[ "$draft" =~ ^([a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt$ ]]; then
             source_path="app/src/main/java/com/uroboros/$draft"
+            # Явный учебный образец из того же коммита, вне исходников APK.
+            if [[ "$path" == docs/orders/forge-counterexamples.md && "$draft" == util/TextFold.kt ]]; then
+                source_path=tools/forge/fixtures/forge-counterexamples.kt
+            fi
             if git cat-file -e "$revision:$source_path" 2>/dev/null; then
                 git show "$revision:$source_path" > "${order%.md}.kt"
             fi

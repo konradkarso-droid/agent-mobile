@@ -18,10 +18,40 @@ object ForgeRepair {
     private val declaration = Regex("""^\s*(?:(?:@[\w.]+(?:\([^\n]*?\))?|public|private|internal|protected|actual|expect|open|abstract|sealed|data|enum|annotation|value|inline|tailrec|operator|infix|external|suspend|override|const|lateinit)\s+)*(?:fun|class|interface|object|typealias|val|var)\s+\S""")
 
     /** Markdown, пустота, прежний текст и ответ без признака декларации не замещают испытанный черновик. */
-    internal fun isRepairCandidate(revised: String?, previous: String): Boolean =
-        !revised.isNullOrBlank() && revised.trim() != previous.trim() &&
-            !revised.lineSequence().any { it.trimStart().startsWith("```") } &&
-            declaration.containsMatchIn(afterHeader(revised))
+    internal fun isRepairCandidate(revised: String?, previous: String) = rejection(revised, previous) == null
+
+    internal fun rejection(revised: String?, previous: String): String? = when {
+        revised == null -> "нет завершённого ответа ремонта"
+        revised.isBlank() -> "ответ ремонта пуст"
+        revised.trim() == previous.trim() -> "ремонт повторил прежний черновик"
+        revised.lineSequence().any { it.trimStart().startsWith("```") } -> "вместо чистого Kotlin получена разметка Markdown"
+        !declaration.containsMatchIn(afterHeader(revised)) -> "нет начального объявления Kotlin"
+        else -> null
+    }
+
+    /** Только известный автономный образец. Начало ответа теперь относится к добавлению. */
+    internal const val PREFIX_SYSTEM = "Верни только одно объявление Kotlin без package, импортов, Markdown и пояснений."
+    internal const val PREFIX_REQUEST = "Отсутствует LexemeSpectrum. Напиши object LexemeSpectrum. Внутри только " +
+        "data class Candidate(val token: String) и interface Prediction с val expected: String? и " +
+        "fun shortlist(limit: Int): List<Candidate> без тела. Каждый член интерфейса на отдельной строке."
+
+    internal fun missingSpectrum(id: String, draft: String, errors: List<ForgeError>) =
+        id == "forge-prefix-study" && errors.any {
+            it.message.startsWith("unresolved reference", true) && "LexemeSpectrum" in it.message
+        } && ForgeIntake.checklistRef(draft) ==
+            "sha256:7a739c40a4a274549d9cef42899c4064b5b3c49abfec309c3882a34969ff9078"
+
+    // Сравниваем всю последовательность токенов. Нельзя добавить ещё один член,
+    // выбросить rank, изменить тип либо подмешать пояснения. Синтаксис проверит kotlinc.
+    private val spectrum = Regex(
+        """object\s+LexemeSpectrum\s*\{\s*data\s+class\s+Candidate\s*\(\s*val\s+token\s*:\s*String\s*\)\s*;?\s*""" +
+        """interface\s+Prediction\s*\{\s*val\s+expected\s*:\s*String\s*\?\s*;?\s*""" +
+        """fun\s+shortlist\s*\(\s*limit\s*:\s*Int\s*\)\s*:\s*List\s*<\s*Candidate\s*>\s*;?\s*\}\s*\}"""
+    )
+    internal fun appendSpectrum(draft: String, reply: String): String? {
+        if (reply.length > 1024 || !spectrum.matches(reply.trim())) return null
+        return draft + "\n" + reply.trim()
+    }
 
     // Не принимаем голый комментарий/пакет/импорт за рабочий код, даже если
     // компилятор создаст jar. Вложенные начальные блок-комментарии тоже пропускаем.

@@ -171,13 +171,17 @@ object ProcessObjects {
         val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer).apply {
             newStudy = { RepairStudy(projectMemory, ::canStudy) }
             observeRepair = { instruction, material ->
-                if (!llmEngine.isLoaded) CodePrototype.Draft(null)
+                if (!llmEngine.isLoaded) CodePrototype.Draft(null, reason = "модель не загружена")
                 else turns.aside("ремонт Кузницы") {
                     val fingerprint = llmEngine.loadFingerprint?.takeIf { canStudy() }
                     val read = fingerprint?.let { LiveReadOrder(CodePrototype.LAYER, "", CodePrototype.TOKENS) }
                     val text = try {
                         writer.answer(instruction, material, read).takeIf(String::isNotBlank)
-                    } catch (_: JudgeGenerationException) { null }
+                    } catch (e: JudgeGenerationException) {
+                        return@aside CodePrototype.Draft(null, reason = "генерация не завершена · " +
+                            (e.end ?: llmEngine.lastGenerationEnd).name)
+                    }
+                    if (text == null) return@aside CodePrototype.Draft(null, reason = "модель вернула пустой ответ")
                     val result = read?.let { llmEngine.liveReadFor(it) }
                     val signal = if (result is LayerRead.Read && fingerprint != null &&
                         fingerprint == llmEngine.loadFingerprint && canStudy()) {

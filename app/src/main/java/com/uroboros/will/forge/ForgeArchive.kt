@@ -101,6 +101,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         if (report != null) {
             row.put("stop", report.stop?.name ?: JSONObject.NULL).put("compilation", report.compilation.name)
                 .put("reason", report.stopReason).put("refused", JSONArray(report.refused))
+                .put("samples", JSONArray(report.samples))
                 .put("learning", report.learning).put("diagnosticLog", report.diagnosticLog)
                 .put("errors", JSONArray(report.errors.map {
                     JSONObject().put("file", it.file).put("line", it.line).put("col", it.col).put("message", it.message)
@@ -140,6 +141,11 @@ internal class ForgeArchive private constructor(val dir: File) {
         } else {
             val row = json("report.json")
             appendLine(row.getString("state") + if (row.isNull("stop")) "" else " · " + row.getString("stop"))
+            if (row.optString("stop") == "REPAIR_STOPPED" && !row.isNull("reason"))
+                appendLine(row.getString("reason"))
+            row.optJSONArray("samples")?.let { samples ->
+                for (i in 0 until samples.length()) appendLine("Модель замен · " + samples.getString(i))
+            }
         }
         if (2 in drafts()) appendLine(PrototypeBook.describe(dir))
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
