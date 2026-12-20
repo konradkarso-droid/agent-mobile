@@ -1,0 +1,71 @@
+package com.uroboros.will.forge
+
+import java.io.File
+import java.util.zip.ZipFile
+import kotlin.system.exitProcess
+
+private fun local(profile: ForgeCore.Profile): Counterexamples.Local {
+    val source = checkNotNull(ForgeCore::class.java.getResourceAsStream("/fixture.kt"))
+        .bufferedReader().use { it.readText() }
+    return checkNotNull(Counterexamples.local(source, profile)) { "Неверный шаблон в JAR" }
+}
+
+private fun show(r: ForgeCore.Result) {
+    println("${r.status} · узлов ${r.nodes} · отсев ${r.rejected} · повторных тупиков ${r.reused}")
+    println("От входа ${r.forward} · от выхода ${r.backward} · полных проверок ${r.checks}")
+    for (f in r.failures) println("Вход ${f.input} дал ${f.actual}, требуется ${f.expected}")
+    if (r.status == ForgeCore.Status.MATCH)
+        println(r.program.joinToString("  ") { "${it[0]}→${it[1]}" }.ifEmpty { "Без замен" })
+}
+
+// Сравнение текста. Не извлекаем файлы, не загружаем классы и не доверяем квитанции.
+private fun inspect(file: File) {
+    require(file.isFile && file.length() in 1..65536L) { "Ожидается ZIP до 64 КиБ" }
+    ZipFile(file).use { zip ->
+        val names = zip.entries().asSequence().map { it.name }.toList()
+        require(names.size == 2 && names.toSet() == setOf("report.json", "final.kt")) { "Состав ZIP" }
+        val expected = local(ForgeCore.Profile.DESKTOP).draft.toByteArray()
+        val entry = zip.getEntry("final.kt")
+        require(entry.size == expected.size.toLong() && zip.getInputStream(entry).use {
+            it.readNBytes(expected.size + 1).contentEquals(expected)
+        }) { "final.kt отличается от локального решения" }
+    }
+    println("Текст final.kt совпал с решением DESKTOP. Квитанция и факт компиляции не проверялись.")
+}
+
+fun main(args: Array<String>) {
+    try {
+        when {
+            args.isEmpty() || args.contentEquals(arrayOf("demo")) -> {
+                val phone = local(ForgeCore.Profile.MOBILE)
+                val desktop = local(ForgeCore.Profile.DESKTOP)
+                check(phone.draft == desktop.draft)
+                println("Учебный TextFold · MOBILE и DESKTOP получили один текст")
+                println(phone.initial.describe())
+                show(phone.search)
+                println(checkNotNull(Counterexamples.check(desktop.draft)).describe())
+                println("Дополнительная задача DESKTOP с обратной связью")
+                val r = ForgeCore.solve(ForgeCore.Task("abcdx", "dxca", "adda", "dcdabccbxdbx", 5),
+                    ForgeCore.Profile.DESKTOP)
+                show(r)
+                check(r.status == ForgeCore.Status.MATCH && r.failures.isNotEmpty())
+            }
+            args.size == 2 && args[0] == "inspect" -> inspect(File(args[1]))
+            args.size in 6..7 && args[0] == "solve" -> {
+                val p = ForgeCore.Profile.DESKTOP
+                val task = ForgeCore.Task(args[1], args[2], args[3], args[4], args[5].toInt())
+                val r = ForgeCore.solve(task, p, args.getOrNull(6)?.toInt() ?: p.budget)
+                show(r)
+                when (r.status) {
+                    ForgeCore.Status.MATCH -> Unit
+                    ForgeCore.Status.EXHAUSTED -> exitProcess(3)
+                    ForgeCore.Status.BUDGET -> exitProcess(4)
+                }
+            }
+            else -> error("demo | inspect FILE.zip | solve ALPHABET INPUT GOAL RULES STEPS [BUDGET]")
+        }
+    } catch (e: Exception) {
+        System.err.println("Остановка · " + e.message)
+        exitProcess(2)
+    }
+}

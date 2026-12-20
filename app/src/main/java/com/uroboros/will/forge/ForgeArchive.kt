@@ -31,6 +31,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
                 write("order.md", input.designMd)
+                if (record.orderId == Counterexamples.CORE_ORDER) write("template.kt", input.initialDraft)
                 write("run.json", JSONObject()
                     .put("schema", 1).put("orderId", record.orderId).put("revision", record.orderSha)
                     .put("runId", run.name).put("source", input.source).put("origin", record.draftOrigin.name)
@@ -173,7 +174,17 @@ internal class ForgeArchive private constructor(val dir: File) {
             receipt.put(key, meta.get(key))
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
             receipt.put(key, row.get(key))
-        receipt.put("finalOrigin", if (n == 1) meta.getString("origin") else "MODEL")
+        val origin = when {
+            meta.getString("orderId") == Counterexamples.CORE_ORDER -> {
+                val template = File(dir, "template.kt").readText()
+                val local = Counterexamples.local(template, ForgeCore.Profile.MOBILE)
+                check(n == 1 && local?.draft == code) { "Не подтверждено происхождение локальной правки" }
+                "CORE"
+            }
+            n == 1 -> meta.getString("origin")
+            else -> "MODEL"
+        }
+        receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->

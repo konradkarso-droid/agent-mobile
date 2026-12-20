@@ -265,6 +265,7 @@ will/forge/ChecklistGraph.kt
 will/forge/CodePrototype.kt
 will/forge/Counterexamples.kt
 will/forge/ForgeAdmission.kt
+will/forge/ForgeCore.kt
 will/forge/ForgeGates.kt
 will/forge/ForgeIntake.kt
 will/forge/ForgeLayout.kt

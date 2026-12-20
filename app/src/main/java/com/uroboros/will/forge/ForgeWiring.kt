@@ -76,7 +76,8 @@ class ForgeWiring internal constructor(
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
-                textFoldStudy = input.intake.orderId == Counterexamples.ORDER)
+                textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
+                coreOrder = input.intake.orderId == Counterexamples.CORE_ORDER)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result
             latest = shown
@@ -100,13 +101,14 @@ class ForgeWiring internal constructor(
         onReport: (ForgeRun.ForgeReport) -> Unit = {},
         stagedOrder: Boolean = false,
         textFoldStudy: Boolean = false,
+        coreOrder: Boolean = false,
     ): ForgeRun.ForgeReport {
-        val study = if (textFoldStudy) null else newStudy?.invoke()
+        val study = if (textFoldStudy || coreOrder) null else newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
             stagedOrder = stagedOrder,
-            textFoldStudy = textFoldStudy,
+            textFoldStudy = textFoldStudy, coreOrder = coreOrder,
             compile = { draft ->
                 when (val result = compile(draft)) {
                     is CompileResult.Success -> null
