@@ -31,7 +31,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
                 write("order.md", input.designMd)
-                if (record.orderId == Counterexamples.CORE_ORDER) write("template.kt", input.initialDraft)
+                if (ForgeRun.LocalOrder.from(record.orderId) != null) write("template.kt", input.initialDraft)
                 write("run.json", JSONObject()
                     .put("schema", 1).put("orderId", record.orderId).put("revision", record.orderSha)
                     .put("runId", run.name).put("source", input.source).put("origin", record.draftOrigin.name)
@@ -145,7 +145,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             if (row.optString("stop") == "REPAIR_STOPPED" && !row.isNull("reason"))
                 appendLine(row.getString("reason"))
             row.optJSONArray("samples")?.let { samples ->
-                for (i in 0 until samples.length()) appendLine("Модель замен · " + samples.getString(i))
+                for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
         }
         if (2 in drafts()) appendLine(PrototypeBook.describe(dir))
@@ -174,10 +174,11 @@ internal class ForgeArchive private constructor(val dir: File) {
             receipt.put(key, meta.get(key))
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
             receipt.put(key, row.get(key))
+        val order = ForgeRun.LocalOrder.from(meta.getString("orderId"))
         val origin = when {
-            meta.getString("orderId") == Counterexamples.CORE_ORDER -> {
+            order != null -> {
                 val template = File(dir, "template.kt").readText()
-                val local = Counterexamples.local(template, ForgeCore.Profile.MOBILE)
+                val local = order.prepare(template)
                 check(n == 1 && local?.draft == code) { "Не подтверждено происхождение локальной правки" }
                 "CORE"
             }

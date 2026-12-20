@@ -62,6 +62,11 @@ internal object ForgeAdmission {
                 "Изменился учебный шаблон TextFold"
             }
         }
+        if (id == ShortlistStudy.ORDER) {
+            require(source == ShortlistStudy.SOURCE && ForgeIntake.checklistRef(draft) == ShortlistStudy.FIXTURE) {
+                "Изменился исходник LocalContinuation"
+            }
+        }
         return Input(record, map, files, draft, material, source, plan, stages.pending)
     }
 }

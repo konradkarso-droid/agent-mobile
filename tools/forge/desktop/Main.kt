@@ -10,6 +10,12 @@ private fun local(profile: ForgeCore.Profile): Counterexamples.Local {
     return checkNotNull(Counterexamples.local(source, profile)) { "Неверный шаблон в JAR" }
 }
 
+private fun shortlist(profile: ForgeCore.Profile): ShortlistStudy.Local {
+    val source = checkNotNull(ForgeCore::class.java.getResourceAsStream("/continuation.kt"))
+        .bufferedReader().use { it.readText() }
+    return checkNotNull(ShortlistStudy.local(source, profile)) { "Контракт LocalContinuation не подтверждён" }
+}
+
 private fun show(r: ForgeCore.Result) {
     println("${r.status} · узлов ${r.nodes} · отсев ${r.rejected} · повторных тупиков ${r.reused}")
     println("От входа ${r.forward} · от выхода ${r.backward} · полных проверок ${r.checks}")
@@ -19,12 +25,11 @@ private fun show(r: ForgeCore.Result) {
 }
 
 // Сравнение текста. Не извлекаем файлы, не загружаем классы и не доверяем квитанции.
-private fun inspect(file: File) {
+private fun inspect(file: File, expected: ByteArray) {
     require(file.isFile && file.length() in 1..65536L) { "Ожидается ZIP до 64 КиБ" }
     ZipFile(file).use { zip ->
         val names = zip.entries().asSequence().map { it.name }.toList()
         require(names.size == 2 && names.toSet() == setOf("report.json", "final.kt")) { "Состав ZIP" }
-        val expected = local(ForgeCore.Profile.DESKTOP).draft.toByteArray()
         val entry = zip.getEntry("final.kt")
         require(entry.size == expected.size.toLong() && zip.getInputStream(entry).use {
             it.readNBytes(expected.size + 1).contentEquals(expected)
@@ -50,7 +55,19 @@ fun main(args: Array<String>) {
                 show(r)
                 check(r.status == ForgeCore.Status.MATCH && r.failures.isNotEmpty())
             }
-            args.size == 2 && args[0] == "inspect" -> inspect(File(args[1]))
+            args.contentEquals(arrayOf("shortlist")) -> {
+                val result = shortlist(ForgeCore.Profile.DESKTOP)
+                check(result.draft == shortlist(ForgeCore.Profile.MOBILE).draft)
+                println("LocalContinuation · совпали обе копии · ${result.search.decision}")
+                println("Узлов ${result.search.nodes} · отсев ${result.search.rejected} · проверок ${result.controls}")
+                println("Сверены условия. Для проверки скомпилированного кода нужен отдельный запуск.")
+            }
+            args.contentEquals(arrayOf("shortlist-source")) ->
+                System.out.write(shortlist(ForgeCore.Profile.DESKTOP).draft.toByteArray())
+            args.size == 2 && args[0] == "inspect" ->
+                inspect(File(args[1]), local(ForgeCore.Profile.DESKTOP).draft.toByteArray())
+            args.size == 2 && args[0] == "inspect-shortlist" ->
+                inspect(File(args[1]), shortlist(ForgeCore.Profile.DESKTOP).draft.toByteArray())
             args.size in 6..7 && args[0] == "solve" -> {
                 val p = ForgeCore.Profile.DESKTOP
                 val task = ForgeCore.Task(args[1], args[2], args[3], args[4], args[5].toInt())
@@ -62,7 +79,7 @@ fun main(args: Array<String>) {
                     ForgeCore.Status.BUDGET -> exitProcess(4)
                 }
             }
-            else -> error("demo | inspect FILE.zip | solve ALPHABET INPUT GOAL RULES STEPS [BUDGET]")
+            else -> error("demo | shortlist | shortlist-source | inspect FILE.zip | inspect-shortlist FILE.zip | solve ALPHABET INPUT GOAL RULES STEPS [BUDGET]")
         }
     } catch (e: Exception) {
         System.err.println("Остановка · " + e.message)
