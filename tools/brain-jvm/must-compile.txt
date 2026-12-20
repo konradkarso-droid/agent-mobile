@@ -238,6 +238,7 @@ project/ProjectGraph.kt
 project/ProjectReader.kt
 project/ProjectStudy.kt
 project/RepairStudy.kt
+project/TestAnalogy.kt
 safety/BodyLine.kt
 safety/DeviceSafetyWatchdog.kt
 safety/HomeEvents.kt

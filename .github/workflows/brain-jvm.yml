@@ -57,9 +57,27 @@ jobs:
         run: tools/code-spectrum/run.sh --self-test
 
       - name: Библиотека org.json
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$HOME/libs"
-          curl -sSL -o "$HOME/libs/json.jar" https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          # Та же версия, что в app/build.gradle.kts. Не передавать компилятору
+          # частичную загрузку или страницу ошибки вместо архива.
+          artifact=org/json/json/20240303/json-20240303.jar
+          sha=3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+          tmp=$(mktemp "$HOME/libs/json.XXXXXXXX")
+          trap 'rm -f "$tmp"' EXIT
+          for host in repo.maven.apache.org repo1.maven.org; do
+            if curl -fsSL --proto '=https' --retry 2 --connect-timeout 10 --max-time 40 \
+                -o "$tmp" "https://$host/maven2/$artifact" &&
+                echo "$sha  $tmp" | sha256sum --check --status; then
+              mv "$tmp" "$HOME/libs/json.jar"
+              exit 0
+            fi
+            echo "::warning::Не удалось получить проверенный org.json с $host"
+          done
+          echo "::error::Не удалось скачать org.json 20240303 с ожидаемой контрольной суммой"
+          exit 1
 
       - name: Мозг без Android
         shell: bash
