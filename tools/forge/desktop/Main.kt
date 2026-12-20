@@ -74,18 +74,23 @@ fun main(args: Array<String>) {
                 inspect(File(args[1]), local(ForgeCore.Profile.DESKTOP).draft.toByteArray())
             args.size == 2 && args[0] == "inspect-shortlist" ->
                 inspect(File(args[1]), shortlist(ForgeCore.Profile.DESKTOP).draft.toByteArray())
-            args.size in 6..7 && args[0] == "solve" -> {
+            args.size in 6..7 && args[0] in setOf("solve", "order") -> {
                 val p = ForgeCore.Profile.DESKTOP
                 val task = ForgeCore.Task(args[1], args[2], args[3], args[4], args[5].toInt())
+                if (args[0] == "order") require(task.alphabet.all { it in 'a'..'z' })
                 val r = ForgeCore.solve(task, p, args.getOrNull(6)?.toInt() ?: p.budget)
-                show(r)
+                if (args[0] == "order") {
+                    // Протокол стенда ограничен буквами. Ни пути, ни команды
+                    // из заказа не интерпретируются. Контрольные строки остаются у стенда.
+                    println("FORGE1 ${r.status} ${r.nodes} ${r.program.joinToString("").ifEmpty { "-" }}")
+                } else show(r)
                 when (r.status) {
                     ForgeCore.Status.MATCH -> Unit
                     ForgeCore.Status.EXHAUSTED -> exitProcess(3)
                     ForgeCore.Status.BUDGET -> exitProcess(4)
                 }
             }
-            else -> error("demo | shortlist | shortlist-source | inspect FILE.zip | inspect-shortlist FILE.zip | solve ALPHABET INPUT GOAL RULES STEPS [BUDGET]")
+            else -> error("demo | shortlist | shortlist-source | inspect FILE.zip | inspect-shortlist FILE.zip | solve/order ALPHABET INPUT GOAL RULES STEPS [BUDGET]")
         }
     } catch (e: Exception) {
         System.err.println("Остановка · " + e.message)
