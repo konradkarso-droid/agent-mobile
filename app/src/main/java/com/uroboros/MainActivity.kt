@@ -4011,11 +4011,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
-    private fun confirmForge(text: String, id: String? = ForgeOrder.selectedId(text), selected: Uri? = null) {
+    private fun confirmForge(
+        text: String, id: String? = ForgeOrder.selectedId(text), selected: Uri? = null, task: String? = null,
+    ) {
         val forge = processObjects.forge
         lifecycleScope.launch {
             fun blocked() = isToteRunning || EmergencyStop.isActive() ||
-                MoveState.holdReason(this@MainActivity) != null || (selected != null && !presenceLock.isUnlocked)
+                MoveState.holdReason(this@MainActivity) != null || ((selected != null || task != null) && !presenceLock.isUnlocked)
             fun readSelected() = selected?.let { uri ->
                 checkArchiveAccess()
                 require(uri.scheme == "content")
@@ -4044,13 +4046,30 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Какой заказ проверить для сборки?")
-                        .setItems(choices.toTypedArray()) { _, index -> confirmForge(text, choices[index]) }
+                        .setItems(choices.map { if (it == ForgeAdmission.TASK_ORDER) "Новая задача Kotlin" else it }
+                            .toTypedArray()) { _, index -> confirmForge(text, choices[index]) }
                         .setNegativeButton("Отмена", null).show()
                 }
                 return@launch
             }
+            if (id == ForgeAdmission.TASK_ORDER && task == null) {
+                val field = android.widget.EditText(this@MainActivity).apply {
+                    hint = "Что должна делать функция? Укажите вход, результат и пример."
+                    minLines = 3
+                }
+                AlertDialog.Builder(this@MainActivity).setTitle("Новая задача Kotlin").setView(field)
+                    .setNegativeButton("Отмена", null)
+                    .setPositiveButton("Далее") { _, _ ->
+                        confirmForge(text, id, task = field.text.toString().trim())
+                    }.show()
+                return@launch
+            }
+            if (task != null && !llmEngine.isLoaded) {
+                notifyUser("Для создания кода загрузите локальную модель и повторите запрос.")
+                return@launch
+            }
             val input = try {
-                withContext(Dispatchers.IO) { forge.prepare(id, readSelected()) }
+                withContext(Dispatchers.IO) { forge.prepare(id, readSelected(), task) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -4068,13 +4087,18 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             val summary = buildString {
-                val label = if (selected == null) "Снимок" else "Правила из APK"
+                val label = if (selected == null && task == null) "Снимок" else "Правила из APK"
                 appendLine("$label ${input.intake.orderSha?.take(12)} · ${input.source}")
                 appendLine(input.material)
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                if (selected != null) {
+                if (task != null) {
+                    appendLine("Локальная модель создаст код. При ошибках возможен один ремонт. До двух компиляций в Termux.")
+                    appendLine("Задача, код и диагностика сохранятся в архиве. Код не исполняется.")
+                    appendLine()
+                    append(task)
+                } else if (selected != null) {
                     appendLine("Одна компиляция в Termux. Без модели, правок и исполнения кода.")
                     appendLine("Код и диагностика сохранятся в архиве приложения. Проверьте исходник перед передачей в Termux.")
                     appendLine(ForgeIntake.checklistRef(input.initialDraft))
@@ -4111,7 +4135,7 @@ class MainActivity : AppCompatActivity() {
                             null
                         }
                         val lostAccess = selected != null && reread == null
-                        val started = !lostAccess && !blocked() && withContext(Dispatchers.IO) { forge.start(input, reread) }
+                        val started = !lostAccess && !blocked() && withContext(Dispatchers.IO) { forge.start(input, reread, task) }
                         val answer = when {
                             started -> "Заказ $id передан Кузнице. Ход работы и результат — на экране Кузницы."
                             blocked() -> "Кузница не запущена. Проверьте стоп, переезд и активный прогон."
@@ -5700,7 +5724,9 @@ class MainActivity : AppCompatActivity() {
             if (draft == null && document == null && !outputFile && ChatTaskPlan.forgeRequest(userText)) {
                 binding.editTextInput.text.clear()
                 backToConversation()
-                confirmForge(userText)
+                if (ChatTaskPlan.forgeBuildRequest(userText))
+                    confirmForge(userText, ForgeAdmission.TASK_ORDER, task = userText.trim())
+                else confirmForge(userText)
                 return@setOnClickListener
             }
             val orderId = ForgeOrder.requested(userText)

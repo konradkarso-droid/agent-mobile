@@ -95,6 +95,7 @@ class ForgeWiring internal constructor(
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
+                task = input.task, author = if (input.task != null) infer else null,
                 compileOnly = input.dependencies.isNotEmpty() || input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE,
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
@@ -128,8 +129,11 @@ class ForgeWiring internal constructor(
         coreOrder: ForgeRun.LocalOrder? = null,
         firstProbe: ShortlistProbe? = null,
         compileOnly: Boolean = false,
+        task: String? = null,
+        author: (suspend (String, String) -> String?)? = null,
     ): ForgeRun.ForgeReport {
-        val study = if (compileOnly || textFoldStudy || coreOrder != null) null else newStudy?.invoke()
+        require(!compileOnly || task == null)
+        val study = if (task != null || compileOnly || textFoldStudy || coreOrder != null) null else newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
@@ -145,7 +149,8 @@ class ForgeWiring internal constructor(
                 }
             },
             beforeCompile = cooled,
-            repair = if (compileOnly) null else repairExample@ { prompt ->
+            task = task, author = author,
+            repair = if (compileOnly || task != null) null else repairExample@ { prompt ->
                 if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
                 else {
                     val failed = latest

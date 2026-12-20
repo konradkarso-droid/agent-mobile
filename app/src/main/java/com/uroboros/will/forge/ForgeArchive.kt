@@ -31,6 +31,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
                 write("order.md", input.designMd)
+                input.task?.let { write("task.txt", it) }
                 if (ForgeRun.LocalOrder.from(record.orderId) != null) write("template.kt", input.initialDraft)
                 write("run.json", JSONObject()
                     .put("schema", 1).put("orderId", record.orderId).put("revision", record.orderSha)
@@ -133,6 +134,11 @@ internal class ForgeArchive private constructor(val dir: File) {
     fun describe(): String = buildString {
         val meta = json("run.json")
         appendLine("${meta.getString("orderId")} · ${meta.getString("revision").take(12)}")
+        if (meta.getString("orderId") == ForgeAdmission.TASK_ORDER) {
+            appendLine("Построение по задаче · ревизия относится к правилам")
+            val task = File(dir, "task.txt")
+            appendLine(if (task.isFile) task.readText() else "Потерян текст задачи")
+        }
         if (meta.optString("origin") == ForgeIntake.Origin.LOCAL_FILE.name) {
             appendLine("Личный файл · ревизия относится к правилам заказа")
         }
@@ -153,13 +159,13 @@ internal class ForgeArchive private constructor(val dir: File) {
         } else {
             val row = json("report.json")
             appendLine(row.getString("state") + if (row.isNull("stop")) "" else " · " + row.getString("stop"))
-            if (row.optString("stop") == "REPAIR_STOPPED" && !row.isNull("reason"))
+            if ((row.optString("stop") == "REPAIR_STOPPED" || meta.getString("orderId") == ForgeAdmission.TASK_ORDER) && !row.isNull("reason"))
                 appendLine(row.getString("reason"))
             row.optJSONArray("samples")?.let { samples ->
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
         }
-        if (2 in drafts()) appendLine(PrototypeBook.describe(dir))
+        if (2 in drafts() && meta.getString("orderId") != ForgeAdmission.TASK_ORDER) appendLine(PrototypeBook.describe(dir))
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
     }
 
@@ -204,7 +210,8 @@ internal class ForgeArchive private constructor(val dir: File) {
             n == 1 -> meta.getString("origin")
             else -> "MODEL"
         }
-        if (origin == ForgeIntake.Origin.LOCAL_FILE.name) receipt.put("revisionScope", "ORDER_ONLY")
+        if (origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)
+            receipt.put("revisionScope", "ORDER_ONLY")
         receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()

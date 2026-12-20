@@ -44,7 +44,28 @@ internal object ChatTaskPlan {
         "выполни", "выполняй", "прогони", "продолжи", "возобнови")
     private val discussion = Regex("""(?<!\p{L})(не|без|если|как|зачем|почему|обсуди|объясни|расскажи|покажи|напиши|опиши|обзор|сводку|информацию|сведения)(?!\p{L})""")
 
+    /** Новое задание предлагает диалог. Текст реплики не управляет заказами из APK. */
+    fun forgeBuildRequest(text: String): Boolean {
+        val phrase = TextFold.fold(text.trim())
+        if (!forgeTopic.containsMatchIn(phrase) || ForgeOrder.mentionsOrder(phrase) ||
+            quoted.matchesAt(phrase, 0) || SearchIntent.hasLink(phrase) || phrase.endsWith('?')) return false
+        val words = tokens.findAll(phrase).map { it.value }.toList()
+        if (words.none { it in setOf("код", "функцию", "функции", "класс", "программу", "метод", "алгоритм") })
+            return false
+        if (words.any { it in setOf("обзор", "сводку", "рассказ", "инструкцию") }) return false
+        val action = words.indexOfFirst { it in setOf("напиши", "создай", "построй", "сделай", "реализуй", "собери") }
+        val index = if (action >= 0) action else {
+            val meaning = SemanticFeatures.available() ?: return false
+            val goals = meaning.words(listOf("написать", "создать", "построить", "реализовать"))
+            val verb = meaning.words(words).firstOrNull { it.imperative && meaning.matches(it, goals, 0.60) }
+                ?: return false
+            words.indexOf(verb.surface)
+        }
+        return index >= 0 && words.take(index).all { it in setOf("в", "для", "пожалуйста", "кузница", "кузнице", "кузницу", "кузницы") }
+    }
+
     fun forgeRequest(text: String): Boolean {
+        if (forgeBuildRequest(text)) return true
         val phrase = TextFold.fold(text.trim())
         if (ForgeOrder.requested(phrase) != null) return false
         if (!forgeTopic.containsMatchIn(phrase) && !ForgeOrder.mentionsOrder(phrase)) return false
