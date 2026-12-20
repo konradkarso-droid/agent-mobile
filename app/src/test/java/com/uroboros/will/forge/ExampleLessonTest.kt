@@ -188,4 +188,92 @@ class ExampleLessonTest {
         assertTrue(play().lessonApplied)
         assertEquals(1, calls)
     }
+
+    private enum class Memory { EMPTY, EXACT, PATTERN }
+    private data class Family(val body: String, val lower: Boolean = false, val expected: (Int) -> Int)
+    private data class Trial(
+        val code: String, val eligible: Boolean,
+        val repair: String = code.replace("98", "100").replace("99", "100"),
+    )
+
+    /**
+     * Одинаковые черновики для трёх режимов. Исход урока восстанавливается
+     * перед каждым сравнением, чтобы вчерашний ответ не подменил выборку.
+     * Модель и компилятор подставные. Время только для наблюдения на стенде.
+     */
+    @Test fun compareRepairRetrievalOnFixedDrafts() = runBlocking {
+        val families = listOf(
+            Family("(x + 0).coerceIn(0, 99)") { it.coerceIn(0, 100) },
+            Family("minOf(x + 0, 99)") { minOf(it, 100) },
+            Family("maxOf(x + 0, 99)", lower = true) { maxOf(it, 100) },
+            Family("(x + 0) % 99") { it % 100 },
+        )
+        for (mode in Memory.values()) {
+            var requests = 0
+            var compiles = 0
+            var misses = 0
+            var unsafe = 0
+            val lookup = mutableListOf<Long>()
+            for ((i, family) in families.withIndex()) {
+                val name = "rule$i"
+                val original = "fun $name(x: Int): Int = ${family.body}"
+                val goal = "В Кузнице напиши функцию Kotlin $name."
+                fun taskFor(control: Int): String {
+                    fun pair(n: Int) = "$n → ${family.expected(n)}"
+                    return "$goal Примеры: ${pair(50)}, ${pair(100)}\nКонтроль: ${pair(control)}"
+                }
+                val lower = family.lower
+                lesson.delete()
+                val learned = play(taskFor(if (lower) -37 else 137), original, original.replace("99", "100"))
+                assertNull(learned.stop)
+                val seed = JSONObject(lesson.readText())
+                if (mode == Memory.EXACT) {
+                    for (key in listOf("pattern", "fixedPattern", "ordinal")) seed.remove(key)
+                }
+                val next = taskFor(if (lower) -38 else 138)
+                val material = input(next)
+                val trials = listOf(
+                    Trial(original, true),
+                    Trial(original.replace(Regex("""\bx\b"""), "n2"), true),
+                    Trial(original.replace(": ", ":").replace(" = ", "="), true),
+                    Trial(original.replace("99", "98"), false),
+                    Trial(original.replace(name, "other$i"), false),
+                    Trial(original.replace("+ 0", "- 0"), false),
+                    Trial(original.replace("x + 0", "-x + 0"), false, original.replace("99", "100")),
+                )
+                fun reset() {
+                    if (mode == Memory.EMPTY) {
+                        if (lesson.exists()) assertTrue(lesson.delete())
+                    } else lesson.writeText(seed.toString())
+                }
+                for (trial in trials) {
+                    reset()
+                    val probe = checkNotNull(ExampleLesson.open(File(lesson.parentFile, "probe"), material))
+                    val start = System.nanoTime()
+                    probe.inspect(trial.code)
+                    lookup.add(System.nanoTime() - start)
+                    reset() // Наблюдение не должно влиять на измеряемый выбор.
+                    val target = trial.repair
+                    val report = play(next, trial.code, target)
+                    assertNull(report.stop)
+                    assertEquals(target, report.draft)
+                    assertEquals(1, report.controlMatches)
+                    requests += calls
+                    compiles += report.attempts
+                    if (trial.eligible && !report.lessonApplied) misses++
+                    if (!trial.eligible && report.lessonApplied) unsafe++
+                }
+            }
+            lookup.sort()
+            val middle = lookup.size / 2
+            val medianUs = (lookup[middle - 1] + lookup[middle]) / 2000
+            println("$mode trials=${lookup.size} requests=$requests compiles=$compiles " +
+                "misses=$misses unsafe=$unsafe lookupMedianUs=$medianUs")
+            assertEquals(0, unsafe)
+            assertEquals(56, compiles)
+            val hits = when (mode) { Memory.EMPTY -> 0; Memory.EXACT -> 4; Memory.PATTERN -> 12 }
+            assertEquals(12 - hits, misses)
+            assertEquals(56 - hits, requests)
+        }
+    }
 }
