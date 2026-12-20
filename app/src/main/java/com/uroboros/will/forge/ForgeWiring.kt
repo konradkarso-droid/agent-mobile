@@ -95,7 +95,7 @@ class ForgeWiring internal constructor(
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
-                compileOnly = input.dependencies.isNotEmpty(),
+                compileOnly = input.dependencies.isNotEmpty() || input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE,
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result

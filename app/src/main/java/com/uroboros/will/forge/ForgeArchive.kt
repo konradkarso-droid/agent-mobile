@@ -133,6 +133,9 @@ internal class ForgeArchive private constructor(val dir: File) {
     fun describe(): String = buildString {
         val meta = json("run.json")
         appendLine("${meta.getString("orderId")} · ${meta.getString("revision").take(12)}")
+        if (meta.optString("origin") == ForgeIntake.Origin.LOCAL_FILE.name) {
+            appendLine("Личный файл · ревизия относится к правилам заказа")
+        }
         meta.optJSONArray("dependencies")?.let { deps ->
             for (i in 0 until deps.length()) appendLine("dep-" + (i + 1) + " · " + deps.getJSONObject(i).getString("path"))
         }
@@ -201,6 +204,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             n == 1 -> meta.getString("origin")
             else -> "MODEL"
         }
+        if (origin == ForgeIntake.Origin.LOCAL_FILE.name) receipt.put("revisionScope", "ORDER_ONLY")
         receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()

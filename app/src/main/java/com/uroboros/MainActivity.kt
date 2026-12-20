@@ -179,6 +179,7 @@ import com.uroboros.will.TermuxKotlinCompiler
 import com.uroboros.will.tasks.KotlinCodingTask
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.tasks.ChatTaskPlan
+import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeLayout
 import com.uroboros.will.forge.ForgeArchive
@@ -4010,20 +4011,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
-    private fun confirmForge(text: String, id: String? = ForgeOrder.selectedId(text)) {
+    private fun confirmForge(text: String, id: String? = ForgeOrder.selectedId(text), selected: Uri? = null) {
         val forge = processObjects.forge
         lifecycleScope.launch {
             fun blocked() = isToteRunning || EmergencyStop.isActive() ||
-                MoveState.holdReason(this@MainActivity) != null
+                MoveState.holdReason(this@MainActivity) != null || (selected != null && !presenceLock.isUnlocked)
+            fun readSelected() = selected?.let { uri ->
+                checkArchiveAccess()
+                require(uri.scheme == "content")
+                requireNotNull(contentResolver.openInputStream(uri)).use {
+                    ForgeAdmission.selectedFile(DocumentText.bounded(it, ForgeRun.MAX_DRAFT_BYTES))
+                }
+            }
+            fun notifyUser(message: String) {
+                if (selected == null) journal.showDocumentReply(text, message, null)
+                else Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            }
             if (blocked()) {
-                journal.showDocumentReply(text, "Кузница не запущена. Проверьте стоп, переезд и активный прогон.", null)
+                notifyUser("Кузница не запущена. Проверьте стоп, переезд и активный прогон.")
                 return@launch
             }
             if (id == null) {
                 val choices = withContext(Dispatchers.IO) {
                     try {
                         assets.list("forge-orders").orEmpty().filter { it.endsWith(".md") }
-                            .map { it.removeSuffix(".md") }.filter(ForgeLayout::validOrderId).sorted()
+                            .map { it.removeSuffix(".md") }.filter(ForgeLayout::validOrderId)
+                            .filterNot { it == ForgeAdmission.FILE_ORDER }.sorted()
                     } catch (_: java.io.IOException) { emptyList() }
                 }
                 if (choices.isEmpty()) {
@@ -4037,22 +4050,37 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             val input = try {
-                withContext(Dispatchers.IO) { forge.prepare(id) }
+                withContext(Dispatchers.IO) { forge.prepare(id, readSelected()) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (selected != null) {
+                    notifyUser("Сборка остановлена. Проверьте доступ к файлу .kt, UTF-8 и размер до 6000 байт.")
+                    return@launch
+                }
                 val reason = if (e is java.io.FileNotFoundException) "В сборке отсутствует файл: ${e.message}"
                     else e.message ?: e.javaClass.simpleName
                 journal.showDocumentReply(text, "Кузница · $id. Пауза до запуска.\n$reason", null)
                 return@launch
             }
+            if (blocked()) {
+                notifyUser("Запуск Кузницы приостановлен. Проверьте допуск и повторите выбор.")
+                return@launch
+            }
             val summary = buildString {
-                appendLine("Снимок ${input.intake.orderSha?.take(12)} · ${input.source}")
+                val label = if (selected == null) "Снимок" else "Правила из APK"
+                appendLine("$label ${input.intake.orderSha?.take(12)} · ${input.source}")
                 appendLine(input.material)
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                if (input.dependencies.isNotEmpty()) {
+                if (selected != null) {
+                    appendLine("Одна компиляция в Termux. Без модели, правок и исполнения кода.")
+                    appendLine("Код и диагностика сохранятся в архиве приложения. Проверьте исходник перед передачей в Termux.")
+                    appendLine(ForgeIntake.checklistRef(input.initialDraft))
+                    appendLine()
+                    append(input.initialDraft)
+                } else if (input.dependencies.isNotEmpty()) {
                     input.dependencies.forEachIndexed { index, dep ->
                         appendLine("dep-" + (index + 1) + " · " + dep.path)
                     }
@@ -4075,13 +4103,22 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton("Собрать") { _, _ ->
                     lifecycleScope.launch {
-                        val started = !blocked() && withContext(Dispatchers.IO) { processObjects.forge.start(input) }
+                        val reread = try {
+                            if (selected != null && !blocked()) withContext(Dispatchers.IO) { readSelected() } else null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        val lostAccess = selected != null && reread == null
+                        val started = !lostAccess && !blocked() && withContext(Dispatchers.IO) { forge.start(input, reread) }
                         val answer = when {
                             started -> "Заказ $id передан Кузнице. Ход работы и результат — на экране Кузницы."
                             blocked() -> "Кузница не запущена. Проверьте стоп, переезд и активный прогон."
+                            lostAccess -> "Не удалось повторно прочитать файл. Выберите его заново."
                             else -> forge.observation.value.reason ?: "Другой прогон ещё не завершён."
                         }
-                        journal.showDocumentReply(text, answer, null)
+                        notifyUser(answer)
                     }
                 }.show()
         }
@@ -4909,11 +4946,14 @@ class MainActivity : AppCompatActivity() {
                 val document = withContext(Dispatchers.IO) {
                     check(!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null) { "Работа с файлами остановлена" }
                     val name = requireNotNull(DocumentFile.fromSingleUri(this@MainActivity, uri)?.name) { "Имя файла недоступно" }
+                    // Только выбор вручную через «+». Код не становится документом для модели.
+                    if (name.endsWith(".kt", ignoreCase = true)) return@withContext null
                     val bytes = requireNotNull(contentResolver.openInputStream(uri)) { "Файл недоступен" }
                         .use { DocumentText.bounded(it, DocumentText.MAX_BYTES) }
                     ChatDocuments.read(name, bytes)
                 }
-                processObjects.documentDraft.value = document
+                if (document == null) confirmForge("", ForgeAdmission.FILE_ORDER, uri)
+                else processObjects.documentDraft.value = document
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
