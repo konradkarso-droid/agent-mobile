@@ -101,6 +101,13 @@ interface StickerDao {
     @Query("SELECT * FROM stickers ORDER BY createdAt DESC LIMIT :limit")
     suspend fun getRecent(limit: Int): List<Sticker>
 
+    /** Отбор до чтения текста. Не затрагивает счётчик обращений. */
+    @Query("SELECT * FROM stickers WHERE reviewPending = 0 AND rejectedAt IS NULL AND source = 'USER_STATED' " +
+        "AND speaker IS NULL AND place IS NULL AND chat IS NULL AND addressRing IS NULL AND basedOnId IS NULL " +
+        "AND layer != 'RED' AND length(content) <= :chars " +
+        "ORDER BY CASE WHEN id IN (:anchors) THEN 0 ELSE 1 END, createdAt DESC, id DESC LIMIT :limit")
+    suspend fun forDreamStudy(limit: Int, chars: Int, anchors: List<Long>): List<Sticker>
+
     /**
      * Полнотекстовый поиск. reviewPending теперь отсекается В SQL, а не после LIMIT:
      * раньше лимит применялся до фильтра, поэтому наличие спорных записей молча

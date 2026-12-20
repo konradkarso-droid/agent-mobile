@@ -17,12 +17,13 @@ internal object LocalStudy {
     const val PAGES = 6
     const val CHARS = 6000
 
-    enum class Step { MIRROR, GAP }
+    enum class Step { MIRROR, GAP, DREAM }
 
-    fun next(start: Long, now: Long, mirrorDone: Boolean, gapDone: Boolean): Step? = when {
+    fun next(start: Long, now: Long, mirrorDone: Boolean, gapDone: Boolean, dreamDue: Boolean = false): Step? = when {
         start <= 0 || now < start || now - start >= TERM -> null
         !mirrorDone -> Step.MIRROR
         !gapDone -> Step.GAP
+        dreamDue -> Step.DREAM
         else -> null
     }
 

@@ -23,13 +23,15 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
-/** Две локальные проверки по одному согласию. Управление и запись на главном
+/** Локальные проверки по одному согласию. Управление и запись на главном
  * потоке, вычисления и чтение в фоне. Новое согласие не наследует старый итог. */
 internal class StudySession(private val app: Context) {
     private val prefs = app.getSharedPreferences("private_local_study", Context.MODE_PRIVATE)
 
     private fun start() = prefs.getLong(START, 0)
-    private fun next(now: Long) = LocalStudy.next(start(), now, prefs.contains(MIRROR), prefs.contains(GAP))
+    // Старое разрешение на два шага не распространяется на чтение снов.
+    private fun dreamDue() = prefs.contains(WITH_DREAM) && !prefs.contains(DREAM)
+    private fun next(now: Long) = LocalStudy.next(start(), now, prefs.contains(MIRROR), prefs.contains(GAP), dreamDue())
     fun active() = next(System.currentTimeMillis()) != null && !prefs.contains(FAILED)
 
     /** Не повторять сбой каждую минуту. Новый цикл запускает только владелец. */
@@ -40,19 +42,44 @@ internal class StudySession(private val app: Context) {
     fun status(): String = when {
         start() == 0L -> "нет разрешения"
         prefs.contains(FAILED) -> "проверка прервана · нужен новый запуск"
-        prefs.contains(GAP) -> "завершено · два отчёта"
+        prefs.contains(DREAM) -> "завершено · три отчёта"
+        prefs.contains(GAP) && !dreamDue() -> "завершено · два отчёта"
         !active() -> "срок истёк"
+        prefs.contains(GAP) -> "проверка связи сна в очереди"
         prefs.contains(MIRROR) -> "готово зеркало · ожидает вопрос"
         else -> "ожидает зеркало"
     }
 
-    fun results() = listOfNotNull(prefs.getString(MIRROR, null), prefs.getString(GAP, null)).joinToString("\n\n")
+    suspend fun results(): String {
+        val token = start()
+        val dream = prefs.getString(DREAM, null)?.let { raw ->
+            if (raw.isEmpty()) "Сон · в выборке нет новой подходящей тройки."
+            else dreamReport(raw) ?: "Сон · связь или запись больше недоступна."
+        }
+        if (start() != token) return ""
+        return listOfNotNull(prefs.getString(MIRROR, null), prefs.getString(GAP, null), dream).joinToString("\n\n")
+    }
+
+    private suspend fun dreamReport(raw: String): String? {
+        val trial = DreamStudy.decode(raw) ?: return null
+        val db = MemoryDatabase.getInstance(app)
+        val live = db.dreamDao().ofNight(trial.night).any {
+            it.kind == "BRIDGE" && it.recordIds == trial.chain.joinToString(",")
+        }
+        if (!live) return null
+        val rows = (trial.chain + listOfNotNull(trial.witness)).associateWith {
+            db.stickerDao().getById(it) ?: return null
+        }
+        return DreamStudy.report(trial, rows)
+    }
 
     /** Только после подтверждения за замком экрана. */
     fun grant() {
         val consent = StandingConsent.grantedByOwner(ActionType.FILE_WRITE, COMPONENT, OWNER,
             System.currentTimeMillis(), LocalStudy.TERM)
-        prefs.edit().clear().putLong(START, consent.grantedAt).putLong(END, consent.expiresAt).apply()
+        val previous = prefs.getString(DREAM, null)?.let(DreamStudy::decode)?.key
+        prefs.edit().clear().putLong(START, consent.grantedAt).putLong(END, consent.expiresAt)
+            .putLong(WITH_DREAM, consent.grantedAt).putString(PREVIOUS, previous.orEmpty()).apply()
     }
 
     fun clear() = prefs.edit().clear().apply()
@@ -84,6 +111,17 @@ internal class StudySession(private val app: Context) {
                     waitFor()?.let { return it }
                     withContext(Dispatchers.Default) { LocalStudy.mirror(rows).report() }
                 }
+                LocalStudy.Step.DREAM -> {
+                    val db = MemoryDatabase.getInstance(app)
+                    val dreams = db.dreamDao().ofRecentNights(DreamStudy.NIGHTS, 0)
+                    waitFor()?.let { return it }
+                    val anchors = DreamStudy.anchors(dreams)
+                    val records = if (anchors.isEmpty()) emptyList() else
+                        db.stickerDao().forDreamStudy(DreamStudy.LIMIT, DreamStudy.MAX_CHARS, anchors)
+                    waitFor()?.let { return it }
+                    val previous = prefs.getString(PREVIOUS, null)
+                    withContext(Dispatchers.Default) { DreamStudy.study(dreams, records, previous)?.encode().orEmpty() }
+                }
                 LocalStudy.Step.GAP -> {
                     val turns = objects.turns.store.latestForStudy(LocalStudy.TURNS)
                     waitFor()?.let { return it }
@@ -108,7 +146,12 @@ internal class StudySession(private val app: Context) {
             }
             currentCoroutineContext().ensureActive()
             waitFor()?.let { return it }
-            prefs.edit().putString(if (step == LocalStudy.Step.MIRROR) MIRROR else GAP, report).apply()
+            val key = when (step) {
+                LocalStudy.Step.MIRROR -> MIRROR
+                LocalStudy.Step.GAP -> GAP
+                LocalStudy.Step.DREAM -> DREAM
+            }
+            prefs.edit().putString(key, report).apply()
             return status()
         } catch (e: CancellationException) {
             throw e
@@ -128,6 +171,9 @@ internal class StudySession(private val app: Context) {
         const val END = "end"
         const val MIRROR = "mirror"
         const val GAP = "gap"
+        const val WITH_DREAM = "with_dream"
+        const val PREVIOUS = "previous"
+        const val DREAM = "dream"
         val lock = Mutex()
     }
 }
