@@ -32,6 +32,11 @@ class ForgeWiring internal constructor(
     internal var observeRepair: (suspend (String, String) -> CodePrototype.Draft)? = null
     internal var newStudy: (() -> RepairStudy)? = null
 
+    // Один вход на экземпляр проводки процесса. Не читаем дисковый архив ради
+    // нескольких сравнений. Отпечаток шаблона повторно проверяется внутри L1.
+    private data class Prior(val revision: String, val input: ShortlistProbe)
+    @Volatile private var prior: Prior? = null
+
     /** Один локальный журнал на подтверждение. Блокирующая запись только на IO.
      * При отказе записи нельзя переходить к следующему вызову модели/компилятора. */
     internal suspend fun runArchived(
@@ -40,6 +45,9 @@ class ForgeWiring internal constructor(
         cooled: suspend () -> Boolean,
         onReport: (ForgeRun.ForgeReport) -> Unit,
     ): ForgeRun.ForgeReport {
+        val revision = input.intake.orderSha?.takeIf {
+            it.isNotBlank() && input.intake.orderId == ShortlistStudy.ORDER
+        }
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
@@ -77,7 +85,8 @@ class ForgeWiring internal constructor(
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
-                coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId))
+                coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
+                firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result
             latest = shown
@@ -88,6 +97,11 @@ class ForgeWiring internal constructor(
             throw e
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { archive.finish(latest, state) }
+            val done = latest
+            if (state == "FINISHED" && revision != null && done?.compiled == true &&
+                done.stop == null && done.draftTested && done.nextProbe != null) {
+                prior = Prior(revision, done.nextProbe)
+            }
         }
     }
 
@@ -102,13 +116,14 @@ class ForgeWiring internal constructor(
         stagedOrder: Boolean = false,
         textFoldStudy: Boolean = false,
         coreOrder: ForgeRun.LocalOrder? = null,
+        firstProbe: ShortlistProbe? = null,
     ): ForgeRun.ForgeReport {
         val study = if (textFoldStudy || coreOrder != null) null else newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
             stagedOrder = stagedOrder,
-            textFoldStudy = textFoldStudy, coreOrder = coreOrder,
+            textFoldStudy = textFoldStudy, coreOrder = coreOrder, firstProbe = firstProbe,
             compile = { draft ->
                 when (val result = compile(draft)) {
                     is CompileResult.Success -> null

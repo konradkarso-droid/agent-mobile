@@ -10,10 +10,10 @@ private fun local(profile: ForgeCore.Profile): Counterexamples.Local {
     return checkNotNull(Counterexamples.local(source, profile)) { "Неверный шаблон в JAR" }
 }
 
-private fun shortlist(profile: ForgeCore.Profile): ShortlistStudy.Local {
+private fun shortlist(profile: ForgeCore.Profile, first: ShortlistProbe? = null): ShortlistStudy.Local {
     val source = checkNotNull(ForgeCore::class.java.getResourceAsStream("/continuation.kt"))
         .bufferedReader().use { it.readText() }
-    return checkNotNull(ShortlistStudy.local(source, profile)) { "Контракт LocalContinuation не подтверждён" }
+    return checkNotNull(ShortlistStudy.local(source, profile, first)) { "Контракт LocalContinuation не подтверждён" }
 }
 
 private fun show(r: ForgeCore.Result) {
@@ -61,6 +61,11 @@ fun main(args: Array<String>) {
                 println("LocalContinuation · совпали обе копии · ${result.search.decision}")
                 println("Узлов ${result.search.nodes} · отсев ${result.search.rejected} · проверок ${result.controls}")
                 result.evidence(ForgeCore.Profile.MOBILE).forEach(::println)
+                val repeat = shortlist(ForgeCore.Profile.MOBILE, result.next)
+                check(repeat == shortlist(ForgeCore.Profile.DESKTOP, result.next))
+                check(repeat.draft == result.draft)
+                println("Повтор в том же процессе")
+                repeat.evidence(ForgeCore.Profile.MOBILE).forEach(::println)
                 println("Сверены условия. Для проверки скомпилированного кода нужен отдельный запуск.")
             }
             args.contentEquals(arrayOf("shortlist-source")) ->
