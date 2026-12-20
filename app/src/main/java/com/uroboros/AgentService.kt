@@ -862,7 +862,7 @@ class AgentService : Service() {
                 if (missing.mirror) {
                     // Лента читается здесь, на главном потоке, как в ночи по кнопке.
                     val talk = objects.turns.lastTalk()
-                    outcomes += noteMirror(db, nightAt, MirrorStep.run(db, objects.llmEngine, nightAt, talk) { why() })
+                    outcomes += noteMirror(db, nightAt, MirrorStep.run(db, objects.llmEngine, nightAt, talk, automatic = true) { why() })
                 }
                 if (missing.conclusions) {
                     // Словарь для проверки выводов: экран мог не открываться с
@@ -1152,7 +1152,7 @@ class AgentService : Service() {
                     // (ConversationTurns.lastTalk).
                     val mirror = if (dreamFirst) {
                         val talk = withContext(Dispatchers.Main) { objects.turns.lastTalk() }
-                        val outcome = MirrorStep.run(db, objects.llmEngine, nightAt, talk) {
+                        val outcome = MirrorStep.run(db, objects.llmEngine, nightAt, talk, automatic = false) {
                             whyModelCannotRun(applicationContext)
                         }
                         noteMirror(db, nightAt, outcome)

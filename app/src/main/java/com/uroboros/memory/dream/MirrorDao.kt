@@ -23,6 +23,11 @@ interface MirrorDao {
     suspend fun settled(window: Int, limit: Int): List<MirrorVariant>
 
 
+    /** Отсутствие строк, любой просмотр или уже состоявшееся совпадение снимают паузу. */
+    @Query("SELECT EXISTS(SELECT 1 FROM mirror WHERE nightAt = :nightAt " +
+        "GROUP BY nightAt HAVING MAX(repliesSeen) = 0 AND COUNT(fulfilledAt) = 0)")
+    suspend fun awaitingFirstReply(nightAt: Long): Boolean
+
     /** Варианты одной ночи — одной вставкой. */
     suspend fun insertAll(variants: List<MirrorVariant>) = insertRows(
         variants.map {
