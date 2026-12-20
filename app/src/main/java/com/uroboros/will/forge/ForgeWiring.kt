@@ -53,6 +53,7 @@ class ForgeWiring internal constructor(
             it.isNotBlank() && input.intake.orderId == ShortlistStudy.ORDER
         }
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
+        val lesson = ExampleLesson.open(archive.dir, input)
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
@@ -70,6 +71,8 @@ class ForgeWiring internal constructor(
                     ?: CompileResult.Unavailable("нет совместного компилятора")
             }
             withContext(NonCancellable + Dispatchers.IO) { archive.after(n, result) }
+            if (n == 1 && lesson != null && result is CompileResult.Success)
+                withContext(Dispatchers.IO) { lesson.inspect(draft) }
             result
         }, { prompt, material ->
             val observer = observeRepair
@@ -95,14 +98,16 @@ class ForgeWiring internal constructor(
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
-                task = input.task, author = if (input.task != null) infer else null,
+                task = input.task, author = if (input.task == null) null else { system, message ->
+                    val local = if (system == ForgeRepair.FIX_EXAMPLE) lesson?.take() else null
+                    local ?: infer(system, message)
+                },
                 compileOnly = input.dependencies.isNotEmpty() || input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE,
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result
-            latest = shown
+            latest = if (lesson == null) shown else withContext(Dispatchers.IO) { lesson.assess(shown) }
             state = "FINISHED"
-            return shown
         } catch (e: CancellationException) {
             state = "CANCELLED"
             throw e
@@ -114,6 +119,11 @@ class ForgeWiring internal constructor(
                 prior = Prior(revision, done.nextProbe)
             }
         }
+        val finished = checkNotNull(latest)
+        if (lesson == null) return finished
+        val note = withContext(Dispatchers.IO) { lesson.publish() }
+        val final = if (note == null) finished else finished.copy(learning = "${finished.learning} · $note")
+        return final.also(onReport)
     }
 
     suspend fun run(

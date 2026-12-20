@@ -34,7 +34,9 @@ internal object ForgeAdmission {
         val task: String? = null,
     ) {
         val designMd get() = intake.designMd
-        val exampleCount get() = task?.let { IntExamples.parse(it)?.size } ?: 0
+        val spec by lazy { task?.let(IntExamples::spec) }
+        val exampleCount get() = spec?.examples?.size ?: 0
+        val controlCount get() = spec?.controls?.size ?: 0
     }
 
     private val path = Regex("""(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt""")
@@ -50,7 +52,7 @@ internal object ForgeAdmission {
         if (task != null) {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
             require(IntExamples.parse(task) != null) {
-                "В конце задачи укажите от 1 до 12 разных входов Int. Например «Примеры: -1 → 0, 7 → 7»."
+                "Укажите до 12 разных входов Int. Сначала «Примеры: -1 → 0, 7 → 7», затем при желании «Контроль: 105 → 100»."
             }
         }
         val local = id == FILE_ORDER

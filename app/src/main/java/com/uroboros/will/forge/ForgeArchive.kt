@@ -117,6 +117,11 @@ internal class ForgeArchive private constructor(val dir: File) {
                 row.put("expressionCases", report.exampleCount)
                 row.put("expressionMatches", report.exampleMatches ?: JSONObject.NULL)
             }
+            if (report.controlCount > 0) {
+                row.put("controlCases", report.controlCount)
+                row.put("controlMatches", report.controlMatches ?: JSONObject.NULL)
+                row.put("lessonApplied", report.lessonApplied)
+            }
             if (report.draftTested && state == "FINISHED") {
                 val last = lastTested()
                 check(last > 0 && File(dir, "draft-$last.kt").readText() == report.draft) {
@@ -165,6 +170,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             appendLine(row.getString("state") + if (row.isNull("stop")) "" else " · " + row.getString("stop"))
             if ((row.optString("stop") == "REPAIR_STOPPED" || meta.getString("orderId") == ForgeAdmission.TASK_ORDER) && !row.isNull("reason"))
                 appendLine(row.getString("reason"))
+            if (row.has("controlCases") && !row.isNull("learning")) appendLine(row.getString("learning"))
             row.optJSONArray("samples")?.let { samples ->
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
@@ -199,6 +205,10 @@ internal class ForgeArchive private constructor(val dir: File) {
             receipt.put("expressionCases", row.getInt("expressionCases"))
             receipt.put("expressionMatches", row.get("expressionMatches"))
         }
+        if (row.has("controlCases")) {
+            receipt.put("controlCases", row.getInt("controlCases"))
+            receipt.put("controlMatches", row.get("controlMatches"))
+        }
         meta.optJSONArray("dependencies")?.let { deps ->
             val paths = JSONArray()
             for (i in 0 until deps.length()) {
@@ -216,6 +226,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             n == 1 -> meta.getString("origin")
+            row.optBoolean("lessonApplied") -> "LESSON"
             else -> "MODEL"
         }
         if (origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)

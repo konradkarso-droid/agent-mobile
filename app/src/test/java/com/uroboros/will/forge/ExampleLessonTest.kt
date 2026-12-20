@@ -1,0 +1,133 @@
+package com.uroboros.will.forge
+
+import com.uroboros.will.CompileResult
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.ZipInputStream
+
+class ExampleLessonTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val goal = "В Кузнице напиши функцию Kotlin clampScore от 0 до 100."
+    private val visible = "$goal Примеры: -1 → 0, 50 → 50, 100 → 100"
+    private val task = "$visible\nКонтроль: 137 → 100"
+    private val bad = "fun clampScore(score: Int): Int = score.coerceIn(0, 99)"
+    private val good = bad.replace("99", "100")
+    private val id = ForgeAdmission.TASK_ORDER
+    private val lesson get() = File(folder.root, "forge/$id/int-lesson-v1.json")
+    private val root = listOf(File("."), File("..")).first { File(it, "CHECKLIST.md").isFile }
+    private fun input(text: String, revision: Char = 'a') = ForgeAdmission.read(id, null, text) {
+        when (it) {
+            "revision" -> revision.toString().repeat(40)
+            "CHECKLIST.md" -> File(root, it).readText()
+            "$id.md" -> File(root, "docs/orders/$it").readText()
+            "audit.map" -> """"util/TextFold.kt":"L1","""
+            else -> error(it)
+        }
+    }
+
+    private var calls = 0
+    private suspend fun play(text: String = task, first: String = bad, repair: String = good,
+                             revision: Char = 'a', failAt: Int = 0): ForgeRun.ForgeReport {
+        calls = 0
+        var attempts = 0
+        val wiring = ForgeWiring({
+            if (++attempts == failAt) CompileResult.CompileFailure("", "e: /tmp/X.kt:1:2 ошибка", 1)
+            else CompileResult.Success("")
+        }, { system, message ->
+            assertFalse("Контроль" in message || "137" in message || "138" in message)
+            calls++
+            if (system.startsWith(ForgeRepair.CREATE)) {
+                assertEquals(text.substringBefore("\nКонтроль:"), message)
+                first
+            } else repair
+        })
+        return wiring.runArchived(folder.root, input(text, revision), { true }) {}
+    }
+
+    @Test fun noAmbiguousControl() {
+        assertEquals(1, input(task).controlCount)
+        val twelve = (1..12).joinToString(",") { "$it→0" }
+        for (invalid in listOf("$goal Контроль: 1→2", "$visible Контроль:", "$visible Контроль: 50→50",
+            "$task, 137→2", "$task Контроль: 3→0", "$goal Примеры: $twelve Контроль: 13→0")) {
+            assertThrows(IllegalArgumentException::class.java) { input(invalid) }
+        }
+    }
+
+    @Test fun learnsOnceRechecksNewInputsAndWithdrawsOnContradiction() = runBlocking {
+        val learned = play()
+        assertNull(learned.stop)
+        assertEquals(2, calls)
+        assertFalse(learned.lessonApplied)
+        val saved = lesson.readText()
+        assertFalse("clampScore" in saved || "→" in saved)
+        val reused = play(task.replace("137", "138"), repair = "error")
+        assertTrue(reused.lessonApplied)
+        assertEquals(1, calls)
+        assertEquals(2, reused.attempts)
+        assertEquals(good, reused.draft)
+        assertEquals(1, reused.controlMatches)
+        assertEquals(3, reused.exampleMatches)
+        assertEquals(saved, lesson.readText())
+        val receipts = ForgeArchive.history(folder.root).map { archive ->
+            ZipInputStream(archive.exportZip().inputStream()).use {
+                assertEquals("report.json", it.nextEntry.name)
+                JSONObject(it.readBytes().decodeToString())
+            }
+        }
+        val receipt = receipts.single { it.getString("finalOrigin") == "LESSON" }
+        assertEquals(1, receipt.getInt("controlMatches"))
+        assertTrue(receipt.isNull("behavior"))
+        assertFalse("→" in receipt.toString() || receipt.has("task"))
+        val clash = play(task.replace("137 → 100", "137 → 99"))
+        assertEquals(ForgeRun.Stop.SAMPLES, clash.stop)
+        assertEquals(0, clash.controlMatches)
+        assertFalse(clash.lessonApplied)
+        assertFalse(lesson.exists())
+        assertNull(play().stop)
+        assertEquals(2, calls)
+    }
+
+    @Test fun noTrainingOnHeldOutAnswerOrCompilerDiagnostic() = runBlocking {
+        val mismatch = play("$goal Примеры: 50 → 50\nКонтроль: 137 → 100")
+        assertEquals(ForgeRun.Stop.SAMPLES, mismatch.stop)
+        assertTrue(mismatch.compiled)
+        assertEquals(1, calls)
+        assertEquals(0, mismatch.controlMatches)
+        assertNull(play(first = "fun clampScore(score: Int): Int = missing", failAt = 1).stop)
+        assertFalse(lesson.exists())
+        assertNull(play(task.replace("137 → 100", "10 → 10")).stop)
+        assertFalse(lesson.exists())
+        assertNull(play(repair = good.replace("score", "n")).stop)
+        assertFalse(lesson.exists())
+    }
+
+    @Test fun noTransferAcrossCodeGoalRevisionOrMissingControl() = runBlocking {
+        play()
+        val saved = lesson.readText()
+        for (report in listOf(play(revision = 'b', repair = bad),
+            play(first = bad.replace("99", "98"), repair = bad),
+            play(text = task.replace("от", "от значения"), repair = bad), play(text = visible))) {
+            assertFalse(report.lessonApplied)
+        }
+        assertEquals(saved, lesson.readText())
+        val failed = play(failAt = 2)
+        assertTrue(failed.lessonApplied)
+        assertFalse(failed.compiled)
+        assertNull(failed.controlMatches)
+        assertFalse(lesson.exists())
+    }
+
+    @Test fun corruptLessonFallsBackToModel() = runBlocking {
+        play()
+        lesson.writeText("{")
+        val result = play()
+        assertEquals(2, calls)
+        assertFalse(result.lessonApplied)
+        assertNull(result.stop)
+    }
+}
