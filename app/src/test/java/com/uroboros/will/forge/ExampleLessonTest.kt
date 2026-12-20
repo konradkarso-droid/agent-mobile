@@ -130,4 +130,62 @@ class ExampleLessonTest {
         assertFalse(result.lessonApplied)
         assertNull(result.stop)
     }
+
+    @Test fun renameAndSpacingKeepTheCurrentDraftAndSkipOnlyTheRepairRequest() = runBlocking {
+        play()
+        val saved = lesson.readText()
+        assertTrue(lesson.length() in 1L..1024L)
+        val variants = listOf(
+            "fun clampScore( n2:Int ):Int=n2.coerceIn(0,99)",
+            "fun clampScore(score:Int):Int =\n    score.coerceIn(0,99)",
+            bad.replace("score", "coerceIn"),
+        )
+        for (code in variants) {
+            val result = play(task.replace("137", "138"), first = code, repair = "error")
+            assertEquals(1, calls)
+            assertEquals(2, result.attempts)
+            assertNull(result.stop)
+            assertTrue(result.lessonApplied)
+            assertTrue("Совпало выражение" in result.learning.orEmpty())
+            assertEquals(1, result.controlMatches)
+            assertEquals(code.replace("99", "100"), result.draft)
+            assertEquals(saved, lesson.readText())
+        }
+        val contrary = play(task.replace("137 → 100", "137 → 99"), first = variants.first())
+        assertFalse(contrary.lessonApplied)
+        assertEquals(ForgeRun.Stop.SAMPLES, contrary.stop)
+        assertFalse(lesson.exists())
+    }
+
+    @Test fun changedSymbolsOperatorsOrConstantsNeverBorrowTheNumber() = runBlocking {
+        play()
+        val saved = lesson.readText()
+        for (code in listOf(bad.replace("clampScore", "other"), bad.replace("99", "97"),
+            bad.replace("0, 99", "1, 99"), bad.replace("score.", "(-score)."),
+            bad.replace("score.coerceIn(0, 99)", "minOf(score, 99)"))) {
+            val result = play(first = code, repair = code)
+            assertFalse(result.lessonApplied)
+            assertEquals(2, calls)
+            assertEquals(saved, lesson.readText())
+        }
+        assertNull(IntExamples.pattern(bad + "\nfun extra(x:Int) = x", 0))
+        assertNull(IntExamples.pattern("fun f(x:Int) = x / x", 0))
+        assertNotEquals(IntExamples.pattern("fun f(x:Int) = x + 1", 1),
+            IntExamples.pattern("fun f(y:Int) = y - 1", 1))
+    }
+
+    @Test fun oldRecordWorksOnlyForExactMatchAndWrongOrdinalCannotEditAnotherNumber() = runBlocking {
+        play()
+        val changed = bad.replace("score", "n")
+        val row = JSONObject(lesson.readText())
+        row.put("ordinal", 0)
+        lesson.writeText(row.toString())
+        assertFalse(play(first = changed, repair = changed).lessonApplied)
+        assertEquals(2, calls)
+        for (key in listOf("pattern", "fixedPattern", "ordinal")) row.remove(key)
+        lesson.writeText(row.toString())
+        assertFalse(play(first = changed, repair = changed).lessonApplied)
+        assertTrue(play().lessonApplied)
+        assertEquals(1, calls)
+    }
 }

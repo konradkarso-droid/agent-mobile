@@ -31,9 +31,13 @@ internal class ExampleLesson private constructor(
     private var original: String? = null
     private var suggestion: String? = null
     private var pending: JSONObject? = null
+    private var byPattern = false
     private var applied = false
     private var revoked = false
     private var status: String? = null
+
+    private fun pattern(code: String): String? =
+        IntExamples.pattern(code, spec.examples.first().input)?.let(ForgeIntake::checklistRef)
 
     /** Холодный старт тоже читает ровно одну небольшую запись, без обхода истории. */
     fun inspect(code: String) {
@@ -42,18 +46,28 @@ internal class ExampleLesson private constructor(
         try {
             require(file.length() in 1L..1024L)
             val row = JSONObject(file.readText())
-            if (row.getString("scope") != scope || row.getString("before") != ForgeIntake.checklistRef(code)) return
-            val position = row.getInt("position")
+            if (row.getString("scope") != scope) return
+            val exact = row.getString("before") == ForgeIntake.checklistRef(code)
             val replacement = row.getString("number")
             require(replacement.length in 1..10 && literal.matches(replacement))
-            val part = requireNotNull(literal.findAll(code).firstOrNull { it.range.first == position })
+            val parts = literal.findAll(code)
+            val part = if (exact) {
+                val position = row.getInt("position")
+                parts.firstOrNull { it.range.first == position }
+            } else {
+                // Старый урок без отпечатков допускает лишь точное совпадение.
+                if (!row.has("pattern") || row.getString("pattern") != pattern(code)) return
+                parts.elementAtOrNull(row.getInt("ordinal"))
+            } ?: return
             val revised = code.replaceRange(part.range, replacement)
-            require(row.getString("after") == ForgeIntake.checklistRef(revised))
+            if (exact) require(row.getString("after") == ForgeIntake.checklistRef(revised))
+            else require(row.getString("fixedPattern") == pattern(revised))
             val now = IntExamples.check(revised, all) ?: return
             if (now.failures.isNotEmpty()) {
                 revoke("новый контрпример")
                 return
             }
+            byPattern = !exact
             suggestion = revised
             status = "Прошлая замена числа прошла повторную сверку"
         } catch (_: Exception) {
@@ -64,7 +78,8 @@ internal class ExampleLesson private constructor(
     /** Вызывается только при расхождении на открытой паре после чистой компиляции. */
     fun take(): String? = suggestion?.also {
         applied = true
-        status = "Применена прошлая замена числа без вызова модели ремонта"
+        val match = if (byPattern) "Совпало выражение" else "Совпал исходник"
+        status = "$match · замена числа без вызова модели ремонта"
     }
 
     private fun revoke(reason: String) {
@@ -108,6 +123,7 @@ internal class ExampleLesson private constructor(
         return JSONObject().put("scope", scope).put("run", dir.name)
             .put("before", ForgeIntake.checklistRef(before)).put("after", ForgeIntake.checklistRef(after))
             .put("position", a[i].range.first).put("number", b[i].value)
+            .put("ordinal", i).put("pattern", pattern(before)).put("fixedPattern", pattern(after))
     }
 
     /** Публикуем только после записи итогового отчёта. Повтор урока его не усиливает. */
