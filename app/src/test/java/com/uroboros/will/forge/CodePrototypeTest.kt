@@ -140,4 +140,51 @@ class CodePrototypeTest {
         assertEquals("x",last("z"))
         assertEquals("x", LocalContinuation().rank(prediction,"<START>"))
     }
+
+    @Test fun onlyMissingDeclarationIsRequested() = runBlocking {
+        var calls = 0
+        val suffix = fixed.removePrefix(input.initialDraft)
+        val wiring = ForgeWiring({ text ->
+            if (text == input.initialDraft)
+                CompileResult.CompileFailure("", "uroboros_tote/s.kt:12:26: error: unresolved reference 'LexemeSpectrum'.", 1)
+            else {
+                assertEquals(input.initialDraft + "\n" + suffix, text)
+                CompileResult.Success("")
+            }
+        }, { _, _ -> error("лишний вызов") }).apply {
+            observeRepair = { system, request ->
+                calls++
+                assertEquals(ForgeRepair.PREFIX_SYSTEM, system)
+                assertFalse(request.contains("fun rank"))
+                CodePrototype.Draft(suffix, signal)
+            }
+        }
+        val result = wiring.runArchived(folder.root, input, { true }) {}
+        assertEquals(1, calls)
+        assertTrue(result.compiled)
+        assertEquals(2, result.attempts)
+        assertTrue(ForgeArchive.history(folder.root).single().describe().contains("int8"))
+    }
+
+    @Test fun cannotSmuggleOtherDeclarationsOrChangeInput() {
+        val suffix = fixed.removePrefix(input.initialDraft)
+        assertNull(ForgeRepair.appendSpectrum(input.initialDraft, suffix+"\nfun extra() = 0"))
+        assertNull(ForgeRepair.appendSpectrum(input.initialDraft, suffix.replace("String?", "Int")))
+        val errors = listOf(ForgeRepair.ForgeError("s.kt", 12, 26, "Unresolved reference: LexemeSpectrum"))
+        assertFalse(ForgeRepair.missingSpectrum(id, input.initialDraft + " ", errors))
+        assertFalse(ForgeRepair.missingSpectrum("another", input.initialDraft, errors))
+        assertFalse(ForgeRepair.missingSpectrum(id, input.initialDraft, emptyList()))
+    }
+
+    @Test fun rejectedResponseExplainsReasonWithoutSavingOutput() = runBlocking {
+        val wiring = ForgeWiring({ CompileResult.CompileFailure("", "e: /tmp/c.kt:1:2 unresolved reference",1) },
+            { _, _ -> error("лишний вызов") }).apply {
+            observeRepair = { _, _ -> CodePrototype.Draft(null, reason = "модель не загружена") }
+        }
+        val result = wiring.runArchived(folder.root,input,{true}) {}
+        assertEquals("модель не загружена", result.stopReason)
+        assertTrue(ForgeArchive.history(folder.root).single().describe().contains("модель не загружена"))
+        assertEquals(1, result.attempts)
+        assertNotEquals(ForgeRepair.rejection("  ", fixed), ForgeRepair.rejection(fixed, fixed))
+    }
 }

@@ -121,8 +121,7 @@ object ForgeRun {
             val revised = repair(prompt)
             if (revised != null && !fitsDraft(revised))
                 return finish(Stop.SIZE, "кандидат ремонта превышает $MAX_DRAFT_BYTES байт UTF-8; не испытан")
-            if (!ForgeRepair.isRepairCandidate(revised, report.draft))
-                return finish(Stop.REPAIR_STOPPED, "ремонт не вернул новый Kotlin-черновик по схеме")
+            ForgeRepair.rejection(revised, report.draft)?.let { return finish(Stop.REPAIR_STOPPED, it) }
             candidate = checkNotNull(revised)
         }
     }

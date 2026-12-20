@@ -141,6 +141,8 @@ internal class ForgeArchive private constructor(val dir: File) {
         } else {
             val row = json("report.json")
             appendLine(row.getString("state") + if (row.isNull("stop")) "" else " · " + row.getString("stop"))
+            if (row.optString("stop") == "REPAIR_STOPPED" && !row.isNull("reason"))
+                appendLine(row.getString("reason"))
             row.optJSONArray("samples")?.let { samples ->
                 for (i in 0 until samples.length()) appendLine("Модель замен · " + samples.getString(i))
             }

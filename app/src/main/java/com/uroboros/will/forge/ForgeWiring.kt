@@ -43,6 +43,7 @@ class ForgeWiring internal constructor(
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
+        var refusal: String? = null
         val recording = ForgeWiring({ draft ->
             val n = withContext(Dispatchers.IO) {
                 val attempt = archive.before(draft)
@@ -55,17 +56,32 @@ class ForgeWiring internal constructor(
             result
         }, { prompt, material ->
             val observer = observeRepair
-            if (observer == null) infer(prompt, material)
-            else observer(prompt, material).also { capture = it }.text
+            val short = ForgeRepair.missingSpectrum(input.intake.orderId, input.initialDraft, latest?.errors.orEmpty())
+            val system = if (short) ForgeRepair.PREFIX_SYSTEM else prompt
+            val request = if (short) ForgeRepair.PREFIX_REQUEST else material
+            val answer = observer?.invoke(system, request)
+                ?: CodePrototype.Draft(infer(system, request))
+            val text = answer.text
+            if (text == null) refusal = answer.reason
+            val revised = if (short && text != null) {
+                ForgeRepair.appendSpectrum(input.initialDraft, text).also {
+                    if (it == null) refusal = ForgeRepair.rejection(text, input.initialDraft)
+                        ?: "ответ не совпал с контрактом LexemeSpectrum"
+                }
+            } else text
+            capture = answer.copy(text = revised)
+            revised
         }).also { it.newStudy = newStudy }
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
                 input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER)
-            latest = result
+            val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
+                result.copy(stopReason = refusal) else result
+            latest = shown
             state = "FINISHED"
-            return result
+            return shown
         } catch (e: CancellationException) {
             state = "CANCELLED"
             throw e
