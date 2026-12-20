@@ -62,7 +62,7 @@ object ForgeRun {
             "Локальное ядро · узлов $nodes · отсев $rejected · без запроса модели"
     }
 
-    enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE, SAMPLES }
+    enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE, SAMPLES, GENERATION }
     enum class Compilation { NOT_STARTED, RUNNING, SUCCEEDED, FAILED, UNRECOGNIZED, REFUSED }
 
     // Тот же уже объявленный (не измеренный) бюджет компонента, а не новый порог.
@@ -87,7 +87,11 @@ object ForgeRun {
         textFoldStudy: Boolean = false,
         coreOrder: LocalOrder? = null,
         firstProbe: ShortlistProbe? = null,
+        task: String? = null,
+        author: (suspend (String, String) -> String?)? = null,
     ): ForgeReport {
+        require((task == null) == (author == null))
+        require(task == null || (initialDraft.isEmpty() && !textFoldStudy && coreOrder == null && repair == null))
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
             if (stagedOrder) ForgeGates.stages(designMd).refused +
@@ -96,7 +100,7 @@ object ForgeRun {
         val checkFold = coreOrder == LocalOrder.TEXT_FOLD || (coreOrder == null && textFoldStudy)
         val fits = fitsDraft(initialDraft)
         var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "",
-            attemptLimit = if (coreOrder != null || repair == null) 1 else ForgeRepair.MAX_ATTEMPTS)
+            attemptLimit = if (coreOrder != null || (repair == null && author == null)) 1 else ForgeRepair.MAX_ATTEMPTS)
         fun finish(stop: Stop? = null, reason: String? = null): ForgeReport {
             report = report.copy(stop = stop, stopReason = reason)
             onReport(report)
@@ -109,6 +113,18 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
+        if (task != null && author != null) {
+            if (!ForgeRepair.validTask(task)) return finish(Stop.GENERATION, "Некорректная задача Kotlin")
+            if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к созданию кода")
+            report = report.copy(samples = listOf("Создание первого черновика по задаче"))
+            onReport(report)
+            val first = ForgeRepair.code(author(ForgeRepair.CREATE, task))
+            if (first != null && !fitsDraft(first)) return finish(Stop.SIZE, "первый ответ больше $MAX_DRAFT_BYTES байт")
+            ForgeRepair.taskRejection(first)?.let { return finish(Stop.GENERATION, it) }
+            candidate = checkNotNull(first)
+            report = report.copy(draft = candidate, samples = listOf("Первый черновик получен от модели"))
+            onReport(report)
+        }
         if (coreOrder != null) {
             if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к локальному поиску")
             val local = coreOrder.prepare(initialDraft, firstProbe)
@@ -155,6 +171,20 @@ object ForgeRun {
                 else finish(Stop.REPAIR_DISABLED, "Локальный заказ не вызывает модель")
             if (mismatch != null && report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                 return finish(Stop.SAMPLES, "После ремонта осталось расхождение")
+            if (task != null && author != null) {
+                if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
+                    return finish(Stop.LIMIT, "После ремонта остались ошибки компиляции")
+                val request = ForgeRepair.taskRepair(task, candidate, errors)
+                    ?: return finish(Stop.REPAIR_STOPPED, "Полный исходник с задачей и ошибками не помещается в запрос")
+                if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к ремонту")
+                report = report.copy(samples = report.samples + "Ремонт по диагностике kotlinc")
+                onReport(report)
+                val fixed = ForgeRepair.code(author(ForgeRepair.FIX, request))
+                if (fixed != null && !fitsDraft(fixed)) return finish(Stop.SIZE, "ремонт превысил бюджет исходника")
+                ForgeRepair.taskRejection(fixed, candidate)?.let { return finish(Stop.REPAIR_STOPPED, it) }
+                candidate = checkNotNull(fixed)
+                continue
+            }
             if (repair == null) return finish(Stop.REPAIR_DISABLED, "ремонт выключен")
             if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                 return finish(Stop.LIMIT, "исчерпан потолок попыток")

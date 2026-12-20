@@ -10,6 +10,7 @@ import com.uroboros.util.PromptBudget
  */
 internal object ForgeAdmission {
     const val FILE_ORDER = "forge-file"
+    const val TASK_ORDER = "forge-kotlin"
 
     fun selectedFile(bytes: ByteArray): String {
         require(bytes.size in 1..ForgeRun.MAX_DRAFT_BYTES) { "Ожидается от 1 до 6000 байт Kotlin" }
@@ -30,6 +31,7 @@ internal object ForgeAdmission {
         val plan: List<String>,
         val pending: List<String>,
         val dependencies: List<Dependency> = emptyList(),
+        val task: String? = null,
     ) {
         val designMd get() = intake.designMd
     }
@@ -40,7 +42,11 @@ internal object ForgeAdmission {
     /** Сначала условия входа, только затем порядок и точный черновик. */
     fun read(id: String, asset: (String) -> String) = read(id, null, asset)
 
-    fun read(id: String, selected: String?, asset: (String) -> String): Input {
+    fun read(id: String, selected: String?, asset: (String) -> String) = read(id, selected, null, asset)
+
+    fun read(id: String, selected: String?, task: String?, asset: (String) -> String): Input {
+        require((id == TASK_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
+        if (task != null) require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
         val local = id == FILE_ORDER
         require(local == (selected != null)) {
             if (local) "Выберите файл .kt через «+» в чате" else "Подмена исходника этого заказа запрещена"
@@ -71,7 +77,11 @@ internal object ForgeAdmission {
             source == "Selected.kt" && files.isEmpty() && check.dependencies.isEmpty()) {
             "Ожидается изолированный файл без изменений проекта"
         }
-        val uncovered = ForgeGates.auditUncovered(map, if (local) emptyList() else files + source)
+        if (task != null) require(record.draftOrigin == ForgeIntake.Origin.MODEL &&
+            source == "Generated.kt" && files.isEmpty() && check.dependencies.isEmpty()) {
+            "Построение допускает только отдельный Kotlin-файл"
+        }
+        val uncovered = ForgeGates.auditUncovered(map, if (local || task != null) emptyList() else files + source)
         require(uncovered.isEmpty()) { "Слой не объявлен: ${uncovered.joinToString()}" }
 
         val plan = requireNotNull(ChecklistGraph.design(ChecklistGraph.parse(record.designMd))) {
@@ -79,6 +89,8 @@ internal object ForgeAdmission {
         }
         val missing = ForgeIntake.missing(record, ForgeIntake.Stage.DRAFT, plan = plan)
         require(missing.isEmpty()) { missing.joinToString("\n") }
+        // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
+        if (task != null) return Input(record, map, files, "", material, source, plan, stages.pending, task = task)
         val draft = if (selected != null) {
             require('\u0000' !in selected) { "Ожидается текст Kotlin" }
             selected
