@@ -17,6 +17,12 @@ import androidx.room.Query
 @Dao
 interface MirrorDao {
 
+    /** В выборке исследования не нужны открытые окна. */
+    @Query("SELECT * FROM mirror WHERE fulfilledAt IS NOT NULL OR repliesSeen >= :window " +
+        "ORDER BY nightAt DESC, id DESC LIMIT :limit")
+    suspend fun settled(window: Int, limit: Int): List<MirrorVariant>
+
+
     /** Варианты одной ночи — одной вставкой. */
     suspend fun insertAll(variants: List<MirrorVariant>) = insertRows(
         variants.map {

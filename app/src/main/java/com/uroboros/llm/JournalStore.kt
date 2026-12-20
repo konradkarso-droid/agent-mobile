@@ -55,6 +55,11 @@ class JournalStore(context: Context) : ArchiveTexts {
 
     private val archiveDao = db.journalArchiveDao()
 
+    internal suspend fun latestForStudy(limit: Int) = gate.withLock {
+        withContext(Dispatchers.IO) { dao.latestForStudy(limit).asReversed() }
+    }
+
+
     /**
      * Очередь обращений к базе ленты.
      *

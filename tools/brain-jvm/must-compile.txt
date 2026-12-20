@@ -64,6 +64,7 @@ initiative/InitiativeDecision.kt
 initiative/InitiativeHolder.kt
 initiative/InitiativeSource.kt
 initiative/InitiativeTally.kt
+initiative/LocalStudy.kt
 initiative/TellSource.kt
 llm/AdapterFile.kt
 llm/BibleSoftWall.kt
