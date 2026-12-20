@@ -61,7 +61,8 @@ class ForgeWiring internal constructor(
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
-                input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true)
+                input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
+                textFoldStudy = input.intake.orderId == Counterexamples.ORDER)
             latest = result
             state = "FINISHED"
             return result
@@ -82,12 +83,14 @@ class ForgeWiring internal constructor(
         cooled: suspend () -> Boolean,
         onReport: (ForgeRun.ForgeReport) -> Unit = {},
         stagedOrder: Boolean = false,
+        textFoldStudy: Boolean = false,
     ): ForgeRun.ForgeReport {
-        val study = newStudy?.invoke()
+        val study = if (textFoldStudy) null else newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
             stagedOrder = stagedOrder,
+            textFoldStudy = textFoldStudy,
             compile = { draft ->
                 when (val result = compile(draft)) {
                     is CompileResult.Success -> null
@@ -98,10 +101,14 @@ class ForgeWiring internal constructor(
                 }
             },
             beforeCompile = cooled,
-            repair = { prompt ->
+            repair = repairExample@ { prompt ->
                 if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
                 else {
                     val failed = latest
+                    if (textFoldStudy && failed?.compiled == true) {
+                        val request = "$material $prompt"
+                        return@repairExample if (PromptBudget.fits(request)) infer(Counterexamples.INSTRUCTION, request) else null
+                    }
                     val hint = if (study != null && failed != null && failed.errors.isNotEmpty())
                         study.prior(failed.draft, failed.errors.map { it.message }) else null
                     val enriched = hint?.let { "$it\n$prompt" }?.takeIf { PromptBudget.fits(it) } ?: prompt

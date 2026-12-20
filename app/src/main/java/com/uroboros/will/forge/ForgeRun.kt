@@ -29,9 +29,11 @@ object ForgeRun {
         /** Последний stderr вызова, включая аномалию; errors относятся к сохранённому черновику. */
         val diagnosticLog: String? = null,
         val learning: String? = null,
+        /** Только ограниченная модель замен. Сборку и реальный запуск не подменяет. */
+        val samples: List<String> = emptyList(),
     )
 
-    enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE }
+    enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE, SAMPLES }
     enum class Compilation { NOT_STARTED, RUNNING, SUCCEEDED, FAILED, UNRECOGNIZED, REFUSED }
 
     // Тот же уже объявленный (не измеренный) бюджет компонента, а не новый порог.
@@ -53,6 +55,7 @@ object ForgeRun {
         repair: (suspend (String) -> String?)? = null,
         onReport: (ForgeReport) -> Unit = {},
         stagedOrder: Boolean = false,
+        textFoldStudy: Boolean = false,
     ): ForgeReport {
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
@@ -73,7 +76,7 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
-        // Единственный выход по потолку — после подтверждённой ошибки и до ремонта.
+        // Лимит общий для ошибок компиляции и учебного расхождения.
         while (true) {
             if (!beforeCompile()) return finish(Stop.COOLING, "компиляция остановлена тепловым гейтом")
             report = report.copy(attempts = report.attempts + 1, compilation = Compilation.RUNNING)
@@ -98,12 +101,22 @@ object ForgeRun {
                 draftTested = true, diagnosticLog = log,
                 compilation = if (log == null) Compilation.SUCCEEDED else Compilation.FAILED,
             )
+            val mismatch = if (log == null && textFoldStudy) {
+                val check = Counterexamples.check(candidate)
+                val label = check?.describe() ?: "TextFold · форма не поддерживается"
+                report = report.copy(samples = report.samples + "Попытка ${report.attempts} · $label")
+                if (check == null) return finish(Stop.SAMPLES, "Сопоставить текст с образцом не удалось")
+                check.failures.firstOrNull()
+            } else null
             onReport(report)
-            if (log == null) return finish()
+            if (log == null && mismatch == null) return finish()
+            if (mismatch != null && report.attempts >= ForgeRepair.MAX_ATTEMPTS)
+                return finish(Stop.SAMPLES, "После ремонта осталось расхождение")
             if (repair == null) return finish(Stop.REPAIR_DISABLED, "ремонт выключен")
             if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                 return finish(Stop.LIMIT, "исчерпан потолок попыток")
-            val prompt = ForgeRepair.repairPrompt(report.errors, report.draft, report.attempts)
+            val prompt = if (mismatch != null) Counterexamples.prompt(mismatch, report.draft)
+                else ForgeRepair.repairPrompt(report.errors, report.draft, report.attempts)
                 ?: return finish(Stop.REPAIR_STOPPED, "не получен промпт ремонта")
             val revised = repair(prompt)
             if (revised != null && !fitsDraft(revised))

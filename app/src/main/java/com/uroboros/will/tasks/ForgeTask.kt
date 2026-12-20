@@ -88,7 +88,7 @@ internal class ForgeTask(
             }
             val tote = ToteEngine<ForgeRun.ForgeReport?>(
                 test = StepTest { report ->
-                    val success = report?.let { it.compiled && it.refused.isEmpty() } == true
+                    val success = report?.let { it.compiled && it.stop == null && it.refused.isEmpty() } == true
                     StepOutcome(success, success, report?.stop?.name ?: "forge",
                         detail = report?.let { (it.refused + listOfNotNull(it.stopReason)).joinToString("; ") }.orEmpty(), awaitingFirstAttempt = report == null)
                 },

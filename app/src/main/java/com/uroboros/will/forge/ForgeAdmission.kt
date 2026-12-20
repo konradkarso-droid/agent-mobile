@@ -57,6 +57,11 @@ internal object ForgeAdmission {
         require(record.draftOrigin == ForgeIntake.Origin.TEMPLATE) { "Ожидается исходник из сборки (TEMPLATE)" }
         val draft = asset("$id.kt")
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
+        if (id == Counterexamples.ORDER) {
+            require(source == "util/TextFold.kt" && ForgeIntake.checklistRef(draft) == Counterexamples.FIXTURE) {
+                "Изменился учебный шаблон TextFold"
+            }
+        }
         return Input(record, map, files, draft, material, source, plan, stages.pending)
     }
 }
