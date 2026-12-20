@@ -41,6 +41,7 @@ private fun inspect(file: File, expected: ByteArray) {
 fun main(args: Array<String>) {
     try {
         when {
+            args.contentEquals(arrayOf("python-spectrum")) -> PackedSpectrum.run()
             args.isEmpty() || args.contentEquals(arrayOf("demo")) -> {
                 val phone = local(ForgeCore.Profile.MOBILE)
                 val desktop = local(ForgeCore.Profile.DESKTOP)
