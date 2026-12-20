@@ -53,8 +53,8 @@ internal object IntExamples {
 
     private val token = Regex("""[A-Za-z_][A-Za-z_0-9]*|[0-9]+|[(){}:.,=+*/;%-]""")
 
-    fun check(code: String, cases: List<Case>): Check? {
-        if (cases.size !in 1..12 || code.length > 2048 || "++" in code || "--" in code) return null
+    private fun words(code: String): List<String>? {
+        if (code.length > 2048 || "++" in code || "--" in code) return null
         val words = mutableListOf<String>()
         var pos = 0
         while (pos < code.length) {
@@ -66,6 +66,27 @@ internal object IntExamples {
         }
         // Перенос в блоке может начать следующее выражение после return.
         if ("{" in words && code.substringAfter('{').substringBefore('}').trim().any { it == '\n' || it == '\r' }) return null
+        return words
+    }
+
+    /** Нормализуем лишь объявление и чтения единственного параметра. Имя
+     * функции, числа, знаки и имена вызываемых методов сохраняются. */
+    fun pattern(code: String, input: Int): String? {
+        val words = words(code) ?: return null
+        val marked = words.toMutableList()
+        return try {
+            Reader(words, input) { marked[it] = "@" }.read()
+            marked.joinToString("\u0000")
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: ArithmeticException) {
+            null
+        }
+    }
+
+    fun check(code: String, cases: List<Case>): Check? {
+        if (cases.size !in 1..12) return null
+        val words = words(code) ?: return null
         return try {
             Check(cases.size, cases.mapNotNull { sample ->
                 val value = Reader(words, sample.input).read()
@@ -78,7 +99,10 @@ internal object IntExamples {
         }
     }
 
-    private class Reader(private val words: List<String>, private val value: Int) {
+    private class Reader(
+        private val words: List<String>, private val value: Int,
+        private val onParameter: ((Int) -> Unit)? = null,
+    ) {
         private var pos = 0
         private lateinit var parameter: String
 
@@ -97,6 +121,7 @@ internal object IntExamples {
             name()
             requireToken("(")
             parameter = name()
+            onParameter?.invoke(pos - 1)
             requireToken(":")
             requireToken("Int")
             requireToken(")")
@@ -139,7 +164,7 @@ internal object IntExamples {
             val negative = take("-")
             var n = when {
                 take("(") -> expression(depth + 1).also { requireToken(")") }
-                take(parameter) -> value
+                take(parameter) -> { onParameter?.invoke(pos - 1); value }
                 words.getOrNull(pos)?.firstOrNull()?.isDigit() == true -> next().toInt()
                 else -> {
                     val math = take("kotlin")
