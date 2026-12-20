@@ -290,6 +290,8 @@ class FakeStickerDao : StickerDao {
         return answer(id)
     }
     override suspend fun getRecent(limit: Int): List<Sticker> = unprepared("getRecent")
+    override suspend fun forDreamStudy(limit: Int, chars: Int, anchors: List<Long>): List<Sticker> =
+        unprepared("forDreamStudy")
     override suspend fun search(query: String, limit: Int): List<Sticker> = unprepared("search")
     override suspend fun getPendingReview(): List<Sticker> = unprepared("getPendingReview")
     override suspend fun clearReviewPending(id: Long) = unprepared("clearReviewPending")
