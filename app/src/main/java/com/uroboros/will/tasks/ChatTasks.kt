@@ -81,11 +81,13 @@ internal class ChatTasks(
         appStatus.value = display(row)
     }
 
-    private fun record(row: JSONObject, tool: String, outcome: String) {
+    private fun record(row: JSONObject, tool: String, outcome: String,
+                       startedWith: String? = null, suggested: String? = null) {
         val events = row.getJSONArray("events")
         val id = listOf(row.getString("id"), row.optInt("version"), row.getJSONArray("results").length(),
             row.optInt("attempts"), tool, outcome).joinToString("/")
-        TaskReview.record(events, id, tool, outcome)
+        TaskReview.record(events, id, tool, outcome, row.getString("id"),
+            startedWith?.takeIf { it == modelId() }, suggested)
     }
 
     // Шаг A: заказ пока не читается из репозитория. Не реконструируем его из ленты
@@ -153,7 +155,7 @@ internal class ChatTasks(
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old, includeIntake = true), TaskReview.hint(old.getJSONArray("events")), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
+                "status" -> return listOf(status(old, includeIntake = true), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
                 "cancel" -> {
                     old.put("version", old.optInt("version") + 1)
                     TaskTrajectory.interrupt(old)
@@ -349,14 +351,19 @@ internal class ChatTasks(
             if (!checkpoint()) return
         }
         if (!row.has("plan")) {
-            val instruction = TaskReview.CHECK + " " + TaskReview.hint(row.getJSONArray("events")) + " Составь план для текстового поручения. Верни только JSON-массив из 1–3 объектов " +
+            val instructions = " Составь план для текстового поручения. Верни только JSON-массив из 1–3 объектов " +
                 "Если поручение невозможно этими инструментами, верни пустой массив. Сохрани ограничения пользователя. Верни объекты с полями tool и goal. goal — конкретный ожидаемый результат. Инструменты: memory (найти прежние сведения), " +
                 "write (подготовить текст по поручению). Последний пункт write даёт весь ответ. " +
                 (if (queries.isEmpty()) "Интернет для этого поручения недоступен." else "Добавь по пункту web для каждой темы по порядку: ${queries.joinToString()}.")
             var plan = ChatTaskPlan.searchAndWrite(request, queries)
             var raw: String? = null
+            var planningModel: String? = null
+            var suggested: String? = null
             if (plan == null) {
                 if (!cooled()) return
+                planningModel = modelId()
+                suggested = TaskReview.select(row.getJSONArray("events"), id, planningModel, queries.isNotEmpty())
+                val instruction = TaskReview.CHECK + " " + TaskReview.hint(suggested) + instructions
                 raw = infer(instruction, JSONObject().put("поручение", request).put("контекст", row.getString("context")).toString())
                 plan = raw?.let { ChatTaskPlan.validate(it, queries.size) }
                 // Ремонт вместо немедленного отказа: один целевой второй проход,
@@ -366,17 +373,17 @@ internal class ChatTasks(
                     val raw2 = infer(ChatTaskPlan.repairInstruction(raw, queries.size),
                         JSONObject().put("поручение", request).toString())
                     plan = raw2?.let { ChatTaskPlan.validate(it, queries.size) }
-                    if (plan != null) raw = raw2
+                    raw = raw2
                 }
             }
             if (plan == null) {
                 synchronized(this) { if (current()) {
-                    if (raw != null) record(row, "plan", "missing")
+                    if (raw != null) record(row, "plan", "missing", planningModel, suggested)
                     pause(key, row, "Не получился проверяемый короткий план.", false)
                 } }
                 return
             }
-            record(row, "plan", "ok")
+            record(row, "plan", "ok", planningModel, suggested)
             row.put("queries", JSONArray(queries)).put("plan", plan)
             if (!checkpoint()) return
         }
@@ -403,9 +410,11 @@ internal class ChatTasks(
             val goal = step.getString("goal")
             val tool = step.getString("tool")
             var localMiss = false
+            var clarified = false
             var operated = false
             var thermalDenied = false
-            val trajectoryId = TaskTrajectory.begin(row, index, tool, watchdog.zone.value.name, modelReady(), modelId())
+            val stepModel = modelId()
+            val trajectoryId = TaskTrajectory.begin(row, index, tool, watchdog.zone.value.name, modelReady(), stepModel)
             // Если ставка не сохранена, не начинаем новый вызов. Старые ворота
             // остаются единственным разрешением; это тот же штатный checkpoint.
             if (!checkpoint()) return
@@ -445,7 +454,10 @@ internal class ChatTasks(
                             }
                             when {
                                 local != null -> local
-                                clarification != null -> "Уточнение человека: $clarification"
+                                clarification != null -> {
+                                    clarified = true
+                                    "Уточнение человека: $clarification"
+                                }
                                 webFollows -> {
                                     localMiss = true
                                     "В локальной памяти нет ответа на «$goal». Следующий источник — согласованный веб-поиск."
@@ -481,7 +493,7 @@ internal class ChatTasks(
                                 if (!safe() || !current()) break
                                 if (verdict == "1") return@StepOperate draft
                                 if (verdict != "0") break
-                                record(row, "write", "missing")
+                                record(row, "write", "missing", stepModel)
                                 if (row.optBoolean("repair")) break
                                 row.put("repair", true).remove("draft")
                                 if (!checkpoint()) break
@@ -501,14 +513,19 @@ internal class ChatTasks(
                     val actual = if (!operated || thermalDenied || !safe())
                         ActionTrajectory.Outcome.INTERRUPTED else ActionTrajectory.Outcome.UNCONFIRMED
                     TaskTrajectory.finish(row, trajectoryId, actual, watchdog.zone.value.name, modelId())
-                    if (safe() && modelReady() && tool != "write") record(row, tool, "missing")
+                    if (actual.measured && modelReady() && tool != "write") record(row, tool, "missing", stepModel)
                     pause(key, row.put("ask", tool == "memory"),
                     if (tool == "memory") "Что именно нужно вспомнить для пункта «$goal»?" else "Пункт «$goal» остался без подтверждённого результата.", !safe() || !modelReady()) } }
                 return
             }
             TaskTrajectory.finish(row, trajectoryId, if (localMiss) ActionTrajectory.Outcome.FALLBACK
                 else ActionTrajectory.Outcome.CONFIRMED, watchdog.zone.value.name, modelId())
-            record(row, tool, if (localMiss) "missing" else "ok")
+            // Уточнение позволяет продолжить, но не показывает, что сработала память.
+            record(row, tool, when {
+                clarified -> "clarified"
+                localMiss -> "missing"
+                else -> "ok"
+            }, stepModel)
             results.put(value)
             row.remove("draft")
             row.remove("repair")
