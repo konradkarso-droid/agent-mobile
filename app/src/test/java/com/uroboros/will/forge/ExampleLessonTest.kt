@@ -18,7 +18,13 @@ class ExampleLessonTest {
     private val bad = "fun clampScore(score: Int): Int = score.coerceIn(0, 99)"
     private val good = bad.replace("99", "100")
     private val id = ForgeAdmission.TASK_ORDER
-    private val lesson get() = File(folder.root, "forge/$id/int-lesson-v1.json")
+    private val lesson get() = File(folder.root, "forge/$id/${LessonBook.FILE}")
+    private val old get() = File(lesson.parentFile, LessonBook.LEGACY)
+    private fun book() = LessonBook.read(File(lesson.parentFile, "probe"))
+    private fun assertRevoked() {
+        assertTrue(book().accepted.isEmpty())
+        assertEquals(1, book().rejected.size)
+    }
     private val root = listOf(File("."), File("..")).first { File(it, "CHECKLIST.md").isFile }
     private fun input(text: String, revision: Char = 'a') = ForgeAdmission.read(id, null, text) {
         when (it) {
@@ -87,9 +93,12 @@ class ExampleLessonTest {
         assertEquals(ForgeRun.Stop.SAMPLES, clash.stop)
         assertEquals(0, clash.controlMatches)
         assertFalse(clash.lessonApplied)
-        assertFalse(lesson.exists())
-        assertNull(play().stop)
+        assertRevoked()
+        val repeated = play()
+        assertNull(repeated.stop)
         assertEquals(2, calls)
+        assertTrue("ранее отозвана" in repeated.learning.orEmpty())
+        assertRevoked()
     }
 
     @Test fun noTrainingOnHeldOutAnswerOrCompilerDiagnostic() = runBlocking {
@@ -119,7 +128,7 @@ class ExampleLessonTest {
         assertTrue(failed.lessonApplied)
         assertFalse(failed.compiled)
         assertNull(failed.controlMatches)
-        assertFalse(lesson.exists())
+        assertRevoked()
     }
 
     @Test fun corruptLessonFallsBackToModel() = runBlocking {
@@ -154,7 +163,7 @@ class ExampleLessonTest {
         val contrary = play(task.replace("137 → 100", "137 → 99"), first = variants.first())
         assertFalse(contrary.lessonApplied)
         assertEquals(ForgeRun.Stop.SAMPLES, contrary.stop)
-        assertFalse(lesson.exists())
+        assertRevoked()
     }
 
     @Test fun changedSymbolsOperatorsOrConstantsNeverBorrowTheNumber() = runBlocking {
@@ -177,19 +186,117 @@ class ExampleLessonTest {
     @Test fun oldRecordWorksOnlyForExactMatchAndWrongOrdinalCannotEditAnotherNumber() = runBlocking {
         play()
         val changed = bad.replace("score", "n")
-        val row = JSONObject(lesson.readText())
+        val row = book().accepted.single().json()
+        assertTrue(lesson.delete())
         row.put("ordinal", 0)
-        lesson.writeText(row.toString())
+        old.writeText(row.toString())
         assertFalse(play(first = changed, repair = changed).lessonApplied)
         assertEquals(2, calls)
         for (key in listOf("pattern", "fixedPattern", "ordinal")) row.remove(key)
-        lesson.writeText(row.toString())
+        old.writeText(row.toString())
         assertFalse(play(first = changed, repair = changed).lessonApplied)
         assertTrue(play().lessonApplied)
         assertEquals(1, calls)
     }
 
-    private enum class Memory { EMPTY, EXACT, PATTERN }
+    @Test fun independentLessonsSurviveRestartAndSelectiveRevocation() = runBlocking {
+        play()
+        val second = bad.replace("99", "98")
+        play(first = second)
+        assertEquals(2, book().accepted.size)
+        assertTrue(play().lessonApplied)
+        assertTrue(play(first = second.replace("score", "n2")).lessonApplied)
+        val contrary = task.replace("137 → 100", "137 → 99")
+        assertFalse(play(contrary).lessonApplied)
+        assertEquals(1, book().rejected.size)
+        assertEquals(1, book().accepted.size)
+        assertTrue(play(first = second).lessonApplied)
+        // Даже после переименования та же правка снова не запоминается.
+        val changed = play(first = bad.replace("score", "v"), repair = good.replace("score", "v"))
+        assertTrue("ранее отозвана" in changed.learning.orEmpty())
+        assertFalse(changed.lessonApplied)
+        // Другая редакция имеет свою область действия.
+        assertFalse(play(revision = 'b').lessonApplied)
+        assertTrue(play(revision = 'b').lessonApplied)
+        assertFalse(play().lessonApplied)
+    }
+
+    @Test fun legacyEntryMigratesOnFirstWrite() = runBlocking {
+        play()
+        val previous = book().accepted.single()
+        old.writeText(previous.json().toString())
+        assertTrue(lesson.delete())
+        assertTrue(play().lessonApplied)
+        assertFalse(lesson.exists())
+        assertFalse(play(first = bad.replace("99", "98")).lessonApplied)
+        assertFalse(old.exists())
+        assertEquals(previous, book().accepted.first())
+        assertTrue(play().lessonApplied)
+        assertEquals(2, book().accepted.size)
+    }
+
+    @Test fun disagreementsNeverPickTheFirstOrTheExactRule() = runBlocking {
+        play()
+        val original = book().accepted.single()
+        val otherCode = bad.replace("score", "n")
+        val alternate = good.replace("score", "n").replace("100", "101")
+        val other = original.copy(
+            before = ForgeIntake.checklistRef(otherCode), after = ForgeIntake.checklistRef(alternate),
+            position = otherCode.indexOf("99"), number = "101",
+            fixedPattern = ForgeIntake.checklistRef(checkNotNull(IntExamples.pattern(alternate, 0))),
+        )
+        for (pair in listOf(listOf(original, other), listOf(other, original))) {
+            val data = JSONObject(lesson.readText())
+            data.put("accepted", org.json.JSONArray(pair.map { it.json() }))
+            lesson.writeText(data.toString())
+            val saved = lesson.readText()
+            val decision = play()
+            assertFalse(decision.lessonApplied)
+            assertTrue("противоречат" in decision.learning.orEmpty())
+            assertEquals(2, calls)
+            assertEquals(saved, lesson.readText())
+        }
+    }
+
+    @Test fun separateBoundedQueuesAndNoPromotionOnRead() = runBlocking {
+        fun text(i: Int) = task.replace(goal, "$goal Задание $i.")
+        for (i in 0 until LessonBook.LIMIT) assertFalse(play(text(i)).lessonApplied)
+        val oldest = book().accepted.first()
+        assertTrue(play(text(0)).lessonApplied)
+        play(text(LessonBook.LIMIT))
+        assertEquals(LessonBook.LIMIT, book().accepted.size)
+        assertFalse(oldest in book().accepted)
+        assertTrue(play(text(1)).lessonApplied)
+        for (i in 1..LessonBook.LIMIT) {
+            play(text(i).replace("137 → 100", "137 → 99"))
+        }
+        val firstNegative = book().rejected.first()
+        assertEquals(LessonBook.LIMIT, book().rejected.size)
+        for (i in 1..LessonBook.LIMIT) play(text(i + 100))
+        assertEquals(LessonBook.LIMIT, book().accepted.size)
+        assertEquals(LessonBook.LIMIT, book().rejected.size)
+        assertTrue(lesson.length() in 1L..LessonBook.BYTES.toLong())
+        play(text(101).replace("137 → 100", "137 → 99"))
+        assertFalse(firstNegative in book().rejected)
+        assertEquals(LessonBook.LIMIT, book().rejected.size)
+        assertTrue(play(text(102)).lessonApplied)
+    }
+
+    @Test fun damagedLibraryNeverFallsBackToStaleLegacyOrOverwritesEvidence() = runBlocking {
+        play()
+        old.writeText(book().accepted.single().json().toString())
+        for (broken in listOf("{", "x".repeat(LessonBook.BYTES + 1),
+            JSONObject(lesson.readText()).put("schema", 3).toString())) {
+            lesson.writeText(broken)
+            val result = play()
+            assertFalse(result.lessonApplied)
+            assertEquals(2, calls)
+            assertTrue("не прочитана" in result.learning.orEmpty())
+            assertEquals(broken, lesson.readText())
+        }
+    }
+
+    private enum class Memory { EMPTY, EXACT, PATTERN, FULL }
     private data class Family(val body: String, val lower: Boolean = false, val expected: (Int) -> Int)
     private data class Trial(
         val code: String, val eligible: Boolean,
@@ -197,7 +304,7 @@ class ExampleLessonTest {
     )
 
     /**
-     * Одинаковые черновики для трёх режимов. Исход урока восстанавливается
+     * Одинаковые черновики для четырёх режимов. Исход урока восстанавливается
      * перед каждым сравнением, чтобы вчерашний ответ не подменил выборку.
      * Модель и компилятор подставные. Время только для наблюдения на стенде.
      */
@@ -228,7 +335,20 @@ class ExampleLessonTest {
                 assertNull(learned.stop)
                 val seed = JSONObject(lesson.readText())
                 if (mode == Memory.EXACT) {
-                    for (key in listOf("pattern", "fixedPattern", "ordinal")) seed.remove(key)
+                    val row = seed.getJSONArray("accepted").getJSONObject(0)
+                    for (key in listOf("pattern", "fixedPattern", "ordinal")) row.remove(key)
+                }
+                if (mode == Memory.FULL) {
+                    // Полная книга с другими постановками. Не добавляем их в число испытаний.
+                    val edit = book().accepted.single()
+                    for (n in 1 until LessonBook.LIMIT) {
+                        val scope = ForgeIntake.checklistRef("другой заказ $n")
+                        seed.getJSONArray("accepted").put(edit.copy(scope = scope).json())
+                    }
+                    for (n in 1..LessonBook.LIMIT) {
+                        val scope = ForgeIntake.checklistRef("отозванный заказ $n")
+                        seed.getJSONArray("rejected").put(edit.copy(scope = scope, rejectedBy = "test-$n").json())
+                    }
                 }
                 val next = taskFor(if (lower) -38 else 138)
                 val material = input(next)
@@ -271,7 +391,7 @@ class ExampleLessonTest {
                 "misses=$misses unsafe=$unsafe lookupMedianUs=$medianUs")
             assertEquals(0, unsafe)
             assertEquals(56, compiles)
-            val hits = when (mode) { Memory.EMPTY -> 0; Memory.EXACT -> 4; Memory.PATTERN -> 12 }
+            val hits = when (mode) { Memory.EMPTY -> 0; Memory.EXACT -> 4; Memory.PATTERN, Memory.FULL -> 12 }
             assertEquals(12 - hits, misses)
             assertEquals(56 - hits, requests)
         }
