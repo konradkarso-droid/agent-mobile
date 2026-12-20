@@ -231,6 +231,7 @@ move/MovePrefs.kt
 move/MoveSession.kt
 project/GraphSnapshot.kt
 project/KotlinTree.kt
+project/LocalProject.kt
 project/ProjectContext.kt
 project/ProjectGraph.kt
 project/ProjectReader.kt

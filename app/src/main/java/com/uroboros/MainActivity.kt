@@ -85,6 +85,7 @@ import com.uroboros.memory.DisputeNotice
 import com.uroboros.memory.DolmenCircle
 import com.uroboros.initiative.StudySession
 import com.uroboros.memory.EmergencyStop
+import com.uroboros.project.ProjectPanel
 import com.uroboros.project.ProjectGraph
 import com.uroboros.will.forge.ForgeOrder
 import com.uroboros.move.MoveState
@@ -5399,6 +5400,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var projectPanel: ProjectPanel? = null
+
+    private fun localProjectSafe() = !EmergencyStop.isActive() && MoveState.holdReason(applicationContext) == null &&
+        watchdog.zone.value == SafetyZone.COMFORT && watchdog.zoneObservation().powerLastAtMs != null &&
+        watchdog.longRunBlockReason() == null && !turns.busy.value &&
+        processObjects.forge.observation.value.phase != ForgeTask.Phase.RUNNING
+
+    private fun closeLocalProject() {
+        projectPanel?.close()
+        projectPanel = null
+    }
+
+    private fun canOpenProject(): Boolean {
+        if (!boardVisible || !presenceLock.isUnlocked) return false
+        if (localProjectSafe()) return true
+        Toast.makeText(this, "Нужны зона нормы, питание и свободная Кузница без остановки", Toast.LENGTH_LONG).show()
+        return false
+    }
+
+    private val pickProjectLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        presenceLock.endExternalPicker()
+        if (uri != null) binding.buttonLocalProject.post {
+            if (canOpenProject()) {
+                closeLocalProject()
+                projectPanel = ProjectPanel(this, uri, { boardVisible && presenceLock.isUnlocked }, ::localProjectSafe)
+                projectPanel?.open()
+            }
+        }
+    }
+
+    private fun chooseLocalProject() {
+        if (!canOpenProject()) return
+        AlertDialog.Builder(this).setTitle("Второй проект Kotlin")
+            .setMessage("Выберите локальную папку с исходниками. Прочитаю до 128 файлов .kt в UTF-8, до 256 КиБ каждый и 2 МиБ всего. Пропущу скрытые пути, build, out, target и node_modules. " +
+                "Покажу возможные вызовы. Без запуска кода, записи файлов и передачи в чат. При закрытии окна или уходе в фон снимок удаляется.")
+            .setPositiveButton("Выбрать папку") { _, _ ->
+                if (canOpenProject()) {
+                    presenceLock.beginExternalPicker()
+                    try {
+                        pickProjectLauncher.launch(null)
+                    } catch (_: Exception) {
+                        presenceLock.endExternalPicker()
+                        Toast.makeText(this, "Выбор папки недоступен", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.setNegativeButton("Отмена", null).show()
+    }
+
     private val pickFolderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
             contentResolver.takePersistableUriPermission(
@@ -5526,6 +5575,7 @@ class MainActivity : AppCompatActivity() {
         // от случайного нажатия здесь другая, физическая — кнопка стоит в дальнем
         // верхнем правом углу, самой труднодостижимой точке для большого пальца
         // левой руки. Осознанно дотянуться можно, задеть — почти нет.
+        binding.buttonLocalProject.setOnClickListener { chooseLocalProject() }
         binding.buttonForgeArchive.setOnClickListener { browseForgeArchive() }
         binding.buttonForgeChecks.setOnClickListener { browseForgeChecks() }
         binding.buttonStudy.setOnClickListener { showStudy() }
@@ -5548,6 +5598,7 @@ class MainActivity : AppCompatActivity() {
         // взведёт что-то внутри системы, а не палец пользователя.
         lifecycleScope.launch {
             EmergencyStop.active.collect { active ->
+                if (active) closeLocalProject()
                 renderStopState(active)
                 if (boardVisible && boardReady != boardAllowed()) refreshForgeBoard()
             }
@@ -5684,6 +5735,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             combine(watchdog.zone, watchdog.power) { _, _ -> Unit }
                 .collect {
+                    if (projectPanel != null && !localProjectSafe()) closeLocalProject()
                     renderMetricsPanel()
                     if (boardVisible && boardReady != boardAllowed()) refreshForgeBoard()
                 }
@@ -7706,6 +7758,7 @@ class MainActivity : AppCompatActivity() {
         MemoryWatch.screenShown = false
         // Первой строкой, до выхода по пустой ленте: замок встаёт при любом
         // уходе с экрана, а не только когда есть что сохранять.
+        closeLocalProject()
         boardVisible = false
         clearDeskOffer()
         offeredCheck = null

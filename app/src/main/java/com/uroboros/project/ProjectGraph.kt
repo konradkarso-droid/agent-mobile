@@ -11,7 +11,8 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
     data class Site(val name: String, val qualifier: String, val line: Int, val via: String? = null)
     data class FileNode(val path: String, val hash: String, val errors: List<Int>,
                         val imports: List<String>, val functions: List<Node>) {
-        val test get() = path.startsWith("app/src/test/") || path.startsWith("app/src/androidTest/")
+        // Второй проект может быть открыт от корня репозитория или модуля.
+        val test = "/$path".let { "/src/test/" in it || "/src/androidTest/" in it }
     }
     data class Node(
         val owner: String, val name: String, val line: Int, val start: Int,
