@@ -37,7 +37,10 @@ class TermuxKotlinCompiler(private val context: Context) {
 
     private var callsSinceCleanup = 0
 
-    suspend fun compile(fragment: String): CompileResult {
+    suspend fun compile(fragment: String): CompileResult = compileTogether(fragment, emptyList())
+
+    internal suspend fun compileTogether(fragment: String, dependencies: List<String>): CompileResult {
+        require(dependencies.size <= 2 && dependencies.all { it.isNotBlank() && it.toByteArray().size <= 8192 })
         // Дыра №3 (аудит 2026-08-21): проход теперь через GatedAction, а не напрямую
         // через ActionGate — сам вердикт тот же, но каждая проверка (ALLOW и DENY)
         // попадает в action_evidence. Раньше след не писался нигде.
@@ -61,17 +64,8 @@ class TermuxKotlinCompiler(private val context: Context) {
         }
 
         val fragmentId = UUID.randomUUID().toString()
-        val encoded = Base64.encodeToString(fragment.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-
-        val script = buildString {
-            append("mkdir -p ~/uroboros_tote && ")
-            // Попытка отключить jansi — не гарантирует тишину (см. фильтрацию ниже),
-            // но не вредит, оставляем на случай других версий окружения.
-            append("export JDK_JAVA_OPTIONS=\"-Dorg.fusesource.jansi.internal.CLibrary.disable=true\" && ")
-            append("echo \"\$1\" | base64 -d > ~/uroboros_tote/\$2.kt && ")
-            append("timeout 60s kotlinc ~/uroboros_tote/\$2.kt -include-runtime ")
-            append("-d ~/uroboros_tote/\$2.jar; ")
-            append("EXIT=\$?; rm -f ~/uroboros_tote/\$2.kt; exit \$EXIT")
+        val encoded = (listOf(fragment) + dependencies).map {
+            Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         }
 
         val (requestId, deferred) = TermuxResultService.registerWait()
@@ -91,7 +85,7 @@ class TermuxKotlinCompiler(private val context: Context) {
             putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
             putExtra(
                 "com.termux.RUN_COMMAND_ARGUMENTS",
-                arrayOf("-c", script, "_", encoded, fragmentId)
+                arrayOf("-c", COMPILE_SCRIPT, "_", fragmentId, *encoded.toTypedArray())
             )
             putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
             putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
@@ -288,6 +282,18 @@ class TermuxKotlinCompiler(private val context: Context) {
     }
 
     companion object {
+        // Только UUID и base64 в аргументах. Пути из заказа не передаются в shell.
+        // Файлы .dep-N.kt следуют порядку подтверждения и отчёта. Очистка и при ошибке.
+        internal const val COMPILE_SCRIPT =
+            "set -e; mkdir -p ~/uroboros_tote; " +
+            "export JDK_JAVA_OPTIONS=-Dorg.fusesource.jansi.internal.CLibrary.disable=true; " +
+            "base=~/uroboros_tote/\$1; shift; files=(); n=0; " +
+            "trap 'rm -f -- \"\${files[@]}\"' EXIT; " +
+            "for data in \"\$@\"; do " +
+            "file=\$base.kt; if (( n )); then file=\$base.dep-\$n.kt; fi; " +
+            "files+=(\"\$file\"); printf '%s' \"\$data\" | base64 -d > \"\$file\"; n=\$((n+1)); done; " +
+            "timeout 60s kotlinc \"\${files[@]}\" -include-runtime -d \"\$base.jar\""
+
         private const val TOTAL_TIMEOUT_MS = 70_000L
         private const val CLEANUP_TIMEOUT_MS = 15_000L
         private const val MAX_OUTPUT_BYTES = 8_000

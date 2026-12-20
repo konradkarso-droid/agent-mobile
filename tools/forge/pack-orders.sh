@@ -24,6 +24,18 @@ git ls-tree -r --name-only "$revision" -- docs/orders/ | while IFS= read -r path
     if git grep -q '^~~~forge-intake$' "$revision" -- "$path"; then
         order="$out/${path##*/}"
         git show "$revision:$path" > "$order"
+        # Имя ресурса однозначно задаётся путём. Нет подстановки по позиции.
+        deps=$(sed -n '/^~~~forge-intake$/,/^~~~$/s/^dependencies: //p' "$order")
+        IFS=, read -ra sources <<< "$deps"
+        if (( ${#sources[@]} <= 2 )); then
+            for dep in "${sources[@]}"; do
+                [[ "$dep" =~ ^([a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt$ ]] || continue
+                obj="$revision:app/src/main/java/com/uroboros/$dep"
+                if git cat-file -e "$obj" 2>/dev/null && (( $(git cat-file -s "$obj") <= 8192 )); then
+                    git show "$obj" > "${order%.md}.dep.${dep//\//.}"
+                fi
+            done
+        fi
         draft=$(sed -n '/^~~~forge-intake$/,/^~~~$/s/^draft: //p' "$order")
         if [[ "$draft" =~ ^([a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt$ ]]; then
             source_path="app/src/main/java/com/uroboros/$draft"

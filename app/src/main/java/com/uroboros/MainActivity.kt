@@ -4052,7 +4052,12 @@ class MainActivity : AppCompatActivity() {
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                if (id == com.uroboros.will.forge.ShortlistStudy.ORDER) {
+                if (input.dependencies.isNotEmpty()) {
+                    input.dependencies.forEachIndexed { index, dep ->
+                        appendLine("dep-" + (index + 1) + " · " + dep.path)
+                    }
+                    append("Одна совместная компиляция в Termux. Без модели, правок и исполнения кода.")
+                } else if (id == com.uroboros.will.forge.ShortlistStudy.ORDER) {
                     append("К учебной копии LocalContinuation добавится часть LexemeSpectrum. " +
                         "Одна компиляция в Termux, без модели и запуска кода. Копия не предназначена для установки в проект.")
                 } else if (id == com.uroboros.will.forge.Counterexamples.CORE_ORDER) {

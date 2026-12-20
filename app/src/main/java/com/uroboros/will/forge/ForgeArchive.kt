@@ -36,7 +36,12 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .put("schema", 1).put("orderId", record.orderId).put("revision", record.orderSha)
                     .put("runId", run.name).put("source", input.source).put("origin", record.draftOrigin.name)
                     .put("checklist", record.checklistRef).put("plan", JSONArray(input.plan))
-                    .put("pending", JSONArray(input.pending)).toString())
+                    .put("pending", JSONArray(input.pending))
+                    .apply {
+                        if (input.dependencies.isNotEmpty()) put("dependencies", JSONArray(input.dependencies.map {
+                            JSONObject().put("path", it.path).put("hash", ForgeIntake.checklistRef(it.text))
+                        }))
+                    }.toString())
             }
         }
 
@@ -128,6 +133,9 @@ internal class ForgeArchive private constructor(val dir: File) {
     fun describe(): String = buildString {
         val meta = json("run.json")
         appendLine("${meta.getString("orderId")} · ${meta.getString("revision").take(12)}")
+        meta.optJSONArray("dependencies")?.let { deps ->
+            for (i in 0 until deps.length()) appendLine("dep-" + (i + 1) + " · " + deps.getJSONObject(i).getString("path"))
+        }
         for (n in drafts()) {
             append("Попытка $n · ${outcome(n)}")
             if (File(dir, "result-$n.json").isFile) {
@@ -174,6 +182,14 @@ internal class ForgeArchive private constructor(val dir: File) {
             receipt.put(key, meta.get(key))
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
             receipt.put(key, row.get(key))
+        meta.optJSONArray("dependencies")?.let { deps ->
+            val paths = JSONArray()
+            for (i in 0 until deps.length()) {
+                val dep = deps.getJSONObject(i)
+                paths.put(JSONObject().put("path", dep.getString("path")).put("hash", dep.getString("hash")))
+            }
+            receipt.put("dependencies", paths)
+        }
         val order = ForgeRun.LocalOrder.from(meta.getString("orderId"))
         val origin = when {
             order != null -> {

@@ -8,6 +8,8 @@ import com.uroboros.util.PromptBudget
  * Не подтверждает авторство, актуальность удалённой ветки и поведение программы.
  */
 internal object ForgeAdmission {
+    data class Dependency(val path: String, val text: String)
+
     data class Input(
         val intake: ForgeIntake.Record,
         val auditMapJson: String,
@@ -17,6 +19,7 @@ internal object ForgeAdmission {
         val source: String,
         val plan: List<String>,
         val pending: List<String>,
+        val dependencies: List<Dependency> = emptyList(),
     ) {
         val designMd get() = intake.designMd
     }
@@ -67,6 +70,25 @@ internal object ForgeAdmission {
                 "Изменился исходник LocalContinuation"
             }
         }
-        return Input(record, map, files, draft, material, source, plan, stages.pending)
+        // Каждый файл от одного коммита, включая повторную сверку перед стартом.
+        // У исходников для компилятора отдельный бюджет. В промпт они не попадают.
+        val paths = check.dependencies
+        if (paths.isNotEmpty()) {
+            require(files.isEmpty() && ForgeRun.LocalOrder.from(id) == null && id != Counterexamples.ORDER) {
+                "Сборка комплекта доступна только для штатных исходников"
+            }
+            require(paths.size <= 2 && paths.distinct() == paths && source !in paths && paths.all(path::matches)) {
+                "Неверный список зависимостей"
+            }
+            require((paths + source).all { "\"$it\":\"L1\"" in pairs }) {
+                "Для совместной сборки каждый исходник должен быть в L1"
+            }
+        }
+        val dependencies = paths.map { name ->
+            val text = asset("$id.dep." + name.replace('/', '.'))
+            require(text.isNotBlank() && PromptBudget.fits(text, 8192)) { "Пустая зависимость или больше 8 КиБ: $name" }
+            Dependency(name, text)
+        }
+        return Input(record, map, files, draft, material, source, plan, stages.pending, dependencies)
     }
 }

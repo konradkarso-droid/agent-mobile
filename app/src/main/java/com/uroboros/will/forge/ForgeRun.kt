@@ -96,7 +96,7 @@ object ForgeRun {
         val checkFold = coreOrder == LocalOrder.TEXT_FOLD || (coreOrder == null && textFoldStudy)
         val fits = fitsDraft(initialDraft)
         var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "",
-            attemptLimit = if (coreOrder != null) 1 else ForgeRepair.MAX_ATTEMPTS)
+            attemptLimit = if (coreOrder != null || repair == null) 1 else ForgeRepair.MAX_ATTEMPTS)
         fun finish(stop: Stop? = null, reason: String? = null): ForgeReport {
             report = report.copy(stop = stop, stopReason = reason)
             onReport(report)
