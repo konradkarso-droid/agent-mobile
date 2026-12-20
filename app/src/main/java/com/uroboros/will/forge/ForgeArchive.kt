@@ -71,6 +71,11 @@ internal class ForgeArchive private constructor(val dir: File) {
             }
         }
 
+        fun open(files: File, order: String, run: String): ForgeArchive {
+            require(runName.matches(run))
+            return ForgeArchive(File(File(files, ForgeLayout.dir(order)), run))
+        }
+
         fun history(files: File): List<ForgeArchive> {
             val root = File(files, ForgeLayout.ROOT)
             if (!root.exists()) return emptyList()
@@ -82,7 +87,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         }
     }
 
-    private fun write(name: String, text: String) {
+    internal fun write(name: String, text: String) {
         val dest = File(dir, name)
         val temp = File(dir, ".$name.tmp")
         check(!dest.exists() && temp.createNewFile()) { "Запись $name уже существует" }
@@ -352,6 +357,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         } else if (isFileRepair) {
             appendLine(changeOrNull() ?: "Нет подтверждённой правки для выдачи")
         } else if (2 in drafts() && meta.getString("orderId") != ForgeAdmission.TASK_ORDER) appendLine(PrototypeBook.describe(dir))
+        ForgeBoard.describe(this@ForgeArchive)?.let { appendLine(it) }
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
     }
 

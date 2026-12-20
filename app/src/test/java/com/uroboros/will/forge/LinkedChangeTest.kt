@@ -135,6 +135,10 @@ class LinkedChangeTest {
         assertEquals(1, calls)
         assertEquals(1, end.report?.attemptLimit)
         val entry = ForgeArchive.history(folder.root).single()
+        val build = ForgeBoard.load(folder.root).cards.single()
+        ForgeBoard.record(build, true, "Сборка с правкой прошла")
+        val next = ForgeBoard.load(folder.root).cards.single()
+        assertTrue("IntExamplesTest.kt" in next.step.title)
         assertTrue(entry.canExport())
         val zip = ZipInputStream(entry.exportZip().inputStream()).use { stream ->
             buildMap<String, String> {
@@ -161,6 +165,7 @@ class LinkedChangeTest {
             val text = file.readText()
             file.appendText(" ")
             assertFalse(entry.canExport())
+            assertTrue(runCatching { ForgeBoard.record(next, true, "Старый результат") }.isFailure)
             assertTrue(runCatching { entry.exportZip() }.isFailure)
             file.writeText(text)
         }

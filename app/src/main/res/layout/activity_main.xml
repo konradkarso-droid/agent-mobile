@@ -161,6 +161,16 @@
         android:visibility="gone"
         android:text="Остановлено"/>
 
+    <Button
+        android:id="@+id/buttonForgeOffer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:backgroundTint="#D3EAEC"
+        android:textColor="#24575F"
+        android:textSize="14sp"
+        android:textAllCaps="false"
+        android:visibility="gone"/>
+
     <!-- Item 9: ответ агента на вопрос, заданный во время идущего TOTE-цикла.
          Отдельная область — не смешивается с textResults (там прогресс цикла).
          Фиолетовая полоса слева: это содержимое другого рода, чем лог. -->
@@ -328,6 +338,13 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="Архив прогонов"
+                    android:textAllCaps="false"/>
+
+                <Button
+                    android:id="@+id/buttonForgeChecks"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Проверки Кузницы"
                     android:textAllCaps="false"/>
 
                 <TextView
