@@ -1,5 +1,6 @@
 package com.uroboros.will.forge
 
+import com.uroboros.project.ProjectContext
 import com.uroboros.project.ProjectGraph
 import com.uroboros.util.PromptBudget
 import com.uroboros.will.forge.ForgeAdmission.Dependency
@@ -105,6 +106,10 @@ internal object LinkedChange {
         val expected = original.map { it.path.removeSuffix(".kt") + "Test.kt" }
         val byName = graph.files.filter { it.test && it.path.substringAfter("/com/uroboros/") in expected }
         val tests = (byName + byCall).map { it.path }.filter { it.endsWith("Test.kt") }.distinct().sorted()
-        return Plan(revision, rename, updated, edits, tests, effects.any { it.limited || it.uncertain > 0 })
+        // Полный список сохраняем. Перед совпадениями по имени показываем
+        // проверку с прослеживаемым путём к изменяемому месту.
+        val first = ProjectContext(effects).testOrder(tests).firstOrNull()
+        val ordered = if (first == null) tests else listOf(first) + (tests - first)
+        return Plan(revision, rename, updated, edits, ordered, effects.any { it.limited || it.uncertain > 0 })
     }
 }

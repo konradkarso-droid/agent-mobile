@@ -44,6 +44,19 @@ class LinkedChangeTest {
     private fun input(snapshot: ProjectGraph = graph()) =
         ForgeAdmission.read(id, null, null, { snapshot }, assets::getValue)
 
+    @Test fun linkedTestWithARefusalComesBeforeANameMatch() {
+        val witness = testPath.replace("IntExamplesTest", "ZBoundaryTest")
+        val test = node(witness, """
+            class ZBoundaryTest {
+                fun reject() { assertNull(TaskExamples.parse("")) }
+            }
+        """.trimIndent())
+        val plan = requireNotNull(input(graph(nodes = files + test)).linked)
+        assertEquals(listOf(witness, testPath), plan.tests)
+        assertTrue(plan.summary().contains("не запускались"))
+        assertEquals(6, plan.edits.size)
+    }
+
     @Test fun resolvesBothDirectionsAndSuggestsTestsThroughCompanion() {
         val snapshot = graph()
         val target = snapshot.find("TaskExamples.Companion.parse").single()

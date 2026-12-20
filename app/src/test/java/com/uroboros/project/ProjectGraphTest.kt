@@ -11,6 +11,85 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectGraphTest {
+    @Test fun seatsKeepEvidenceWithinTheOriginalByteLimit() {
+        val root = file("Math.kt", "sum", "Math", "one")
+        val callers = (1..5).map { file("Caller$it.kt", "call", "Caller$it", "a",
+            listOf(ProjectGraph.Site("sum", "Math", 1))) }
+        // Тест проверяет отказ через промежуточную функцию. Совпадения имени
+        // тестового файла и имени исходника для этой связи нет.
+        val test = file("app/src/test/java/EdgeTest.kt", "edge", "EdgeTest", "t",
+            listOf(ProjectGraph.Site("call", "Caller2", 2), ProjectGraph.Site("assertNull", "", 2)))
+        val g = ProjectGraph("agent", "two", listOf(root) + callers + test)
+        val impact = g.impact(g.find("Math.sum").single())
+        val context = ProjectContext(listOf(impact))
+        val history = setOf("Caller3.kt", "Missing.kt")
+        val expected = impact.steps.map { it.origin.file.path }.distinct()
+        val actual = ProjectStudy.answer(g, request, history = listOf(history))
+        assertEquals(expected.toSet(), actual.forecast!!.expected)
+        val line = actual.text.lines().last()
+        assertTrue(line, line.contains("Caller3.kt") && line.contains("EdgeTest.kt") && !line.contains("Missing.kt"))
+        // Одинаковый сигнал опыта и разный порядок в графе.
+        var ordinary = 0
+        var selected = 0
+        var trials = 0
+        fun permute(prefix: List<String>, left: List<String>) {
+            if (left.isNotEmpty()) {
+                for (path in left) permute(prefix + path, left - path)
+                return
+            }
+            val ranked = prefix.sortedByDescending { it in history }
+            val before = ranked.take(4)
+            val after = context.select(ranked, 4, history)
+            assertTrue(after.size <= before.size)
+            assertEquals(after.distinct(), after)
+            assertTrue(ProjectContext.names(after).toByteArray().size <= ProjectContext.names(before).toByteArray().size)
+            assertEquals("Caller3.kt", after.first())
+            if (test.path in before) ordinary++
+            if (test.path in after) selected++
+            trials++
+        }
+        permute(emptyList(), expected)
+        assertEquals(720, trials)
+        assertEquals(432, ordinary)
+        assertEquals(720, selected)
+    }
+
+    @Test fun missedTestNeedsACurrentPathAndCannotOverrideAmbiguity() {
+        val root = file("Math.kt", "sum", "Math", "x")
+        val via = file("Main.kt", "pass", "Main", "main", listOf(ProjectGraph.Site("sum", "Math", 1)))
+        fun test(name: String, calls: List<ProjectGraph.Site>) =
+            file("app/src/test/java/${name}Test.kt", "test", name, name, calls)
+        val direct = test("Direct", listOf(ProjectGraph.Site("sum", "Math", 1)))
+        val edge = test("Edge", listOf(ProjectGraph.Site("pass", "Main", 2)))
+        val stale = test("Old", emptyList())
+        val broken = test("Broken", listOf(ProjectGraph.Site("sum", "Math", 2))).copy(errors = listOf(1))
+        val g = ProjectGraph("agent", "two", listOf(root, via, direct, edge, stale, broken))
+        val paths = g.files.map { it.path }
+        val missed = setOf(edge.path, stale.path, broken.path)
+        fun order(graph: ProjectGraph, outside: Set<String>) = ProjectContext(listOf(
+            graph.impact(graph.find("Math.sum").single()))).testOrder(paths, outside)
+        assertEquals(listOf(direct.path, edge.path), order(g, emptySet()))
+        assertEquals(listOf(edge.path, direct.path), order(g, missed))
+        val ambiguous = ProjectGraph("agent", "two", g.files + via.copy(path = "Other.kt"))
+        assertEquals(listOf(direct.path), order(ambiguous, missed))
+        val damaged = ProjectGraph("agent", "two", g.files - via + via.copy(errors = listOf(2)))
+        assertEquals(listOf(direct.path), order(damaged, missed))
+    }
+
+    @Test fun overlongTestDoesNotDisplaceTaskOrForceExtraBytes() {
+        val root = file("Math.kt", "sum", "Math", "one")
+        val callers = (1..5).map { file("A$it.kt", "call", "A$it", "a",
+            listOf(ProjectGraph.Site("sum", "Math", 1))) }
+        val tooLong = file("app/src/test/java/ПроверкаДлиныTest.kt", "test", "Other", "t",
+            listOf(ProjectGraph.Site("sum", "Math", 1)))
+        val g = ProjectGraph("agent", "one", listOf(root) + callers + tooLong)
+        val context = ProjectContext(listOf(g.impact(g.find("Math.sum").single())))
+        val paths = (callers + tooLong).map { it.path }
+        assertEquals(emptyList<String>(), context.select(paths, 0))
+        assertEquals(paths.take(4), context.select(paths, 4))
+        assertEquals(paths.take(1), context.select(paths, 1))
+    }
+
     @Test fun doNotSplitTiesToFillThreeSeats() {
         val trainer = LexemeSpectrum.Trainer()
         listOf("a","a","b","b","c","d").forEach { trainer.accept(listOf("fun",it)) }
