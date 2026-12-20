@@ -34,6 +34,7 @@ internal object ForgeAdmission {
         val task: String? = null,
     ) {
         val designMd get() = intake.designMd
+        val exampleCount get() = task?.let { IntExamples.parse(it)?.size } ?: 0
     }
 
     private val path = Regex("""(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt""")
@@ -46,7 +47,12 @@ internal object ForgeAdmission {
 
     fun read(id: String, selected: String?, task: String?, asset: (String) -> String): Input {
         require((id == TASK_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
-        if (task != null) require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
+        if (task != null) {
+            require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
+            require(IntExamples.parse(task) != null) {
+                "В конце задачи укажите от 1 до 12 разных входов Int. Например «Примеры: -1 → 0, 7 → 7»."
+            }
+        }
         val local = id == FILE_ORDER
         require(local == (selected != null)) {
             if (local) "Выберите файл .kt через «+» в чате" else "Подмена исходника этого заказа запрещена"

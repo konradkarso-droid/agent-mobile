@@ -4054,7 +4054,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (id == ForgeAdmission.TASK_ORDER && task == null) {
                 val field = android.widget.EditText(this@MainActivity).apply {
-                    hint = "Что должна делать функция? Укажите вход, результат и пример."
+                    hint = "Что должна делать функция? Для Int → Int в конце можно добавить «Примеры: -1 → 0, 5 → 5»."
                     minLines = 3
                 }
                 AlertDialog.Builder(this@MainActivity).setTitle("Новая задача Kotlin").setView(field)
@@ -4094,7 +4094,9 @@ class MainActivity : AppCompatActivity() {
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
                 if (task != null) {
-                    appendLine("Локальная модель создаст код. При ошибках возможен один ремонт. До двух компиляций в Termux.")
+                    appendLine("Локальная модель создаст код. До двух компиляций в Termux и один общий ремонт.")
+                    if (input.exampleCount > 0) appendLine("Сверка выражения Int → Int, примеров ${input.exampleCount}. " +
+                        "Расхождение может вызвать ремонт. Неподдерживаемая форма остановит проверку.")
                     appendLine("Задача, код и диагностика сохранятся в архиве. Код не исполняется.")
                     appendLine()
                     append(task)
