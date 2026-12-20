@@ -113,6 +113,10 @@ internal class ForgeArchive private constructor(val dir: File) {
                 .put("errors", JSONArray(report.errors.map {
                     JSONObject().put("file", it.file).put("line", it.line).put("col", it.col).put("message", it.message)
                 }))
+            if (report.exampleCount > 0) {
+                row.put("expressionCases", report.exampleCount)
+                row.put("expressionMatches", report.exampleMatches ?: JSONObject.NULL)
+            }
             if (report.draftTested && state == "FINISHED") {
                 val last = lastTested()
                 check(last > 0 && File(dir, "draft-$last.kt").readText() == report.draft) {
@@ -191,6 +195,10 @@ internal class ForgeArchive private constructor(val dir: File) {
             receipt.put(key, meta.get(key))
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
             receipt.put(key, row.get(key))
+        if (row.has("expressionCases")) {
+            receipt.put("expressionCases", row.getInt("expressionCases"))
+            receipt.put("expressionMatches", row.get("expressionMatches"))
+        }
         meta.optJSONArray("dependencies")?.let { deps ->
             val paths = JSONArray()
             for (i in 0 until deps.length()) {
