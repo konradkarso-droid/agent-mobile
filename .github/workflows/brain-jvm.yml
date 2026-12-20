@@ -54,7 +54,7 @@ jobs:
           echo "$HOME/kotlinc/kotlinc/bin" >> "$GITHUB_PATH"
 
       - name: Спектрометр Kotlin — проверка штатного лексера и PSI
-        run: tools/code-spectrum/run.sh --self-test
+        run: tools/code-spectrum/run.sh --build-inventory
 
       - name: Библиотека org.json
         shell: bash
@@ -88,4 +88,4 @@ jobs:
         run: |
           bash tools/forge/desktop/build.sh
           cd tools/forge/desktop
-          python3 -B -m unittest -v test_stand.OrderTest
+          python3 -B -m unittest -v test_stand.OrderTest test_project
