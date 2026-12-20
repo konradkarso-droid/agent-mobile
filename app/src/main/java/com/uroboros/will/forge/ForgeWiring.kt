@@ -57,11 +57,27 @@ class ForgeWiring internal constructor(
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
+        var prediction: RepairMirror? = null
         val recording = ForgeWiring({ draft ->
             val n = withContext(Dispatchers.IO) {
                 val attempt = archive.before(draft)
-                if (attempt == 2) capture?.let { archive.observe(input, draft, it) }
+                if (attempt == 2) {
+                    val previous = capture?.let { archive.observe(input, draft, it) }
+                    val prechecked = lesson?.prechecked(draft) == true
+                    // Ремонт копии и локальные строковые правки уже прошли открытые входы.
+                    val passed = when {
+                        prechecked || input.exampleCount == 0 -> false
+                        input.intake.orderId == ForgeAdmission.REPAIR_ORDER || latest?.stringRepair == true -> true
+                        else -> input.spec?.check(draft, hidden = false)?.matched == input.exampleCount
+                    }
+                    val prior = RepairMirror.forecast(previous, passed, input.controlCount > 0, prechecked)
+                    archive.forecast(draft, prior)
+                    prediction = prior
+                }
                 attempt
+            }
+            prediction?.let { expected ->
+                latest?.let { onReport(it.copy(mirror = expected.describe())) }
             }
             // Пауза записи могла изменить физический допуск.
             val result = when {
@@ -118,7 +134,8 @@ class ForgeWiring internal constructor(
             state = "CANCELLED"
             throw e
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { archive.finish(latest, state) }
+            val mirror = withContext(NonCancellable + Dispatchers.IO) { archive.finish(latest, state) }
+            if (mirror != null) latest = latest?.copy(mirror = mirror)
             val done = latest
             if (state == "FINISHED" && revision != null && done?.compiled == true &&
                 done.stop == null && done.draftTested && done.nextProbe != null) {
@@ -126,7 +143,7 @@ class ForgeWiring internal constructor(
             }
         }
         val finished = checkNotNull(latest)
-        if (lesson == null) return finished
+        if (lesson == null) return finished.also { if (it.mirror != null) onReport(it) }
         val note = withContext(Dispatchers.IO) { lesson.publish() }
         val final = if (note == null) finished else finished.copy(learning = "${finished.learning} · $note")
         return final.also(onReport)

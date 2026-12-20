@@ -27,6 +27,9 @@ internal class ExampleLesson private constructor(
     private var suggestion: String? = null
     private var pending: LessonEdit? = null
     private var byPattern = false
+    // Повтор уже проверялся на скрытых входах. Его нельзя считать прогнозом контроля.
+    private var inspected: String? = null
+    fun prechecked(code: String) = inspected == code
     private var applied = false
     private var allowLearning = false
     private var status: String? = null
@@ -65,6 +68,7 @@ internal class ExampleLesson private constructor(
             val revised = code.replaceRange(requireNotNull(part).range, row.number)
             if (exact) require(row.after == ForgeIntake.checklistRef(revised))
             else require(row.fixedPattern == pattern(revised))
+            inspected = revised
             val now = IntExamples.check(revised, all) ?: return
             selected = row
             if (now.failures.isNotEmpty()) {
