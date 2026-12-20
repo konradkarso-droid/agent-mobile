@@ -147,4 +147,23 @@ Result take(Hook & hook, const Window & w) {
     return out;
 }
 
+bool OutputPrefix::start(const llama_model * model, int layer, int count) {
+    if (active || hook.layer.load() >= 0 || !model || layer < 0 ||
+        layer >= llama_model_n_layer(model) - 1 || count < 1 || count > 64) return false;
+    window.ok = true;
+    window.t0 = 0;
+    window.t1 = count;
+    active = arm(hook, llama_model_n_embd(model), layer, window, 0);
+    return active;
+}
+
+Result OutputPrefix::finish(int decoded) {
+    if (!active) return {{}, "отвод выдачи не взведён"};
+    active = false;
+    auto r = take(hook, window);
+    if (decoded != window.t1 || hook.seen != decoded)
+        return {{}, "нет полного окна выдачи"};
+    return r;
+}
+
 }  // namespace state_read

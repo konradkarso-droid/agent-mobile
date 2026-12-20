@@ -251,6 +251,7 @@ util/ErrorSignature.kt
 util/FragmentContracts.kt
 util/ImperativeForm.kt
 util/LexemeSpectrum.kt
+util/LocalContinuation.kt
 util/PromptBudget.kt
 util/StructuralBoundary.kt
 util/TextFold.kt
@@ -261,6 +262,7 @@ will/PendingQuerySource.kt
 will/QueryUrgencyClassifier.kt
 will/ToteEngine.kt
 will/forge/ChecklistGraph.kt
+will/forge/CodePrototype.kt
 will/forge/ForgeAdmission.kt
 will/forge/ForgeGates.kt
 will/forge/ForgeIntake.kt

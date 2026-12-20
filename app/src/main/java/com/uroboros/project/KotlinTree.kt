@@ -1,6 +1,7 @@
 package com.uroboros.project
 
 import com.uroboros.util.LexemeSpectrum
+import com.uroboros.util.LocalContinuation
 
 import com.uroboros.util.FragmentContracts
 import java.security.MessageDigest
@@ -101,8 +102,14 @@ object KotlinTree {
                 var example: LexemeSpectrum.Point? = null
                 var hits = 0
                 var abstained = 0
+                var refined = 0
+                var lost = 0
                 val score = src.units.fold(LexemeSpectrum.Score()) { total, unit ->
+                    val recent = LocalContinuation()
                     total + spectrum.evaluate(unit) { point ->
+                        val leader = recent.rank(point.prediction, point.context.previous)
+                        if (leader == point.actual) refined++
+                        else if (point.prediction.expected == point.actual) lost++
                         val choices = point.prediction.shortlist(3)
                         if (choices.isEmpty()) abstained++
                         else if (choices.any { it.token == point.actual }) hits++
@@ -111,6 +118,7 @@ object KotlinTree {
                 }
                 appendLine("Переходы по словарю приложения с концом функции: совпало ${score.matches}, " +
                     "разошлось ${score.deviations}, ничьих ${score.ties}, неизвестных ${score.unknown}.")
+                appendLine("С памятью текущей функции угадано $refined из ${score.total}, потеряно прежних попаданий $lost.")
                 appendLine("До трёх вариантов: попали $hits из ${score.total}, без ставки $abstained.")
                 example?.let { appendLine("После ${it.context.previous} ожидалось ${it.prediction.expected}, " +
                     "встретилось ${it.actual}. Редкость сама по себе не ошибка.")

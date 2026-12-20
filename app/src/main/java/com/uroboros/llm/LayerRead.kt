@@ -21,4 +21,9 @@ sealed class LayerRead {
  * обсчитывает запрос. Ответ от этого не меняется. Что это и чего не умеет — у
  * `state_read.h` («ЖИВОЙ ОТВОД») в нативной части; итог — [LlmEngine.liveReadFor].
  */
-data class LiveReadOrder(val layer: Int, val segment: String)
+data class LiveReadOrder(val layer: Int, val segment: String, val outputTokens: Int = 0) {
+    // Только для ремонта. Входное окно и первые N токенов выдачи взаимоисключающие.
+    fun accepts(conversation: Boolean): Boolean = if (outputTokens > 0) !conversation else conversation
+
+    init { require(outputTokens == 0 || (segment.isEmpty() && outputTokens in 1..64 && layer >= 0)) }
+}

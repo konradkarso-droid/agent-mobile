@@ -16,7 +16,7 @@ else
   compiler=(kotlinc)
   runner=(kotlin -J-Djava.library.path=build -cp build/graph-classes)
 fi
-"${compiler[@]}" "$u/util/"{FragmentContracts,LexemeSpectrum}.kt "$u/project/"{ProjectGraph,GraphSnapshot,KotlinTree,ProjectStudy}.kt \
+"${compiler[@]}" "$u/util/"{FragmentContracts,LexemeSpectrum,LocalContinuation}.kt "$u/project/"{ProjectGraph,GraphSnapshot,KotlinTree,ProjectStudy}.kt \
   tools/project-graph/BuildGraph.kt -d build/graph-classes
 revision=$(git rev-parse HEAD 2>/dev/null || echo dirty)
 if [[ -n "$(git status --porcelain -- app/src docs/orders)" ]]; then revision=dirty; fi

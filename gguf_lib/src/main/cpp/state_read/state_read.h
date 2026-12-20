@@ -109,4 +109,18 @@ bool arm(Hook & hook, int n_embd, int layer, const Window & w, long first);
 // обсчёта: невзведённый отвод тоже снимается.
 Result take(Hook & hook, const Window & w);
 
+// Первые N уже обсчитанных токенов выдачи. Начинать после prefill, снимать
+// сразу после N-го успешного decode или при раннем выходе. Не делает decode.
+class OutputPrefix {
+    Hook & hook;
+    Window window;
+    bool active = false;
+public:
+    explicit OutputPrefix(Hook & h): hook(h) {}
+    OutputPrefix(const OutputPrefix &) = delete;
+    ~OutputPrefix() { if (active) hook.layer.store(-1); }
+    bool start(const llama_model * model, int layer, int count);
+    Result finish(int decoded);
+};
+
 }  // namespace state_read
