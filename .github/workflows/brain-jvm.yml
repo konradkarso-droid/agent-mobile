@@ -56,6 +56,18 @@ jobs:
       - name: Спектрометр Kotlin — проверка штатного лексера и PSI
         run: tools/code-spectrum/run.sh --build-inventory
 
+      - name: Кузница на JVM — отдельная сборка и проверка заказа без внешнего стенда
+        run: |
+          bash tools/forge/desktop/build.sh
+          cd tools/forge/desktop
+          python3 -B -m unittest -v test_stand.OrderTest test_project
+
+      - name: Кэш org.json
+        uses: actions/cache@v4
+        with:
+          path: ~/libs/json.jar
+          key: org-json-20240303-3cf6cd6892e32e2b-v1
+
       - name: Библиотека org.json
         shell: bash
         run: |
@@ -65,9 +77,16 @@ jobs:
           # частичную загрузку или страницу ошибки вместо архива.
           artifact=org/json/json/20240303/json-20240303.jar
           sha=3cf6cd6892e32e2b4c1c39e0f52f5248a2f5b37646fdfbb79a66b46b618414ed
+          if [[ -f "$HOME/libs/json.jar" ]] &&
+              echo "$sha  $HOME/libs/json.jar" | sha256sum --check --status; then
+            echo "Проверенная библиотека org.json уже есть"
+            exit 0
+          fi
+          rm -f "$HOME/libs/json.jar"
           tmp=$(mktemp "$HOME/libs/json.XXXXXXXX")
           trap 'rm -f "$tmp"' EXIT
-          for host in repo.maven.apache.org repo1.maven.org; do
+          # Оба адреса Central могут одновременно отвечать HTTP 429.
+          for host in maven-central.storage-download.googleapis.com repo.maven.apache.org repo1.maven.org; do
             if curl -fsSL --proto '=https' --retry 2 --connect-timeout 10 --max-time 40 \
                 -o "$tmp" "https://$host/maven2/$artifact" &&
                 echo "$sha  $tmp" | sha256sum --check --status; then
@@ -83,9 +102,3 @@ jobs:
         shell: bash
         run: |
           python3 tools/brain-jvm/check.py --libs "$HOME/libs/json.jar" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: Кузница на JVM — отдельная сборка и проверка заказа без внешнего стенда
-        run: |
-          bash tools/forge/desktop/build.sh
-          cd tools/forge/desktop
-          python3 -B -m unittest -v test_stand.OrderTest test_project
