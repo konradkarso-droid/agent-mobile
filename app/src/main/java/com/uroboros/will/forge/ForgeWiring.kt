@@ -67,7 +67,7 @@ class ForgeWiring internal constructor(
             val result = when {
                 !cooled() -> CompileResult.Denied("допуск отозван после записи")
                 input.dependencies.isEmpty() -> compile(draft)
-                else -> compileTogether?.invoke(draft, input.dependencies.map { it.text })
+                else -> compileTogether?.invoke(draft, input.compileDependencies.map { it.text })
                     ?: CompileResult.Unavailable("нет совместного компилятора")
             }
             withContext(NonCancellable + Dispatchers.IO) { archive.after(n, result) }
@@ -95,7 +95,7 @@ class ForgeWiring internal constructor(
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
-                input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
+                input.compileDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
                 task = input.task, author = if (input.task == null) null else { system, message ->
@@ -108,7 +108,11 @@ class ForgeWiring internal constructor(
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result
-            latest = if (lesson == null) shown else withContext(Dispatchers.IO) { lesson.assess(shown) }
+            latest = when {
+                input.linked != null -> shown.copy(samples = shown.samples + input.linked.summary())
+                lesson != null -> withContext(Dispatchers.IO) { lesson.assess(shown) }
+                else -> shown
+            }
             state = "FINISHED"
         } catch (e: CancellationException) {
             state = "CANCELLED"

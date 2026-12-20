@@ -37,6 +37,7 @@ internal class ForgeTask(
     private val watchdog: SafetyZoneSource,
     private val safeToWork: () -> Boolean,
     private val asset: (String) -> String,
+    private val graph: (() -> com.uroboros.project.ProjectGraph)? = null,
     private val runForge: suspend (ForgeAdmission.Input, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
 ) {
     enum class Phase { IDLE, RUNNING, FINISHED, STOPPED }
@@ -57,7 +58,7 @@ internal class ForgeTask(
 
     /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
     fun prepare(id: String, selected: String? = null, task: String? = null) =
-        ForgeAdmission.read(id, selected, task, asset)
+        ForgeAdmission.read(id, selected, task, graph, asset)
 
     private fun refuse(reason: String): Boolean {
         mutableObservation.value = Observation(phase = Phase.STOPPED, reason = reason,

@@ -197,6 +197,11 @@ object ProcessObjects {
                 watchdog.longRunBlockReason() == null
         }, asset = { name ->
             app.assets.open("forge-orders/$name").use { it.readBytes().decodeToString(throwOnInvalidSequence = true) }
+        }, graph = {
+            check(canStudy()) { "Нет допуска устройства к чтению графа" }
+            app.assets.open("project.graph.gz").use(com.uroboros.project.GraphSnapshot::read).also {
+                check(canStudy()) { "Допуск отозван при чтении графа" }
+            }
         }) { request, cooled, observe ->
             forgeWiring.runArchived(app.filesDir, request, cooled, observe)
         }
