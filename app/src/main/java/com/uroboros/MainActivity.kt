@@ -3975,7 +3975,8 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this).setTitle("Кузница · ${entry.dir.name.takeLast(6)}")
             .setNegativeButton("Закрыть", null)
         if (available) {
-            dialog.setMessage("$text\n\nСохранить в Download последний испытанный код и краткий отчёт? " +
+            val contents = if (entry.isFileRepair) "копию, различия и краткий отчёт" else "последний испытанный код и краткий отчёт"
+            dialog.setMessage("$text\n\nСохранить в Download $contents? " +
                 "Код может содержать ошибки. Логи и переписка останутся на устройстве.")
             dialog.setPositiveButton("Сохранить ZIP") { _, _ -> exportForgeArchive(entry) }
         } else dialog.setMessage("$text\n\nНет итогового файла для выдачи.")
@@ -4039,7 +4040,7 @@ class MainActivity : AppCompatActivity() {
                     try {
                         assets.list("forge-orders").orEmpty().filter { it.endsWith(".md") }
                             .map { it.removeSuffix(".md") }.filter(ForgeLayout::validOrderId)
-                            .filterNot { it == ForgeAdmission.FILE_ORDER }.sorted()
+                            .filterNot { it == ForgeAdmission.FILE_ORDER || it == ForgeAdmission.REPAIR_ORDER }.sorted()
                     } catch (_: java.io.IOException) { emptyList() }
                 }
                 if (choices.isEmpty()) {
@@ -4053,19 +4054,25 @@ class MainActivity : AppCompatActivity() {
                 }
                 return@launch
             }
-            if (id == ForgeAdmission.TASK_ORDER && task == null) {
+            val repairing = id == ForgeAdmission.REPAIR_ORDER
+            if (repairing && selected == null) {
+                notifyUser("Для ремонта выберите файл .kt через «+» в чате.")
+                return@launch
+            }
+            if ((id == ForgeAdmission.TASK_ORDER || repairing) && task == null) {
                 val field = android.widget.EditText(this@MainActivity).apply {
-                    hint = "Что должна делать функция? Примеры: -1 → 0 или «Ёж» → «еж». В конце можно добавить контроль."
+                    hint = if (repairing) "Что исправить? Нужна одна функция с явными типами через =. Укажите примеры: -1 → 0 или «Ёж» → «еж»."
+                        else "Что должна делать функция? Примеры: -1 → 0 или «Ёж» → «еж». В конце можно добавить контроль."
                     minLines = 3
                 }
-                AlertDialog.Builder(this@MainActivity).setTitle("Новая задача Kotlin").setView(field)
+                AlertDialog.Builder(this@MainActivity).setTitle(if (repairing) "Ремонт копии Kotlin" else "Новая задача Kotlin").setView(field)
                     .setNegativeButton("Отмена", null)
                     .setPositiveButton("Далее") { _, _ ->
-                        confirmForge(text, id, task = field.text.toString().trim())
+                        confirmForge(text, id, selected, field.text.toString().trim())
                     }.show()
                 return@launch
             }
-            if (task != null && !llmEngine.isLoaded) {
+            if (!repairing && task != null && !llmEngine.isLoaded) {
                 notifyUser("Для создания кода загрузите локальную модель и повторите запрос.")
                 return@launch
             }
@@ -4074,6 +4081,10 @@ class MainActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (repairing && e is IllegalArgumentException) {
+                    notifyUser(e.message ?: "Проверьте исходник и задачу")
+                    return@launch
+                }
                 if (selected != null) {
                     notifyUser("Сборка остановлена. Проверьте доступ к файлу .kt, UTF-8 и размер до 6000 байт.")
                     return@launch
@@ -4094,7 +4105,17 @@ class MainActivity : AppCompatActivity() {
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                if (task != null) {
+                if (repairing) {
+                    appendLine("Сначала проверю исходник. До двух компиляций в Termux. Код не исполняется.")
+                    appendLine("При необходимости локальная модель получит функцию, открытую задачу и диагностику. Один запрос.")
+                    if (!llmEngine.isLoaded) appendLine("Модель не загружена. Доступны проверка и локальная замена букв.")
+                    appendLine("Изменить можно только выражение после =. Оригинал останется на месте.")
+                    appendLine("Примеры: ${input.exampleCount}. Скрытый контроль: ${input.controlCount}.")
+                    appendLine("Задача, код и диагностика сохранятся в архиве Кузницы.")
+                    appendLine(task)
+                    appendLine(ForgeIntake.checklistRef(input.initialDraft))
+                    append(input.initialDraft)
+                } else if (task != null) {
                     appendLine("Локальная модель создаст код. До двух компиляций в Termux и один общий ремонт.")
                     val type = input.spec?.type
                     if (input.exampleCount > 0) appendLine("Сверка выражения $type → $type, примеров ${input.exampleCount}. " +
@@ -4129,11 +4150,11 @@ class MainActivity : AppCompatActivity() {
                     append("При ремонте в закрытом архиве может сохраниться вектор начала ответа. В ZIP он не входит.")
                 }
             }
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Кузница · $id")
+            val approval = AlertDialog.Builder(this@MainActivity)
+                .setTitle(if (repairing) "Кузница · ремонт копии" else "Кузница · $id")
                 .setMessage(summary)
                 .setNegativeButton("Отмена", null)
-                .setPositiveButton("Собрать") { _, _ ->
+                .setPositiveButton(if (repairing) "Подтвердить ремонт" else "Собрать") { _, _ ->
                     lifecycleScope.launch {
                         val reread = try {
                             if (selected != null && !blocked()) withContext(Dispatchers.IO) { readSelected() } else null
@@ -4152,7 +4173,13 @@ class MainActivity : AppCompatActivity() {
                         }
                         notifyUser(answer)
                     }
-                }.show()
+                }
+            if (id == ForgeAdmission.FILE_ORDER && selected != null) {
+                approval.setNeutralButton("Исправить копию") { _, _ ->
+                    confirmForge(text, ForgeAdmission.REPAIR_ORDER, selected)
+                }
+            }
+            approval.show()
         }
     }
 
@@ -4978,7 +5005,7 @@ class MainActivity : AppCompatActivity() {
                 val document = withContext(Dispatchers.IO) {
                     check(!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null) { "Работа с файлами остановлена" }
                     val name = requireNotNull(DocumentFile.fromSingleUri(this@MainActivity, uri)?.name) { "Имя файла недоступно" }
-                    // Только выбор вручную через «+». Код не становится документом для модели.
+                    // Через «+» код открывается отдельно. Для ремонта нужно ещё одно подтверждение.
                     if (name.endsWith(".kt", ignoreCase = true)) return@withContext null
                     val bytes = requireNotNull(contentResolver.openInputStream(uri)) { "Файл недоступен" }
                         .use { DocumentText.bounded(it, DocumentText.MAX_BYTES) }

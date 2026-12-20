@@ -102,7 +102,9 @@ class ForgeWiring internal constructor(
                     val local = if (system == ForgeRepair.FIX_EXAMPLE) lesson?.take() else null
                     local ?: infer(system, message)
                 },
-                compileOnly = input.dependencies.isNotEmpty() || input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE,
+                fileRepair = input.intake.orderId == ForgeAdmission.REPAIR_ORDER,
+                compileOnly = input.dependencies.isNotEmpty() || (input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE &&
+                    input.intake.orderId != ForgeAdmission.REPAIR_ORDER),
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
             val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
                 result.copy(stopReason = refusal) else result
@@ -139,6 +141,7 @@ class ForgeWiring internal constructor(
         coreOrder: ForgeRun.LocalOrder? = null,
         firstProbe: ShortlistProbe? = null,
         compileOnly: Boolean = false,
+        fileRepair: Boolean = false,
         task: String? = null,
         author: (suspend (String, String) -> String?)? = null,
     ): ForgeRun.ForgeReport {
@@ -159,7 +162,7 @@ class ForgeWiring internal constructor(
                 }
             },
             beforeCompile = cooled,
-            task = task, author = author,
+            task = task, author = author, fileRepair = fileRepair,
             repair = if (compileOnly || task != null) null else repairExample@ { prompt ->
                 if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
                 else {

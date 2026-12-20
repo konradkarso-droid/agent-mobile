@@ -1,0 +1,192 @@
+package com.uroboros.will.forge
+
+import com.uroboros.safety.SafetyZone
+import com.uroboros.safety.SafetyZoneSource
+import com.uroboros.will.CompileResult
+import com.uroboros.will.tasks.ForgeTask
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.ZipInputStream
+
+class FileRepairTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val id = ForgeAdmission.REPAIR_ORDER
+    private val root = listOf(File("."), File("..")).first { File(it, "CHECKLIST.md").isFile }
+    private val assets = mapOf(
+        "revision" to "a".repeat(40),
+        "CHECKLIST.md" to File(root, "CHECKLIST.md").readText(),
+        "$id.md" to File(root, "docs/orders/$id.md").readText(),
+        "audit.map" to """"util/TextFold.kt":"L1",""",
+    )
+    private val task = "Отрицательные заменить нулём. Примеры: -3 → 0, 5 → 5\nКонтроль: 17 → 17"
+    private val prefix = "// Личное\r\npackage test\r\n\r\n"
+    private val head = "public fun positive( x: Int ): Int = "
+    private val suffix = "  \r\n// Конец\r\n"
+    private val broken = prefix + head + "maxOf(0, y)" + suffix
+    private val answer = "fun positive(x: Int): Int = maxOf(0, x)"
+    private val corrected = broken.replace(", y", ", x")
+    private val error = CompileResult.CompileFailure("", "e: /tmp/Secret.kt:4:31 Unresolved reference 'y'", 1)
+    private val ok = CompileResult.Success("")
+    private fun read(code: String = broken, goal: String = task) =
+        ForgeAdmission.read(id, code, goal, assets::getValue)
+
+    private fun zip(entry: ForgeArchive) = ZipInputStream(entry.exportZip().inputStream()).use { stream ->
+        buildMap<String, String> {
+            while (true) {
+                val name = stream.nextEntry?.name ?: break
+                put(name, stream.readBytes().decodeToString())
+            }
+        }
+    }
+
+    @Test fun explicitOrderFileAndExamplesRequired() {
+        for (pair in listOf(null to task, broken to null, broken to "Почини", broken to "А. Примеры: «а» → «а»")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ForgeAdmission.read(id, pair.first, pair.second, assets::getValue)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ForgeAdmission.read(ForgeAdmission.FILE_ORDER, broken, task, assets::getValue)
+        }
+        for (code in listOf("import foo.bar\n$answer", "$answer\nfun other() = 0", "$answer\nclass Int",
+            "$answer\nval text = 1", "$answer // чужая правка", "fun id(x: Int) = x",
+            "fun id(x: Int): String = x", "fun id(x: Int): Int { return x }", "// $answer")) {
+            assertThrows(IllegalArgumentException::class.java) { read(code) }
+        }
+    }
+
+    @Test fun existingFileIsFirstAttemptAndOnlyExpressionChanges() = runBlocking {
+        val seen = mutableListOf<String>()
+        var queries = 0
+        val wiring = ForgeWiring({ code ->
+            seen.add(code)
+            if (seen.size == 1) error else ok
+        }, { system, message ->
+            queries++
+            assertEquals(ForgeRepair.FIX, system)
+            assertTrue(message.contains("1:31 Unresolved"))
+            assertTrue(message.endsWith(head + "maxOf(0, y)"))
+            for (secret in listOf("Личное", "Конец", "package test", "Secret.kt", "Контроль", "17 →"))
+                assertFalse(message.contains(secret))
+            answer
+        })
+        wiring.observeRepair = { _, _ -> error("личный исходник попал в эталоны") }
+        wiring.newStudy = { error("личный исходник попал в обучение") }
+        val safety = object : SafetyZoneSource { override val zone = MutableStateFlow(SafetyZone.COMFORT) }
+        val forge = ForgeTask(this, safety, { true }, assets::getValue) { input, cool, observe ->
+            wiring.runArchived(folder.root, input, cool, observe)
+        }
+        val approved = forge.prepare(id, broken, task)
+        assertFalse(forge.start(approved, broken + " ", task))
+        assertFalse(forge.start(approved, broken, task + " "))
+        assertFalse(forge.start(approved, null, task))
+        assertTrue(ForgeArchive.history(folder.root).isEmpty())
+        assertTrue(forge.start(approved, broken, task))
+        val end = withTimeout(5000) { forge.observation.first { it.phase != ForgeTask.Phase.RUNNING } }
+        assertEquals(ForgeTask.Phase.FINISHED, end.phase)
+        assertEquals(listOf(broken, corrected), seen)
+        assertEquals(1, queries)
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        val result = zip(entry)
+        assertEquals(setOf("final.kt", "changes.txt", "report.json"), result.keys)
+        assertEquals(corrected, result["final.kt"])
+        assertTrue(result.getValue("changes.txt").contains("- maxOf(0, y)\n+ maxOf(0, x)"))
+        assertTrue(entry.describe().contains("со строки 4"))
+        val receipt = JSONObject(result.getValue("report.json"))
+        assertEquals("LOCAL_FILE", receipt.getString("origin"))
+        assertEquals("MODEL", receipt.getString("finalOrigin"))
+        assertEquals("ORDER_ONLY", receipt.getString("revisionScope"))
+        assertEquals(ForgeIntake.checklistRef(broken), receipt.getString("originalHash"))
+        assertFalse(result.values.any { "17 →" in it || "Secret.kt" in it })
+        assertTrue(receipt.isNull("behavior"))
+        for (name in listOf("draft-1.kt", "task.txt", "final.kt", "draft-2.kt")) {
+            val file = File(entry.dir, name)
+            val old = file.readText()
+            file.appendText(" ")
+            assertFalse(entry.canExport())
+            assertTrue(runCatching { entry.exportZip() }.isFailure)
+            file.writeText(old)
+        }
+    }
+
+    @Test fun unchangedFileAndFailedControlNeverAskForRepair() = runBlocking {
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        for (goal in listOf(task, task.replace("17 → 17", "17 → 0"))) {
+            val result = wiring.runArchived(folder.root, read(corrected, goal), { true }) {}
+            assertEquals(1, result.attempts)
+            assertEquals(if (goal == task) null else ForgeRun.Stop.SAMPLES, result.stop)
+            assertTrue(ForgeArchive.history(folder.root).none { it.canExport() })
+        }
+    }
+
+    @Test fun rejectSignatureDriftExtrasAndBadExamplesBeforeSecondCompile() = runBlocking {
+        for (proposal in listOf(answer.replace("positive", "other"), answer.replace("Int", "Long"),
+            answer.replace("x", "z"), "package z\n$answer", answer + "\nfun b() = 1", answer + "\n// extra",
+            answer.replace("maxOf", "minOf"), answer.replace("maxOf(0, x)", "TODO()"), null)) {
+            val wiring = ForgeWiring({ error }, { _, _ -> proposal })
+            val result = wiring.runArchived(folder.root, read(), { true }) {}
+            assertEquals(ForgeRun.Stop.REPAIR_STOPPED, result.stop)
+            assertEquals(1, result.attempts)
+            assertEquals(broken, result.draft)
+        }
+        assertTrue(ForgeArchive.history(folder.root).none { it.canExport() })
+    }
+
+    @Test fun localRepairPreservesWrapperAndSkipsTheModel() = runBlocking {
+        val source = prefix + "object TextFold {\r\n    fun fold(s: String): String =\r\n" +
+            "        s.lowercase().replace(\"ёë\", \"ее\")\r\n}" + suffix
+        val goal = "Нормализуй. Примеры: «Ёж» → «еж», «Ë» → «е»\nКонтроль: «Ёë» → «ее»"
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        val result = wiring.runArchived(folder.root, read(source, goal), { true }) {}
+        assertNull(result.stop)
+        assertTrue(result.stringRepair)
+        assertEquals(2, result.attempts)
+        assertEquals(source.replace("replace(\"ёë\", \"ее\")", "replace('ё', 'е').replace('ë', 'е')"), result.draft)
+        val files = zip(ForgeArchive.history(folder.root).single())
+        assertEquals("CORE", JSONObject(files.getValue("report.json")).getString("finalOrigin"))
+        assertEquals(result.draft, files["final.kt"])
+    }
+
+    @Test fun theLimitIncludesTheOriginalSurroundings() = runBlocking {
+        val code = "//" + "a".repeat(5997 - head.length - 1) + "\n" + head + "y"
+        assertEquals(6000, code.toByteArray().size)
+        val wiring = ForgeWiring({ CompileResult.CompileFailure("", "e: X.kt:2:37 Unknown y", 1) },
+            { _, _ -> answer })
+        val result = wiring.runArchived(folder.root, read(code), { true }) {}
+        assertEquals(ForgeRun.Stop.SIZE, result.stop)
+        assertEquals(1, result.attempts)
+        assertFalse(ForgeArchive.history(folder.root).single().canExport())
+    }
+
+    @Test fun diagnosticsOutsideTheFunctionAndUnknownLogsStopWithoutModel() = runBlocking {
+        for (log in listOf("e: Selected.kt:2:1 package error", "no source files")) {
+            val wiring = ForgeWiring({ CompileResult.CompileFailure("", log, 1) }, { _, _ -> error("модель") })
+            val result = wiring.runArchived(folder.root, read(), { true }) {}
+            assertNotNull(result.stop)
+            assertEquals(1, result.attempts)
+        }
+    }
+
+    @Test fun secondCompileAndIndependentControlBothRequired() = runBlocking {
+        for (last in listOf(error, ok, CompileResult.Unavailable("нет компилятора"))) {
+            val wiring = ForgeWiring({ if (it == broken) error else last }, { _, _ -> answer })
+            val result = wiring.runArchived(folder.root, read(broken, task.replace("17 → 17", "17 → 0")), { true }) {}
+            assertEquals(2, result.attempts)
+            assertNotNull(result.stop)
+            if (last == ok) assertEquals(ForgeRun.Stop.SAMPLES, result.stop)
+        }
+        for (entry in ForgeArchive.history(folder.root)) {
+            assertFalse(entry.canExport())
+            assertTrue(runCatching { entry.exportZip() }.isFailure)
+        }
+    }
+}

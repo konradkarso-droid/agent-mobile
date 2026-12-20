@@ -4,12 +4,13 @@ import com.uroboros.util.PromptBudget
 
 /**
  * Снимок для одного подтверждения в приложении. Правила всегда из APK.
- * Только forge-file принимает отдельно выбранный исходник как данные.
+ * Только заказы проверки и ремонта файла принимают отдельно выбранный исходник.
  * Сравнение при повторном чтении включает полные тексты, а не только id или SHA.
  * Не подтверждает авторство, актуальность удалённой ветки и поведение программы.
  */
 internal object ForgeAdmission {
     const val FILE_ORDER = "forge-file"
+    const val REPAIR_ORDER = "forge-file-repair"
     const val TASK_ORDER = "forge-kotlin"
 
     fun selectedFile(bytes: ByteArray): String {
@@ -48,14 +49,14 @@ internal object ForgeAdmission {
     fun read(id: String, selected: String?, asset: (String) -> String) = read(id, selected, null, asset)
 
     fun read(id: String, selected: String?, task: String?, asset: (String) -> String): Input {
-        require((id == TASK_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
-        if (task != null) {
+        require((id == TASK_ORDER || id == REPAIR_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
+        val spec = task?.let {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
-            require(TaskExamples.parse(task) != null) {
+            requireNotNull(TaskExamples.parse(task)) {
                 "Укажите до 12 разных входов одного типа. Примеры: -1 → 0 или строки в кавычках «Ёж» → «еж». Затем при желании добавьте контроль."
             }
         }
-        val local = id == FILE_ORDER
+        val local = id == FILE_ORDER || id == REPAIR_ORDER
         require(local == (selected != null)) {
             if (local) "Выберите файл .kt через «+» в чате" else "Подмена исходника этого заказа запрещена"
         }
@@ -85,7 +86,7 @@ internal object ForgeAdmission {
             source == "Selected.kt" && files.isEmpty() && check.dependencies.isEmpty()) {
             "Ожидается изолированный файл без изменений проекта"
         }
-        if (task != null) require(record.draftOrigin == ForgeIntake.Origin.MODEL &&
+        if (id == TASK_ORDER) require(record.draftOrigin == ForgeIntake.Origin.MODEL &&
             source == "Generated.kt" && files.isEmpty() && check.dependencies.isEmpty()) {
             "Построение допускает только отдельный Kotlin-файл"
         }
@@ -98,7 +99,7 @@ internal object ForgeAdmission {
         val missing = ForgeIntake.missing(record, ForgeIntake.Stage.DRAFT, plan = plan)
         require(missing.isEmpty()) { missing.joinToString("\n") }
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
-        if (task != null) return Input(record, map, files, "", material, source, plan, stages.pending, task = task)
+        if (id == TASK_ORDER) return Input(record, map, files, "", material, source, plan, stages.pending, task = task)
         val draft = if (selected != null) {
             require('\u0000' !in selected) { "Ожидается текст Kotlin" }
             selected
@@ -107,6 +108,10 @@ internal object ForgeAdmission {
             asset("$id.kt")
         }
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
+        if (id == REPAIR_ORDER) {
+            require(FileRepair.read(draft, requireNotNull(spec)) != null) { FileRepair.FORM }
+            return Input(record, map, files, draft, material, source, plan, stages.pending, task = task)
+        }
         if (id == Counterexamples.ORDER || id == Counterexamples.CORE_ORDER) {
             require(source == "util/TextFold.kt" && ForgeIntake.checklistRef(draft) == Counterexamples.FIXTURE) {
                 "Изменился учебный шаблон TextFold"

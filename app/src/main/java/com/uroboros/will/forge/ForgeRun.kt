@@ -97,9 +97,11 @@ object ForgeRun {
         firstProbe: ShortlistProbe? = null,
         task: String? = null,
         author: (suspend (String, String) -> String?)? = null,
+        fileRepair: Boolean = false,
     ): ForgeReport {
         require((task == null) == (author == null))
-        require(task == null || (initialDraft.isEmpty() && !textFoldStudy && coreOrder == null && repair == null))
+        require(!fileRepair || task != null)
+        require(task == null || (initialDraft.isNotEmpty() == fileRepair && !textFoldStudy && coreOrder == null && repair == null))
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
             if (stagedOrder) ForgeGates.stages(designMd).refused +
@@ -127,7 +129,12 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
-        if (spec != null && author != null) {
+        val selected = if (fileRepair) {
+            val original = FileRepair.read(initialDraft, requireNotNull(spec)) ?: return finish(Stop.SAMPLES, FileRepair.FORM)
+            report = report.copy(samples = listOf("Проверка выбранного файла без генерации"))
+            original
+        } else null
+        if (!fileRepair && spec != null && author != null) {
             if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к созданию кода")
             report = report.copy(samples = listOf("Создание первого черновика по задаче"))
             onReport(report)
@@ -154,6 +161,8 @@ object ForgeRun {
         }
         // Лимит общий для ошибок компиляции и учебного расхождения.
         while (true) {
+            // После вставки короткого ответа в исходный файл лимит относится ко всему файлу.
+            if (!fitsDraft(candidate)) return finish(Stop.SIZE, "Копия превышает $MAX_DRAFT_BYTES байт UTF-8")
             if (!beforeCompile()) return finish(Stop.COOLING, "компиляция остановлена тепловым гейтом")
             report = report.copy(attempts = report.attempts + 1, compilation = Compilation.RUNNING)
             onReport(report)
@@ -184,13 +193,16 @@ object ForgeRun {
                 if (check == null) return finish(Stop.SAMPLES, "Сопоставить текст с образцом не удалось")
                 check.failures.firstOrNull()
             } else null
+            val function = if (fileRepair) {
+                FileRepair.read(candidate, requireNotNull(spec))?.function ?: return finish(Stop.SAMPLES, FileRepair.FORM)
+            } else candidate
             val failure = if (log == null && spec != null && spec.count > 0) {
-                val checked = spec.check(candidate, hidden = false)
+                val checked = spec.check(function, hidden = false)
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
                     samples = report.samples + "Попытка ${report.attempts} · ${checked.describe()}")
                 if (spec.controlCount > 0) {
-                    val held = spec.check(candidate, hidden = true)
+                    val held = spec.check(function, hidden = true)
                         ?: return finish(Stop.SAMPLES, "Контроль не проверен. Выражение не определено на входе.")
                     report = report.copy(controlMatches = held.matched,
                         samples = report.samples + "Попытка ${report.attempts} · скрытый контроль ${held.matched}/${held.total}")
@@ -202,7 +214,14 @@ object ForgeRun {
                 checked.firstError
             } else null
             onReport(report)
-            if (log == null && mismatch == null && failure == null) return finish()
+            if (log == null && mismatch == null && failure == null) {
+                if (selected != null) {
+                    val note = if (report.attempts == 1) "Исходник прошёл проверки. Правки не нужны."
+                        else "Копия проверена. Оригинал сохранён. Различия и ZIP доступны в архиве."
+                    report = report.copy(samples = report.samples + note)
+                }
+                return finish()
+            }
             if (coreOrder != null) return if (mismatch != null) finish(Stop.SAMPLES, "После сборки обнаружено расхождение")
                 else finish(Stop.REPAIR_DISABLED, "Локальный заказ не вызывает модель")
             if ((mismatch != null || failure != null) && report.attempts >= ForgeRepair.MAX_ATTEMPTS)
@@ -212,7 +231,8 @@ object ForgeRun {
                     return finish(Stop.LIMIT, "После ремонта остались ошибки компиляции")
                 if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к ремонту")
                 if (failure != null && spec is StringExamples.Spec) {
-                    val local = StringExamples.repair(candidate, spec.examples)
+                    val proposed = StringExamples.repair(function, spec.examples)
+                    val local = if (selected == null) proposed else proposed?.let { selected.apply(it, spec) }
                     if (local != null) {
                         report = report.copy(stringRepair = true,
                             samples = report.samples + "Замена в строковом выражении без запроса модели ремонта")
@@ -221,7 +241,12 @@ object ForgeRun {
                         continue
                     }
                 }
-                val request = ForgeRepair.taskRepair(spec.prompt, candidate, errors, failure)
+                val diagnostics = if (selected == null) errors else {
+                    if (errors.any { it.line !in selected.line..selected.lastLine })
+                        return finish(Stop.REPAIR_STOPPED, "Ошибка вне выбранной функции")
+                    errors.map { it.copy(line = it.line - selected.line + 1) }
+                }
+                val request = ForgeRepair.taskRepair(spec.prompt, function, diagnostics, failure)
                     ?: return finish(Stop.REPAIR_STOPPED, "Полный исходник с задачей и ошибками не помещается в запрос")
                 val reason = if (failure == null) "Ремонт по диагностике kotlinc" else "Ремонт по контрпримеру"
                 report = report.copy(samples = report.samples + reason)
@@ -233,8 +258,10 @@ object ForgeRun {
                 }
                 val fixed = ForgeRepair.code(author(instruction, request))
                 if (fixed != null && !fitsDraft(fixed)) return finish(Stop.SIZE, "ремонт превысил бюджет исходника")
-                ForgeRepair.taskRejection(fixed, candidate)?.let { return finish(Stop.REPAIR_STOPPED, it) }
-                candidate = checkNotNull(fixed)
+                ForgeRepair.taskRejection(fixed, function)?.let { return finish(Stop.REPAIR_STOPPED, it) }
+                candidate = if (selected == null) checkNotNull(fixed)
+                    else selected.apply(checkNotNull(fixed), spec) ?: return finish(Stop.REPAIR_STOPPED,
+                        "Нужна правка только выражения с той же сигнатурой и совпадением всех открытых примеров")
                 continue
             }
             if (repair == null) return finish(Stop.REPAIR_DISABLED, "ремонт выключен")
