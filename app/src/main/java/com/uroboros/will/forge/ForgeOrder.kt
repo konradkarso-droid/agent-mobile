@@ -31,7 +31,7 @@ object ForgeOrder {
     data class Check(
         val record: ForgeIntake.Record, val points: List<Int>, val missing: List<String>,
         val draft: String?, val material: String?, val newFiles: String?,
-        val dependencies: List<String> = emptyList(),
+        val dependencies: List<String> = emptyList(), val rename: String? = null,
     ) {
         fun summary(): String = buildString {
             appendLine("Постановка ${record.orderId} · " + if (missing.isEmpty()) "условия до ворот заполнены" else "есть препятствия")
@@ -86,7 +86,7 @@ object ForgeOrder {
                 }
                 "boundary" -> boundaries.add(value)
                 "silence" -> checks.add(value)
-                "solo","fork","assumption","changed","origin","draft","material","new-files","dependencies" ->
+                "solo","fork","assumption","changed","origin","draft","material","new-files","dependencies","rename" ->
                     require(fields.put(key,value) == null) { "Повтор поля $key" }
                 else -> error("Неизвестное поле постановки, строка ${i+1}")
             }
@@ -109,6 +109,6 @@ object ForgeOrder {
             for (extra in answers.keys - points.toSet()) add("В этой редакции нет пункта $extra")
         }
         return Check(record, points, missing, fields["draft"], fields["material"], fields["new-files"],
-            fields["dependencies"]?.split(',').orEmpty())
+            fields["dependencies"]?.split(',').orEmpty(), fields["rename"])
     }
 }

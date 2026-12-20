@@ -1,5 +1,6 @@
 package com.uroboros.will.forge
 
+import com.uroboros.project.ProjectGraph
 import com.uroboros.util.PromptBudget
 
 /**
@@ -33,14 +34,17 @@ internal object ForgeAdmission {
         val pending: List<String>,
         val dependencies: List<Dependency> = emptyList(),
         val task: String? = null,
+        val linked: LinkedChange.Plan? = null,
     ) {
+        val compileDraft get() = linked?.files?.first()?.text ?: initialDraft
+        val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
         val designMd get() = intake.designMd
         val spec by lazy { task?.let(TaskExamples::parse) }
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }
 
-    private val path = Regex("""(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt""")
+    val path = Regex("""(?:[a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt""")
     private val entry = Regex(""""([a-zA-Z0-9_/]+\.(?:kt|java))":"L[0-5]"""")
 
     /** Сначала условия входа, только затем порядок и точный черновик. */
@@ -48,7 +52,10 @@ internal object ForgeAdmission {
 
     fun read(id: String, selected: String?, asset: (String) -> String) = read(id, selected, null, asset)
 
-    fun read(id: String, selected: String?, task: String?, asset: (String) -> String): Input {
+    fun read(id: String, selected: String?, task: String?, asset: (String) -> String) =
+        read(id, selected, task, null, asset)
+
+    fun read(id: String, selected: String?, task: String?, graph: (() -> ProjectGraph)?, asset: (String) -> String): Input {
         require((id == TASK_ORDER || id == REPAIR_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
         val spec = task?.let {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
@@ -62,6 +69,7 @@ internal object ForgeAdmission {
         }
         val check = ForgeOrder.read(id, asset)
         require(check.missing.isEmpty()) { check.missing.joinToString("\n") }
+        require((id == LinkedChange.ORDER) == (check.rename != null)) { "Переименование требует отдельного заказа" }
         val record = check.record
         val stages = ForgeGates.stages(record.designMd)
         require(stages.refused.isEmpty()) { stages.refused.joinToString("\n") }
@@ -141,6 +149,12 @@ internal object ForgeAdmission {
             require(text.isNotBlank() && PromptBudget.fits(text, 8192)) { "Пустая зависимость или больше 8 КиБ: $name" }
             Dependency(name, text)
         }
-        return Input(record, map, files, draft, material, source, plan, stages.pending, dependencies)
+        val linked = check.rename?.let { rename ->
+            require(dependencies.isNotEmpty()) { "Укажите зависимости для совместной правки" }
+            val snapshot = requireNotNull(graph) { "Нет графа проекта" }.invoke()
+            LinkedChange.prepare(snapshot, requireNotNull(record.orderSha), rename,
+                listOf(Dependency(source, draft)) + dependencies)
+        }
+        return Input(record, map, files, draft, material, source, plan, stages.pending, dependencies, linked = linked)
     }
 }

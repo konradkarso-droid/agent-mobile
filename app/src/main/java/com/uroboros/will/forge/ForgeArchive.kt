@@ -43,7 +43,26 @@ internal class ForgeArchive private constructor(val dir: File) {
                             put("originalHash", ForgeIntake.checklistRef(input.initialDraft))
                             put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         }
-                        if (input.dependencies.isNotEmpty()) put("dependencies", JSONArray(input.dependencies.map {
+                        input.linked?.let { plan ->
+                            val sources = listOf(ForgeAdmission.Dependency(input.source, input.initialDraft)) + input.dependencies
+                            val members = JSONArray()
+                            for ((i, file) in plan.files.withIndex()) {
+                                val original = sources[i]
+                                check(original.path == file.path)
+                                if (i > 0) write("linked-$i.kt", file.text)
+                                members.put(JSONObject().put("path", file.path)
+                                    .put("before", ForgeIntake.checklistRef(original.text))
+                                    .put("after", ForgeIntake.checklistRef(file.text)))
+                            }
+                            val changes = plan.changes()
+                            write("changes.txt", changes)
+                            put("linked", JSONObject().put("files", members)
+                                .put("revision", plan.revision).put("rename", plan.rule)
+                                .put("changesHash", ForgeIntake.checklistRef(changes))
+                                .put("suggestedTests", JSONArray(plan.tests)).put("limited", plan.limited)
+                                .put("testsRun", false))
+                        }
+                        if (input.compileDependencies.isNotEmpty()) put("dependencies", JSONArray(input.compileDependencies.map {
                             JSONObject().put("path", it.path).put("hash", ForgeIntake.checklistRef(it.text))
                         }))
                     }.toString())
@@ -146,6 +165,41 @@ internal class ForgeArchive private constructor(val dir: File) {
         json("result-$n.json").getString("outcome") else "UNKNOWN"
     private fun lastTested() = ForgeLayout.resumeAttempt(drafts().filter { outcome(it) in setOf("SUCCEEDED", "FAILED") })
 
+    val isLinked get() = dir.parentFile?.name == LinkedChange.ORDER
+
+    /** Один успешный вызов для всего набора. Имена в архиве фиксированы,
+     * пути проекта допускаются только внутри ZIP и после проверки. */
+    private fun linkedFiles(meta: JSONObject, row: JSONObject, main: String): List<Pair<String, String>> {
+        val plan = meta.getJSONObject("linked")
+        val members = plan.getJSONArray("files")
+        val deps = meta.getJSONArray("dependencies")
+        check(meta.getString("orderId") == LinkedChange.ORDER &&
+            plan.getString("revision") == meta.getString("revision") &&
+            members.length() in 2..3 && members.length() == deps.length() + 1 &&
+            row.getString("state") == "FINISHED" && row.isNull("stop") &&
+            row.optBoolean("compiled") && row.optInt("attempts") == 1 && row.optInt("lastTested") == 1 &&
+            lastTested() == 1 && outcome(1) == "SUCCEEDED") { "Комплект не прошёл совместную сборку" }
+        val result = mutableListOf<Pair<String, String>>()
+        for (i in 0 until members.length()) {
+            val item = members.getJSONObject(i)
+            val path = item.getString("path")
+            val file = if (i == 0) main else File(dir, "linked-$i.kt").readText()
+            val hash = ForgeIntake.checklistRef(file)
+            check(ForgeAdmission.path.matches(path) && hash == item.getString("after") &&
+                result.none { it.first == LinkedChange.ROOT + path }) { "Повреждён состав комплекта" }
+            if (i == 0) check(path == meta.getString("source") && hash == row.getString("finalHash"))
+            else {
+                val dep = deps.getJSONObject(i - 1)
+                check(path == dep.getString("path") && hash == dep.getString("hash"))
+            }
+            result += (LinkedChange.ROOT + path) to file
+        }
+        val changes = File(dir, "changes.txt").readText()
+        check(ForgeIntake.checklistRef(changes) == plan.getString("changesHash"))
+        result += "changes.txt" to changes
+        return result
+    }
+
     val isFileRepair get() = dir.parentFile?.name == ForgeAdmission.REPAIR_ORDER
 
     // Частный файл выдаётся как исправленный только после успешной второй
@@ -219,13 +273,22 @@ internal class ForgeArchive private constructor(val dir: File) {
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
         }
-        if (isFileRepair) {
+        if (isLinked) {
+            if (canExport()) appendLine(File(dir, "changes.txt").readText())
+            else appendLine("Нет подтверждённого комплекта для выдачи")
+        } else if (isFileRepair) {
             appendLine(changeOrNull() ?: "Нет подтверждённой правки для выдачи")
         } else if (2 in drafts() && meta.getString("orderId") != ForgeAdmission.TASK_ORDER) appendLine(PrototypeBook.describe(dir))
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
     }
 
     fun canExport(): Boolean {
+        if (isLinked) return try {
+            val main = File(dir, "final.kt").readText()
+            check(main == File(dir, "draft-1.kt").readText())
+            linkedFiles(json("run.json"), json("report.json"), main)
+            true
+        } catch (_: Exception) { false }
         if (isFileRepair) return changeOrNull() != null
         if (!File(dir, "report.json").isFile || !File(dir, "final.kt").isFile) return false
         val row = json("report.json")
@@ -246,7 +309,9 @@ internal class ForgeArchive private constructor(val dir: File) {
         val change = if (isFileRepair) checkNotNull(verifiedChange(meta, row, code)) {
             "Копия не прошла проверку или архив повреждён"
         } else null
+        val linked = if (isLinked) linkedFiles(meta, row, code) else null
         val receipt = JSONObject()
+        if (linked != null) receipt.put("linked", meta.getJSONObject("linked"))
         if (change != null) receipt.put("originalHash", meta.getString("originalHash"))
         for (key in listOf("schema", "orderId", "revision", "runId", "source", "origin", "checklist", "pending"))
             receipt.put(key, meta.get(key))
@@ -277,6 +342,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 check(n == 1 && local?.draft == code) { "Не подтверждено происхождение локальной правки" }
                 "CORE"
             }
+            linked != null -> "CORE"
             n == 1 -> meta.getString("origin")
             change != null -> if (row.optBoolean("stringRepair")) "CORE" else "MODEL"
             row.optBoolean("stringRepair") -> {
@@ -297,7 +363,8 @@ internal class ForgeArchive private constructor(val dir: File) {
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->
-            val entries = mutableListOf("report.json" to receipt.toString(), "final.kt" to code)
+            val entries = mutableListOf("report.json" to receipt.toString())
+            if (linked != null) entries.addAll(linked) else entries.add("final.kt" to code)
             if (change != null) entries.add("changes.txt" to change)
             for ((name, value) in entries) {
                 zip.putNextEntry(ZipEntry(name))

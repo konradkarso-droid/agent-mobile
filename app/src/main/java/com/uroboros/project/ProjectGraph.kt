@@ -59,7 +59,12 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
         }
         if (site.qualifier == "?") return emptyList()
         if (site.via != null) return pool.filter { it.node.owner == site.qualifier }
-        val direct = pool.filter { it.node.owner.substringAfterLast('.') == site.qualifier }
+        // Kotlin допускает вызов A.f() для A.Companion.f(). Совпадение
+        // обоих вариантов остаётся неоднозначным, как и перегрузки.
+        val direct = pool.filter {
+            it.node.owner.substringAfterLast('.') == site.qualifier ||
+                it.node.owner.removeSuffix(".Companion").substringAfterLast('.') == site.qualifier
+        }
         if (direct.isNotEmpty()) return direct
         return pool.filter { it.node.owner.substringAfterLast('.').equals(site.qualifier, true) }
     }

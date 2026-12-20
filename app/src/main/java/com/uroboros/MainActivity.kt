@@ -3975,7 +3975,11 @@ class MainActivity : AppCompatActivity() {
         val dialog = AlertDialog.Builder(this).setTitle("Кузница · ${entry.dir.name.takeLast(6)}")
             .setNegativeButton("Закрыть", null)
         if (available) {
-            val contents = if (entry.isFileRepair) "копию, различия и краткий отчёт" else "последний испытанный код и краткий отчёт"
+            val contents = when {
+                entry.isLinked -> "весь изменённый комплект, различия и отчёт"
+                entry.isFileRepair -> "копию, различия и краткий отчёт"
+                else -> "последний испытанный код и краткий отчёт"
+            }
             dialog.setMessage("$text\n\nСохранить в Download $contents? " +
                 "Код может содержать ошибки. Логи и переписка останутся на устройстве.")
             dialog.setPositiveButton("Сохранить ZIP") { _, _ -> exportForgeArchive(entry) }
@@ -4133,6 +4137,10 @@ class MainActivity : AppCompatActivity() {
                     appendLine(ForgeIntake.checklistRef(input.initialDraft))
                     appendLine()
                     append(input.initialDraft)
+                } else if (input.linked != null) {
+                    appendLine(input.linked.summary())
+                    appendLine("Изменения только в копиях. Одна общая сборка в Termux без модели и запуска кода.")
+                    append(input.linked.changes())
                 } else if (input.dependencies.isNotEmpty()) {
                     input.dependencies.forEachIndexed { index, dep ->
                         appendLine("dep-" + (index + 1) + " · " + dep.path)
