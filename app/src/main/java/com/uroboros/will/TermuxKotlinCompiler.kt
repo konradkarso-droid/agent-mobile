@@ -16,9 +16,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 sealed class CompileResult {
-    data class Success(val stdout: String) : CompileResult()
-    data class CompileFailure(val stdout: String, val stderr: String, val exitCode: Int) : CompileResult()
-    data class Unavailable(val reason: String) : CompileResult()
+    data class Success(val stdout: String, val rawStderr: String? = null, val clipped: Boolean = false) : CompileResult()
+    data class CompileFailure(val stdout: String, val stderr: String, val exitCode: Int, val rawStderr: String = stderr, val clipped: Boolean = false) : CompileResult()
+    data class Unavailable(val reason: String, val rawStderr: String? = null, val clipped: Boolean = false, val exitCode: Int? = null) : CompileResult()
     data class Denied(val reason: String) : CompileResult()
 }
 
@@ -115,16 +115,17 @@ class TermuxKotlinCompiler(private val context: Context) {
 
         val cappedStdout = DataSieve.capBytes(result.stdout, MAX_OUTPUT_BYTES)
         val rawStderr = DataSieve.capBytes(result.stderr, MAX_OUTPUT_BYTES)
+        val clipped = rawStderr != result.stderr
         val cleanedStderr = EnvironmentNoise.strip(rawStderr)
 
         return when {
-            result.exitCode == 0 -> CompileResult.Success(cappedStdout)
+            result.exitCode == 0 -> CompileResult.Success(cappedStdout, rawStderr, clipped)
             // После вычистки шума ничего осмысленного не осталось — значит, упал
             // сам инструмент/окружение (например, jansi), а не код. Не отдаём это
             // модели как "ошибку в коде", иначе она начнёт "чинить" системный мусор.
             cleanedStderr.isBlank() || EnvironmentNoise.isInfrastructureFailure(cleanedStderr) ->
-                CompileResult.Unavailable("сбой компилятора/окружения (не код): ${rawStderr.take(300)}")
-            else -> CompileResult.CompileFailure(cappedStdout, cleanedStderr, result.exitCode)
+                CompileResult.Unavailable("сбой компилятора/окружения (не код): ${rawStderr.take(300)}", rawStderr, clipped, result.exitCode)
+            else -> CompileResult.CompileFailure(cappedStdout, cleanedStderr, result.exitCode, rawStderr, clipped)
         }
     }
 

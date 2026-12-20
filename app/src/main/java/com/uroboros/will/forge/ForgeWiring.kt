@@ -1,6 +1,11 @@
 package com.uroboros.will.forge
 
 import com.uroboros.project.RepairStudy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.File
 import com.uroboros.util.PromptBudget
 import com.uroboros.will.CompileResult
 import com.uroboros.will.TermuxKotlinCompiler
@@ -25,6 +30,38 @@ class ForgeWiring internal constructor(
         this(compiler::compile, infer)
 
     internal var newStudy: (() -> RepairStudy)? = null
+
+    /** Один локальный журнал на подтверждение. Блокирующая запись только на IO.
+     * При отказе записи нельзя переходить к следующему вызову модели/компилятора. */
+    internal suspend fun runArchived(
+        files: File,
+        input: ForgeAdmission.Input,
+        cooled: suspend () -> Boolean,
+        onReport: (ForgeRun.ForgeReport) -> Unit,
+    ): ForgeRun.ForgeReport {
+        val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
+        var latest: ForgeRun.ForgeReport? = null
+        val recording = ForgeWiring({ draft ->
+            val n = withContext(Dispatchers.IO) { archive.before(draft) }
+            // Пауза записи могла изменить физический допуск.
+            val result = if (cooled()) compile(draft) else CompileResult.Denied("допуск отозван после записи")
+            withContext(NonCancellable + Dispatchers.IO) { archive.after(n, result) }
+            result
+        }, infer).also { it.newStudy = newStudy }
+        var state = "INTERRUPTED"
+        try {
+            val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
+                input.initialDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true)
+            latest = result
+            state = "FINISHED"
+            return result
+        } catch (e: CancellationException) {
+            state = "CANCELLED"
+            throw e
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { archive.finish(latest, state) }
+        }
+    }
 
     suspend fun run(
         designMd: String,
