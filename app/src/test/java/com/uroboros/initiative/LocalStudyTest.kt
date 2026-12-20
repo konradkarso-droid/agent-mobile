@@ -34,6 +34,14 @@ class LocalStudyTest {
         assertEquals(LocalStudy.VARIANTS, LocalStudy.mirror(List(500) { ok }).closed)
     }
 
+    @Test fun oneReplyCanSettleSeveralPredictionsButCountsOnce() {
+        val hit = variant("Деревянная колодка рубанка").copy(fulfilledAt = 42L)
+        val score = LocalStudy.mirror(listOf(hit, hit.copy(nightAt = 2L), hit.copy(fulfilledAt = 43L)))
+        assertEquals(3, score.hits)
+        assertEquals(2, score.replyEvents)
+        assertTrue("моментов ответа с совпадением 2" in score.report())
+    }
+
     @Test fun skipClosedPersonalAskedAndForbidden() {
         assertNotNull(LocalStudy.topic(listOf(turn)) { false })
         assertNull(LocalStudy.topic(listOf(turn)) { true })
