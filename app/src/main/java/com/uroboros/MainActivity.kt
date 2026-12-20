@@ -52,6 +52,7 @@ import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
 import com.uroboros.llm.ConversationJournal
+import com.uroboros.initiative.DeskInitiative
 import com.uroboros.initiative.InitiativeHolder
 import com.uroboros.memory.nav.RecallRequest
 import com.uroboros.memory.nav.OwnCorrection
@@ -128,6 +129,7 @@ import com.uroboros.memory.dream.SelfClaimReader
 import com.uroboros.memory.dream.checker
 import com.uroboros.memory.dream.FactsReader
 import com.uroboros.memory.dream.ConclusionView
+import com.uroboros.memory.desk.Desk
 import com.uroboros.memory.desk.DeskView
 import com.uroboros.memory.desk.Promises
 import com.uroboros.gate.ChatFeed
@@ -919,10 +921,108 @@ class MainActivity : AppCompatActivity() {
      */
     private var deskLine: String? = null
 
-    /** Перечитать строку «Доска:». Сбой чтения называется в самой строке. */
-    private suspend fun refreshDesk() {
-        deskLine = runCatching { deskView.meter() }
-            .getOrElse { "Доска: не прочиталось — ${it.javaClass.simpleName}" }
+    private var deskReason = "Предложение · жду доску"
+    private var deskOffer: DeskInitiative.Offer? = null
+    private var deskGeneration = 0
+    private var forgeBoardRead = false
+
+    private fun clearDeskOffer() {
+        deskGeneration++
+        deskOffer = null
+        binding.buttonDeskOffer.visibility = View.GONE
+        binding.buttonDeskOffer.setOnClickListener(null)
+    }
+
+    /** Снимок уже нужен прибору. Не опрашиваем память по таймеру или на каждом показании батареи. */
+    private suspend fun refreshDesk(reply: DeskInitiative.Reply? = null, suggest: Boolean = false) {
+        val generation = deskGeneration
+        try {
+            val now = System.currentTimeMillis()
+            val snapshot = deskView.snapshot(now)
+            if (generation != deskGeneration) return
+            deskLine = Desk.meter(snapshot.projection)
+            if (deskOffer != null) return
+            if (!suggest) {
+                deskReason = "Предложение · жду нового хода без встречного вопроса"
+                return
+            }
+            deskOffer = DeskInitiative.choose(reply, snapshot.promises, snapshot.curiosity, now) {
+                curiosityFollowUps.offered(CuriosityFollowUp.SCREEN, it)
+            }
+            deskReason = if (deskOffer == null) "Предложение · нет нового повода" else "Предложение · жду допуска"
+            renderDeskOffer()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            deskLine = "Доска: не прочиталось — ${e.javaClass.simpleName}"
+            deskReason = "Предложение · доска недоступна"
+        }
+    }
+
+    private fun renderDeskOffer() {
+        val offer = deskOffer ?: return
+        val button = binding.buttonDeskOffer
+        if (!forgeBoardRead || !boardAllowed() || turns.busy.value || binding.buttonForgeOffer.visibility == View.VISIBLE) {
+            button.visibility = View.GONE
+            deskReason = "Предложение · жду свободного экрана в зоне нормы"
+            return
+        }
+        if (button.visibility == View.VISIBLE) return
+        val fresh = runCatching { curiosityFollowUps.claim(offer) }.getOrNull()
+        if (fresh != true) {
+            clearDeskOffer()
+            deskReason = if (fresh == false) "Предложение · этот повод уже показан" else "Предложение · отметки недоступны"
+            return
+        }
+        deskReason = "Предложение · ${offer.kind.title}"
+        button.text = "${offer.kind.title} →"
+        button.setOnClickListener {
+            if (boardAllowed() && deskOffer == offer && !turns.busy.value) {
+                clearDeskOffer()
+                openDeskOffer(offer, deskGeneration)
+            }
+        }
+        button.visibility = View.VISIBLE
+    }
+
+    private fun openDeskOffer(offer: DeskInitiative.Offer, generation: Int) {
+        fun current() = generation == deskGeneration && boardAllowed() && !turns.busy.value
+        lifecycleScope.launch {
+            if (!current()) return@launch
+            val message = if (offer.kind != DeskInitiative.Kind.CURIOSITY) offer.detail else {
+                // Проверяем карантин повторно. В карточке не держим тексты записей сна.
+                val leader = try {
+                    val decision = CuriosityAsk.decide(curiosityGauge.read(), curiosityAskMarker.awaiting())
+                    (decision as? CuriosityAsk.Decision.Ask)?.leader
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (leader == null || "${leader.dream.nightAt}/${leader.dream.recordIds}" != offer.identity) {
+                    "Связь уже недоступна или вопрос задан."
+                } else "${DreamView.brief(leader.brief.kind, leader.brief.texts)}\n\n${offer.detail}"
+            }
+            if (!current()) return@launch
+            val dialog = AlertDialog.Builder(this@MainActivity).setTitle(offer.kind.title)
+                .setMessage(message).setNegativeButton("Закрыть", null)
+            val query = offer.query
+            if (query != null) dialog.setPositiveButton("Сверить без сети") { _, _ ->
+                lifecycleScope.launch lookup@{
+                    if (!current() || SearchIntent.forbidsSearch(query)) return@lookup
+                    val text = try {
+                        processObjects.search.localGapEvidence(query) ?: "В доступном индексе выдержки не нашлось."
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        "Не удалось прочитать локальный индекс."
+                    }
+                    if (current()) AlertDialog.Builder(this@MainActivity).setTitle("Местные материалы")
+                        .setMessage(text).setPositiveButton("Закрыть", null).show()
+                }
+            }
+            dialog.show()
+        }
     }
 
     /**
@@ -3508,7 +3608,7 @@ class MainActivity : AppCompatActivity() {
         group(
             "Сны, любопытство, зеркало",
             dreamsLine, recallLine, mirror, conclusions, curiosityLine(), curiosityAskMeter(),
-            deskLine ?: "Доска: ещё не прочитано",
+            deskLine ?: "Доска: ещё не прочитано", deskReason,
             AgentService.initiativeLine.value, *AgentService.initiativeTallyLines.value.toTypedArray(),
             initiativeHolderLine, selfStateLine,
             gapsLine ?: "Пробелы: чисел хода на экране нет",
@@ -3973,9 +4073,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshForgeBoard() {
         boardJob?.cancel()
+        forgeBoardRead = false
         boardReady = boardAllowed()
         if (!boardReady) {
             binding.buttonForgeOffer.visibility = View.GONE
+            renderDeskOffer()
             return
         }
         boardJob = lifecycleScope.launch {
@@ -3988,8 +4090,10 @@ class MainActivity : AppCompatActivity() {
                 val visible = next != null && (next == offeredCheck ||
                     withContext(Dispatchers.IO) { ForgeBoard.claim(next) })
                 if (!boardAllowed()) return@launch
+                forgeBoardRead = true
                 offeredCheck = next.takeIf { visible }
                 binding.buttonForgeOffer.visibility = if (visible) View.VISIBLE else View.GONE
+                renderDeskOffer()
                 if (visible && next != null) {
                     binding.buttonForgeOffer.text = "Кузница · ${next.step.title} →"
                     binding.buttonForgeOffer.setOnClickListener { showForgeCheck(next) }
@@ -3999,6 +4103,8 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 binding.buttonForgeChecks.text = "Не удалось прочитать проверки Кузницы"
                 binding.buttonForgeOffer.visibility = View.GONE
+                forgeBoardRead = true
+                renderDeskOffer()
             }
         }
     }
@@ -4024,6 +4130,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             offeredCheck = null
             binding.buttonForgeOffer.visibility = View.GONE
+            renderDeskOffer()
         }
         AlertDialog.Builder(this).setTitle(card.step.title)
             .setMessage("${card.label}\n\n${card.step.plan}\n\nОткрытие архива не закрывает проверку.")
@@ -5409,7 +5516,7 @@ class MainActivity : AppCompatActivity() {
             refreshSelfLeader()
             refreshMirror()
             refreshConclusions()
-            refreshDesk()
+            refreshDesk(suggest = true)
             renderMetricsPanel()
         }
 
@@ -5503,7 +5610,10 @@ class MainActivity : AppCompatActivity() {
         // Гаснет на время любого хода — и экрана, и тела агента: замок хода
         // один (см. restartBlocked).
         lifecycleScope.launch {
-            turns.busy.collect { busy -> binding.buttonRestart.isEnabled = !busy }
+            turns.busy.collect { busy ->
+                binding.buttonRestart.isEnabled = !busy
+                if (busy) clearDeskOffer() else renderDeskOffer()
+            }
         }
         // Чей ход держит замок — в строке хода под строкой железа (см.
         // renderProgress): серая «Начать заново» сама причину не называет.
@@ -5576,6 +5686,7 @@ class MainActivity : AppCompatActivity() {
         // диска, а там они ещё целы. Начни он читать из памяти, закрытие
         // сохраняло бы пустоту.
         journal.onCleared = {
+            clearDeskOffer()
             journalRestoreLine = null
             // Новый разговор: подхватывать поданное в закрытом нечего.
             DreamPickup.forget()
@@ -5864,6 +5975,7 @@ class MainActivity : AppCompatActivity() {
             clearRunMetrics()
 
             val userText = binding.editTextInput.text.toString()
+            clearDeskOffer()
             val draft = processObjects.documentDraft.value
             val document = documentFor(userText)
             val documentQuestion = ChatDocuments.chatLabel(userText, draft?.name)
@@ -7312,7 +7424,15 @@ class MainActivity : AppCompatActivity() {
                     // Реплика этого хода могла сбыть вариант зеркала.
                     refreshMirror()
                     refreshConclusions()
-                    refreshDesk()
+                    val closed = journal.history().lastOrNull()
+                    val plain = closed != null && closed !== previousTurn && closed.question == userText &&
+                        document == null && !closed.agentContent.trimEnd().endsWith('?')
+                    val reflection = if (!plain || closed == null) null else DeskInitiative.Reply(
+                        Gaps.Turn(closed.question, closed.agentContent, -1), gapsFound?.getOrNull(),
+                        !SearchIntent.forbidsSearch(userText), claimFound?.getOrNull()?.firstOrNull(),
+                    )
+                    refreshDesk(reflection, suggest = plain && promiseFollowUp == null && askedGap == null &&
+                        askedLeader == null && toldTeller == null && homeTell == null && selfGapLine == null)
                     // Ход состоялся: двери стареют на ход, принесённое
                     // этим ходом получает свою (см. DreamDoor).
                     DreamDoor.afterTurn(brought.map { it.id })
@@ -7538,6 +7658,7 @@ class MainActivity : AppCompatActivity() {
         // Первой строкой, до выхода по пустой ленте: замок встаёт при любом
         // уходе с экрана, а не только когда есть что сохранять.
         boardVisible = false
+        clearDeskOffer()
         offeredCheck = null
         refreshForgeBoard()
         presenceLock.onScreenLeft()

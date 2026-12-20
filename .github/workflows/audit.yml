@@ -66,7 +66,7 @@ jobs:
         "gate/store/GateDao.kt":"L0","gate/store/GateDatabase.kt":"L0","gate/store/GateKeystoreOpener.kt":"L2",
         "gate/store/GateKeystoreSigner.kt":"L2","gate/store/GateRows.kt":"L0","gate/store/GateStore.kt":"L0",
         "gate/store/GateTokenStore.kt":"L0",
-        "initiative/CuriositySource.kt":"L3","initiative/FirstOfSources.kt":"L3","initiative/GapCuriosity.kt":"L3",
+        "initiative/CuriositySource.kt":"L3","initiative/DeskInitiative.kt":"L3","initiative/FirstOfSources.kt":"L3","initiative/GapCuriosity.kt":"L3",
         "initiative/GapSource.kt":"L3","initiative/HomeSource.kt":"L3","initiative/InitiativeDecision.kt":"L3",
         "initiative/InitiativeHolder.kt":"L3","initiative/InitiativeSource.kt":"L3","initiative/InitiativeTally.kt":"L3",
         "initiative/InitiativeTallyStore.kt":"L0","initiative/NightSource.kt":"L3","initiative/InitiativeWiring.kt":"L4","initiative/SelfGapSource.kt":"L3",

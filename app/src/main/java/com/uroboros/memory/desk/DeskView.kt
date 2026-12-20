@@ -41,7 +41,16 @@ class DeskView(
     private val gauge by lazy { CuriosityGauge(context) }
     private val marker by lazy { CuriosityAskMarker(context) }
 
-    suspend fun project(now: Long = System.currentTimeMillis()): Desk.Projection {
+    internal data class Snapshot(
+        val projection: Desk.Projection,
+        val promises: List<Promises.Promise>,
+        val curiosity: String?,
+    )
+
+    suspend fun project(now: Long = System.currentTimeMillis()): Desk.Projection = snapshot(now).projection
+
+    /** Один и тот же снимок для строки доски и местного предложения. */
+    internal suspend fun snapshot(now: Long = System.currentTimeMillis()): Snapshot {
         val last = db.dreamDao().lastNight()
         val conclusions = last?.let { night ->
             val rows = db.conclusionDao().lastNights(1).filter { it.nightAt == night.nightAt }
@@ -52,22 +61,27 @@ class DeskView(
                 acceptedSilent = accepted.count { it.silent },
             )
         }
-        val question = when (val d = CuriosityAsk.decide(gauge.read(now), marker.awaiting())) {
+        val d = CuriosityAsk.decide(gauge.read(now), marker.awaiting())
+        val question = when (d) {
             is CuriosityAsk.Decision.Refuse -> Desk.Question.Refuse(d.reason)
             is CuriosityAsk.Decision.Ask ->
                 Desk.Question.Ask("сон «${DreamView.brief(d.leader.brief.kind, d.leader.brief.texts)}»")
         }
-        return Desk.project(
+        val found = promises(now)
+        val projection = Desk.project(
             Desk.Inputs(
                 night = last?.let { Desk.Night(it.nightAt, it.dreamTopics) },
                 conclusions = conclusions,
                 question = question,
                 ageForModel = { ProvenanceLabels.ageForModel(it, now) },
                 moment = { DreamView.moment(it) },
-                promises = promises(now),
+                promises = found,
                 dayForModel = { SimpleDateFormat("d MMMM", Locale("ru")).format(Date(it)) },
             ),
         )
+        val leader = (d as? CuriosityAsk.Decision.Ask)?.leader
+        return Snapshot(projection, (found as? Promises.Found.Ok)?.promises.orEmpty().filter { it.to == null },
+            leader?.dream?.let { "${it.nightAt}/${it.recordIds}" })
     }
 
     /** Обещания за срок — экрана и чатов; сбой чтения — словами, как «не прочитался». */
