@@ -272,6 +272,7 @@ will/forge/ForgeLayout.kt
 will/forge/ForgeOrder.kt
 will/forge/ForgeRepair.kt
 will/forge/ForgeRun.kt
+will/forge/ShortlistStudy.kt
 will/tasks/ForgeTask.kt
 will/tasks/TaskReview.kt
 will/tasks/TaskTrajectory.kt

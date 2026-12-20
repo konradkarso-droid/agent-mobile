@@ -39,7 +39,7 @@ object ForgeRepair {
         id == "forge-prefix-study" && errors.any {
             it.message.startsWith("unresolved reference", true) && "LexemeSpectrum" in it.message
         } && ForgeIntake.checklistRef(draft) ==
-            "sha256:7a739c40a4a274549d9cef42899c4064b5b3c49abfec309c3882a34969ff9078"
+            ShortlistStudy.FIXTURE
 
     // Сравниваем всю последовательность токенов. Нельзя добавить ещё один член,
     // выбросить rank, изменить тип либо подмешать пояснения. Синтаксис проверит kotlinc.

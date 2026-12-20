@@ -1,7 +1,7 @@
 package com.uroboros.will.forge
 
 /**
- * L1. Конечный язык посимвольных замен. Начало преобразует входы, окончание
+ * L1. Конечный поиск по заменам и позициям шаблона. Для замен начало преобразует входы, окончание
  * хранит образ каждого символа. Потеря различия необратима только в этом языке.
  * Ни модель, ни исходник Kotlin здесь не исполняются. Все пределы объявленные.
  */
@@ -123,5 +123,43 @@ internal object ForgeCore {
             failures += Failure(task.input[bad], task.goal[bad], actual[bad])
             known = known or (1 shl bad)
         }
+    }
+
+    enum class Decision { UNIQUE, AMBIGUOUS, EXHAUSTED, BUDGET }
+    data class Selection(val decision: Decision, val picks: List<Int>, val nodes: Int, val rejected: Int)
+
+    /**
+     * По одному варианту на позицию типизированного шаблона. Опровергать
+     * префикс можно лишь по уже определённым выражениям. Первое совпадение
+     * остаётся гипотезой, пока не исключены остальные. Общих поддеревьев нет.
+     */
+    fun select(widths: List<Int>, profile: Profile, budget: Int = profile.budget,
+               possible: (List<Int>) -> Boolean): Selection {
+        require(widths.size in 1..7 && widths.all { it in 1..12 })
+        require(budget in 0..profile.budget)
+        var nodes = 0
+        var rejected = 0
+        var winner: List<Int>? = null
+        fun visit(prefix: List<Int>): Decision? {
+            if (nodes >= budget) return Decision.BUDGET
+            nodes++
+            if (!possible(prefix)) {
+                rejected++
+                return null
+            }
+            if (prefix.size == widths.size) {
+                if (winner != null) return Decision.AMBIGUOUS
+                winner = prefix
+                return null
+            }
+            for (i in 0 until widths[prefix.size]) {
+                visit(prefix + i)?.let { return it }
+            }
+            return null
+        }
+        val decision = visit(emptyList()) ?:
+            if (winner == null) Decision.EXHAUSTED else Decision.UNIQUE
+        return Selection(decision, if (decision == Decision.UNIQUE) winner.orEmpty() else emptyList(),
+            nodes, rejected)
     }
 }

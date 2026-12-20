@@ -4052,7 +4052,10 @@ class MainActivity : AppCompatActivity() {
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                if (id == com.uroboros.will.forge.Counterexamples.CORE_ORDER) {
+                if (id == com.uroboros.will.forge.ShortlistStudy.ORDER) {
+                    append("К учебной копии LocalContinuation добавится часть LexemeSpectrum. " +
+                        "Одна компиляция в Termux, без модели и запуска кода. Копия не предназначена для установки в проект.")
+                } else if (id == com.uroboros.will.forge.Counterexamples.CORE_ORDER) {
                     append("Локальное ядро изменит только учебный шаблон. Одна компиляция в Termux, без генерации и запуска кода.")
                 } else {
                     if (id == com.uroboros.will.forge.Counterexamples.ORDER)
@@ -4126,7 +4129,7 @@ class MainActivity : AppCompatActivity() {
             state.reason?.let { appendLine(it) }
             if (report != null) {
                 report.learning?.let { appendLine("Опыт ремонта: $it") }
-                report.samples.forEach { appendLine("Модель замен · $it") }
+                report.samples.forEach { appendLine("Проверка · $it") }
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })
                 report.stopReason?.let { appendLine("Причина остановки: $it") }
                 report.errors.forEach { appendLine("${it.file}:${it.line}:${it.col}: ${it.message}") }
