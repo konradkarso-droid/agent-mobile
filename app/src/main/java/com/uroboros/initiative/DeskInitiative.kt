@@ -1,0 +1,82 @@
+package com.uroboros.initiative
+
+import com.uroboros.memory.desk.Promises
+import com.uroboros.memory.dream.CuriosityFollowUp
+import com.uroboros.memory.dream.Gaps
+import com.uroboros.memory.dream.SelfClaim
+
+/**
+ * Один повод на событие экрана. Сверка прошлых слов раньше нового поиска.
+ * Совпадение основ не доказывает ошибку, а глагол в будущем — наличие долга.
+ * Ни один выбор не является сообщением, разрешением на действие или фактом памяти.
+ */
+internal object DeskInitiative {
+    enum class Kind(val title: String) {
+        RECALL("Сравнить ответ с прежней репликой"),
+        CLAIM("Проверить слова агента о себе"),
+        GAP("Проверить пробел в локальном индексе"),
+        PROMISE("Сверить обещание"),
+        CURIOSITY("Посмотреть связь между записями"),
+    }
+
+    data class Offer(
+        val kind: Kind, val identity: String, val detail: String,
+        val query: String? = null, val promise: Promises.Promise? = null,
+    )
+
+    data class Reply(
+        val turn: Gaps.Turn,
+        val before: List<Gaps.Gap>?,
+        val searchAllowed: Boolean,
+        val unsupported: SelfClaim.Unsupported? = null,
+    )
+
+    // Учитываем новое признание на последнем ходе. Весь архив уже разобран
+    // при подготовке ответа. При сбое чтения не считаем пробел новым.
+    private fun admission(reply: Reply): Offer? {
+        val before = reply.before ?: return null
+        val gap = Gaps.of(listOf(reply.turn)).singleOrNull() ?: return null
+        if (gap.aboutOwner || gap.subject.isEmpty()) return null
+        val id = gap.subject.sorted().joinToString(" ")
+        val old = before.firstOrNull { it.subject == gap.subject && !it.aboutOwner }
+        val answer = old?.closedBy
+        if (answer != null) return Offer(Kind.RECALL, "$id\n$answer",
+            "Раньше вы сказали «${brief(answer)}».\n\nСейчас агент ответил «${brief(gap.admission)}».\n\n" +
+                "Тема совпала. Стоит проверить, был ли в той реплике ответ.")
+        if (!reply.searchAllowed || gap.state != Gaps.State.OPEN ||
+            (old != null && old.state != Gaps.State.OPEN)) return null
+        return Offer(Kind.GAP, id,
+            "Агент ответил «${brief(gap.admission)}».\n\nМожно сверить с сохранёнными страницами без сети.",
+            query = gap.question)
+    }
+
+    fun choose(
+        reply: Reply?, promises: List<Promises.Promise>, curiosity: String?, now: Long,
+        offered: (Promises.Promise) -> Boolean = { false },
+    ): Offer? {
+        if (reply != null) {
+            val found = admission(reply)
+            if (found?.kind == Kind.RECALL) return found
+            reply.unsupported?.let {
+                return Offer(Kind.CLAIM, it.claim.sentence,
+                    "В предыдущем ответе «${brief(it.claim.sentence)}».\n\nВ доступной памяти не нашлось опоры. " +
+                        "Проверьте источник перед тем, как полагаться на эти слова.")
+            }
+            if (found != null) return found
+        }
+        // Только последнее личное обещание. Повторный вход не выталкивает
+        // одно за другим все старые обещания с доски.
+        val promise = promises.firstOrNull { it.to == null && !it.together && !it.asked.isNullOrBlank() }
+        if (promise != null && now - promise.at in CuriosityFollowUp.MIN_AGE_MS..Promises.TERM_MS &&
+            !offered(promise)) {
+            return Offer(Kind.PROMISE, promise.at.toString(),
+                "Вы написали «${brief(promise.asked.orEmpty())}».\n\nАгент ответил «${brief(promise.sentence)}».\n\n" +
+                    "По этой записи нельзя определить, исполнено ли обещание.", promise = promise)
+        }
+        return curiosity?.let { Offer(Kind.CURIOSITY, it, "Проверьте, есть ли связь. Это гипотеза агента.") }
+    }
+
+    private fun brief(text: String) = text.trim().let {
+        if (it.length <= 240) it else it.take(240).trimEnd { c -> c.isHighSurrogate() } + "…"
+    }
+}

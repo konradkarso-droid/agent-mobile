@@ -171,6 +171,16 @@
         android:textAllCaps="false"
         android:visibility="gone"/>
 
+    <Button
+        android:id="@+id/buttonDeskOffer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:backgroundTint="#E3EBF9"
+        android:textColor="#24575F"
+        android:textSize="14sp"
+        android:textAllCaps="false"
+        android:visibility="gone"/>
+
     <!-- Item 9: ответ агента на вопрос, заданный во время идущего TOTE-цикла.
          Отдельная область — не смешивается с textResults (там прогресс цикла).
          Фиолетовая полоса слева: это содержимое другого рода, чем лог. -->
