@@ -16,6 +16,8 @@ import sys
 import tempfile
 from typing import Callable
 
+import interface_check
+
 HERE = Path(__file__).resolve().parent
 SPECTRUM = HERE.parents[2] / "build" / "forge-spectrum.jar"
 # Как у LocalProject на телефоне. Таймаут объявлен на весь язык.
@@ -123,11 +125,15 @@ def parse_results(raw, paths):
             raise ValueError("Некорректный отчёт")
         functions = []
         for _ in range(count):
-            line, params, encoded = next(rows).split("\t")
+            line, params, encoded, types = next(rows).split("\t")
             name = base64.b64decode(encoded, validate=True).decode()
             if not name or int(line) < 1 or int(params) < 0:
                 raise ValueError("Некорректная функция")
-            functions.append(dict(line=int(line), name=name, parameters=int(params)))
+            signature = None if types == "-" else types.split(",")
+            if signature is not None and (len(signature) != int(params) + 1
+                                          or not all(t in interface_check.TYPES for t in signature)):
+                raise ValueError("Повреждённая сигнатура")
+            functions.append(dict(line=int(line), name=name, parameters=int(params), signature=signature))
         result[path] = dict(status="syntax_error" if errors else "parsed", functions=functions)
     if next(rows, None) is not None:
         raise ValueError("Лишний ответ анализатора")
@@ -153,10 +159,16 @@ def inspect_language(language, files):
     return {path: dict(status=status, reason=reason) for path in files}
 
 
-def inspect_project(manifest):
+def inspect_project(manifest, contract=None):
     root = os.open(manifest.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         project, files = selection(read_file(root, manifest.name, 32 * 1024))
+        spec = None
+        if contract is not None:
+            if not contract.endswith(".json") or "/" in contract or "\\" in contract:
+                raise ValueError("Нужно имя контракта рядом с описанием проекта")
+            spec = json.loads(read_file(root, contract, 32 * 1024).decode("utf-8-sig"), object_pairs_hook=unique)
+            interface_check.validate(spec, project, files)
         remaining = TOTAL_BYTES
         snapshot = {}
         for path in files:
@@ -171,6 +183,9 @@ def inspect_project(manifest):
                for p, lang in files.items()]
     revision = hashlib.sha256(json.dumps([project, entries], sort_keys=True).encode()).hexdigest()
     languages = sorted(set(files.values()))
+    if spec is not None and spec["revision"] != revision:
+        return dict(project=project, status="stale", revision=revision,
+                    requested=spec["revision"], executed=False)
     for language in languages:
         group = {p: snapshot[p] for p in files if files[p] == language}
         report = inspect_language(language, group)
@@ -178,20 +193,34 @@ def inspect_project(manifest):
             if item["language"] == language:
                 item.update(report[item["path"]])
     complete = all(item["status"] == "parsed" for item in entries)
-    return dict(project=project, revision=revision, languages=languages,
-                status="parsed" if complete else "incomplete", files=entries)
+    result = dict(project=project, revision=revision, languages=languages,
+                  status="parsed" if complete else "incomplete", files=entries)
+    if spec is not None:
+        evidence = interface_check.compare(spec, entries)
+        result["contract"] = evidence
+        if complete:
+            states = {c["status"] for c in evidence["checks"].values()}
+            result["status"] = ("declarations_match" if states == {"match"} else
+                                "mismatch" if "mismatch" in states else "unknown")
+    # Обычный отчёт о файлах сохраняет прежний формат.
+    for entry in entries:
+        for fn in entry.get("functions", []):
+            del fn["signature"]
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="Описание проекта в JSON")
+    parser.add_argument("--contract", help="Имя JSON с требованиями рядом с описанием проекта")
+    args = parser.parse_args()
     try:
-        report = inspect_project(parser.parse_args().manifest)
+        report = inspect_project(args.manifest, args.contract)
     except (OSError, ValueError, RecursionError) as e:
         print(json.dumps(dict(status="rejected", reason=str(e)), ensure_ascii=False))
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["status"] == "parsed" else 1
+    return 0 if report["status"] in ("parsed", "declarations_match") else 1
 
 
 if __name__ == "__main__":

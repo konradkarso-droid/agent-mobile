@@ -1,0 +1,12 @@
+{
+  "project": "greeting",
+  "revision": "f05164672c5d798521c277195a195b8041ff9bb523898524305265123b4f9ffb",
+  "kotlin": {"path": "Greeting.kt", "name": "greet"},
+  "python": {"path": "greeting.py", "name": "greet"},
+  "inputs": ["text"],
+  "output": "text",
+  "examples": [
+    [["Мир"], "Привет, Мир!"],
+    [[""], "Привет, !"]
+  ]
+}
