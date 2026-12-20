@@ -3,6 +3,14 @@ package com.uroboros.will.forge
 import com.uroboros.util.LexemeSpectrum
 import com.uroboros.util.PromptBudget
 
+/** Только нормализованный вход. Бит задаёт строгий перепад частоты между
+ * соседями. Подсказка не содержит ни ответа, ни выбранной программы. */
+data class ShortlistProbe(val size: Int, val drops: Int, val limit: Int) {
+    init {
+        require(size in 1..4 && drops in 0 until (1 shl (size - 1)) && limit in 1..size)
+    }
+}
+
 /**
  * Автономная копия LocalContinuation. Достраивается только нужная ей часть
  * контракта, для упорядоченных по убыванию частот. В проект эту копию включать
@@ -29,7 +37,7 @@ internal object ShortlistStudy {
 
     private enum class Leader(val code: String) { TIED("=="), UNIQUE("!=") }
 
-    private data class Case(val counts: List<Long>, val limit: Int)
+    private data class Case(val counts: List<Long>, val limit: Int, val probe: ShortlistProbe? = null)
     private fun sample(limit: Int, vararg counts: Long) = Case(counts.toList(), limit)
     private val heldOut = listOf(
         sample(3), sample(3, 5), sample(3, 8, 8), sample(3, 8, 7, 6),
@@ -64,11 +72,17 @@ internal object ShortlistStudy {
 
     // Условия используют лишь порядок и равенство. Бит задаёт строгий перепад
     // между соседями. По одному представителю каждого порядка, короткие первыми.
-    private fun inputs() = sequence {
+    private fun ShortlistProbe.toCase() =
+        Case(List(size) { i -> 1L + (drops shr i).countOneBits() }, limit, this)
+
+    private fun inputs(first: ShortlistProbe?) = sequence {
+        if (first != null) yield(first.toCase())
         for (size in 1..4) {
             for (mask in (1 shl (size - 1)) - 1 downTo 0) {
-                val counts = List(size) { i -> 1L + (mask shr i).countOneBits() }
-                for (limit in 1..size) yield(Case(counts, limit))
+                for (limit in 1..size) {
+                    val probe = ShortlistProbe(size, mask, limit)
+                    if (probe != first) yield(probe.toCase())
+                }
             }
         }
     }
@@ -105,16 +119,18 @@ internal object ShortlistStudy {
     data class Local(
         val draft: String, val search: ForgeCore.Selection, val controls: Int,
         val candidates: Int, val probes: Int, val spent: Int, val witnesses: List<String>,
+        val next: ShortlistProbe?, val triedPrevious: Boolean,
     ) {
         fun evidence(profile: ForgeCore.Profile) =
             listOf("После первого примера осталось вариантов $candidates · проверено входов $probes · бюджет $spent/${profile.budget}") +
+                (if (triedPrevious) listOf("Сначала проверен прошлый вход · ответы вычислены заново") else emptyList()) +
                 witnesses
     }
 
-    fun local(template: String, profile: ForgeCore.Profile): Local? {
+    fun local(template: String, profile: ForgeCore.Profile, first: ShortlistProbe? = null): Local? {
         if (!PromptBudget.fits(template) || ForgeIntake.checklistRef(template) != FIXTURE) return null
         val widths = listOf(Boundary.entries.size, Test.entries.size, Leader.entries.size)
-        val trial = ForgeCore.distinguish(widths, profile, possible = ::possible, inputs = inputs(),
+        val trial = ForgeCore.distinguish(widths, profile, possible = ::possible, inputs = inputs(first),
             predict = { picks, c -> Answer(kept(c, picks), leader(c, picks)) }, required = ::rule)
         val search = trial.selection
         if (search.decision != ForgeCore.Decision.UNIQUE) return null
@@ -122,6 +138,7 @@ internal object ShortlistStudy {
         val draft = template + "\n" + render(search.picks) + "\n"
         if (!PromptBudget.fits(draft)) return null
         return Local(draft, search, heldOut.size, trial.candidates, trial.probes,
-            search.nodes + trial.evaluations, trial.witnesses.map { it.describe() })
+            search.nodes + trial.evaluations, trial.witnesses.map { it.describe() },
+            trial.witnesses.firstOrNull()?.input?.probe, first != null && trial.probes > 0)
     }
 }

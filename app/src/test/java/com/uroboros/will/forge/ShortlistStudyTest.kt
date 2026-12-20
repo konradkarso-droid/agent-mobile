@@ -137,4 +137,53 @@ class ShortlistStudyTest {
         assertTrue(failed.samples.any { "9/9" in it })
         assertEquals(1, failed.errors.size)
     }
+
+    @Test fun previousInputChangesOnlyOrderAndNeverSkipsControls() {
+        val cold = ShortlistStudy.local(template, mobile)!!
+        val warm = ShortlistStudy.local(template, mobile, cold.next)!!
+        assertEquals(ShortlistProbe(2, 0, 1), cold.next)
+        assertTrue(warm.triedPrevious)
+        assertEquals(cold.draft, warm.draft)
+        assertEquals(cold.search, warm.search)
+        assertEquals(cold.witnesses, warm.witnesses)
+        assertEquals(1, warm.probes)
+        assertEquals(9, warm.controls)
+        assertEquals(29, cold.spent)
+        assertEquals(23, warm.spent)
+        assertNull(ShortlistStudy.local(template + " ", mobile, cold.next))
+        assertThrows(IllegalArgumentException::class.java) { ShortlistProbe(2, 2, 1) }
+        assertThrows(IllegalArgumentException::class.java) { ShortlistProbe(2, 0, 0) }
+        // Пример без расхождения не повторяется в обычном переборе.
+        val miss = ShortlistStudy.local(template, mobile, ShortlistProbe(2, 1, 2))!!
+        assertEquals(cold.probes, miss.probes)
+        assertEquals(cold.next, miss.next)
+        assertEquals(cold.draft, miss.draft)
+    }
+
+    @Test fun onlySuccessfulArchivedRunsTeachTheSameRevision() = runBlocking {
+        var calls = 0
+        val wiring = ForgeWiring({
+            if (++calls == 1) CompileResult.CompileFailure("", "e: /tmp/S.kt:5:24 Unresolved reference: Locale", 1)
+            else CompileResult.Success("")
+        }, { _, _ -> error("no inference") })
+        val order = input()
+        suspend fun run(request: ForgeAdmission.Input) =
+            wiring.runArchived(folder.root, request, { true }) {}
+        assertFalse(run(order).compiled)
+        val first = run(order)
+        assertTrue(first.samples.any { "29/43" in it })
+        val again = run(order)
+        assertTrue(again.samples.any { "23/43" in it })
+        assertTrue(again.samples.any { "ответы вычислены заново" in it })
+        assertEquals(first.draft, again.draft)
+        assertEquals(1, again.attempts)
+        assertEquals(3, calls)
+        val entry = ForgeArchive.history(folder.root).single { "23/43" in it.describe() }
+        assertTrue(entry.exportZip().isNotEmpty())
+        val changed = run(order.copy(intake = order.intake.copy(orderSha = "b".repeat(40))))
+        assertTrue(changed.samples.any { "29/43" in it })
+        val reset = ForgeWiring({ CompileResult.Success("") }, { _, _ -> error("no inference") })
+            .runArchived(folder.root, order, { true }) {}
+        assertTrue(reset.samples.any { "29/43" in it })
+    }
 }

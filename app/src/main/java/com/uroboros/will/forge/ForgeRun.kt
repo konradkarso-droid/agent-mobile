@@ -32,9 +32,12 @@ object ForgeRun {
         /** Только проверки ограниченного шаблона. Сборку и реальный запуск не подменяет. */
         val samples: List<String> = emptyList(),
         val attemptLimit: Int = ForgeRepair.MAX_ATTEMPTS,
+        internal val nextProbe: ShortlistProbe? = null,
     )
 
-    internal data class Prepared(val draft: String, val samples: List<String>)
+    internal data class Prepared(
+        val draft: String, val samples: List<String>, val nextProbe: ShortlistProbe? = null,
+    )
 
     enum class LocalOrder(val id: String) {
         TEXT_FOLD(Counterexamples.CORE_ORDER), SHORTLIST(ShortlistStudy.ORDER);
@@ -43,15 +46,15 @@ object ForgeRun {
             fun from(id: String) = entries.firstOrNull { it.id == id }
         }
 
-        internal fun prepare(template: String): Prepared? = when (this) {
+        internal fun prepare(template: String, first: ShortlistProbe? = null): Prepared? = when (this) {
             TEXT_FOLD -> Counterexamples.local(template, ForgeCore.Profile.MOBILE)?.let {
                 Prepared(it.draft, listOf("До компиляции · ${it.initial.describe()}",
                     summary(it.search.nodes, it.search.rejected)))
             }
-            SHORTLIST -> ShortlistStudy.local(template, ForgeCore.Profile.MOBILE)?.let {
+            SHORTLIST -> ShortlistStudy.local(template, ForgeCore.Profile.MOBILE, first)?.let {
                 Prepared(it.draft, listOf(summary(it.search.nodes, it.search.rejected)) +
                     it.evidence(ForgeCore.Profile.MOBILE) +
-                    "До компиляции · shortlist и expected · сверка с классом ${it.controls}/${it.controls}")
+                    "До компиляции · shortlist и expected · сверка с классом ${it.controls}/${it.controls}", it.next)
             }
         }
 
@@ -83,6 +86,7 @@ object ForgeRun {
         stagedOrder: Boolean = false,
         textFoldStudy: Boolean = false,
         coreOrder: LocalOrder? = null,
+        firstProbe: ShortlistProbe? = null,
     ): ForgeReport {
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
@@ -107,10 +111,10 @@ object ForgeRun {
         var candidate = initialDraft
         if (coreOrder != null) {
             if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к локальному поиску")
-            val local = coreOrder.prepare(initialDraft)
+            val local = coreOrder.prepare(initialDraft, firstProbe)
                 ?: return finish(Stop.SAMPLES, "Ядро не подтвердило шаблон или результат")
             candidate = local.draft
-            report = report.copy(samples = local.samples)
+            report = report.copy(samples = local.samples, nextProbe = local.nextProbe)
             onReport(report)
         }
         // Лимит общий для ошибок компиляции и учебного расхождения.
