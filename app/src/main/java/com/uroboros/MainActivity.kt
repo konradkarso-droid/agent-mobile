@@ -185,7 +185,6 @@ import com.uroboros.will.forge.ForgeArchive
 import android.content.ContentValues
 import android.provider.MediaStore
 import com.uroboros.will.forge.ForgeRun
-import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.search.LinkOrigin
 import com.uroboros.search.MAX_QUERY_LENGTH
 import com.uroboros.search.SearchCommand
@@ -4053,10 +4052,14 @@ class MainActivity : AppCompatActivity() {
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                if (id == com.uroboros.will.forge.Counterexamples.ORDER)
-                    appendLine("Учебный шаблон. Даже после чистой сборки расхождение на шести буквах может вызвать один ремонт моделью.")
-                appendLine("Компиляция в Termux, при ошибке возможен ремонт моделью. Код не исполняется.")
-                append("При ремонте в закрытом архиве может сохраниться вектор начала ответа. В ZIP он не входит.")
+                if (id == com.uroboros.will.forge.Counterexamples.CORE_ORDER) {
+                    append("Локальное ядро изменит только учебный шаблон. Одна компиляция в Termux, без генерации и запуска кода.")
+                } else {
+                    if (id == com.uroboros.will.forge.Counterexamples.ORDER)
+                        appendLine("Учебный шаблон. Даже после чистой сборки расхождение на шести буквах может вызвать один ремонт моделью.")
+                    appendLine("Компиляция в Termux, при ошибке возможен ремонт моделью. Код не исполняется.")
+                    append("При ремонте в закрытом архиве может сохраниться вектор начала ответа. В ZIP он не входит.")
+                }
             }
             AlertDialog.Builder(this@MainActivity)
                 .setTitle("Кузница · $id")
@@ -4104,7 +4107,7 @@ class MainActivity : AppCompatActivity() {
                 ForgeRun.Compilation.UNRECOGNIZED -> "АНОМАЛИЯ: лог без распознанных ошибок"
                 ForgeRun.Compilation.REFUSED -> "инструмент отказал"
             }
-            "Компиляция: $status · попыток ${report.attempts}/${ForgeRepair.MAX_ATTEMPTS}" +
+            "Компиляция: $status · попыток ${report.attempts}/${report.attemptLimit}" +
                 " · ошибок сохранённого черновика ${report.errors.size}"
         }
         binding.textForgeThermal.text = "Тепловой гейт: " + when (state.thermal) {

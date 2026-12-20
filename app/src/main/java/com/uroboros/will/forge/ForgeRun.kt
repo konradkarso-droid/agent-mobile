@@ -31,6 +31,7 @@ object ForgeRun {
         val learning: String? = null,
         /** Только ограниченная модель замен. Сборку и реальный запуск не подменяет. */
         val samples: List<String> = emptyList(),
+        val attemptLimit: Int = ForgeRepair.MAX_ATTEMPTS,
     )
 
     enum class Stop { GATES, COOLING, COMPILER, NO_DIAGNOSTICS, REPAIR_DISABLED, REPAIR_STOPPED, LIMIT, SIZE, SAMPLES }
@@ -56,6 +57,7 @@ object ForgeRun {
         onReport: (ForgeReport) -> Unit = {},
         stagedOrder: Boolean = false,
         textFoldStudy: Boolean = false,
+        coreOrder: Boolean = false,
     ): ForgeReport {
         val plan = ChecklistGraph.design(ChecklistGraph.parse(designMd))
         val refused = (if (plan == null) listOf("цикл в зависимостях") else emptyList()) +
@@ -63,7 +65,8 @@ object ForgeRun {
                 ForgeGates.auditUncovered(auditMapJson, newFiles).map { "слой не объявлен: $it" }
             else ForgeGates.gates(designMd, auditMapJson, newFiles)
         val fits = fitsDraft(initialDraft)
-        var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "")
+        var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "",
+            attemptLimit = if (coreOrder) 1 else ForgeRepair.MAX_ATTEMPTS)
         fun finish(stop: Stop? = null, reason: String? = null): ForgeReport {
             report = report.copy(stop = stop, stopReason = reason)
             onReport(report)
@@ -76,6 +79,17 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
+        if (coreOrder) {
+            if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к локальному поиску")
+            val local = Counterexamples.local(initialDraft, ForgeCore.Profile.MOBILE)
+                ?: return finish(Stop.SAMPLES, "Ядро не подтвердило шаблон или результат")
+            candidate = local.draft
+            report = report.copy(samples = listOf(
+                "До компиляции · ${local.initial.describe()}",
+                "Локальное ядро · узлов ${local.search.nodes} · отсев ${local.search.rejected} · без запроса модели",
+            ))
+            onReport(report)
+        }
         // Лимит общий для ошибок компиляции и учебного расхождения.
         while (true) {
             if (!beforeCompile()) return finish(Stop.COOLING, "компиляция остановлена тепловым гейтом")
@@ -101,7 +115,7 @@ object ForgeRun {
                 draftTested = true, diagnosticLog = log,
                 compilation = if (log == null) Compilation.SUCCEEDED else Compilation.FAILED,
             )
-            val mismatch = if (log == null && textFoldStudy) {
+            val mismatch = if (log == null && (textFoldStudy || coreOrder)) {
                 val check = Counterexamples.check(candidate)
                 val label = check?.describe() ?: "TextFold · форма не поддерживается"
                 report = report.copy(samples = report.samples + "Попытка ${report.attempts} · $label")
@@ -110,6 +124,8 @@ object ForgeRun {
             } else null
             onReport(report)
             if (log == null && mismatch == null) return finish()
+            if (coreOrder) return if (mismatch != null) finish(Stop.SAMPLES, "После сборки обнаружено расхождение")
+                else finish(Stop.REPAIR_DISABLED, "Локальный заказ не вызывает модель")
             if (mismatch != null && report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                 return finish(Stop.SAMPLES, "После ремонта осталось расхождение")
             if (repair == null) return finish(Stop.REPAIR_DISABLED, "ремонт выключен")
