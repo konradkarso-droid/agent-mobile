@@ -72,7 +72,7 @@ internal object GGUFNativeLib {
         wall: String, head: String, tail: String, layer: Int, stop: LongPredicate,
     ): FloatArray
     external fun nativeGetLastReadWhy(): String
-    external fun nativeSetLiveRead(layer: Int, segment: String)
+    external fun nativeSetLiveRead(layer: Int, segment: String, outputTokens: Int)
     external fun nativeTakeLiveRead(): FloatArray
     external fun nativeGetLiveReadWhy(): String
     external fun nativeSetStableMessages(n: Int)

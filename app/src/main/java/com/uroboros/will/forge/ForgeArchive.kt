@@ -65,6 +65,14 @@ internal class ForgeArchive private constructor(val dir: File) {
         return n
     }
 
+    fun observe(input: ForgeAdmission.Input, draft: String, capture: CodePrototype.Draft) {
+        check(count == 2)
+        val row = try { PrototypeBook.snapshot(dir, input, draft, capture) }
+            catch (_: LinkageError) { JSONObject().put("skip", "парсер не загружен") }
+            catch (_: Exception) { JSONObject().put("skip", "эталон недоступен") }
+        write(PrototypeBook.FILE, row.toString())
+    }
+
     fun after(n: Int, result: CompileResult) {
         check(n == count && n > 0)
         val row = JSONObject().put("attempt", n)
@@ -133,6 +141,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             val row = json("report.json")
             appendLine(row.getString("state") + if (row.isNull("stop")) "" else " · " + row.getString("stop"))
         }
+        if (2 in drafts()) appendLine(PrototypeBook.describe(dir))
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
     }
 

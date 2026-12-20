@@ -442,6 +442,8 @@ static struct {
     // генерации разговора и итог последнего взведённого отвода.
     int                           live_layer = -1;   // -1 — задания нет
     std::string                   live_segment;
+    int                           output_prefix = 0; // 0 — обычное чтение входной реплики
+    bool                          output_cpu = false;
     std::vector<float>            live_mean;
     std::string                   live_why = "отвода ещё не было";
 
@@ -2066,6 +2068,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeLoadModel(
     // moved — purely a compute-side hint. See VLM.md "Per-op routing" for the
     // trade-off discussion. Override the threshold via GGML_OP_OFFLOAD_MIN_BATCH.
     cparams.op_offload = (bool)opOffload;
+    g_state.output_cpu = !cparams.op_offload;
     if (cparams.op_offload) {
         LOGI("op_offload: enabled — large ops will be routed to GPU when available");
     }
@@ -2858,6 +2861,8 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
     // Задание живого отвода забирается первым делом: генерация может кончиться
     // раньше обсчёта, а оставленное задание взвелось бы на чужой запрос.
     const int live_layer_order = g_state.live_layer;
+    const int output_count = g_state.output_prefix;
+    g_state.output_prefix = 0;
     g_state.live_layer = -1;
     if (live_layer_order >= 0) g_state.live_why = "генерация не дошла до обсчёта";
     // Задание снимка ленты — так же первым делом (см. «СНИМОК ЛЕНТЫ»).
@@ -3146,7 +3151,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
     // выдачи — выдача слой не трогает.
     state_read::Window live_window;
     bool live_armed = false;
-    if (live_layer_order >= 0) {
+    if (live_layer_order >= 0 && output_count == 0) {
         const int layer = live_layer_order;
         size_t c0 = 0, c1 = 0;
         std::string why;
@@ -3316,6 +3321,18 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
 
     token_batcher batcher(env, callback, g_onToken);
 
+    state_read::OutputPrefix output(g_state.read_hook);
+    bool observing = false;
+    if (live_layer_order >= 0 && output_count > 0) {
+        observing = g_state.output_cpu && output.start(g_state.model, live_layer_order, output_count);
+        g_state.live_why = observing ? "нет полного окна выдачи" : "отвод выдачи недоступен для слоя или устройства";
+    }
+    auto finish_output = [&]() {
+        auto result = output.finish(n_generated);
+        g_state.live_mean = std::move(result.mean);
+        g_state.live_why = std::move(result.why);
+        observing = false;
+    };
     while (n_generated < maxTokens && !g_state.cancel_flag.load()) {
         if (!g_state.sampler) break;
 
@@ -3393,9 +3410,11 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
         if (track_prev_tokens) g_state.prev_prompt_tokens.push_back(id);
         g_state.n_past++;
         n_generated++;
+        if (observing && n_generated == output_count) finish_output();
         auto ts4 = std::chrono::high_resolution_clock::now();
         g_state.last_decode_us += std::chrono::duration_cast<std::chrono::microseconds>(ts4 - ts3).count();
     }
+    if (observing) finish_output();
     g_state.last_decode_tokens = (uint64_t)n_generated;
 
     if (sent_count < generated_text.size()) {
@@ -3689,8 +3708,9 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeSetRecordPlan(
 // итог сразу: итог всегда относится к последнему заданию.
 extern "C" JNIEXPORT void JNICALL
 Java_com_dark_gguf_1lib_GGUFNativeLib_nativeSetLiveRead(
-        JNIEnv * env, jobject, jint layer, jstring jsegment) {
+        JNIEnv * env, jobject, jint layer, jstring jsegment, jint outputTokens) {
     std::lock_guard<std::mutex> lock(g_state.gen_mutex);
+    g_state.output_prefix = (int) outputTokens;
     const char * cstr = env->GetStringUTFChars(jsegment, nullptr);
     g_state.live_segment = cstr ? std::string(cstr) : std::string();
     if (cstr) env->ReleaseStringUTFChars(jsegment, cstr);

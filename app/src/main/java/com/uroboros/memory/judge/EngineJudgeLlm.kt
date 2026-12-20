@@ -3,6 +3,7 @@ package com.uroboros.memory.judge
 import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.llm.GenerationEnd
 import com.uroboros.llm.LlmEngine
+import com.uroboros.llm.LiveReadOrder
 
 /**
  * Переходник между [MemoryJudge] и движком.
@@ -29,12 +30,15 @@ class EngineJudgeLlm(
     private val answerTokens: Int = ANSWER_TOKENS,
 ) : MemoryJudge.Llm {
 
-    override suspend fun answer(system: String, request: String): String {
+    override suspend fun answer(system: String, request: String): String = answer(system, request, null)
+
+    suspend fun answer(system: String, request: String, read: LiveReadOrder?): String {
         val said = StringBuilder()
         var failure: String? = null
         engine.generateConversationFlow(
             messages = listOf(SYSTEM_ROLE to system, USER_ROLE to request),
             maxTokens = answerTokens,
+            liveRead = read,
         ).collect { event ->
             when (event) {
                 is GenerationEvent.Token -> said.append(event.text)

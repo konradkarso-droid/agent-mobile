@@ -6,6 +6,9 @@ import com.uroboros.project.RepairStudy
 import com.uroboros.safety.SafetyZone
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.forge.ForgeWiring
+import com.uroboros.will.forge.CodePrototype
+import com.uroboros.llm.LiveReadOrder
+import com.uroboros.llm.LayerRead
 import com.uroboros.will.TermuxKotlinCompiler
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.will.tasks.forProcess
@@ -167,6 +170,23 @@ object ProcessObjects {
             { app.assets.open("project.tokens.gz") }, { app.assets.open("project.routes.gz") }, ::canStudy)
         val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer).apply {
             newStudy = { RepairStudy(projectMemory, ::canStudy) }
+            observeRepair = { instruction, material ->
+                if (!llmEngine.isLoaded) CodePrototype.Draft(null)
+                else turns.aside("ремонт Кузницы") {
+                    val fingerprint = llmEngine.loadFingerprint?.takeIf { canStudy() }
+                    val read = fingerprint?.let { LiveReadOrder(CodePrototype.LAYER, "", CodePrototype.TOKENS) }
+                    val text = try {
+                        writer.answer(instruction, material, read).takeIf(String::isNotBlank)
+                    } catch (_: JudgeGenerationException) { null }
+                    val result = read?.let { llmEngine.liveReadFor(it) }
+                    val signal = if (result is LayerRead.Read && fingerprint != null &&
+                        fingerprint == llmEngine.loadFingerprint && canStudy()) {
+                        CodePrototype.quantize(result.mean)?.let { CodePrototype.Signal(fingerprint, it) }
+                    } else null
+                    CodePrototype.Draft(text, signal, if (signal == null)
+                        "неполное окно, неподходящая загрузка или нет допуска" else null)
+                }
+            }
         }
         val forge = ForgeTask(processScope, watchdog, safeToWork = {
             !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&

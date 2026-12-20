@@ -587,8 +587,8 @@ class GGMLEngine {
      * пока обсчитывается запрос; ответ и память движка не меняются. Что это и
      * чего не умеет — у `state_read.h` («ЖИВОЙ ОТВОД») и `nativeSetLiveRead`.
      */
-    fun setLiveRead(layer: Int, segment: String) {
-        if (loaded) GGUFNativeLib.nativeSetLiveRead(layer, segment)
+    fun setLiveRead(layer: Int, segment: String, outputTokens: Int = 0) {
+        if (loaded) GGUFNativeLib.nativeSetLiveRead(layer, segment, outputTokens)
     }
 
     /** Итог последнего взведённого отвода; null — не прочитано, причина — [liveReadWhy]. */

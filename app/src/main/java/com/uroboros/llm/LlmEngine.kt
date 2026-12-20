@@ -2209,7 +2209,7 @@ class LlmEngine(
          * ([RecordSplit]).
          */
         recall: String? = null,
-        /** Живой отвод слоя по реплике собеседника; null — не взводить. Итог — [liveReadFor]. */
+        /** Живой отвод слоя по реплике или началу выдачи ремонта; null — не взводить. Итог — [liveReadFor]. */
         liveRead: LiveReadOrder? = null,
         /**
          * Сколько первых сообщений [messages] — прошлые ходы ленты
@@ -2308,7 +2308,7 @@ class LlmEngine(
         dryAgainst: String? = null,
         /** Вспоминание хода для прибора «Записи:»; только разговору. См. [generateConversationFlow]. */
         recall: String? = null,
-        /** Живой отвод слоя; только разговору. См. [generateConversationFlow] и [liveReadFor]. */
+        /** Входной отвод для разговора или выходной для отдельной работы. См. [generateConversationFlow] и [liveReadFor]. */
         liveRead: LiveReadOrder? = null,
         /** Сообщений прошлых ходов в [messagesJson]; разговору и чату. См. [generateConversationFlow]. */
         stableMessages: Int? = null,
@@ -2355,8 +2355,8 @@ class LlmEngine(
         // Задание отвода ставится на каждый запрос, и снимается тоже: оставленное
         // взвелось бы на следующий запрос, чей бы он ни был. Итог прежнего
         // задания при снятии остаётся — его читают после хода (см. [liveReadFor]).
-        val live = liveRead?.takeIf { conversation }
-        withContext(Dispatchers.IO) { engine.setLiveRead(live?.layer ?: -1, live?.segment.orEmpty()) }
+        val live = liveRead?.takeIf { it.accepts(conversation) }
+        withContext(Dispatchers.IO) { engine.setLiveRead(live?.layer ?: -1, live?.segment.orEmpty(), live?.outputTokens ?: 0) }
         // Задание снимка ленты — так же на каждый запрос, и снимается тоже:
         // судья снимка не получает. Ход чата снимок получает — свой: чей он,
         // помнит [chatPoint], и точкой экрана он не станет (её пишет только

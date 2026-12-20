@@ -29,6 +29,7 @@ class ForgeWiring internal constructor(
     constructor(compiler: TermuxKotlinCompiler, infer: suspend (String, String) -> String?) :
         this(compiler::compile, infer)
 
+    internal var observeRepair: (suspend (String, String) -> CodePrototype.Draft)? = null
     internal var newStudy: (() -> RepairStudy)? = null
 
     /** Один локальный журнал на подтверждение. Блокирующая запись только на IO.
@@ -41,13 +42,22 @@ class ForgeWiring internal constructor(
     ): ForgeRun.ForgeReport {
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
         var latest: ForgeRun.ForgeReport? = null
+        var capture: CodePrototype.Draft? = null
         val recording = ForgeWiring({ draft ->
-            val n = withContext(Dispatchers.IO) { archive.before(draft) }
+            val n = withContext(Dispatchers.IO) {
+                val attempt = archive.before(draft)
+                if (attempt == 2) capture?.let { archive.observe(input, draft, it) }
+                attempt
+            }
             // Пауза записи могла изменить физический допуск.
             val result = if (cooled()) compile(draft) else CompileResult.Denied("допуск отозван после записи")
             withContext(NonCancellable + Dispatchers.IO) { archive.after(n, result) }
             result
-        }, infer).also { it.newStudy = newStudy }
+        }, { prompt, material ->
+            val observer = observeRepair
+            if (observer == null) infer(prompt, material)
+            else observer(prompt, material).also { capture = it }.text
+        }).also { it.newStudy = newStudy }
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,

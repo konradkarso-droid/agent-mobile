@@ -4053,7 +4053,8 @@ class MainActivity : AppCompatActivity() {
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
-                append("Компиляция в Termux, при ошибке возможен ремонт моделью. Код не исполняется.")
+                appendLine("Компиляция в Termux, при ошибке возможен ремонт моделью. Код не исполняется.")
+                append("При ремонте в закрытом архиве может сохраниться вектор начала ответа. В ZIP он не входит.")
             }
             AlertDialog.Builder(this@MainActivity)
                 .setTitle("Кузница · $id")
