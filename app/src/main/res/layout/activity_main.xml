@@ -357,6 +357,13 @@
                     android:text="Проверки Кузницы"
                     android:textAllCaps="false"/>
 
+                <Button
+                    android:id="@+id/buttonStudy"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Исследования"
+                    android:textAllCaps="false"/>
+
                 <TextView
                     android:id="@+id/textTaskTrajectory"
                     android:layout_width="match_parent"

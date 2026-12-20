@@ -52,6 +52,9 @@ internal class SearchPlatform(
     }
 
     private val index = LocalWebIndex(app)
+
+    internal fun studyPages(terms: List<String>) = index.study(terms)
+
     private val crawler = WebCrawler(index)
     private val directFetch = CrawlTransport(budgets = FetchBudgets.DIRECT)::fetch
     private val linkOpener = LinkOpener(directFetch)

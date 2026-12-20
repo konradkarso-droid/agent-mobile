@@ -1,6 +1,7 @@
 package com.uroboros.search
 
 import android.content.ContentValues
+import com.uroboros.initiative.LocalStudy
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
@@ -419,6 +420,23 @@ internal class LocalWebIndex(context: Context) : SQLiteOpenHelper(context, "web_
     ).use { row -> if (row.moveToFirst()) row.getLong(0) else null }
 
     private fun Cursor.longOrNull(column: Int) = if (isNull(column)) null else getLong(column)
+
+    /** Только лексический индекс. В отличие от обычного поиска не ранжируем всю выдачу. */
+    fun study(terms: List<String>): List<LocalStudy.Page> {
+        val words = searchTerms(terms.joinToString(" "))
+        if (words.isEmpty()) return emptyList()
+        val expression = words.joinToString(" OR ") { "\"$it\"" }
+        return readableDatabase.rawQuery(
+            "SELECT p.url, substr(p.body, 1, ?) FROM pages_fts JOIN pages p ON p.id = pages_fts.docid " +
+                "WHERE pages_fts MATCH ? LIMIT ?",
+            arrayOf(LocalStudy.CHARS.toString(), expression, LocalStudy.PAGES.toString()),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(LocalStudy.Page(cursor.getString(0), cursor.getString(1)))
+            }
+        }
+    }
+
 
     private fun Cursor.page() = IndexedPage(getString(0), getString(1), getString(2), longOrNull(3))
 

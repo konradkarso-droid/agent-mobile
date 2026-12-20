@@ -142,6 +142,14 @@ data class JournalTurn(
 @Dao
 interface JournalTurnDao {
 
+    /** Один снимок двух частей ленты. Без промптов, вложений, записей и Telegram. */
+    @Query("SELECT question, agentContent AS answer, conversation FROM (" +
+        "SELECT question, agentContent, -1 AS conversation, turnIndex, 1 AS active FROM journal_turns " +
+        "UNION ALL SELECT question, agentContent, archiveIndex AS conversation, turnIndex, 0 AS active " +
+        "FROM journal_archive_turns) ORDER BY active DESC, conversation DESC, turnIndex DESC LIMIT :limit")
+    fun latestForStudy(limit: Int): List<com.uroboros.memory.dream.Gaps.Turn>
+
+
     /** Вся лента по порядку. Пустой список означает, что ленты нет. */
     @Query("SELECT * FROM journal_turns ORDER BY turnIndex ASC")
     fun all(): List<JournalTurn>

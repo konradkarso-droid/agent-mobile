@@ -36,6 +36,7 @@ import com.uroboros.llm.GenerationEnd
 import com.uroboros.memory.ActionProvenance
 import com.uroboros.memory.ActionRequest
 import com.uroboros.memory.ActionType
+import com.uroboros.initiative.StudySession
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.GateResult
 import com.uroboros.memory.GatedAction
@@ -288,6 +289,8 @@ class AgentService : Service() {
         )
     }
 
+    private val study by lazy { StudySession(applicationContext) }
+
     private val conversationTimes by lazy { ConversationTimes(applicationContext) }
 
     /**
@@ -382,6 +385,18 @@ class AgentService : Service() {
                 Checked(InitiativeTally.Outcome.CHECK_FAILED)
             }
             tallyInitiative(checked)
+            // Без собственного таймера и пробуждения. После обычных работ тела.
+            try {
+                if (study.active()) {
+                    _studyLine.value = study.tick(ProcessObjects.get(applicationContext)) {
+                        !working && job?.isActive != true && !nightLock.isLocked
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _studyLine.value = "сбой проверки · ${e.javaClass.simpleName}"
+            }
         }
     }
 
@@ -1584,6 +1599,9 @@ class AgentService : Service() {
         fun courtScreenOpened(now: Long = System.currentTimeMillis()) {
             _courtScreen.value?.takeIf { it.endedAt == null }?.let { _courtScreen.value = it.opened(now) }
         }
+
+        private val _studyLine = MutableStateFlow("жду проверки службы")
+        val studyLine: StateFlow<String> get() = _studyLine
 
         private val _initiativeLine = MutableStateFlow("Первым: не пишу — первая проверка через минуту")
 

@@ -83,6 +83,7 @@ import com.uroboros.memory.DatabaseExporter
 import com.uroboros.memory.DisputeCluster
 import com.uroboros.memory.DisputeNotice
 import com.uroboros.memory.DolmenCircle
+import com.uroboros.initiative.StudySession
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.project.ProjectGraph
 import com.uroboros.will.forge.ForgeOrder
@@ -920,6 +921,41 @@ class MainActivity : AppCompatActivity() {
      * читалась. Собирается из базы (см. Desk), поле — только место.
      */
     private var deskLine: String? = null
+
+    private val study by lazy { StudySession(applicationContext) }
+
+    private fun renderStudy() {
+        val status = study.status()
+        val waiting = if (study.active()) " · ${AgentService.studyLine.value}" else ""
+        binding.buttonStudy.text = "Исследования · $status$waiting"
+    }
+
+    private fun showStudy() {
+        if (!presenceLock.isUnlocked || !boardVisible) return
+        val previous = study.results()
+        val running = study.active()
+        val plan = "1. Проверю до 128 завершённых прогнозов Зеркала. Могли ли они сбыться?\n" +
+            "2. Поищу открытый вопрос в последних 96 ходах приложения. Для одного вопроса изучу до шести сохранённых страниц.\n" +
+            "3. Сохраню два местных отчёта, включая вопрос и найденные выдержки.\n\n" +
+            "Без сети, Telegram и вызова Falcon. В свободное время в зоне нормы. Разрешение на сутки для одного цикла."
+        val dialog = AlertDialog.Builder(this).setTitle("Исследования · ${study.status()}")
+            .setMessage(listOf(previous, if (running) "" else plan).filter { it.isNotBlank() }.joinToString("\n\n"))
+            .setNegativeButton("Закрыть", null)
+        if (!running) dialog.setPositiveButton(if (previous.isEmpty()) "Разрешить" else "Заменить новым циклом") { _, _ ->
+            if (presenceLock.isUnlocked && boardVisible && !study.active() && !EmergencyStop.isActive() &&
+                MoveState.holdReason(this) == null && watchdog.zone.value != SafetyZone.CRITICAL) {
+                study.grant()
+                renderStudy()
+            } else Toast.makeText(this, "Сейчас нельзя начать исследование", Toast.LENGTH_SHORT).show()
+        }
+        if (running || previous.isNotEmpty()) dialog.setNeutralButton("Отозвать и очистить") { _, _ ->
+            if (presenceLock.isUnlocked && boardVisible) {
+                study.clear()
+                renderStudy()
+            }
+        }
+        dialog.show()
+    }
 
     private var deskReason = "Предложение · жду доску"
     private var deskOffer: DeskInitiative.Offer? = null
@@ -5481,6 +5517,8 @@ class MainActivity : AppCompatActivity() {
         // левой руки. Осознанно дотянуться можно, задеть — почти нет.
         binding.buttonForgeArchive.setOnClickListener { browseForgeArchive() }
         binding.buttonForgeChecks.setOnClickListener { browseForgeChecks() }
+        binding.buttonStudy.setOnClickListener { showStudy() }
+        lifecycleScope.launch { AgentService.studyLine.collect { renderStudy() } }
         binding.buttonStop.setOnClickListener {
             // Порядок важен: сначала запрет, потом обрыв. Если оборвать корутину
             // первой, между обрывом и взводом флага остаётся окно, в котором
