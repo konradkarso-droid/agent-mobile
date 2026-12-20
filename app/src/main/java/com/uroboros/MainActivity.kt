@@ -2343,31 +2343,31 @@ class MainActivity : AppCompatActivity() {
      * применилось ничего.
      */
     private fun applyRecordSpans(
-        out: SpannableStringBuilder,
+        styledText: SpannableStringBuilder,
         blocks: List<Pair<Int, Int>>,
         rules: List<Pair<Int, Int>>,
         hangs: List<Pair<Int, Int>>,
         hangColumn: Int
     ) {
         fun paragraphEnd(end: Int): Int =
-            if (end < out.length && out[end] == '\n') end + 1 else end
+            if (end < styledText.length && styledText[end] == '\n') end + 1 else end
         for ((from, to) in hangs) {
             // Первая строка идёт от края — её левую часть занимает подпись;
             // перенесённые встают под значение. Без этого длинная цитата
             // возвращается к краю и читается как начало новой записи.
-            out.setSpan(
+            styledText.setSpan(
                 LeadingMarginSpan.Standard(0, hangColumn),
                 from, paragraphEnd(to), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
         for ((from, to) in rules) {
-            out.setSpan(
+            styledText.setSpan(
                 RecordRuleSpan(colorRecordRule, from, ruleThickness),
                 from, paragraphEnd(to), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
         for ((from, to) in blocks) {
-            out.setSpan(
+            styledText.setSpan(
                 BlockBackgroundSpan(colorRecordBlock),
                 from, paragraphEnd(to), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )

@@ -22,14 +22,14 @@ class AudioKindTest {
     /** Слоги: шумовые всплески с тихими промежутками, как паузы между словами. */
     private fun syllables(sec: Double, loud: Double = 0.6, soft: Double = 0.06): DoubleArray {
         val rnd = Random(7)
-        val out = DoubleArray((sec * sr).toInt())
+        val samples = DoubleArray((sec * sr).toInt())
         var i = 0
-        while (i < out.size) {
+        while (i < samples.size) {
             val amp = if ((i / sr.toInt()) % 2 == 0) loud else soft // чередование по полсекунды
-            out[i] = (rnd.nextDouble() * 2 - 1) * amp
+            samples[i] = (rnd.nextDouble() * 2 - 1) * amp
             i++
         }
-        return out
+        return samples
     }
 
     /** Музыка: устойчивые двухголосные интервалы, смена каждые полсекунды. */
