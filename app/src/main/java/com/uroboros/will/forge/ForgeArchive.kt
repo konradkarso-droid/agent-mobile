@@ -39,6 +39,10 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .put("checklist", record.checklistRef).put("plan", JSONArray(input.plan))
                     .put("pending", JSONArray(input.pending))
                     .apply {
+                        if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
+                            put("originalHash", ForgeIntake.checklistRef(input.initialDraft))
+                            put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
+                        }
                         if (input.dependencies.isNotEmpty()) put("dependencies", JSONArray(input.dependencies.map {
                             JSONObject().put("path", it.path).put("hash", ForgeIntake.checklistRef(it.text))
                         }))
@@ -142,9 +146,47 @@ internal class ForgeArchive private constructor(val dir: File) {
         json("result-$n.json").getString("outcome") else "UNKNOWN"
     private fun lastTested() = ForgeLayout.resumeAttempt(drafts().filter { outcome(it) in setOf("SUCCEEDED", "FAILED") })
 
+    val isFileRepair get() = dir.parentFile?.name == ForgeAdmission.REPAIR_ORDER
+
+    // Частный файл выдаётся как исправленный только после успешной второй
+    // компиляции. Сохранённое совпадение примеров перепроверяем на точном тексте.
+    private fun verifiedChange(meta: JSONObject, row: JSONObject, code: String): String? {
+        if (meta.getString("orderId") != ForgeAdmission.REPAIR_ORDER ||
+            row.getString("state") != "FINISHED" || !row.isNull("stop") ||
+            !row.optBoolean("compiled") || row.optInt("lastTested") != 2 ||
+            outcome(2) != "SUCCEEDED" || outcome(1) !in setOf("FAILED", "SUCCEEDED")) return null
+        val original = File(dir, "draft-1.kt").readText()
+        val task = File(dir, "task.txt").readText()
+        if (ForgeIntake.checklistRef(original) != meta.getString("originalHash") ||
+            ForgeIntake.checklistRef(task) != meta.getString("taskHash") ||
+            ForgeIntake.checklistRef(code) != row.getString("finalHash") ||
+            code != File(dir, "draft-2.kt").readText()) return null
+        val spec = TaskExamples.parse(task) ?: return null
+        val after = FileRepair.read(code, spec) ?: return null
+        if (row.optInt("expressionMatches", -1) != spec.count ||
+            row.optInt("controlMatches", 0) != spec.controlCount) return null
+        if (spec.controlCount > 0 && spec.check(after.function, true)?.matched != spec.controlCount) return null
+        val before = FileRepair.read(original, spec) ?: return null
+        if (row.optBoolean("stringRepair")) {
+            if (spec !is StringExamples.Spec) return null
+            val change = StringExamples.repair(before.function, spec.examples) ?: return null
+            if (before.apply(change, spec) != code) return null
+        }
+        return before.diff(code, spec)
+    }
+
+    private fun changeOrNull(): String? = try {
+        verifiedChange(json("run.json"), json("report.json"), File(dir, "final.kt").readText())
+    } catch (_: Exception) { null }
+
     fun describe(): String = buildString {
         val meta = json("run.json")
         appendLine("${meta.getString("orderId")} · ${meta.getString("revision").take(12)}")
+        if (isFileRepair) {
+            appendLine("Ремонт копии · проверка выражения по примерам")
+            val task = File(dir, "task.txt")
+            appendLine(if (task.isFile) task.readText() else "Потерян текст задачи")
+        }
         if (meta.getString("orderId") == ForgeAdmission.TASK_ORDER) {
             appendLine("Построение по задаче · ревизия относится к правилам")
             val task = File(dir, "task.txt")
@@ -170,18 +212,21 @@ internal class ForgeArchive private constructor(val dir: File) {
         } else {
             val row = json("report.json")
             appendLine(row.getString("state") + if (row.isNull("stop")) "" else " · " + row.getString("stop"))
-            if ((row.optString("stop") == "REPAIR_STOPPED" || meta.getString("orderId") == ForgeAdmission.TASK_ORDER) && !row.isNull("reason"))
+            if ((isFileRepair || row.optString("stop") == "REPAIR_STOPPED" || meta.getString("orderId") == ForgeAdmission.TASK_ORDER) && !row.isNull("reason"))
                 appendLine(row.getString("reason"))
             if (row.has("controlCases") && !row.isNull("learning")) appendLine(row.getString("learning"))
             row.optJSONArray("samples")?.let { samples ->
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
         }
-        if (2 in drafts() && meta.getString("orderId") != ForgeAdmission.TASK_ORDER) appendLine(PrototypeBook.describe(dir))
+        if (isFileRepair) {
+            appendLine(changeOrNull() ?: "Нет подтверждённой правки для выдачи")
+        } else if (2 in drafts() && meta.getString("orderId") != ForgeAdmission.TASK_ORDER) appendLine(PrototypeBook.describe(dir))
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
     }
 
     fun canExport(): Boolean {
+        if (isFileRepair) return changeOrNull() != null
         if (!File(dir, "report.json").isFile || !File(dir, "final.kt").isFile) return false
         val row = json("report.json")
         return row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
@@ -198,7 +243,11 @@ internal class ForgeArchive private constructor(val dir: File) {
         val code = File(dir, "final.kt").readText()
         check(code == File(dir, "draft-$n.kt").readText() &&
             ForgeIntake.checklistRef(code) == row.getString("finalHash")) { "Черновик повреждён" }
+        val change = if (isFileRepair) checkNotNull(verifiedChange(meta, row, code)) {
+            "Копия не прошла проверку или архив повреждён"
+        } else null
         val receipt = JSONObject()
+        if (change != null) receipt.put("originalHash", meta.getString("originalHash"))
         for (key in listOf("schema", "orderId", "revision", "runId", "source", "origin", "checklist", "pending"))
             receipt.put(key, meta.get(key))
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
@@ -229,6 +278,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             n == 1 -> meta.getString("origin")
+            change != null -> if (row.optBoolean("stringRepair")) "CORE" else "MODEL"
             row.optBoolean("stringRepair") -> {
                 val task = File(dir, "task.txt").readText()
                 val spec = TaskExamples.parse(task) as? StringExamples.Spec
@@ -241,13 +291,15 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.optBoolean("lessonApplied") -> "LESSON"
             else -> "MODEL"
         }
-        if (origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)
+        if (isFileRepair || origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)
             receipt.put("revisionScope", "ORDER_ONLY")
         receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->
-            for ((name, value) in listOf("report.json" to receipt.toString(), "final.kt" to code)) {
+            val entries = mutableListOf("report.json" to receipt.toString(), "final.kt" to code)
+            if (change != null) entries.add("changes.txt" to change)
+            for ((name, value) in entries) {
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(value.toByteArray())
                 zip.closeEntry()
