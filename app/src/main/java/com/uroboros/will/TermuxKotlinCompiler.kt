@@ -44,16 +44,7 @@ class TermuxKotlinCompiler(private val context: Context) {
         // Дыра №3 (аудит 2026-08-21): проход теперь через GatedAction, а не напрямую
         // через ActionGate — сам вердикт тот же, но каждая проверка (ALLOW и DENY)
         // попадает в action_evidence. Раньше след не писался нигде.
-        val verdict = GatedAction.evaluate(
-            context,
-            ActionRequest(
-                type = ActionType.EXTERNAL_PROCESS,
-                requestedBy = "TermuxKotlinCompiler",
-                provenance = ActionProvenance.MODEL_OUTPUT,
-                crossesDeviceBoundary = true,
-                isReversible = true
-            )
-        )
+        val verdict = GatedAction.evaluate(context, compilationRequest())
         if (verdict.result != GateResult.ALLOW) {
             return CompileResult.Denied(verdict.reason)
         }
@@ -282,6 +273,16 @@ class TermuxKotlinCompiler(private val context: Context) {
     }
 
     companion object {
+        // Для каждой попытки нужен собственный запрос и собственная запись действия.
+        internal fun compilationRequest() = ActionRequest(
+            type = ActionType.EXTERNAL_PROCESS,
+            requestedBy = "TermuxKotlinCompiler",
+            provenance = ActionProvenance.MODEL_OUTPUT,
+            crossesDeviceBoundary = true,
+            isReversible = true
+        )
+
+
         // Только UUID и base64 в аргументах. Пути из заказа не передаются в shell.
         // Файлы .dep-N.kt следуют порядку подтверждения и отчёта. Очистка и при ошибке.
         internal const val COMPILE_SCRIPT =

@@ -68,10 +68,12 @@ internal class ForgeTask(
                 else -> "Остановился. Причина на экране Кузницы."
             }
             Phase.FINISHED -> {
-                val checked = report?.let { it.exampleCount > 0 && it.exampleMatches == it.exampleCount &&
-                    it.controlCount > 0 && it.controlMatches == it.controlCount } == true
-                "Код собран. " + (if (checked) "Выражение совпало с примерами и отдельной проверкой. " else "") +
-                    "Код не запускал. Результат в архиве Кузницы."
+                val checked = report?.takeIf { it.compiled && it.draftTested && it.stop == null &&
+                    it.exampleCount > 0 && it.exampleMatches == it.exampleCount &&
+                    it.controlCount > 0 && it.controlMatches == it.controlCount }
+                val counts = checked?.let { "Результат совпал с примерами (${it.exampleMatches}/${it.exampleCount}) " +
+                    "и отдельной проверкой (${it.controlMatches}/${it.controlCount}). " }.orEmpty()
+                "Код собран. ${counts}Код не запускал. Результат в архиве Кузницы."
             }
         }
     }
