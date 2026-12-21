@@ -11,6 +11,7 @@ import com.uroboros.memory.GatedAction
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.StandingConsent
 import com.uroboros.memory.dream.Mirror
+import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.evaluate
 import com.uroboros.move.MoveState
 import com.uroboros.safety.SafetyZone
@@ -53,7 +54,7 @@ internal class StudySession(private val app: Context) {
     suspend fun results(): String {
         val token = start()
         val dream = prefs.getString(DREAM, null)?.let { raw ->
-            if (raw.isEmpty()) "Сон · в выборке нет новой подходящей тройки."
+            if (raw.isEmpty()) "Сон · не нашёл новой цепочки из трёх записей с двумя различимыми темами."
             else dreamReport(raw) ?: "Сон · связь или запись больше недоступна."
         }
         if (start() != token) return ""
@@ -126,9 +127,9 @@ internal class StudySession(private val app: Context) {
                     val turns = objects.turns.store.latestForStudy(LocalStudy.TURNS)
                     waitFor()?.let { return it }
                     val topic = withContext(Dispatchers.Default) {
-                        LocalStudy.topic(turns) { SearchIntent.forbidsSearch(it) || SearchIntent.hasLink(it) }
+                        LocalStudy.topic(turns, LemmaHolder.loaded) { SearchIntent.forbidsSearch(it) || SearchIntent.hasLink(it) }
                     }
-                    if (topic == null) "В последних ${turns.size} ходах нет подходящего открытого вопроса. Поиск не запускался."
+                    if (topic == null) "Открытый вопрос · среди последних ${turns.size} ходов не нашёл вопроса с ясной темой для проверки. Поиск не запускался."
                     else {
                         waitFor()?.let { return it }
                         val pages = withContext(Dispatchers.IO) { objects.search.studyPages(topic.terms) }
