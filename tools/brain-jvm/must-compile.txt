@@ -292,6 +292,7 @@ will/forge/IntChain.kt
 will/forge/StagePlan.kt
 will/forge/FunctionGraph.kt
 will/forge/KotlinModule.kt
+will/forge/TestStrength.kt
 will/forge/ProbeOrder.kt
 will/forge/IntSearch.kt
 will/forge/ExampleSearch.kt

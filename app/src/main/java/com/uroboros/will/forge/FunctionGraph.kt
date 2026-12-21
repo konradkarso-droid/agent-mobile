@@ -23,7 +23,7 @@ internal sealed interface FunctionPlan {
 /** Зависимость задаёт конкретное значение. Два результата типа Int могут
  * иметь разный смысл. Ноль обозначает внешний вход. Имена в Kotlin строятся
  * только из проверенных номеров, текст просьбы в файл не попадает. */
-internal class FunctionGraph private constructor(private val order: List<Node>) : FunctionParts {
+internal class FunctionGraph private constructor(val order: List<Node>) : FunctionParts {
     enum class Join(val label: String, val expression: String) {
         SUM("сложить", "a + b"), DIFFERENCE("вычесть второе из первого", "a - b"),
         MAX("выбрать большее", "maxOf(a, b)"), MIN("выбрать меньшее", "minOf(a, b)");
@@ -43,7 +43,7 @@ internal class FunctionGraph private constructor(private val order: List<Node>) 
         abstract fun verifier(): (Map<Int, Int>) -> Int?
     }
 
-    class Part(id: Int, private val input: Int, private val chain: IntChain) : Node(id, listOf(input)) {
+    class Part(id: Int, private val input: Int, val chain: IntChain) : Node(id, listOf(input)) {
         override val function = "fun part$id(n: Int): Int = " + chain.expression("n")
         override val label = chain.description
         override fun expected(values: Map<Int, Int>) = chain.apply(values.getValue(input))
@@ -53,7 +53,7 @@ internal class FunctionGraph private constructor(private val order: List<Node>) 
         }
     }
 
-    class Merge(id: Int, private val left: Int, private val right: Int, private val join: Join) :
+    class Merge(id: Int, private val left: Int, private val right: Int, val join: Join) :
         Node(id, listOf(left, right)) {
         override val function = "fun part$id(a: Int, b: Int): Int = " + join.expression
         override val label = join.label
@@ -100,7 +100,7 @@ internal class FunctionGraph private constructor(private val order: List<Node>) 
 
     fun examples(): FirstDraft.Preset {
         fun row(x: Int) = "$x → ${requireNotNull(evaluate(x))}"
-        return FirstDraft.Preset(listOf(3, 0, -1000, 1000).joinToString(", ", transform = ::row), row(-7), code)
+        return FirstDraft.Preset(listOf(3, 0, -1000, 1000).joinToString(", ", transform = ::row), row(IntChain.CONTROL_INPUT), code)
     }
 
     companion object {

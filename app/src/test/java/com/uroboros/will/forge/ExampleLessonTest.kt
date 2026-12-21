@@ -92,7 +92,16 @@ class ExampleLessonTest {
         val clash = play(task.replace("137 → 100", "137 → 99"))
         assertEquals(ForgeRun.Stop.SAMPLES, clash.stop)
         assertEquals(0, clash.controlMatches)
-        assertFalse(clash.lessonApplied)
+        // До компиляции оба прогона должны пройти совершенно одинаково.
+        assertTrue(clash.lessonApplied)
+        assertEquals(1, calls)
+        assertEquals(reused.attempts, clash.attempts)
+        assertEquals(reused.draft, clash.draft)
+        val stopped = ForgeArchive.history(folder.root).single {
+            "137 → 99" in File(it.dir, "task.txt").readText()
+        }
+        assertFalse(stopped.canExport())
+        assertTrue(runCatching { stopped.exportZip() }.isFailure)
         assertRevoked()
         val repeated = play()
         assertNull(repeated.stop)
@@ -161,7 +170,8 @@ class ExampleLessonTest {
             assertEquals(saved, lesson.readText())
         }
         val contrary = play(task.replace("137 → 100", "137 → 99"), first = variants.first())
-        assertFalse(contrary.lessonApplied)
+        assertTrue(contrary.lessonApplied)
+        assertEquals(1, calls)
         assertEquals(ForgeRun.Stop.SAMPLES, contrary.stop)
         assertRevoked()
     }
@@ -207,7 +217,8 @@ class ExampleLessonTest {
         assertTrue(play().lessonApplied)
         assertTrue(play(first = second.replace("score", "n2")).lessonApplied)
         val contrary = task.replace("137 → 100", "137 → 99")
-        assertFalse(play(contrary).lessonApplied)
+        assertTrue(play(contrary).lessonApplied)
+        assertEquals(1, calls)
         assertEquals(1, book().rejected.size)
         assertEquals(1, book().accepted.size)
         assertTrue(play(first = second).lessonApplied)

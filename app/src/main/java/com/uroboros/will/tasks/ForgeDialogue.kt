@@ -10,6 +10,7 @@ import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
 import com.uroboros.will.forge.FunctionGraph
 import com.uroboros.will.forge.KotlinModule
+import com.uroboros.will.forge.TestStrength
 import com.uroboros.will.forge.IntChain
 import com.uroboros.will.forge.ForgeFragment
 import com.uroboros.will.forge.ForgeRepair
@@ -175,6 +176,9 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         // Готовую ручную постановку по-прежнему проверит ForgeAdmission.
         if (TaskExamples.marked(text)) {
             clear()
+            if (!repair && spec is IntExamples.Spec) {
+                TestStrength.conflict(spec.goal, spec.examples)?.let { return Reply(it) }
+            }
             return Reply("Проверю указанные примеры перед подтверждением.", text, selected)
         }
         if (IntChain.tooLong(text))
@@ -190,11 +194,21 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             else -> null
         }
         if (sample != null) {
-            val (shown, held) = sample
+            val held = sample.held
+            var shown = sample.shown
+            if (!repair) {
+                for (extra in TestStrength.extend(text, shown)) {
+                    val expanded = "$shown, ${extra.input} → ${extra.expected}"
+                    if (!ForgeRepair.validTask("$text\nПримеры: $expanded\nКонтроль: $held")) break
+                    shown = expanded
+                }
+            }
             val task = "$text\nПримеры: $shown\nКонтроль: $held"
             if (ForgeRepair.validTask(task) && TaskExamples.parse(task)?.controlCount == 1) {
                 clear()
-                return Reply("Проверю $shown. Отдельно проверю $held. Оба условия покажу перед сборкой.", task, selected)
+                val note = if (shown != sample.shown) " Добавил пример, который отличает ещё один вариант расчёта." else ""
+                return Reply("Проверю $shown.$note Отдельно проверю $held. Примеры составлены по моему разбору задачи. " +
+                    "Проверь, верно ли я понял условие.", task, selected)
             }
         }
         return ask(Draft(text, selected, kind(text)))
