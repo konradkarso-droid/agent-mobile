@@ -29,7 +29,10 @@ internal object ExpenseApk {
         val invalid = "Не удалось проверить APK. Файл не сохранён."
         check(output.length <= 90_000) { invalid }
         if (exit != 0) error(when (output.trimEnd()) {
-            "FORGE_ERR signer" -> "Изменился ключ «Расходов». Нужен прежний ключ владельца."
+            "FORGE_ERR stored" -> "Не удалось прочитать сохранённый отпечаток «Расходов» в Termux. Сохраните прежний ключ."
+            "FORGE_ERR signer" -> "Сертификат в Termux отличается от запомненного агентом. Сохраните прежний ключ."
+            "FORGE_ERR certificate" -> "Не удалось прочитать единственный сертификат APK. Проверьте версию apksigner в Termux."
+            "FORGE_ERR signature" -> "Сертификат подписанного APK отличается от сохранённого в Termux. Сохраните прежний ключ."
             "FORGE_ERR size" -> "APK слишком велик для передачи через Termux. Сохраните ZIP."
             "FORGE_ERR compile", "FORGE_ERR dex", "FORGE_ERR resources", "FORGE_ERR align" ->
                 "Не удалось собрать приложение в Termux. Можно сохранить ZIP."

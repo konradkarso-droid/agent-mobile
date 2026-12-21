@@ -20,9 +20,10 @@ root="$HOME/.local/share/uroboros-apk"
 android="$root/android.jar"
 key="$root/expenses"
 [[ -r "$android" ]] || fail platform
-[[ -r "$key/owner.p12" && -r "$key/pass" && -r "$key/cert" ]] || fail key
-cert=$(cat "$key/cert")
-[[ "$cert" =~ ^[0-9a-f]{64}$ && ( "$3" == first || "$3" == "$cert" ) ]] || fail signer
+[[ -r "$key/owner.p12" && -r "$key/pass" ]] || fail key
+cert=$(cat "$key/cert") || fail stored
+[[ "$cert" =~ ^[0-9a-f]{64}$ ]] || fail stored
+[[ "$3" == first || "$3" == "$cert" ]] || fail signer
 work=$(mktemp -d "$root/.job.XXXXXXXX") || fail space
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 1' HUP TERM INT
@@ -51,8 +52,26 @@ zip -q base.apk classes.dex || fail dex
 zipalign -f 4 base.apk aligned.apk || fail align
 timeout -k 3 15 apksigner sign --ks "$key/owner.p12" --ks-key-alias expenses \
     --ks-pass "file:$key/pass" --out expenses.apk aligned.apk || fail sign
-proof=$(timeout -k 3 15 apksigner verify --verbose --print-certs expenses.apk) || fail verify
-[[ "$(printf '%s\n' "$proof" | sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p')" == "$cert" ]] || fail signer
+# У apksigner 34 и 37 разные подписи строк отчёта. Берём сам сертификат
+# из проверенного APK и считаем отпечаток тех же байтов, что и при подготовке.
+proof=$(timeout -k 3 15 apksigner verify --print-certs-pem expenses.apk) || fail verify
+state=before
+body=
+while IFS= read -r line; do
+    case "${line%$'\r'}" in
+        '-----BEGIN CERTIFICATE-----')
+            [[ "$state" == before ]] || fail certificate
+            state=inside ;;
+        '-----END CERTIFICATE-----')
+            [[ "$state" == inside && -n "$body" ]] || fail certificate
+            state=after ;;
+        *)
+            if [[ "$state" == inside ]]; then body+="${line%$'\r'}"; fi ;;
+    esac
+done <<<"$proof"
+[[ "$state" == after ]] || fail certificate
+actual=$(printf '%s' "$body" | base64 -d | sha256sum | cut -d' ' -f1) || fail certificate
+[[ "$actual" == "$cert" ]] || fail signature
 meta=$(aapt2 dump badging expenses.apk) || fail package
 [[ "$meta" == "package: name='org.forge.expenses.local' "* ]] || fail package
 [[ "$meta" == *"launchable-activity: name='org.forge.expenses.MainActivity'"* && "$meta" != *"uses-permission:"* ]] || fail package

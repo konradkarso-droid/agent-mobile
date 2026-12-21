@@ -47,6 +47,20 @@ class ExpenseApkTest {
         }
     }
 
+    @Test fun unreadableCertificateIsNotReportedAsAChangedKey() {
+        fun message(code: String): String {
+            val error = assertThrows(IllegalStateException::class.java) {
+                ExpenseApk.parse(request, 1, "FORGE_ERR $code\n")
+            }
+            return requireNotNull(error.message)
+        }
+        assertTrue(message("stored").contains("сохранённый отпечаток"))
+        assertTrue(message("signer").contains("запомненного агентом"))
+        assertTrue(message("certificate").contains("apksigner"))
+        assertTrue(message("signature").contains("подписанного APK"))
+        assertFalse(message("certificate").contains("прежний ключ"))
+    }
+
     @Test fun failedBuildNeverPublishesOrEchoesOutput() {
         for (message in listOf(reply(), "FORGE_ERR key", "FORGE_ERR signer", "FORGE_ERR private-data")) {
             val err = assertThrows(IllegalStateException::class.java) { ExpenseApk.parse(request, 1, message) }
