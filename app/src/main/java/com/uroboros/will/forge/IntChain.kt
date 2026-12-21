@@ -40,6 +40,7 @@ internal class IntChain private constructor(private val steps: List<Step>) {
 
     fun program() = ExampleSearch.Program("n", "Int", description, intOperation = ::apply, expression = ::expression)
 
+    fun individual() = steps.map { IntChain(listOf(it)) }
     fun apply(input: Int) = steps.fold(input) { value, step -> step.apply(value) }
 
     /** Для сложения, вычитания и умножения на константу всю связку

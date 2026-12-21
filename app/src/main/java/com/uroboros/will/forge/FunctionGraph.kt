@@ -11,15 +11,19 @@ internal sealed interface FunctionPlan {
 
     companion object {
         fun from(spec: TaskExamples, search: ExampleSearch.Result?): FunctionPlan? =
-            StagePlan.from(spec, search) ?: if (spec is IntExamples.Spec && search == null)
-                FunctionGraph.parse(spec.goal) else null
+            when {
+                KotlinModule.requested(spec.goal) ->
+                    if (spec is IntExamples.Spec && search == null) KotlinModule.from(spec.goal) else null
+                else -> StagePlan.from(spec, search) ?: if (spec is IntExamples.Spec && search == null)
+                    FunctionGraph.parse(spec.goal) else null
+            }
     }
 }
 
 /** Зависимость задаёт конкретное значение. Два результата типа Int могут
  * иметь разный смысл. Ноль обозначает внешний вход. Имена в Kotlin строятся
  * только из проверенных номеров, текст просьбы в файл не попадает. */
-internal class FunctionGraph private constructor(private val order: List<Node>) : FunctionPlan {
+internal class FunctionGraph private constructor(private val order: List<Node>) : FunctionParts {
     enum class Join(val label: String, val expression: String) {
         SUM("сложить", "a + b"), DIFFERENCE("вычесть второе из первого", "a - b"),
         MAX("выбрать большее", "maxOf(a, b)"), MIN("выбрать меньшее", "minOf(a, b)");
@@ -65,7 +69,7 @@ internal class FunctionGraph private constructor(private val order: List<Node>) 
         val sources = node.inputs.joinToString(" и ") { if (it == 0) "вход" else "№$it" }
         "№${node.id} · $sources → ${node.label}"
     }
-    override val code = buildString {
+    override val entry = buildString {
         appendLine("fun transform(n: Int): Int {")
         for (node in order) {
             val args = node.inputs.joinToString { if (it == 0) "n" else "v$it" }
@@ -73,8 +77,8 @@ internal class FunctionGraph private constructor(private val order: List<Node>) 
         }
         appendLine("    return v${order.last().id}")
         append("}")
-        for (node in order) append("\n\nprivate ${node.function}")
     }
+    override val helpers = order.map { it.function }
 
     // На каждом входе результат общей части запоминается ровно один раз.
     // Ошибка в ветке должна остановить проверку, даже если min/max скрыл её.

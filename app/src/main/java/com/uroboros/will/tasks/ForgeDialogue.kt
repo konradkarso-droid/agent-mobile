@@ -9,6 +9,7 @@ import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
 import com.uroboros.will.forge.FunctionGraph
+import com.uroboros.will.forge.KotlinModule
 import com.uroboros.will.forge.IntChain
 import com.uroboros.will.forge.ForgeFragment
 import com.uroboros.will.forge.ForgeRepair
@@ -178,7 +179,12 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         }
         if (IntChain.tooLong(text))
             return Reply("В одной цепочке можно проверить до ${IntChain.limit} действий. Пришли первую часть задачи.")
-        val sample = FirstDraft.preset(text) ?: when {
+        val sample = if (!repair && KotlinModule.requested(text)) {
+            KotlinModule.examples(text) ?: run {
+                clear()
+                return Reply(KotlinModule.LIMIT)
+            }
+        } else FirstDraft.preset(text) ?: when {
             !repair -> FunctionGraph.parse(text)?.examples() ?: IntChain.longExamples(text)
             draft?.stagedFile == true -> IntChain.longExamples(text)
             else -> null

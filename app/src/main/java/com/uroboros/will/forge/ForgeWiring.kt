@@ -58,9 +58,13 @@ class ForgeWiring internal constructor(
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
         var prediction: RepairMirror? = null
-        val recording = ForgeWiring({ draft ->
+        suspend fun record(draft: String, parts: List<String>): CompileResult {
+            val module = input.module
+            check(if (module == null) parts.isEmpty() else draft == module.code && parts == module.dependencies) {
+                "Состав модуля изменился после подтверждения"
+            }
             val n = withContext(Dispatchers.IO) {
-                val attempt = archive.before(draft)
+                val attempt = archive.before(draft, module)
                 if (attempt == 1 && input.localFirst && input.stages != null) {
                     val basis = if (input.participants.isEmpty()) RepairMirror.Basis.STAGES else RepairMirror.Basis.FRAGMENTS
                     val prior = RepairMirror(basis, true, true)
@@ -90,6 +94,8 @@ class ForgeWiring internal constructor(
             // Пауза записи могла изменить физический допуск.
             val result = when {
                 !cooled() -> CompileResult.Denied("допуск отозван после записи")
+                module != null -> compileTogether?.invoke(draft, parts)
+                    ?: CompileResult.Unavailable("нет совместного компилятора")
                 input.dependencies.isEmpty() -> compile(draft)
                 else -> compileTogether?.invoke(draft, input.compileDependencies.map { it.text })
                     ?: CompileResult.Unavailable("нет совместного компилятора")
@@ -97,8 +103,9 @@ class ForgeWiring internal constructor(
             withContext(NonCancellable + Dispatchers.IO) { archive.after(n, result) }
             if (n == 1 && lesson != null && result is CompileResult.Success)
                 withContext(Dispatchers.IO) { lesson.inspect(draft) }
-            result
-        }, { prompt, material ->
+            return result
+        }
+        val recording = ForgeWiring({ record(it, emptyList()) }, { prompt, material ->
             val observer = observeRepair
             val short = ForgeRepair.missingSpectrum(input.intake.orderId, input.initialDraft, latest?.errors.orEmpty())
             val system = if (short) ForgeRepair.PREFIX_SYSTEM else prompt
@@ -115,7 +122,10 @@ class ForgeWiring internal constructor(
             } else text
             capture = answer.copy(text = revised)
             revised
-        }).also { it.newStudy = newStudy }
+        }).also {
+            it.newStudy = newStudy
+            it.compileTogether = ::record
+        }
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
@@ -187,18 +197,21 @@ class ForgeWiring internal constructor(
         require(!compileOnly || task == null)
         val study = if (task != null || compileOnly || textFoldStudy || coreOrder != null) null else newStudy?.invoke()
         var latest: ForgeRun.ForgeReport? = null
+        fun diagnostics(result: CompileResult): String? = when (result) {
+            is CompileResult.Success -> null
+            // Termux уже отделил шум; не переформулируем диагностику.
+            is CompileResult.CompileFailure -> result.stderr
+            is CompileResult.Unavailable -> throw ForgeRun.CompilerRefusal("компилятор недоступен: ${result.reason}")
+            is CompileResult.Denied -> throw ForgeRun.CompilerRefusal("компиляция запрещена: ${result.reason}")
+        }
         val final = ForgeRun.run(
             designMd, auditMapJson, newFiles, initialDraft,
             stagedOrder = stagedOrder,
             textFoldStudy = textFoldStudy, coreOrder = coreOrder, firstProbe = firstProbe,
-            compile = { draft ->
-                when (val result = compile(draft)) {
-                    is CompileResult.Success -> null
-                    // Termux уже отделил шум; не переформулируем диагностику.
-                    is CompileResult.CompileFailure -> result.stderr
-                    is CompileResult.Unavailable -> throw ForgeRun.CompilerRefusal("компилятор недоступен: ${result.reason}")
-                    is CompileResult.Denied -> throw ForgeRun.CompilerRefusal("компиляция запрещена: ${result.reason}")
-                }
+            compile = { diagnostics(compile(it)) },
+            compileModule = { draft, parts ->
+                val together = compileTogether ?: throw ForgeRun.CompilerRefusal("нет совместного компилятора")
+                diagnostics(together(draft, parts))
             },
             beforeCompile = cooled,
             task = task, author = author, fileRepair = fileRepair, fragments = fragments,
