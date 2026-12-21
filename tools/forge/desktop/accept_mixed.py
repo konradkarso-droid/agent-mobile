@@ -27,6 +27,19 @@ class BehaviorTest(unittest.TestCase):
         self.controls = self.root / "controls.json"
         shutil.copyfile(project.HERE / "controls.json", self.controls)
 
+    def test_hypothesis_real_observation(self):
+        import hypothesis
+        args = self.manifest, "contract.json", self.controls, None
+        plan = hypothesis.prepare(*args)[2]
+        self.assertEqual([""], plan["inputs"])
+        report = hypothesis.probe(Path(os.environ["FORGE_STAND"]), *args, plan["plan"], lambda: True)
+        self.assertEqual("passed", report["status"])
+        for lang in ("kotlin", "python"):
+            self.assertEqual("Привет, !", report["observed"][lang])
+            self.assertTrue(report["candidate"]["control_passed"][lang])
+        self.assertNotIn("Ёж", str(report))
+        print("P04", report["status"], report["candidate"], flush=True)
+
     def verify(self, status):
         result = mixed.check(Path(os.environ["FORGE_STAND"]), self.manifest, "contract.json", self.controls)
         print(self._testMethodName, result, flush=True)
