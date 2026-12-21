@@ -58,6 +58,8 @@ class KotlinModuleTest {
         assertEquals(4, report.exampleMatches)
         assertEquals(1, report.controlMatches)
         val sources = calls.single()
+        assertTrue("Обе ветви получают значение v1" in sources[0])
+        assertTrue("переполнении Int" in sources[0])
         assertTrue("val v3 = part3(v1)" in sources[0])
         assertTrue("internal fun part1(" in sources[1])
         assertTrue("internal fun part4(" in sources[2])
@@ -122,6 +124,19 @@ class KotlinModuleTest {
         ForgeArchive.history(folder.root).forEach(::closed)
     }
 
+    @Test fun onlyKnownCommentsCanBeRemovedForChecking() {
+        val spec = input(task()).spec!!
+        val old = KotlinModule.from(goal, explain = false)!!
+        val current = KotlinModule.from(goal)!!
+        assertTrue(old.code.startsWith(KotlinModule.HEADER + "fun "))
+        assertTrue(old.matchesOpen(spec))
+        assertTrue(current.matchesOpen(spec))
+        assertNull(current.check(old.code, spec, false))
+        assertNull(current.check(current.code.replace("v1.", "v2."), spec, false))
+        assertEquals(old.dependencies, current.dependencies)
+        assertTrue("Порядок действий" in KotlinModule.from(two)!!.code)
+    }
+
     @Test fun missingReorderedOrModifiedPartsAndReceiptsBlockExport() = runBlocking {
         compiler().runArchived(folder.root, input(task()), { true }) {}
         val entry = ForgeArchive.history(folder.root).single()
@@ -138,6 +153,7 @@ class KotlinModuleTest {
         alter("module-1.kt") { it.replace("n - 1", "n - 2") }
         alter("module-0.kt") { File(entry.dir, "module-1.kt").readText() }
         alter("final.kt") { it + " " }
+        alter("final.kt") { it.replace("значение v1", "значение v2") }
         alter("run.json") { JSONObject(it).apply { remove("module"); remove("stages") }.toString() }
         alter("run.json") { JSONObject(it).put("stages", 2).toString() }
         alter("task.txt") { it.replace("прибавляет 3", "прибавляет 4") }
