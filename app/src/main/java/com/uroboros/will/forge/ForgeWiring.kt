@@ -29,7 +29,41 @@ class ForgeWiring internal constructor(
     constructor(compiler: TermuxKotlinCompiler, infer: suspend (String, String) -> String?) :
         this(compiler::compile, infer) {
             compileTogether = compiler::compileTogether
+            compileStage = compiler::compileStage
         }
+
+    internal var compileStage: (suspend (Int, List<String>, List<String>) -> CompileResult)? = null
+
+    /** Каждая часть получает отдельный допуск. Успех промежуточного шага
+     * никогда не закрывает попытку. Общий вход компилируем при каждом заказе. */
+    private suspend fun staged(module: KotlinModule, cooled: suspend () -> Boolean,
+                               progress: (String) -> Unit): CompileResult {
+        val build = compileStage ?: return CompileResult.Unavailable("нет сборки по частям")
+        val proofs = mutableListOf<String>()
+        val count = module.groups.size
+        for ((i, group) in module.groups.withIndex()) {
+            if (i > 0 && !cooled()) return CompileResult.Denied("нет допуска к следующей части")
+            val result = build(i + 1, group, emptyList())
+            if (result !is CompileResult.Success) return result
+            val reply = result.stdout.trim()
+            val proof = reply.substringAfter(' ', "")
+            val action = when (reply.substringBefore(' ')) {
+                "REUSED" -> "повторно проверен JAR"
+                "BUILT" -> "скомпилирована"
+                else -> return CompileResult.Unavailable("нет подтверждения сборки части")
+            }
+            if (!KotlinModule.receipt.matches(proof)) return CompileResult.Unavailable("неверный отпечаток части")
+            proofs += proof
+            progress("Часть ${i + 1}/$count · $action")
+        }
+        if (!cooled()) return CompileResult.Denied("нет допуска к сборке общего входа")
+        val linked = build(0, listOf(module.code), proofs)
+        if (linked is CompileResult.Success) {
+            if (linked.stdout.trim() != "LINKED") return CompileResult.Unavailable("общий вход не подтверждён")
+            progress("Общий вход собран со всеми частями")
+        }
+        return linked
+    }
 
     internal var compileTogether: (suspend (String, List<String>) -> CompileResult)? = null
 
@@ -54,6 +88,9 @@ class ForgeWiring internal constructor(
         }
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
         val lesson = if (input.stages == null && input.stageRepair == null && input.participants.isEmpty()) ExampleLesson.open(archive.dir, input) else null
+        val progress = mutableListOf<String>()
+        fun progressReport(report: ForgeRun.ForgeReport) = if (progress.isEmpty()) report
+            else report.copy(samples = report.samples + progress)
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
@@ -94,6 +131,10 @@ class ForgeWiring internal constructor(
             // Пауза записи могла изменить физический допуск.
             val result = when {
                 !cooled() -> CompileResult.Denied("допуск отозван после записи")
+                module != null && module.groups.isNotEmpty() -> staged(module, cooled) { step ->
+                    progress += step
+                    latest?.let { onReport(progressReport(it)) }
+                }
                 module != null -> compileTogether?.invoke(draft, parts)
                     ?: CompileResult.Unavailable("нет совместного компилятора")
                 input.dependencies.isEmpty() -> compile(draft)
@@ -129,7 +170,7 @@ class ForgeWiring internal constructor(
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
-                input.compileDraft, input.material, cooled, { latest = it; onReport(it) }, stagedOrder = true,
+                input.compileDraft, input.material, cooled, { latest = it; onReport(progressReport(it)) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
                 task = input.task, author = if (input.task == null) null else { system, message ->
@@ -141,9 +182,13 @@ class ForgeWiring internal constructor(
                 compileOnly = input.dependencies.isNotEmpty() || (input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE &&
                     input.intake.orderId != ForgeAdmission.REPAIR_ORDER),
                 firstProbe = prior?.takeIf { it.revision == revision }?.input)
-            val shown = if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
-                result.copy(stopReason = refusal) else result
-            latest = when {
+            val shown = progressReport(if (result.stop == ForgeRun.Stop.REPAIR_STOPPED && refusal != null)
+                result.copy(stopReason = refusal) else result)
+            if (input.module?.groups?.isNotEmpty() == true && result.stop != null &&
+                result.compilation != ForgeRun.Compilation.SUCCEEDED) {
+                latest = shown.copy(samples = shown.samples +
+                    "После устранения причины повторите заказ. Сверю сохранённые части перед сборкой.")
+            } else latest = when {
                 input.linked != null -> shown.copy(samples = shown.samples + input.linked.summary())
                 lesson != null -> withContext(Dispatchers.IO) { lesson.assess(shown) }
                 else -> shown

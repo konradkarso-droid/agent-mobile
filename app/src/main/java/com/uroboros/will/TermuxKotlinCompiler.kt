@@ -15,6 +15,9 @@ import com.uroboros.util.EnvironmentNoise
 import com.uroboros.will.forge.ExpenseApk
 import com.uroboros.will.forge.ExpenseProject
 import com.uroboros.will.forge.KotlinModule
+import com.uroboros.will.forge.ForgeIntake
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,6 +51,47 @@ class TermuxKotlinCompiler(private val context: Context) {
         require(dependencies.isEmpty() || KotlinModule.fitsBundle(fragment, dependencies)) {
             KotlinModule.SIZE_MESSAGE
         }
+        val encoded = encode(listOf(fragment) + dependencies)
+        return compileCommand(arrayOf("-c", COMPILE_SCRIPT, "_", UUID.randomUUID().toString(), *encoded))
+    }
+
+    private fun encode(files: List<String>) = files.map {
+        Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    }.toTypedArray()
+
+    /** В Termux остаются три сменяемых JAR. Сопоставление с исходниками
+     * хранится у агента. Даже при совпадении Termux сверяет файл и инструменты. */
+    internal suspend fun compileStage(slot: Int, files: List<String>, dependencies: List<String>): CompileResult =
+        withContext(Dispatchers.IO) {
+            require(files.size in 1 until KotlinModule.MAX_FILES)
+            if (slot == 0) {
+                require(files.size == 1 && KotlinModule.fitsBundle(files.single(), emptyList()) &&
+                    dependencies.size in 2..3 && dependencies.all(KotlinModule.receipt::matches))
+            } else {
+                require(slot in 1..3 && dependencies.isEmpty() && KotlinModule.fitsBundle("entry", files))
+            }
+            val script = context.assets.open("forge/module.sh").bufferedReader().use { it.readText() }
+            val encoded = encode(files)
+            val key = ForgeIntake.checklistRef(script + "\n$slot\n" + encoded.joinToString("\n"))
+            val cache = context.getSharedPreferences("forge-compile-parts", Context.MODE_PRIVATE)
+            val saved = cache.getString("part$slot", null)
+            val prior = if (slot == 0) dependencies.joinToString(",")
+                else saved?.takeIf { it.startsWith("$key ") }?.substringAfter(' ')
+                    ?.takeIf(KotlinModule.receipt::matches) ?: "-"
+            val result = compileCommand(arrayOf("-c", script, "_", slot.toString(), prior, *encoded))
+            if (result !is CompileResult.Success || slot == 0) return@withContext result
+            val line = result.stdout.trim()
+            val proof = line.substringAfter(' ', "")
+            if (!KotlinModule.receipt.matches(proof) ||
+                !(line == "BUILT $proof" || (line == "REUSED $proof" && proof == prior))) {
+                return@withContext CompileResult.Unavailable("Termux не подтвердил часть сборки")
+            }
+            // Потеря подсказки лишь вынудит собрать эту часть заново.
+            if (line.startsWith("BUILT ")) cache.edit().putString("part$slot", "$key $proof").apply()
+            result
+        }
+
+    private suspend fun compileCommand(arguments: Array<String>): CompileResult {
         // Дыра №3 (аудит 2026-08-21): проход теперь через GatedAction, а не напрямую
         // через ActionGate — сам вердикт тот же, но каждая проверка (ALLOW и DENY)
         // попадает в action_evidence. Раньше след не писался нигде.
@@ -61,13 +105,8 @@ class TermuxKotlinCompiler(private val context: Context) {
             return CompileResult.Unavailable(availability)
         }
 
-        val fragmentId = UUID.randomUUID().toString()
-        val encoded = (listOf(fragment) + dependencies).map {
-            Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        }
-
         val result = try {
-            runCommand(arrayOf("-c", COMPILE_SCRIPT, "_", fragmentId, *encoded.toTypedArray()), TOTAL_TIMEOUT_MS)
+            runCommand(arguments, TOTAL_TIMEOUT_MS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
