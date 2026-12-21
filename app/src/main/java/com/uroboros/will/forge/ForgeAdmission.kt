@@ -45,6 +45,8 @@ internal object ForgeAdmission {
         }
         val search by lazy { if (intake.orderId == TASK_ORDER) ExampleSearch.from(spec) else null }
         val localSteps get() = if (localFirst) search?.program?.description ?: spec?.goal?.let(IntChain::parse)?.description else null
+        val searchRepair get() = intake.orderId == REPAIR_ORDER &&
+            spec?.let { ExampleSearch.requested(it.goal, repair = true) } == true
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }
@@ -131,7 +133,13 @@ internal object ForgeAdmission {
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
         if (id == REPAIR_ORDER) {
             require(FileRepair.read(draft, requireNotNull(spec)) != null) { FileRepair.FORM }
-            return Input(record, map, files, draft, material, source, plan, stages.pending, task = task)
+            val input = Input(record, map, files, draft, material, source, plan, stages.pending, task = task)
+            if (input.searchRepair) {
+                require(ExampleSearch.validRepair(spec)) {
+                    "Для подбора нужны две открытые пары и отдельный контроль того же типа, что и функция."
+                }
+            }
+            return input
         }
         if (id == Counterexamples.ORDER || id == Counterexamples.CORE_ORDER) {
             require(source == "util/TextFold.kt" && ForgeIntake.checklistRef(draft) == Counterexamples.FIXTURE) {

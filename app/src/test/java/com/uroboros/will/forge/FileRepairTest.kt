@@ -3,6 +3,7 @@ package com.uroboros.will.forge
 import com.uroboros.safety.SafetyZone
 import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.will.CompileResult
+import com.uroboros.will.tasks.ForgeDialogue
 import com.uroboros.will.tasks.ForgeTask
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -188,5 +189,128 @@ class FileRepairTest {
             assertFalse(entry.canExport())
             assertTrue(runCatching { entry.exportZip() }.isFailure)
         }
+    }
+
+    private val byExample = "Исправь функцию по примерам"
+    private val pairs = "1 → 5, 3 → 9, -10 → 0"
+    private val request = "$byExample\nПримеры: $pairs\nКонтроль: -7 → 0"
+    private val source = prefix + head + "x * 2 + 3" + suffix
+
+    @Test fun meetingKeepsTheSelectedFileThroughQuestionsAndReplaysBeforeExport() = runBlocking {
+        val chat = ForgeDialogue()
+        chat.askGoal("content://chosen")
+        val split = chat.receive("$byExample: 1 → 5, 3 → 9", false)!!
+        assertTrue("-10" in split.message)
+        assertTrue("отдельной" in chat.receive("0", false)!!.message)
+        val ready = chat.receive("0", false)!!
+        assertEquals(request, ready.task)
+        assertEquals("content://chosen", ready.selected)
+        assertFalse(chat.active)
+        val input = read(source, ready.task!!)
+        assertTrue(input.searchRepair)
+        assertFalse(input.localFirst)
+        val compiled = mutableListOf<String>()
+        val wiring = ForgeWiring({ compiled.add(it); ok }, { _, _ -> error("модель") })
+        val result = wiring.runArchived(folder.root, input, { true }) {}
+        assertNull(result.stop)
+        val fixed = prefix + head + "((x * 2) + 3).coerceIn(0, 100)" + suffix
+        assertEquals(listOf(source, fixed), compiled)
+        assertEquals(3, result.exampleMatches)
+        assertEquals(1, result.controlMatches)
+        assertEquals(4, result.searchComparisons)
+        assertTrue(result.samples.any { "№3" in it })
+        assertTrue(result.samples.none { "Попытка 1 · скрытый" in it })
+        val entry = ForgeArchive.history(folder.root).single()
+        val files = zip(entry)
+        val receipt = JSONObject(files.getValue("report.json"))
+        assertEquals("LOCAL_FILE", receipt.getString("origin"))
+        assertEquals("CORE", receipt.getString("finalOrigin"))
+        assertEquals(4, receipt.getInt("searchComparisons"))
+        assertEquals(fixed, files["final.kt"])
+        assertFalse(files.values.any { "-7 →" in it })
+        val report = File(entry.dir, "report.json")
+        val row = JSONObject(report.readText())
+        report.writeText(row.put("searchComparisons", 3).toString())
+        assertFalse(entry.canExport())
+        row.remove("searchComparisons")
+        report.writeText(row.toString())
+        assertFalse(entry.canExport())
+    }
+
+    @Test fun stringMeetingUsesTheOriginalParameterAndPreservesTheEnvelope() = runBlocking {
+        val chat = ForgeDialogue()
+        chat.askGoal("content://selected")
+        val start = "Подбери правило по примерам: « ЁЖ » → «еж», «ДОМ» → «дом»"
+        assertTrue("Ёж и ёж" in chat.receive(start, true)!!.message)
+        assertTrue("ЛЁН" in chat.receive("«еж_и_еж»", false)!!.message)
+        val answer = chat.receive("«лен_и_мед»", false)!!
+        assertEquals("content://selected", answer.selected)
+        val code = prefix + "object TextFold {\r\n    fun fold(raw: String): String =\r\n        raw.trim()\r\n}" + suffix
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        val result = wiring.runArchived(folder.root, read(code, answer.task!!), { true }) {}
+        assertNull(result.stop)
+        assertNotNull(result.searchComparisons)
+        assertEquals(code.replace("raw.trim()",
+            "raw.trim().lowercase().replace('ё', 'е').replace('Ё', 'Е').replace(' ', '_')"), result.draft)
+        assertEquals(result.draft, zip(ForgeArchive.history(folder.root).single())["final.kt"])
+        chat.askGoal("content://selected")
+        chat.receive(start, false)
+        chat.receive("отмена", false)
+        assertFalse(chat.active)
+        assertNull(chat.receive("«еж_и_еж»", false))
+    }
+
+    @Test fun hiddenAnswersCannotChooseBetweenRulesOrTriggerAnotherRepair() = runBlocking {
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        for (held in listOf("0", "-17")) {
+            val goal = "$byExample\nПримеры: 1 → 5, 3 → 9\nКонтроль: -10 → $held"
+            val r = wiring.runArchived(folder.root, read(prefix + head + "x" + suffix, goal), { true }) {}
+            assertEquals(ForgeRun.Stop.SAMPLES, r.stop)
+            assertEquals(1, r.attempts)
+            assertNull(r.controlMatches)
+            assertTrue("-10" in r.stopReason!!)
+        }
+        val mismatch = wiring.runArchived(folder.root, read(source, request.replace("-7 → 0", "-7 → 1")), { true }) {}
+        assertEquals(2, mismatch.attempts)
+        assertEquals(0, mismatch.controlMatches)
+        assertEquals(ForgeRun.Stop.SAMPLES, mismatch.stop)
+        assertTrue(ForgeArchive.history(folder.root).none { it.canExport() })
+    }
+
+    @Test fun explicitSearchRequiresIndependentEvidenceAndOnlyRepairsInsideTheFunction() = runBlocking {
+        for (goal in listOf(request.substringBefore("Контроль"), request.replace(pairs, "1 → 5"),
+            request.replace("функцию", "функцию для текста"))) {
+            assertTrue(runCatching { read(source, goal) }.isFailure)
+        }
+        assertFalse(read(source, request.replace("функцию", "функцию только для положительных")).searchRepair)
+        val wiring = ForgeWiring({ if (it == broken) error else ok }, { _, _ -> error("модель") })
+        val result = wiring.runArchived(folder.root, read(broken, request), { true }) {}
+        assertNull(result.stop)
+        assertEquals(2, result.attempts)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+        val same = wiring.runArchived(folder.root, read(result.draft, request), { true }) {}
+        assertNull(same.stop)
+        assertNull(same.searchComparisons)
+        assertEquals(1, same.attempts)
+        val failed = ForgeWiring({ error.copy(stderr = "e: Secret.kt:2:1 package error") }, { _, _ -> error("модель") })
+        val outside = failed.runArchived(folder.root, read(broken, request), { true }) {}
+        assertEquals(ForgeRun.Stop.REPAIR_STOPPED, outside.stop)
+        assertEquals(1, outside.attempts)
+    }
+
+    @Test fun noExportOnCoolingBeforeSecondCompileOrNoMatchingRule() = runBlocking {
+        var allowed = true
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        val result = wiring.runArchived(folder.root, read(source, request), { allowed }) {
+            if (it.searchComparisons != null) allowed = false
+        }
+        assertEquals(ForgeRun.Stop.COOLING, result.stop)
+        assertEquals(1, result.attempts)
+        assertEquals(source, result.draft)
+        val impossible = request.replace(pairs, "0 → 30, 2 → 50")
+        val none = wiring.runArchived(folder.root, read(source, impossible), { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, none.stop)
+        assertEquals(1, none.attempts)
+        assertTrue(ForgeArchive.history(folder.root).none { it.canExport() })
     }
 }

@@ -45,4 +45,50 @@ class IntSearchTest {
             assertTrue(result.spent <= ForgeCore.Profile.MOBILE.budget)
         }
     }
+
+    @Test fun repairOrderChangesOnlyTheCostOfCheckingMeetings() {
+        fun permutations(xs: List<Int>): List<List<Int>> = if (xs.isEmpty()) listOf(emptyList())
+            else xs.flatMap { x -> permutations(xs - x).map { listOf(x) + it } }
+        val orders = permutations(listOf(-100, 1, 3, 10, 101))
+        var trials = 0
+        var standard = 0
+        var prioritized = 0
+        var cheaper = 0
+        var costlier = 0
+        for (m in -3..5) if (m != 0) for (b in -5..5) for (clamp in listOf(false, true)) {
+            for (inputs in orders) {
+                val rows = inputs.map { x ->
+                    val y = x * m + b
+                    IntExamples.Case(x, if (clamp) y.coerceIn(0, 100) else y)
+                }
+                val plain = IntSearch.find(rows)
+                // Три исходника — без ограничения, возврат аргумента, сдвиг на единицу больше.
+                for (variant in 0..2) {
+                    val first = rows.indexOfFirst { (x, expected) ->
+                        val actual = when (variant) {
+                            0 -> x * m + b
+                            1 -> x
+                            else -> x * m + b + 1
+                        }
+                        actual != expected
+                    }
+                    if (first < 0) continue
+                    val repair = IntSearch.find(rows, first = first)
+                    assertEquals(plain.decision, repair.decision)
+                    assertEquals(plain.chain?.code, repair.chain?.code)
+                    assertEquals(plain.meeting.question, repair.meeting.question)
+                    assertEquals(plain.spent, repair.spent)
+                    trials++
+                    standard += plain.comparisons
+                    prioritized += repair.comparisons
+                    if (repair.comparisons < plain.comparisons) cheaper++
+                    if (repair.comparisons > plain.comparisons) costlier++
+                }
+            }
+        }
+        println("Int repair trials=$trials standard=$standard prioritized=$prioritized cheaper=$cheaper costlier=$costlier")
+        assertEquals(52680, trials)
+        assertTrue(prioritized < standard)
+        assertEquals(0, costlier)
+    }
 }

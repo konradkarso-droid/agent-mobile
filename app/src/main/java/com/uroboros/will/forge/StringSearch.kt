@@ -47,8 +47,7 @@ internal object StringSearch {
 
     private fun program(a: Start, b: End): ExampleSearch.Program {
         val steps = mutableListOf<String>()
-        val code = buildString {
-            append("fun transform(text: String): String = text")
+        val suffix = buildString {
             if (a.trim) { append(".trim()"); steps += "убрать пробелы по краям" }
             when (a.mode) {
                 Case.LOWER -> { append(".lowercase()"); steps += "в нижний регистр" }
@@ -58,7 +57,8 @@ internal object StringSearch {
             if (b.fold) { append(".replace('ё', 'е').replace('Ё', 'Е')"); steps += "ё и Ё заменить на е и Е" }
             if (b.spaces) { append(".replace(' ', '_')"); steps += "заменить пробелы на подчёркивания" }
         }
-        return ExampleSearch.Program(code, steps.joinToString(" → ").ifEmpty { "оставить строку без изменений" })
+        val description = steps.joinToString(" → ").ifEmpty { "оставить строку без изменений" }
+        return ExampleSearch.Program("text", "String", description) { it + suffix }
     }
 
     fun find(rows: List<StringExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget): ExampleSearch.Result {
@@ -66,17 +66,23 @@ internal object StringSearch {
         val right = ends.filter { b -> rows.none {
             (b.fold && countYo(it.expected) > 0) || (b.spaces && ' ' in it.expected)
         } }
+        var comparisons = 0
         val meeting = ForgeCore.meet(
             starts.size, right.size, ForgeCore.Profile.MOBILE, budget,
             forward = { i -> rows.map { after(starts[i].apply(it.input)) } },
             backward = { j -> rows.map { right[j].before(it) } },
-            accepts = { i, j -> rows.all { right[j].apply(starts[i].apply(it.input)) == it.expected } },
+            accepts = { i, j ->
+                rows.all { row ->
+                    comparisons++
+                    right[j].apply(starts[i].apply(row.input)) == row.expected
+                }
+            },
             inputs = probes.asSequence().filter { x -> rows.none { it.input == x } },
             predict = { i, j, x -> right[j].apply(starts[i].apply(x)) },
         )
         val pick = meeting.trial.selection
         val chosen = if (pick.decision == ForgeCore.Decision.UNIQUE)
             program(starts[pick.picks[0]], right[pick.picks[1]]) else null
-        return ExampleSearch.Result(meeting, chosen, meeting.question?.let { "«$it»" })
+        return ExampleSearch.Result(meeting, chosen, meeting.question?.let { "«$it»" }, comparisons)
     }
 }

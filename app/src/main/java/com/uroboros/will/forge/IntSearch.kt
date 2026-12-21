@@ -16,12 +16,14 @@ internal object IntSearch {
 
     private val ends = (-5..5).flatMap { listOf(End(it, false), End(it, true)) }
     private val probes = listOf(-10, 101, 0, 1, -1, 10, 50, -100, 100, -2, 2, 20)
-    data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?) {
+    data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?, val comparisons: Int) {
         val decision get() = meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
     }
 
-    fun find(rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget): Result {
+    fun find(
+        rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget, first: Int? = null,
+    ): Result {
         require(rows.size in 2..12 && rows.distinctBy { it.input }.size == rows.size)
         // Ноль сразу ограничивает окончания. За пределами диапазона отсекается
         // вся группа с ограничением. После этого выбираем, кому начинать.
@@ -32,11 +34,26 @@ internal object IntSearch {
         // У границ 0 и 100 после coerceIn прообраз не единственный. Не делаем
         // ложного отсечения, оставляем их для полной проверки каждой встречи.
         val exact = rows.filter { !bounded || it.expected in 1..99 }
+        // При ремонте сначала проверяем границы, не вошедшие в ключ встречи.
+        // Когда есть две внутренние точки для множителя и сдвига, среди границ
+        // начинаем с ошибки исходника. Это подсказка, а не повод снять проверку.
+        val checks = if (first == null || exact.isEmpty() || exact.size == rows.size) rows else {
+            val edges = rows.filterTo(mutableListOf()) { it.expected == 0 || it.expected == 100 }
+            val failed = rows[first]
+            if (exact.size >= 2 && edges.remove(failed)) edges.add(0, failed)
+            edges + exact
+        }
+        var comparisons = 0
         val meeting = ForgeCore.meet(
             factors.size, right.size, ForgeCore.Profile.MOBILE, budget,
             forward = { i -> exact.map { it.input * factors[i] } },
             backward = { j -> exact.map { it.expected - right[j].shift } },
-            accepts = { i, j -> rows.all { right[j].apply(it.input * factors[i]) == it.expected } },
+            accepts = { i, j ->
+                checks.all { row ->
+                    comparisons++
+                    right[j].apply(row.input * factors[i]) == row.expected
+                }
+            },
             inputs = probes.asSequence().filter { x -> rows.none { it.input == x } },
             predict = { i, j, x -> right[j].apply(x * factors[i]) },
         )
@@ -45,6 +62,6 @@ internal object IntSearch {
             val end = right[pick.picks[1]]
             IntChain.compose(factors[pick.picks[0]], end.shift, end.clamp)
         } else null
-        return Result(meeting, chain)
+        return Result(meeting, chain, comparisons)
     }
 }

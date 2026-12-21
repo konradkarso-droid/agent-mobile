@@ -41,6 +41,7 @@ object ForgeRun {
         val lessonApplied: Boolean = false,
         val expressionType: String? = null,
         val stringRepair: Boolean = false,
+        val searchComparisons: Int? = null,
         val repairChecks: Int = 0,
         val handoffs: Int = 0,
         /** Прогноз и его сверка не являются проверками самой программы. */
@@ -139,6 +140,9 @@ object ForgeRun {
             report = report.copy(samples = listOf("Проверка выбранного файла без генерации"))
             original
         } else null
+        val searchRepair = selected != null && spec != null && ExampleSearch.requested(spec.goal, repair = true)
+        if (searchRepair && !ExampleSearch.validRepair(requireNotNull(spec)))
+            return finish(Stop.SAMPLES, "Для ремонта по примерам нужны две открытые пары и отдельный контроль того же типа")
         if (!fileRepair && spec != null && author != null) {
             if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к созданию кода")
             report = report.copy(samples = listOf("Создание первого черновика по задаче"))
@@ -210,7 +214,7 @@ object ForgeRun {
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
                     samples = report.samples + "Попытка ${report.attempts} · ${checked.describe()}")
-                if (spec.controlCount > 0) {
+                if (spec.controlCount > 0 && (!searchRepair || checked.firstError == null)) {
                     val held = spec.check(function, hidden = true)
                         ?: return finish(Stop.SAMPLES, "Контроль не проверен. Выражение не определено на входе.")
                     report = report.copy(controlMatches = held.matched,
@@ -240,6 +244,27 @@ object ForgeRun {
                 if (report.attempts >= ForgeRepair.MAX_ATTEMPTS)
                     return finish(Stop.LIMIT, "После ремонта остались ошибки компиляции")
                 if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к ремонту")
+                if (selected != null && errors.any { it.line !in selected.line..selected.lastLine })
+                    return finish(Stop.REPAIR_STOPPED, "Ошибка вне выбранной функции")
+                if (searchRepair && selected != null) {
+                    val first = visible?.firstIndex
+                    val result = requireNotNull(ExampleSearch.from(spec, repair = true, first = first))
+                    val priority = if (first == null) "" else " · ошибка исходника на примере №${first + 1}"
+                    report = report.copy(samples = report.samples + result.evidence() +
+                        "Сравнений после встречи ${result.comparisons}$priority")
+                    val program = result.program ?: return finish(Stop.SAMPLES, when (result.decision) {
+                        ForgeCore.Decision.BUDGET -> "Достигнут предел поиска на телефоне"
+                        ForgeCore.Decision.EXHAUSTED -> "Ни одно из доступных правил не подошло"
+                        else -> result.question?.let { "Подходят разные правила. Что должно получиться для $it?" }
+                            ?: "Осталось несколько вариантов. Уточните задачу."
+                    })
+                    candidate = selected.apply(program, spec) ?: return finish(Stop.REPAIR_STOPPED,
+                        "Не удалось проверить замену выражения на всех открытых примерах")
+                    report = report.copy(searchComparisons = result.comparisons,
+                        samples = report.samples + "Ремонт по примерам без модели · ${program.description}")
+                    onReport(report)
+                    continue
+                }
                 if (failure != null && spec is StringExamples.Spec) {
                     val trial = visible.firstIndex?.let { RepairBoards.trial(function, spec.examples, it) }
                     if (trial != null) {
@@ -258,8 +283,6 @@ object ForgeRun {
                     }
                 }
                 val diagnostics = if (selected == null) errors else {
-                    if (errors.any { it.line !in selected.line..selected.lastLine })
-                        return finish(Stop.REPAIR_STOPPED, "Ошибка вне выбранной функции")
                     errors.map { it.copy(line = it.line - selected.line + 1) }
                 }
                 val request = ForgeRepair.taskRepair(spec.prompt, function, diagnostics, failure)

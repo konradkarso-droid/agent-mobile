@@ -44,6 +44,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .apply {
                         if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
+                            if (input.searchRepair) put("searchRepair", true)
                             put("originalHash", ForgeIntake.checklistRef(input.initialDraft))
                             put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         }
@@ -195,6 +196,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 }))
             if (report.exampleCount > 0) {
                 row.put("expressionType", report.expressionType)
+                report.searchComparisons?.let { row.put("searchComparisons", it) }
                 if (report.stringRepair) row.put("stringRepair", true)
                 if (report.repairChecks > 0) {
                     row.put("repairChecks", report.repairChecks).put("handoffs", report.handoffs)
@@ -289,7 +291,16 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.optInt("controlMatches", 0) != spec.controlCount) return null
         if (spec.controlCount > 0 && spec.check(after.function, true)?.matched != spec.controlCount) return null
         val before = FileRepair.read(original, spec) ?: return null
-        if (row.optBoolean("stringRepair")) {
+        if (meta.optBoolean("searchRepair") != row.has("searchComparisons")) return null
+        if (meta.optBoolean("searchRepair")) {
+            if (row.optBoolean("stringRepair") || !ExampleSearch.validRepair(spec)) return null
+            val first = if (outcome(1) == "SUCCEEDED") {
+                spec.check(before.function, hidden = false)?.firstIndex ?: return null
+            } else null
+            val replay = ExampleSearch.from(spec, repair = true, first = first) ?: return null
+            if (replay.comparisons != row.getInt("searchComparisons") ||
+                before.apply(replay.program ?: return null, spec) != code) return null
+        } else if (row.optBoolean("stringRepair")) {
             if (spec !is StringExamples.Spec) return null
             val change = replayRepair(row, spec, before.function) ?: return null
             if (before.apply(change, spec) != code) return null
@@ -393,7 +404,10 @@ internal class ForgeArchive private constructor(val dir: File) {
         val linked = if (isLinked) linkedFiles(meta, row, code) else null
         val receipt = JSONObject()
         if (linked != null) receipt.put("linked", meta.getJSONObject("linked"))
-        if (change != null) receipt.put("originalHash", meta.getString("originalHash"))
+        if (change != null) {
+            receipt.put("originalHash", meta.getString("originalHash"))
+            if (meta.optBoolean("searchRepair")) receipt.put("searchComparisons", row.getInt("searchComparisons"))
+        }
         for (key in listOf("schema", "orderId", "revision", "runId", "source", "origin", "checklist", "pending"))
             receipt.put(key, meta.get(key))
         for (key in listOf("state", "attempts", "compiled", "behavior", "stop", "compilation", "lastTested", "finalHash"))
@@ -435,7 +449,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             n == 1 -> meta.getString("origin")
-            change != null -> if (row.optBoolean("stringRepair")) "CORE" else "MODEL"
+            change != null -> if (meta.optBoolean("searchRepair") || row.optBoolean("stringRepair")) "CORE" else "MODEL"
             row.optBoolean("stringRepair") -> {
                 val task = File(dir, "task.txt").readText()
                 val spec = TaskExamples.parse(task) as? StringExamples.Spec
