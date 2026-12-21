@@ -185,7 +185,10 @@ def read_snapshot(manifest, contract=None, language=None):
 
 
 def inspect_project(manifest, contract=None):
-    project, files, snapshot, spec = read_snapshot(manifest, contract)
+    return inspect_snapshot(*read_snapshot(manifest, contract))
+
+
+def inspect_snapshot(project, files, snapshot, spec):
     # В редакцию входят данные, доступные обоим анализаторам, без абсолютных путей.
     entries = [dict(path=p, language=lang, sha256=hashlib.sha256(snapshot[p]).hexdigest())
                for p, lang in files.items()]
