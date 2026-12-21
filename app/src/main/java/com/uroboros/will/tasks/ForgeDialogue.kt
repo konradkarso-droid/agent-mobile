@@ -4,6 +4,7 @@ import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.ExpenseProject
 import com.uroboros.will.forge.FirstDraft
 import com.uroboros.will.forge.ForgeCore
 import com.uroboros.will.forge.ExampleSearch
@@ -27,7 +28,7 @@ import com.uroboros.will.forge.TaskExamples
 internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
     enum class ProjectTurn { NONE, START, DETAIL }
     data class Reply(val message: String, val task: String? = null, val selected: String? = null,
-                     val question: StagePlan.Question? = null)
+                     val question: StagePlan.Question? = null, val project: ExpenseProject? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
                              val question: StagePlan.Question? = null, val application: Boolean = false)
@@ -224,7 +225,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     private fun project(goal: String, example: String? = null): Reply {
         val plan = ApplicationPlan.design(goal, example)
         draft = if (plan.proposed == null && example == null) Draft(goal, null, application = true) else null
-        return Reply(plan.describe())
+        val project = ExpenseProject.from(plan)
+        return Reply(plan.describe() + (project?.let { "\n\n" + it.summary } ?: ""), project = project)
     }
 
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */

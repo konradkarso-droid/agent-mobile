@@ -188,6 +188,7 @@ import com.uroboros.will.forge.StagePlan
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeLayout
 import com.uroboros.will.forge.ForgeArchive
+import com.uroboros.will.forge.ExpenseProject
 import com.uroboros.will.forge.ForgeBoard
 import android.content.ContentValues
 import android.provider.MediaStore
@@ -4273,11 +4274,35 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun exportForgeArchive(entry: ForgeArchive) = archiveAction {
-        val name = "forge-${entry.dir.parentFile?.name}-${entry.dir.name.takeLast(8)}.zip"
-        withContext(Dispatchers.IO) {
-            val bytes = entry.exportZip()
+    private fun exportForgeArchive(entry: ForgeArchive) =
+        saveForgeZip("forge-${entry.dir.parentFile?.name}-${entry.dir.name.takeLast(8)}.zip") { entry.exportZip() }
+
+    // Только из диалога владельца. Согласие на сохранение не разрешает
+    // установку, запуск кода или передачу проекта в другой канал.
+    private fun offerExpenseProject(project: ExpenseProject) {
+        if (!presenceLock.isUnlocked || isToteRunning || EmergencyStop.isActive()) return
+        AlertDialog.Builder(this).setTitle("Расходы · исходники Android")
+            .setMessage(project.summary + "\n\nСохранить в «Загрузки»? Переписка в архив не войдёт.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Сохранить ZIP") { _, _ ->
+                if (!presenceLock.isUnlocked || isToteRunning) return@setPositiveButton
+                saveForgeZip("forge-expenses-${System.currentTimeMillis()}.zip", ownerOnly = true) {
+                    project.zip { path -> assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() } }
+                }
+            }.show()
+    }
+
+    private fun saveForgeZip(name: String, ownerOnly: Boolean = false, produce: () -> ByteArray) = archiveAction {
+        suspend fun allowed() {
             checkArchiveAccess()
+            if (ownerOnly) withContext(Dispatchers.Main.immediate) {
+                check(presenceLock.isUnlocked && !isToteRunning) { "Сохранение приостановлено" }
+            }
+        }
+        val saved = withContext(Dispatchers.IO) {
+            allowed()
+            val bytes = produce()
+            allowed()
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
                 put(MediaStore.Downloads.MIME_TYPE, "application/zip")
@@ -4289,16 +4314,20 @@ class MainActivity : AppCompatActivity() {
             }
             try {
                 checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
-                checkArchiveAccess()
+                allowed()
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 check(resolver.update(uri, values, null, null) == 1) { "Не удалось опубликовать ZIP" }
+                runCatching {
+                    resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
+                        ?.use { if (it.moveToFirst()) it.getString(0) else null }
+                }.getOrNull() ?: name
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
         }
-        Toast.makeText(this, "Сохранено в Download: $name", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Сохранено в «Загрузки» · $saved", Toast.LENGTH_LONG).show()
     }
 
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
@@ -6223,6 +6252,7 @@ class MainActivity : AppCompatActivity() {
                         binding.editTextInput.text.clear()
                         journal.showDocumentReply(userText, reply.message, null)
                         backToConversation()
+                        reply.project?.let { offerExpenseProject(it) }
                         reply.task?.let { task ->
                             val uri = reply.selected?.let { Uri.parse(it) }
                             val id = if (uri == null) ForgeAdmission.TASK_ORDER else ForgeAdmission.REPAIR_ORDER
