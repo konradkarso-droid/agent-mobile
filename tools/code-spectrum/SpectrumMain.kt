@@ -162,6 +162,23 @@ private fun selfTest(analysis: KotlinAnalysis) {
     println("Штатный KotlinLexer/PSI: лексемы, границы, ошибка, паспорта и план от результата — OK")
 }
 
+// Для сверки берём только явные типы обычных функций верхнего уровня.
+// Написание типа не доказывает разрешение имени или фактический тип результата.
+private fun signature(fn: KtNamedFunction): String {
+    if (fn.parent !is KtFile || !fn.hasBody() || fn.receiverTypeReference != null ||
+        fn.typeParameters.isNotEmpty() || fn.contextReceivers.isNotEmpty() ||
+        fn.modifierList?.text !in listOf(null, "public") ||
+        fn.valueParameters.any { it.isVarArg || it.hasDefaultValue() || it.modifierList != null }) return "-"
+    val types = fn.valueParameters.map { it.typeReference } + fn.typeReference
+    return types.map {
+        when (it?.text) {
+            "String", "kotlin.String" -> "text"
+            "Boolean", "kotlin.Boolean" -> "boolean"
+            else -> return "-"
+        }
+    }.joinToString(",")
+}
+
 // Один процесс на снимок. Кузница передаёт содержимое выбранных файлов
 // без путей. Имена в Base64 не могут добавить строку отчёта.
 private fun inventory(analysis: KotlinAnalysis) {
@@ -182,7 +199,7 @@ private fun inventory(analysis: KotlinAnalysis) {
             // Начало диапазона PSI может захватить комментарий перед объявлением.
             val start = fn.funKeyword?.textOffset ?: fn.textOffset
             val name = encoder.encodeToString(requireNotNull(fn.name).toByteArray())
-            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name")
+            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t${signature(fn)}")
         }
     }
 }
