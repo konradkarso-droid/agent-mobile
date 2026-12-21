@@ -4275,29 +4275,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportForgeArchive(entry: ForgeArchive) =
-        saveForgeZip("forge-${entry.dir.parentFile?.name}-${entry.dir.name.takeLast(8)}.zip") { entry.exportZip() }
+        saveForgeFile("forge-${entry.dir.parentFile?.name}-${entry.dir.name.takeLast(8)}.zip") { entry.exportZip() }
 
     // Только из диалога владельца. Согласие на сохранение не разрешает
     // установку, запуск кода или передачу проекта в другой канал.
     private fun offerExpenseProject(project: ExpenseProject) {
         if (!presenceLock.isUnlocked || isToteRunning || EmergencyStop.isActive()) return
-        AlertDialog.Builder(this).setTitle("Расходы · исходники Android")
-            .setMessage(project.summary + "\n\nСохранить в «Загрузки»? Переписка в архив не войдёт.")
+        AlertDialog.Builder(this).setTitle("Расходы · Android")
+            .setMessage(project.summary + "\n\nВыберите файл для «Загрузок». Переписка в него не войдёт. " +
+                "Для APK запущу сборку в подготовленном Termux и подпишу ключом владельца. " +
+                "Установка вручную. До окончания сборки оставьте приложение открытым.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Сохранить ZIP") { _, _ ->
                 if (!presenceLock.isUnlocked || isToteRunning) return@setPositiveButton
-                saveForgeZip("forge-expenses-${System.currentTimeMillis()}.zip", ownerOnly = true) {
+                saveForgeFile("forge-expenses-${System.currentTimeMillis()}.zip", ownerOnly = true) {
                     project.zip { path -> assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() } }
+                }
+            }
+            .setNeutralButton("Собрать APK") { _, _ ->
+                if (!presenceLock.isUnlocked || isToteRunning) return@setNeutralButton
+                saveForgeFile("expenses-${System.currentTimeMillis()}.apk", ownerOnly = true, apk = true) {
+                    termuxCompiler.buildExpenseApk(project)
                 }
             }.show()
     }
 
-    private fun saveForgeZip(name: String, ownerOnly: Boolean = false, produce: () -> ByteArray) = archiveAction {
+    private fun saveForgeFile(
+        name: String, ownerOnly: Boolean = false, apk: Boolean = false, produce: suspend () -> ByteArray,
+    ) = archiveAction {
         suspend fun allowed() {
             checkArchiveAccess()
             if (ownerOnly) withContext(Dispatchers.Main.immediate) {
                 check(presenceLock.isUnlocked && !isToteRunning) { "Сохранение приостановлено" }
+                if (apk) check(localProjectSafe()) { "Нужны зона нормы и свободная Кузница" }
             }
+        }
+        if (apk) {
+            allowed()
+            Toast.makeText(this, "Собираю APK в Termux. Это может занять несколько минут.", Toast.LENGTH_LONG).show()
         }
         val saved = withContext(Dispatchers.IO) {
             allowed()
@@ -4305,7 +4320,7 @@ class MainActivity : AppCompatActivity() {
             allowed()
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/zip")
+                put(MediaStore.Downloads.MIME_TYPE, if (apk) "application/vnd.android.package-archive" else "application/zip")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = contentResolver
@@ -4317,7 +4332,7 @@ class MainActivity : AppCompatActivity() {
                 allowed()
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
-                check(resolver.update(uri, values, null, null) == 1) { "Не удалось опубликовать ZIP" }
+                check(resolver.update(uri, values, null, null) == 1) { "Не удалось опубликовать файл" }
                 runCatching {
                     resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)
                         ?.use { if (it.moveToFirst()) it.getString(0) else null }

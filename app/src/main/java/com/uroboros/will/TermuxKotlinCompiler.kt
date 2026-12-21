@@ -12,6 +12,10 @@ import com.uroboros.memory.GatedAction
 import com.uroboros.memory.evaluate
 import com.uroboros.util.DataSieve
 import com.uroboros.util.EnvironmentNoise
+import com.uroboros.will.forge.ExpenseApk
+import com.uroboros.will.forge.ExpenseProject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
@@ -59,42 +63,13 @@ class TermuxKotlinCompiler(private val context: Context) {
             Base64.encodeToString(it.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         }
 
-        val (requestId, deferred) = TermuxResultService.registerWait()
-
-        val pendingIntent = android.app.PendingIntent.getService(
-            context, requestId,
-            Intent(context, TermuxResultService::class.java)
-                .putExtra(TermuxResultService.EXTRA_REQUEST_ID, requestId),
-            android.app.PendingIntent.FLAG_ONE_SHOT or
-                (if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
-                    android.app.PendingIntent.FLAG_MUTABLE else 0)
-        )
-
-        val runIntent = Intent().apply {
-            setClassName("com.termux", "com.termux.app.RunCommandService")
-            action = "com.termux.RUN_COMMAND"
-            putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
-            putExtra(
-                "com.termux.RUN_COMMAND_ARGUMENTS",
-                arrayOf("-c", COMPILE_SCRIPT, "_", fragmentId, *encoded.toTypedArray())
-            )
-            putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
-            putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
-            putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
-        }
-
-        try {
-            context.startForegroundService(runIntent)
+        val result = try {
+            runCommand(arrayOf("-c", COMPILE_SCRIPT, "_", fragmentId, *encoded.toTypedArray()), TOTAL_TIMEOUT_MS)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            TermuxResultService.cancelWait(requestId)
             return CompileResult.Unavailable("не удалось запустить Termux: ${e.javaClass.simpleName}: ${e.message}")
-        }
-
-        val result = withTimeoutOrNull(TOTAL_TIMEOUT_MS) { deferred.await() }
-        if (result == null) {
-            TermuxResultService.cancelWait(requestId)
-            return CompileResult.Unavailable("Termux не ответил вовремя (${TOTAL_TIMEOUT_MS}мс) — возможно, неверный ключ PendingIntent extra или allow-external-apps не включён")
-        }
+        } ?: return CompileResult.Unavailable("Termux не ответил вовремя (${TOTAL_TIMEOUT_MS}мс) — возможно, неверный ключ PendingIntent extra или allow-external-apps не включён")
 
         maybeCleanup()
 
@@ -111,6 +86,65 @@ class TermuxKotlinCompiler(private val context: Context) {
             cleanedStderr.isBlank() || EnvironmentNoise.isInfrastructureFailure(cleanedStderr) ->
                 CompileResult.Unavailable("сбой компилятора/окружения (не код): ${rawStderr.take(300)}", rawStderr, clipped, result.exitCode)
             else -> CompileResult.CompileFailure(cappedStdout, cleanedStderr, result.exitCode, rawStderr, clipped)
+        }
+    }
+
+    private suspend fun runCommand(arguments: Array<String>, timeoutMs: Long): TermuxCommandResult? {
+        val (requestId, deferred) = TermuxResultService.registerWait()
+        try {
+            val pendingIntent = android.app.PendingIntent.getService(
+                context, requestId,
+                Intent(context, TermuxResultService::class.java)
+                    .putExtra(TermuxResultService.EXTRA_REQUEST_ID, requestId),
+                android.app.PendingIntent.FLAG_ONE_SHOT or
+                    (if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S)
+                        android.app.PendingIntent.FLAG_MUTABLE else 0)
+            )
+
+            val runIntent = Intent().apply {
+                setClassName("com.termux", "com.termux.app.RunCommandService")
+                action = "com.termux.RUN_COMMAND"
+                putExtra("com.termux.RUN_COMMAND_PATH", "/data/data/com.termux/files/usr/bin/bash")
+                putExtra(
+                    "com.termux.RUN_COMMAND_ARGUMENTS",
+                    arguments
+                )
+                putExtra("com.termux.RUN_COMMAND_WORKDIR", "/data/data/com.termux/files/home")
+                putExtra("com.termux.RUN_COMMAND_BACKGROUND", true)
+                putExtra("com.termux.RUN_COMMAND_PENDING_INTENT", pendingIntent)
+            }
+            context.startForegroundService(runIntent)
+            return withTimeoutOrNull(timeoutMs) { deferred.await() }
+        } finally {
+            TermuxResultService.cancelWait(requestId)
+        }
+    }
+
+    /** Только встроенный проект после выбора владельца. Закрытый ключ остаётся в Termux. */
+    internal suspend fun buildExpenseApk(project: ExpenseProject): ByteArray {
+        check(apkLock.tryLock()) { "Уже собираю APK" }
+        try {
+            val verdict = GatedAction.evaluate(context, ActionRequest(
+                type = ActionType.EXTERNAL_PROCESS, requestedBy = "TermuxKotlinCompiler.buildExpenseApk",
+                provenance = ActionProvenance.USER, crossesDeviceBoundary = true, isReversible = true
+            ))
+            check(verdict.result == GateResult.ALLOW) { verdict.reason }
+            checkTermuxAvailability()?.let { error(it) }
+            val pins = context.getSharedPreferences("forge-apk", Context.MODE_PRIVATE)
+            val request = ExpenseApk.request(project, pins.getString("expenses", null)) { path ->
+                context.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }
+            val result = runCommand(request.arguments, 225_000L) ?: error("Termux не ответил за время сборки APK")
+            check(result.internalErr <= 0) { "Termux отклонил сборку. Проверьте подготовку F31." }
+            val apk = ExpenseApk.parse(request, result.exitCode, result.stdout)
+            verifyExpenseApk(context, apk)
+            // Первое доверие только после проверки подписи и манифеста на стороне Android.
+            if (request.pinned == null) {
+                check(pins.edit().putString("expenses", apk.certificate).commit()) { "Не удалось запомнить ключ" }
+            }
+            return apk.bytes
+        } finally {
+            apkLock.unlock()
         }
     }
 
@@ -273,6 +307,8 @@ class TermuxKotlinCompiler(private val context: Context) {
     }
 
     companion object {
+        private val apkLock = Mutex()
+
         // Для каждой попытки нужен собственный запрос и собственная запись действия.
         internal fun compilationRequest() = ActionRequest(
             type = ActionType.EXTERNAL_PROCESS,

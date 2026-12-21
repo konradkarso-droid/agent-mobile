@@ -7,7 +7,7 @@ android {
     namespace = "org.forge.expenses"
     compileSdk = 34
     defaultConfig {
-        applicationId = "org.forge.expenses"
+        applicationId = "org.forge.expenses.local"
         minSdk = 29
         targetSdk = 34
         versionCode = 1
