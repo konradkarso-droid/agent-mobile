@@ -7,7 +7,7 @@ import com.uroboros.memory.MemoryDatabase
  * Раздел «Зеркало» в «Показать» и строка прибора в «Подробно».
  *
  * ТОЛЬКО ЧТЕНИЕ, НИ ОДНОЙ КНОПКИ — как у снов ([DreamView]): вариант зеркала
- * ничего не утверждает, соглашаться с ним нечем. Всё читается из базы при
+ * ничего не утверждает, соглашаться с ним нечем. Счётчики первой реплики хранятся отдельно в настройках. Остальное читается из базы при
  * показе, поэтому переживает перезапуск.
  *
  * ЧЕГО НЕ УМЕЕТ: показывает только последние [NIGHTS] ночей с вариантами;
@@ -17,16 +17,18 @@ import com.uroboros.memory.MemoryDatabase
 class MirrorView(
     private val mirror: MirrorDao,
     private val dreams: DreamDao,
+    private val levels: (() -> String)? = null,
 ) {
 
     constructor(context: Context) : this(
         MemoryDatabase.getInstance(context).mirrorDao(),
         MemoryDatabase.getInstance(context).dreamDao(),
+        MirrorMeter(context)::report,
     )
 
     suspend fun section(): String {
         val nights = mirror.lastNights(NIGHTS).map { it to mirror.ofNight(it) }
-        return render(dreams.lastMirrorOutcome(), nights)
+        return render(dreams.lastMirrorOutcome(), nights, levels?.invoke())
     }
 
     suspend fun meter(): String =
@@ -54,8 +56,9 @@ class MirrorView(
                 " · всего сверено $checked · сбылось $fulfilled"
 
         /** Слова раздела. [nights] — от новых к старым, варианты ночи по порядку. */
-        fun render(lastOutcome: String?, nights: List<Pair<Long, List<MirrorVariant>>>): String = buildString {
+        fun render(lastOutcome: String?, nights: List<Pair<Long, List<MirrorVariant>>>, first: String? = null): String = buildString {
             append("ЗЕРКАЛО\n")
+            if (first != null) appendLine(first).appendLine()
             append("Последняя ночь: ").append(lastOutcome?.removePrefix(Mirror.OUTCOME_HEAD) ?: NEVER)
             if (nights.isEmpty()) return@buildString
             append("\nЧто собеседник может написать дальше. Это выдумка модели, ")

@@ -250,7 +250,7 @@ object Mirror {
      * Основы слов обычая (словарь — SentenceKind): в «сбылось» не считаются,
      * см. «ЧЕГО НЕ УМЕЕТ» в KDoc объекта.
      */
-    private val socialStems: Set<String> by lazy {
+    internal val socialStems: Set<String> by lazy {
         RiskTrigger.significantStems((SentenceKind.SOCIAL_MARKS + SentenceKind.SOCIAL_COMPANIONS).joinToString(" "))
     }
 
