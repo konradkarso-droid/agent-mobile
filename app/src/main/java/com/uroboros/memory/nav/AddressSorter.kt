@@ -23,7 +23,7 @@ import com.uroboros.util.TextFold
  *    «говорили обо мне»; судье — нет, отвечать — нет;
  *  - [Ring.DOUBTFUL] — непонятно, к агенту ли: модели, в память с пометкой
  *    «сомнительно обращено», судье — нет; агент переспрашивает. Переспросить
- *    законно, и сколько раз понадобится — столько и переспрашивает;
+ *    разрешено. В группе ChatAddress учитывает недавнее уточнение автора;
  *  - [Ring.GENERAL] — общее: в память не идёт, модели не идёт; это общий
  *    фон беседы для спектрометра и карты окна по ленте чата. Модель видит
  *    его только выжимкой — хвостом нити (gate.ChatThread): сколько, кто, о чём.
@@ -255,6 +255,14 @@ object AddressSorter {
     }
 
     private enum class NameUse { ADDRESS, MENTION, NONE }
+
+    /** Для переноса поправки нужно ровно одно имя. Два обращения могут
+     * относиться к разным людям, даже когда форма имени совпадает. */
+    internal fun singleAddress(text: String, names: List<String>): String? {
+        val forms = names.map(::fold).filter { it.isNotBlank() }.toSet()
+        val name = WORD.findAll(text).map { fold(it.value) }.filter { it in forms }.singleOrNull() ?: return null
+        return name.takeIf { nameUse(text, listOf(name)) == NameUse.ADDRESS }
+    }
 
     /** Есть ли имя агента в [text] и стоит ли оно хоть раз обращением. */
     private fun nameUse(text: String, names: List<String>): NameUse {

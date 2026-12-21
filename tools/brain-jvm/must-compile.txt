@@ -27,6 +27,7 @@ gate/ChatPromises.kt
 gate/ChatQuiet.kt
 gate/ChatRecall.kt
 gate/ChatReply.kt
+gate/ChatAddress.kt
 gate/ChatRevive.kt
 gate/ChatThread.kt
 gate/CrossChannel.kt
