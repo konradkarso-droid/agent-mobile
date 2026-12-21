@@ -32,7 +32,10 @@ internal object DreamStudy {
         s.speaker == null && s.place == null && s.chat == null && s.addressRing == null &&
         s.layer != Layer.RED.name && s.content.length in 1..MAX_CHARS && !Dream.silences(s)
 
-    private fun words(s: Sticker) = DreamWeaver.wordsOf(s.content)
+    // Частицы могут связать любые две записи. Не меняем сами сны и их историю.
+    private val weak = setOf("даже", "ведь", "лишь", "тоже", "также", "именно", "просто", "потом", "только")
+    private fun forms(s: Sticker) = DreamWeaver.wordForms(s.content).filterNot { it in weak }
+    private fun words(s: Sticker) = forms(s).mapTo(linkedSetOf()) { it.take(DreamWeaver.WORD_PREFIX) }
     private fun copyKey(s: Sticker) = TextFold.fold(s.content).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
 
     private fun themes(chain: List<Sticker>): Pair<Set<String>, Set<String>>? {
@@ -79,17 +82,24 @@ internal object DreamStudy {
     /** На диске только номера. Перед показом заново проверяем все звенья. */
     fun report(trial: Trial, rows: Map<Long, Sticker>): String? {
         val chain = trial.chain.map { id -> rows[id]?.takeIf(::allowed) ?: return null }
-        val themes = themes(chain) ?: return null
-        val other = trial.witness?.let { id ->
-            rows[id]?.takeIf { allowed(it) && supports(it, themes, chain.mapTo(mutableSetOf(), ::copyKey)) }
-                ?: return null
+        val other = trial.witness?.let { id -> rows[id]?.takeIf(::allowed) ?: return null }
+        val themes = themes(chain) ?: return "Сон · в старой цепочке нет двух различимых тем по нынешнему правилу."
+        if (other != null && !supports(other, themes, chain.mapTo(mutableSetOf(), ::copyKey))) return null
+        val witnessWords = other?.let(::words)
+        val middle = forms(chain[1])
+        fun linkWord(group: Set<String>): String {
+            val prefix = group.first { witnessWords == null || it in witnessWords }
+            val term = middle.first { it.take(DreamWeaver.WORD_PREFIX) == prefix }
+            return "«${term.take(48).trimEnd { it.isHighSurrogate() }}»"
         }
-        fun brief(s: Sticker) = s.content.trim().replace(Regex("\\s+"), " ").take(160).trimEnd { it.isHighSurrogate() }
         return buildString {
-            appendLine("Сон · встречались ли обе темы в другой записи?")
-            appendLine("«${brief(chain.first())}» → «${brief(chain[1])}» → «${brief(chain.last())}»")
-            if (other == null) append("В просмотренной выборке ещё одной записи с обеими темами не нашлось.")
-            else append("Ещё одна запись · «${brief(other)}». Совпадение частей слов требует проверки смысла.")
+            appendLine("Сон · в трёх записях нашлась цепочка слов")
+            appendLine("Первую и вторую связывает ${linkWord(themes.first)}, вторую и третью — ${linkWord(themes.second)}.")
+            if (other == null) append("Ещё одной записи с обеими темами в выборке не нашлось.")
+            else {
+                appendLine("В другой записи совпали начала обоих слов. Связь по смыслу ещё не проверена.")
+                append("«${other.content.trim().replace(Regex("\\s+"), " ").take(160).trimEnd { it.isHighSurrogate() }}»")
+            }
         }
     }
 }

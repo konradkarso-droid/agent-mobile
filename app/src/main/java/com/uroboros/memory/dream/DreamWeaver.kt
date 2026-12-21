@@ -436,11 +436,13 @@ object DreamWeaver {
      * STOP_WORDS), и укороченные до [WORD_PREFIX] букв вместо разбора окончаний.
      */
     internal fun wordsOf(text: String): Set<String> =
+        wordForms(text).mapTo(linkedSetOf()) { it.take(WORD_PREFIX) }
+
+    /** Для отчёта нужны целые слова, по которым совпали начала. */
+    internal fun wordForms(text: String): List<String> =
         TextFold.fold(text)
             .split(Regex("[^\\p{L}\\p{N}]+"))
             .filter { it.length >= MIN_WORD_LENGTH && it !in STOP_WORDS }
-            .map { it.take(WORD_PREFIX) }
-            .toSet()
 
     /**
      * Сколько первых букв слова сравнивается. Пять — та же ступень, что у

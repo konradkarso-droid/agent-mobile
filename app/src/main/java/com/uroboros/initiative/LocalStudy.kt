@@ -4,10 +4,13 @@ import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.dream.Gaps
 import com.uroboros.memory.dream.Mirror
 import com.uroboros.memory.dream.MirrorVariant
+import com.uroboros.memory.nav.Anchors
+import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.util.TextFold
 
 /**
- * Две проверяемые задачи на один допуск владельца. Сначала качество самого
- * критерия, затем один вопрос из ленты. Пределы объявлены, не подобраны.
+ * В одном цикле проверяем критерий Зеркала и вопрос из ленты.
+ * Третий шаг для новых разрешений описан в DreamStudy.
  * Отчёт не меняет ни исходные прогнозы, ни память фактов.
  */
 internal object LocalStudy {
@@ -30,19 +33,22 @@ internal object LocalStudy {
     data class Score(val closed: Int, val impossible: Int, val hits: Int, val inconsistent: Int,
                      val replyEvents: Int = hits) {
         fun report(): String = buildString {
-            appendLine("Мог ли каждый прогноз Зеркала сбыться по правилу проверки?")
+            appendLine("Зеркало · прогнозы твоих следующих реплик")
             if (closed == 0) {
-                append("Нет завершённых проверок. Вывода нет.")
+                append("Пока нет завершённых проверок.")
                 return@buildString
             }
-            appendLine("Завершено $closed. Совпадений $hits. Повтор собственного текста не прошли $impossible.")
+            appendLine("Проверено вариантов — $closed. Совпадений — $hits.")
             if (hits > 0) appendLine("Разных моментов ответа с совпадением $replyEvents. " +
-                "Совпадения из одной реплики учитываю вместе.")
-            when {
-                inconsistent > 0 -> append("Есть расхождения с сохранённым итогом ($inconsistent). Проверьте версию правила.")
-                impossible > 0 -> append("Для части вариантов не хватает новых основ даже при дословном повторе. " +
-                    "Стоит проверять их до ожидания ответа. Число реальных совпадений от этого не вырастет.")
-                else -> append("Для каждого варианта дословный повтор проходит. Это не гарантирует совпадения с ответом.")
+                "Одна реплика может подойти к нескольким вариантам.")
+            appendLine("Ищу в одной из следующих ${Mirror.CHECK_WINDOW} реплик хотя бы ${Mirror.FULFIL_STEMS} новых слова из прогноза. " +
+                "Сравниваю основы слов. Приветствия и слова из исходного отрывка пропускаю.")
+            if (impossible > 0) appendLine("В $impossible из $closed вариантов не хватало новых слов. " +
+                "Даже точный повтор не засчитался бы.")
+            if (inconsistent > 0) {
+                append("Сохранённые совпадения расходятся с нынешним правилом в $inconsistent случаях. Итоги нужно сверить.")
+            } else {
+                append("Пригодны для проверки — ${closed - impossible}. Из них не совпало — ${closed - impossible - hits}.")
             }
         }
     }
@@ -73,18 +79,36 @@ internal object LocalStudy {
     data class Page(val url: String, val body: String)
     data class Match(val url: String, val quote: String)
 
+    // Вопрос и признание незнания могут совпасть только по форме просьбы.
+    // Отсекаем целые слова, чтобы «точность» не потерялась вместе с «точно».
+    private val framing = setOf(
+        "точно", "именно", "можешь", "можете", "скажи", "скажите", "сказать", "уточнить", "уточни",
+        "такое", "такой", "такая", "такие", "находится", "находятся",
+        "знаешь", "знаете", "помнишь", "пожалуйста", "случилось", "произошло", "называется",
+    )
+
     /** Только экран. Берём общий предмет вопроса и фразы незнания, без личного
      * пробела, повторного вопроса и уже полученного пояснения. */
-    fun topic(turns: List<Gaps.Turn>, forbidden: (String) -> Boolean): Topic? {
+    fun topic(
+        turns: List<Gaps.Turn>,
+        dictionary: LemmaDictionary? = null,
+        forbidden: (String) -> Boolean,
+    ): Topic? {
         val recent = turns.takeLast(TURNS)
         val gaps = Gaps.of(recent)
         for (gap in gaps.asReversed()) {
             if (gap.state != Gaps.State.OPEN || gap.aboutOwner || gap.subject.isEmpty()) continue
             if (gap.question.length > 300 || forbidden(gap.question)) continue
             val words = RiskTrigger.significantWords(gap.question)
-            val terms = gap.subject.mapNotNull { words[it]?.firstOrNull() }
-            if (terms.size != gap.subject.size || terms.size > 6) continue
-            return Topic(gap.question, gap.subject, terms)
+            val subject = words.filterKeys { it in gap.subject }.mapValues { (_, forms) -> forms - framing }
+                .filterValues { it.isNotEmpty() }
+            if (subject.size !in 1..6) continue
+            // Предмет должен быть общим с признанием незнания. Без словаря
+            // оставляем латинские имена и совпадения двух разных основ.
+            val shared = subject.values.flatten().mapTo(hashSetOf(), TextFold::fold)
+            val anchored = Anchors.of(gap.question, dictionary).any { it.word in shared }
+            if (!anchored && (dictionary != null || subject.size < 2)) continue
+            return Topic(gap.question, subject.keys, subject.values.map { it.first() })
         }
         return null
     }
@@ -97,7 +121,7 @@ internal object LocalStudy {
         val quotes = mutableSetOf<String>()
         for (page in pages.take(PAGES)) {
             val uri = runCatching { java.net.URI(page.url) }.getOrNull() ?: continue
-            if (uri.scheme !in setOf("https", "http") || uri.userInfo != null) continue
+            if (page.url.length > 480 || uri.scheme !in setOf("https", "http") || uri.userInfo != null) continue
             val host = uri.host?.lowercase()?.removePrefix("www.") ?: continue
             if (host in hosts) continue
             val quote = page.body.take(CHARS).splitToSequence(Regex("[.!?\\n]+"))
@@ -106,21 +130,33 @@ internal object LocalStudy {
                     RiskTrigger.significantStems(it).containsAll(topic.subject) } ?: continue
             hosts.add(host)
             quotes.add(quote.lowercase())
-            result.add(Match(page.url.take(450), quote))
+            result.add(Match(page.url, quote))
             if (result.size == 2) break
         }
         return result
     }
 
     fun report(topic: Topic, matches: List<Match>): String = buildString {
-        appendLine("Вопрос из разговора · ${topic.question}")
-        appendLine("Есть ли на двух сайтах в местном индексе разные выдержки по теме?")
+        appendLine("Открытый вопрос · ${topic.question}")
+        appendLine("Слова для поиска в сохранённых страницах · ${topic.terms.joinToString(", ")}")
         append(when (matches.size) {
-            0 -> "В просмотренной выборке подходящих фрагментов нет."
-            1 -> "Есть одна выдержка. Второй опоры пока нет."
-            else -> "Нашлись два фрагмента с совпадением по словам. Смысл и источник требуют сверки."
+            0 -> "Подходящих отрывков в выборке нет."
+            1 -> "Есть совпадение по словам на одном сайте."
+            else -> "На двух сайтах нашлись разные отрывки с этими словами."
         })
-        for (match in matches) append("\n\n${match.url}\n«${match.quote}»")
-        append("\nПробел остаётся открытым.")
+        append(" Вопрос остаётся открытым.")
+        for (match in matches) {
+            append("\n\n«${match.quote}»\n${readableSource(match.url)}")
+        }
+    }
+
+    // Показываем кириллицу в пути, только если кодирование обратно даёт тот же адрес.
+    // Зарезервированные символы, границы пути и параметры ссылки не меняем.
+    private fun readableSource(url: String): String {
+        val uri = java.net.URI(url)
+        val path = uri.path ?: return url
+        if (uri.rawQuery != null || uri.rawFragment != null || path.any { it !in "/_-." && !it.isLetterOrDigit() }) return url
+        val readable = "${uri.scheme}://${uri.rawAuthority}$path"
+        return if (java.net.URI(readable).toASCIIString() == url) readable else url
     }
 }

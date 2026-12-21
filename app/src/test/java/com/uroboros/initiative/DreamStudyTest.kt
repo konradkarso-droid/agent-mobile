@@ -62,4 +62,21 @@ class DreamStudyTest {
         assertNull(DreamStudy.study(listOf(dream.copy(askedAt = 4)), chain, null))
         assertNull(DreamStudy.study(listOf(dream.copy(recordIds = "1,X,2,3")), chain, null))
     }
+
+    @Test fun particlesAloneCannotBridgeTwoEntries() {
+        val weak = listOf(Sticker(1, "Летали даже зимой."), Sticker(2, "Даже корзины готовы."), chain[2])
+        assertNull(study(weak))
+        val old = DreamStudy.Trial(100, listOf(1, 2, 3), null)
+        val report = DreamStudy.report(old, weak.associateBy { it.id })!!
+        assertTrue("нет двух" in report)
+        assertFalse("Летали" in report)
+    }
+
+    @Test fun showsConnectingWordsWithoutCopyingTheWholeChain() {
+        val trial = study(chain)!!
+        val text = DreamStudy.report(trial, chain.associateBy { it.id })!!
+        assertTrue("«рубанок»" in text)
+        assertTrue("«корзины»" in text)
+        assertFalse("Столяр" in text)
+    }
 }
