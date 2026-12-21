@@ -157,6 +157,62 @@ class PlanTest(unittest.TestCase):
         self.good = [r[1] for r in self.open]
         self.bad = [self.good[0], "wrong"]
 
+    def test_early_requires_exactly_one_open_failure(self):
+        self.spec.update(inputs=["text", "text"], examples=[[["z", "z"], "z"]])
+        sources = self.snapshot[2]
+        for kt, py, ask in (
+            ("a", "b", False), ('"?"', '"!"', False),
+            ('"?"', "b", True), ("a", '""', True),
+            ('"?"', 'a if a != "" else b', False),
+            ('"?"', 'a # b', False), ('"?"', "other(a)", False),
+            ('"?"', 'a\n    return b', False),
+        ):
+            sources["Greeting.kt"] = ("fun greet(a: String, b: String): String = " + kt).encode()
+            sources["greeting.py"] = ("def greet(a: str, b: str) -> str:\n    return " + py).encode()
+            self.assertEqual(edit.early_question(self.spec, sources),
+                             edit.Question(("x", "y")) if ask else None)
+        self.spec["examples"].append([["x", "y"], "y"])
+        self.assertIsNone(edit.early_question(self.spec, sources))
+
+    def test_known_comparisons_and_constants(self):
+        self.spec.update(inputs=["text", "text"], output="boolean", examples=[[["", "Z"], False]])
+        sources = self.snapshot[2]
+        for kt, py, ask in (("true", "left == right", True), ('l != ""', "True", True),
+                            ('r == ""', "False", False), ("false", "left != right", True),
+                            ("true", "not left", False)):
+            sources["Greeting.kt"] = ("fun greet(l: String, r: String): Boolean = " + kt).encode()
+            sources["greeting.py"] = ("def greet(left: str, right: str) -> bool:\n    return " + py).encode()
+            self.assertEqual(edit.early_question(self.spec, sources) is not None, ask)
+
+    def test_templates_are_not_executed(self):
+        self.spec["examples"] = [[["a"], "aa"], [["aa"], "aaa"]]
+        sources = self.snapshot[2]
+        for kt, py, ask in (
+            ('"a$n"', "s", True), ('"${n}a"', "s", True),
+            ("n", 'f"{s}a"', True), ('"a$n"', 'f"a{s}"', False),
+            ('"a$n"', 'f"{s.upper()}"', False), ('"${n.uppercase()}"', "s", False),
+            ('"a$next"', 'f"a{s}"', False), (r'"a\\n$n"', 'f"a{s}"', False),
+        ):
+            sources["Greeting.kt"] = ("fun greet(n: String): String = " + kt).encode()
+            sources["greeting.py"] = ("def greet(s: str) -> str:\n    return " + py).encode()
+            self.assertEqual(edit.early_question(self.spec, sources) is not None, ask)
+
+    def test_early_does_not_skip_boundary_or_freshness(self):
+        self.spec["examples"] = [[["a"], "aa"], [["aa"], "aaa"]]
+        self.snapshot[2].update({"Greeting.kt": b'fun greet(n: String): String = "a$n"',
+                                 "greeting.py": b"def greet(s: str) -> str:\n    return s"})
+        inspection = dict(status="declarations_match", revision="v", contract={"sha256": "h"})
+        control = dict(contract="h", examples=[[["Z"], "aZ"]])
+        with patch("project.read_snapshot", return_value=self.snapshot), \
+                patch("project.inspect_snapshot", return_value=inspection), \
+                patch("mixed.read_controls", side_effect=[control, control, {}]), \
+                patch("stand.module") as boundary, patch("stand.fingerprint", return_value=mixed.stand.SEAL_SHA), \
+                patch("mixed.execute", side_effect=AssertionError):
+            boundary.return_value.check.return_value = "blocked"
+            self.assertEqual(mixed.check(Path(), None, None, None, repair=True), dict(status="blocked"))
+            boundary.return_value.check.return_value = None
+            self.assertEqual(mixed.check(Path(), None, None, None, repair=True), dict(status="stale"))
+
     def test_question_does_not_read_control(self):
         self.spec["examples"] = [[["a"], "aa"], [["aa"], "aaa"]]
         for secret in ("ax", "xa"):

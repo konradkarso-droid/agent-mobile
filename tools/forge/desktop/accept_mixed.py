@@ -81,11 +81,15 @@ class BehaviorTest(unittest.TestCase):
                 with patch.object(mixed, "execute", wraps=mixed.execute) as calls:
                     for inputs, answer in extra:
                         if early:
-                            report = mixed.clarify(self.manifest, "contract.json")
-                            self.assertEqual(report["status"], "needs_example")
-                        else:
                             report = self.repair("stopped")
-                            self.assertEqual(report["reason"], "needs_example")
+                            self.assertEqual(report["basis"], "source")
+                            self.assertNotIn("before", report)
+                        else:
+                            # Для исходного порядка отключаем только ранний вопрос.
+                            with patch.object(mixed.mixed_repair, "early_question", return_value=None):
+                                report = self.repair("stopped")
+                            self.assertEqual(report["basis"], "observed")
+                        self.assertEqual(report["reason"], "needs_example")
                         self.assertEqual(report["question"], dict(inputs=inputs, output=output))
                         visible.append([inputs, answer])
                         self.change(spec_changes=dict(examples=visible))
@@ -102,6 +106,54 @@ class BehaviorTest(unittest.TestCase):
                 print(f"{family} early={early} launches={calls.call_count} kotlin={kotlin} checks={checks}",
                       flush=True)
             self.assertEqual(reports[0], reports[1])
+
+    def test_decide_on_unseen_tasks(self):
+        # Одинаковое начало. В отложенной проверке пустой первый аргумент отличает
+        # выбор первого от выбора первого непустого. Правила ремонта этого не знают.
+        visible = [[["К", "К"], "К"]]
+        ask_anyway = early = observed = tried = rejected = 0
+        for label, py, kt, expected, route, outcome in (
+            ("correct", "l", "l", "", None, "unchanged"),
+            ("hidden", "l", "r", "", None, "control_only"),
+            ("both", '"?"', '"!"', "", None, "both_failed"),
+            ("simple", "l", '"?"', "", "source", "passed"),
+            ("conditional", 'l if l != "" else ""', '"?"', "", "observed", "passed"),
+            ("fallback", 'l if l != "" else r', '"?"', "Ю", "observed", "recheck_failed"),
+        ):
+            with self.subTest(case=label):
+                self.change("def greet(l: str, r: str) -> str:\n    return " + py,
+                            "fun greet(l: String, r: String): String = " + kt,
+                            dict(inputs=["text", "text"], output="text", examples=visible),
+                            [[["", "Ю"], expected]])
+                only_spec = mixed.clarify(self.manifest, "contract.json")
+                self.assertEqual(only_spec["status"], "needs_example")
+                ask_anyway += 1
+                with patch.object(mixed, "execute", wraps=mixed.execute) as calls:
+                    result = mixed.check(Path(os.environ["FORGE_STAND"]), self.manifest,
+                                         "contract.json", self.controls, repair=True)
+                self.assertNotIn("repair", result)
+                if route is None:
+                    self.assertNotIn("question", result)
+                    self.assertEqual(result["reason"], outcome)
+                    self.assertEqual(calls.call_count, 2 if outcome == "both_failed" else 4)
+                    continue
+                self.assertEqual(result["status"], "stopped")
+                self.assertEqual(result["basis"], route)
+                self.assertEqual(result["question"], only_spec["question"])
+                self.assertEqual(calls.call_count, 0 if route == "source" else 2)
+                early += route == "source"
+                observed += route == "observed"
+                self.assertEqual(result["question"]["inputs"], ["x", "y"])
+                self.change(spec_changes=dict(examples=visible + [[["x", "y"], "x"]]))
+                checked = self.repair("passed" if outcome == "passed" else "mismatch")
+                tried += 1
+                if outcome == "recheck_failed":
+                    self.assertEqual(checked["reason"], outcome)
+                    self.assertEqual(checked["open"]["kotlin"], 2)
+                    self.assertEqual(checked["control"]["kotlin"], 0)
+                    rejected += 1
+        print(f"holdout contract={ask_anyway} early={early} observed={observed} "
+              f"tried={tried} rejected={rejected}", flush=True)
 
     def test_fix_python(self):
         self.change(py='def greet(name: str) -> str:\n    return "?" if name == "" else f"Привет, {name}!"')
