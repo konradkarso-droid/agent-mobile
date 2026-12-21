@@ -59,7 +59,9 @@ internal class SearchPlatform(
     private val directFetch = CrawlTransport(budgets = FetchBudgets.DIRECT)::fetch
     private val linkOpener = LinkOpener(directFetch)
     private val github = GitHubRepository(directFetch)
-    private val reader = PageReader { instruction, material ->
+    private val reader = PageReader(semantics = {
+        if (!blocked() && watchdog.zone.value == SafetyZone.COMFORT) semanticEncoder() else null
+    }) { instruction, material ->
         if (watchdog.zone.value == SafetyZone.COMFORT) infer(instruction, material) else null
     }
     private val autoRefresh = WebRefreshSchedule(app)
@@ -247,7 +249,10 @@ internal class SearchPlatform(
                     reader.answer(query, listOf(IndexedPage(opened.url, opened.title, opened.text)))
                         .also { finished = true }
                 }
-                val text = if (answer != null) "$answer\n\nИсточник: ${opened.url}"
+                val text = if (answer == UNCONFIRMED_READING) {
+                    val excerpt = bestExcerpt(IndexedPage(opened.url, opened.title, opened.text), SearchWords(query), 400)
+                    "$answer\nВыдержка из статьи\n$excerpt\n\nИсточник: ${opened.url}"
+                } else if (answer != null) "$answer\n\nИсточник: ${opened.url}"
                 else modelUnavailableText(
                     why = if (finished) modelHalted() else "чтение не уложилось в срок",
                     title = opened.title, text = opened.text, url = opened.url,
@@ -490,7 +495,8 @@ internal class SearchPlatform(
             if (request.summary && summary == null && hits.isNotEmpty()) {
                 append("Краткий пересказ сейчас недоступен. ")
             }
-            if (summary != null) {
+            if (summary == UNCONFIRMED_READING) append("$UNCONFIRMED_READING ")
+            else if (summary != null) {
                 append(articles.joinToString(prefix = "Пересказ по статьям ", postfix = ". ") { "[${it.first}]" })
                 if (articles.size < hits.size) append("Остальные позиции приведены заголовками. ")
             }
@@ -516,7 +522,7 @@ internal class SearchPlatform(
         }
         return withSearchFollowUp(
             SearchPage(hits, status = if (hits.isEmpty()) SearchStatus.EMPTY else SearchStatus.FOUND,
-                detail = detail, answer = summary),
+                detail = detail, answer = summary?.takeUnless { it == UNCONFIRMED_READING }),
             networkAllowed && checks.any { !it.state.failed && it.state.checkedAt != null },
             sourceSpecified = route.source != null,
         )
@@ -647,11 +653,13 @@ internal class SearchPlatform(
                 append(missingWords.joinToString("», «"))
                 append("».")
             }
-            if (!evidenceOnly && sources.isNotEmpty() && answer == null) {
+            if (answer == UNCONFIRMED_READING) {
+                append(" $UNCONFIRMED_READING Ниже найденные выдержки.")
+            } else if (!evidenceOnly && sources.isNotEmpty() && answer == null) {
                 append(" Ответ модели недоступен. Ниже найдённые выдержки.")
             }
         }
-        return SearchPage(sources.map { it.first }, answer = answer, detail = detail)
+        return SearchPage(sources.map { it.first }, answer = answer?.takeUnless { it == UNCONFIRMED_READING }, detail = detail)
     }
 
     companion object {

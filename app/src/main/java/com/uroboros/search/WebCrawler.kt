@@ -17,6 +17,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Element
+import org.jsoup.nodes.Node
+import org.jsoup.nodes.TextNode
+import org.jsoup.select.NodeTraversor
+import org.jsoup.select.NodeVisitor
 
 /**
  * Адреса, поддерживаемые обходом, — белый список источников.
@@ -105,7 +110,9 @@ internal object CrawlSources {
 
 internal data class CrawledPage(val page: IndexedPage?, val links: List<String>)
 
-private val paragraphs = setOf("h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "pre", "dt", "dd", "th", "td", "blockquote")
+private const val PAGE_CHARS = 80_000
+private val headings = setOf("h1", "h2", "h3", "h4", "h5", "h6")
+private val cells = setOf("td", "th")
 private val invisibleStyle = Regex("""(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)(?:\s*!important)?\s*(?:;|$)""", RegexOption.IGNORE_CASE)
 private val separators = Regex("[,\\s]+")
 private fun directiveWords(text: String) = text.lowercase(Locale.ROOT).split(separators)
@@ -128,21 +135,49 @@ internal fun extractPage(url: HttpUrl, body: ByteArray, directives: String = "",
             // Ссылки разрешаются от фактического адреса, даже если HTML предлагает свой <base>.
             .mapNotNull { url.resolve(it.attr("href"))?.toString()?.let(CrawlSources::address)?.toString() }
             .filter { it != url.toString() }.distinct().take(60).toList()
-    val text = buildString {
-        for (block in root.select(paragraphs.joinToString(","))) {
-            if (length >= 80_000) break
-            if (block.children().any { it.normalName() in paragraphs }) continue
-            val line = clean(block.text())
-            if (line.isNotBlank()) {
-                val marked = if (block.normalName() in setOf("h1", "h2", "h3", "h4", "h5", "h6")) "# " + line else line
-                appendLine(marked.take(80_000 - length))
-            }
-        }
-        if (isEmpty()) append(clean(root.text()).take(80_000))
-    }.trim()
+    val text = articleText(root)
     val page = if (text.length >= 40 && "none" !in rules && "noindex" !in rules)
         IndexedPage(url.toString(), clean(doc.title()).take(140).ifBlank { url.host }, text) else null
     return CrawledPage(page, links)
+}
+
+// Один проход в порядке чтения. Текст у родителя списка и рядом с абзацем
+// тоже важен. У строки таблицы оставляем рядом название и значение.
+private fun articleText(root: Element): String {
+    val result = StringBuilder()
+    val line = StringBuilder()
+    fun flush() {
+        val text = clean(line.toString())
+        line.setLength(0)
+        if (text.isEmpty() || result.length >= PAGE_CHARS) return
+        if (result.isNotEmpty()) result.append('\n')
+        result.append(text.take(PAGE_CHARS - result.length).trimEnd { it.isHighSurrogate() })
+    }
+    NodeTraversor.traverse(object : NodeVisitor {
+        override fun head(node: Node, depth: Int) {
+            if (result.length >= PAGE_CHARS) return
+            if (node is TextNode) {
+                val room = PAGE_CHARS - result.length - line.length
+                if (room > 0) line.append(node.text().take(room))
+            } else if (node is Element) {
+                val tag = node.normalName()
+                when {
+                    tag in cells -> if (line.isNotEmpty() && line.length < PAGE_CHARS - result.length) line.append(" | ")
+                    tag in headings -> {
+                        flush()
+                        line.append("# ")
+                    }
+                    tag == "br" || node.isBlock -> flush()
+                }
+            }
+        }
+
+        override fun tail(node: Node, depth: Int) {
+            if (node is Element && node.isBlock && node.normalName() !in cells) flush()
+        }
+    }, root)
+    flush()
+    return result.toString().trimEnd()
 }
 
 internal sealed interface CrawlOutcome {
