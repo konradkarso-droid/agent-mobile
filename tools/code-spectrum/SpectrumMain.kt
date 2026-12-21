@@ -179,9 +179,48 @@ private fun signature(fn: KtNamedFunction): String {
     }.joinToString(",")
 }
 
+// Передаём только позиции параметров в сравнении с пустой строкой и двух ветвях.
+// Разрешение имён и исполнение не нужны. Неизвестная форма не даёт подсказки.
+private fun unwrapped(node: KtExpression?): KtExpression? {
+    var current = node
+    while (current is KtParenthesizedExpression) current = current.expression
+    return current
+}
+
+private fun emptyChoice(fn: KtNamedFunction): String {
+    val file = fn.parent as? KtFile ?: return "-"
+    if (file.declarations.size != 1 || !file.packageFqName.isRoot ||
+        file.importDirectives.isNotEmpty() || file.annotationEntries.isNotEmpty() ||
+        fn.modifierList != null || fn.hasBlockBody()) return "-"
+    val names = fn.valueParameters.map { it.name ?: return "-" }
+    if (names.size != 2 || names[0] == names[1]) return "-"
+    fun index(e: KtExpression?) =
+        names.indexOf((unwrapped(e) as? KtNameReferenceExpression)?.getReferencedName() ?: "")
+    fun empty(e: KtExpression?) = (unwrapped(e) as? KtStringTemplateExpression)?.entries?.isEmpty() == true
+    val choice = unwrapped(fn.bodyExpression) as? KtIfExpression ?: return "-"
+    val condition = unwrapped(choice.condition)
+    val inverted = condition is KtPrefixExpression && condition.operationReference.text == "!"
+    val test = (if (inverted) unwrapped((condition as KtPrefixExpression).baseExpression)
+                else condition) as? KtBinaryExpression ?: return "-"
+    val equality = when (test.operationToken) {
+        KtTokens.EQEQ -> true
+        KtTokens.EXCLEQ -> false
+        else -> return "-"
+    }
+    val arg = when {
+        empty(test.left) -> index(test.right)
+        empty(test.right) -> index(test.left)
+        else -> return "-"
+    }
+    val yes = index(choice.then)
+    val no = index(choice.`else`)
+    if (arg < 0 || yes < 0 || no < 0) return "-"
+    return (if (equality != inverted) "eq" else "ne") + ":$arg:$yes:$no"
+}
+
 // Один процесс на снимок. Кузница передаёт содержимое выбранных файлов
 // без путей. Имена в Base64 не могут добавить строку отчёта.
-private fun inventory(analysis: KotlinAnalysis) {
+private fun inventory(analysis: KotlinAnalysis, choices: Boolean) {
     val decoder = Base64.getDecoder()
     val encoder = Base64.getEncoder()
     var total = 0
@@ -199,7 +238,10 @@ private fun inventory(analysis: KotlinAnalysis) {
             // Начало диапазона PSI может захватить комментарий перед объявлением.
             val start = fn.funKeyword?.textOffset ?: fn.textOffset
             val name = encoder.encodeToString(requireNotNull(fn.name).toByteArray())
-            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t${signature(fn)}")
+            val types = signature(fn)
+            val extra = if (!choices) "" else "\t" +
+                if (types == "text,text,text") emptyChoice(fn) else "-"
+            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra")
         }
     }
 }
@@ -210,12 +252,13 @@ fun main(args: Array<String>) {
             "Версия PSI ${KotlinCompilerVersion.VERSION} не совпадает с пином $expected"
         }
     }
-    if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory"))) {
+    val choices = args.contentEquals(arrayOf("--inventory", "--choices"))
+    if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices) {
         val disposable = Disposer.newDisposable()
         try {
             val env = KotlinCoreEnvironment.createForProduction(disposable, CompilerConfiguration(), EnvironmentConfigFiles.JVM_CONFIG_FILES)
             val analysis = KotlinAnalysis(KtPsiFactory(env.project, false))
-            if (args[0] == "--inventory") inventory(analysis) else selfTest(analysis)
+            if (args[0] == "--inventory") inventory(analysis, choices) else selfTest(analysis)
         } finally { Disposer.dispose(disposable) }
         return
     }
