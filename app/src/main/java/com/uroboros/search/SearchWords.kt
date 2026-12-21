@@ -21,16 +21,28 @@ private fun searchGroups(query: String, dictionary: LemmaDictionary?): List<Set<
         val tokens = word.findAll(query.lowercase(Locale.ROOT)).map { it.value }
             .filter { it.length in 2..48 && it !in filler }.distinct().take(12)
         for (token in tokens) {
-            val lemma = dictionary?.analyze(token)?.firstOrNull()?.lemma?.lowercase(Locale.ROOT)
+            val analyses = dictionary?.analyze(token).orEmpty()
+            val lemma = analyses.firstOrNull()?.lemma?.lowercase(Locale.ROOT)
                 ?.takeIf(word::matches)
             val forms = getOrPut(lemma ?: token) { linkedSetOf() }
             forms.add(token)
             if (lemma != null && lemma.length >= 5) {
                 forms.add(lemma)
                 forms.add(lemma.dropLast(1) + "*")
+            } else if (dictionary != null && lemma != null && lemma.length == 4 && lemma.endsWith('ь') &&
+                analyses.onlyNoun(lemma)) {
+                // «Сет*» захватило бы и «сетку». Проверяем точные формы один раз
+                // для запроса. Не расширяем омонимы, например «соли» от «солить».
+                for (ending in listOf("ь", "и", "ью")) {
+                    val candidate = lemma.dropLast(1) + ending
+                    if (candidate !in forms && dictionary.analyze(candidate).onlyNoun(lemma)) forms.add(candidate)
+                }
             }
         }
     }.values.toList()
+
+private fun List<LemmaDictionary.Analysis>.onlyNoun(lemma: String): Boolean =
+    isNotEmpty() && all { it.lemma == lemma && "NOUN" in it.tags }
 
 internal fun semanticTokens(text: String): Sequence<String> = word.findAll(text)
     .map { it.value }.filter { it.length in 3..48 && it !in filler }
