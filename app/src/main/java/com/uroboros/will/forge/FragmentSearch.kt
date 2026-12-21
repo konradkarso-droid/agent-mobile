@@ -19,7 +19,8 @@ internal class TextFragment(run: String, revision: String, override val program:
 
 internal object FragmentSearch {
     // Объявленный предел на тип. Три начала и девять пар вместе с корнем
-    // занимают 13 узлов. Бюджет общий с исходным встречным поиском.
+    // занимают 13 узлов. Их продолжения — ещё до 27. Общий предел вместе
+    // со встречным поиском тот же. Недостаток остатка не считается победой.
     const val LIMIT = 3
 
     fun extend(base: ExampleSearch.Result, parts: List<ForgeFragment>, spec: TaskExamples,
@@ -29,17 +30,20 @@ internal object FragmentSearch {
             is IntExamples.Spec -> combine(base, parts.filterIsInstance<IntFragment>(),
                 spec.examples.map { it.input to it.expected }, first, IntSearch.questions(spec.examples),
                 apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
-                equivalent = { a, b -> b.chain.affineAfter(a.chain) })
+                equivalent = { path ->
+                    val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
+                    path.last().chain.affineAfter(*prefix)
+                })
             is StringExamples.Spec -> combine(base, parts.filterIsInstance<TextFragment>(),
                 spec.examples.map { it.input to it.expected }, first, StringSearch.questions(spec.examples),
                 apply = { p, x -> p.operation(x) }, format = { "«$it»" },
-                equivalent = { a, b -> b.program.expression(a.program.expression("text")) })
+                equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } })
         }
     }
 
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
-        probes: Sequence<T>, apply: (F, T) -> T, format: (T) -> String, equivalent: (F, F) -> Any?,
+        probes: Sequence<T>, apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
         require(parts.size <= LIMIT)
@@ -47,40 +51,60 @@ internal object FragmentSearch {
         val checks = if (first == null || first == 0) rows else rows.toMutableList().apply { add(0, removeAt(first)) }
         var comparisons = 0
         var question: String? = null
-        // Один и тот же префикс годится разным окончаниям. Значения живут
-        // только в текущем поиске и вычисляются до первого опровержения.
-        val middle = List(parts.size) { MutableList<T?>(checks.size) { null } }
-        fun start(i: Int, k: Int): T = middle[i][k] ?: apply(parts[i], checks[k].first).also {
-            middle[i][k] = it
+        // Храним только промежуточные значения на открытых входах. После первого
+        // опровержения остаток строки вычислится лишь при запросе продолжения.
+        val starts = List(parts.size) { MutableList<T?>(checks.size) { null } }
+        val pairs = linkedMapOf<List<Int>, MutableList<T?>>()
+        fun middle(i: Int, k: Int): T = starts[i][k] ?: apply(parts[i], checks[k].first).also { starts[i][k] = it }
+        fun pair(prefix: List<Int>, k: Int): T {
+            val row = pairs.getOrPut(prefix) { MutableList(checks.size) { null } }
+            return row[k] ?: apply(parts[prefix[1]], middle(prefix[0], k)).also { row[k] = it }
         }
-        // Для строк объединяем только одинаковые последовательности действий.
         // Совпадения на конечной выборке недостаточно для равенства правил.
+        // Можно объединить лишь одинаковый текст операций или доказанно равные
+        // линейные преобразования Int. Ограничения диапазона не сворачиваем.
         val seen = mutableSetOf<Any>()
+        val resumed = mutableSetOf<List<Int>>()
         fun fits(path: List<Int>): Boolean {
             if (path.size < 2) return true
-            val (i, j) = path
+            val prefix = if (path.size == 2) path else path.take(2)
+            if (path.size == 3) resumed.add(prefix)
             for (k in checks.indices) {
+                val value = pair(prefix, k)
                 comparisons++
-                if (apply(parts[j], start(i, k)) != checks[k].second) return false
+                val result = if (path.size == 2) value else apply(parts[path.last()], value)
+                if (result != checks[k].second) return false
             }
-            val key = equivalent(parts[i], parts[j])
+            val key = equivalent(path.map(parts::get))
             return key == null || seen.add(key)
         }
-        val trial = ForgeCore.distinguish(
-            listOf(parts.size, parts.size), profile, profile.budget - base.spent,
-            possible = ::fits, inputs = probes,
-            predict = { path, x -> apply(parts[path[1]], apply(parts[path[0]], x)) },
-            required = { x -> question = format(x); null }, stopOnUnknown = true,
+        fun predict(path: List<Int>, x: T): T = path.fold(x) { v, i -> apply(parts[i], v) }
+        fun ask(x: T): T? { question = format(x); return null }
+
+        val left = profile.budget - base.spent
+        val firstPlan = ForgeCore.distinguish(
+            listOf(parts.size, parts.size), profile, left,
+            possible = ::fits, inputs = probes, predict = ::predict, required = ::ask, stopOnUnknown = true,
         )
-        val pick = trial.selection
-        if (pick.decision != ForgeCore.Decision.UNIQUE) return base.copy(question = question,
-            comparisons = base.comparisons + comparisons, composition = trial)
-        val a = parts[pick.picks[0]].program
-        val b = parts[pick.picks[1]].program
-        val program = ExampleSearch.Program(a.parameter, a.type, "${a.description} → ${b.description}") {
-            b.expression(a.expression(it))
+        val trial = if (firstPlan.selection.decision == ForgeCore.Decision.EXHAUSTED) {
+            val prefixKeys = mutableSetOf<Any>()
+            val idempotent = parts.indices.filterTo(mutableSetOf()) { parts[it].program.idempotent }
+            val prefixes = pairs.keys.filter { path ->
+                if (path[0] == path[1] && path[0] in idempotent) return@filter false
+                val key = equivalent(path.map(parts::get))
+                key == null || prefixKeys.add(key)
+            }
+            ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
+                ::fits, probes, ::predict, ::ask)
+        } else firstPlan
+        val result = base.copy(question = question, comparisons = base.comparisons + comparisons,
+            composition = trial, resumedPairs = resumed.size)
+        if (trial.selection.decision != ForgeCore.Decision.UNIQUE) return result
+        val chosen = trial.selection.picks.map { parts[it].program }
+        val a = chosen.first()
+        val program = ExampleSearch.Program(a.parameter, a.type, chosen.joinToString(" → ") { it.description }) {
+            input -> chosen.fold(input) { x, part -> part.expression(x) }
         }
-        return base.copy(program = program, question = question, stages = StagePlan(a, b),
-            comparisons = base.comparisons + comparisons, composition = trial)
+        return result.copy(program = program, stages = StagePlan.fromFragments(chosen))
     }
 }

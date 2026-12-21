@@ -46,10 +46,10 @@ internal class IntChain private constructor(val steps: List<Step>) {
     /** Для сложения, вычитания и умножения на константу всю связку
      * определяют коэффициенты a*x+b с тем же переполнением Int, что у Kotlin.
      * При любом ограничении диапазона это доказательство неприменимо. */
-    fun affineAfter(prefix: IntChain): Pair<Int, Int>? {
+    fun affineAfter(vararg prefix: IntChain): Pair<Int, Int>? {
         var a = 1
         var b = 0
-        for (step in prefix.steps + steps) {
+        for (step in prefix.flatMap { it.steps } + steps) {
             when (step.op) {
                 Op.CLAMP -> return null
                 Op.MULTIPLY -> a *= step.n
