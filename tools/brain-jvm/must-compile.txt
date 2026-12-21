@@ -298,6 +298,7 @@ will/forge/TestStrength.kt
 will/forge/ProbeOrder.kt
 will/forge/IntSearch.kt
 will/forge/ExampleSearch.kt
+will/forge/ExpenseApk.kt
 will/forge/ExpenseProject.kt
 will/forge/FragmentSearch.kt
 will/forge/StringSearch.kt
