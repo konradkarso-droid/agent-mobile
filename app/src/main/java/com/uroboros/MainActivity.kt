@@ -4500,6 +4500,8 @@ class MainActivity : AppCompatActivity() {
                         appendLine("При ошибке подберу выражение по открытым примерам без модели. Проверю контроль отдельно.")
                         if (input.spec?.type == "Int") appendLine("У очень больших чисел возможно переполнение Int.")
                     } else {
+                        if (input.spec?.type == "Int" && input.controlCount > 0 && input.exampleCount >= 2)
+                            appendLine("Сначала проверю заданные действия и прошлую замену числа. После проверки могу сохранить на телефоне число и отпечатки функции.")
                         appendLine("При необходимости локальная модель получит функцию, открытую задачу и диагностику. Один запрос.")
                         if (!llmEngine.isLoaded) appendLine("Модель не загружена. Доступны проверка и локальная замена букв.")
                     }
@@ -4642,6 +4644,7 @@ class MainActivity : AppCompatActivity() {
                 ForgeTask.Phase.STOPPED -> "прогон остановлен"
             })
             state.reason?.let { appendLine(it) }
+            state.nextStep()?.let { appendLine(it) }
             if (report != null) {
                 report.learning?.let { appendLine("Опыт ремонта: $it") }
                 report.mirror?.let { appendLine(it) }
