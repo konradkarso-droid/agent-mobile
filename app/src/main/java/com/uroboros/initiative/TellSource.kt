@@ -33,7 +33,7 @@ class TellSource(
             is CuriosityAsk.TellDecision.Tell -> d.teller
         }
         return InitiativeSource.Offer.Say(
-            line = InitiativeDecision.SILENCE_WORDS + " " + CuriosityAsk.tellLineFirst(teller),
+            line = CuriosityAsk.tellLineFirst(teller),
             what = "вывод сна «${teller.text}»",
             onSent = { at -> marker.markAsked(teller.leader, at) },
             onAppended = { DreamPickup.afterTurn("", listOf(teller.leader.dream)) },

@@ -21,6 +21,12 @@ interface InitiativeSource {
         /** Нечего сказать; [reason] — почему, словами для прибора. */
         data class Silent(val reason: String) : Offer()
 
+        /** Локальное сообщение без генерации. Возвращает добавленный текст или null для устаревшего снимка. */
+        class Notice(
+            val what: String,
+            val publish: ((String) -> Unit) -> String?,
+        ) : Offer()
+
         /**
          * Есть что сказать.
          *

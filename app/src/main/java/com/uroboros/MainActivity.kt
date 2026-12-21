@@ -1306,13 +1306,18 @@ class MainActivity : AppCompatActivity() {
         // заглушка без вопроса ничего бы не значила.
         // Вопрос о личном обещании начинается со слов агента, у него нет реплики владельца.
         val screenByPlace = journal.screenTurns.value.filter {
-            it.question.isNotEmpty() || it is ConversationJournal.DocumentReply
+            it.visible
         }.groupBy { it.afterTurn }
         fun addScreenTurns(afterTurn: Int) {
             screenByPlace[afterTurn]?.forEach { row ->
                 when (row) {
                     is ConversationJournal.Hidden -> addTurn(row.question, ConversationJournal.STUB, null, -1)
                     is ConversationJournal.Web -> addTurn(row.question, row.answer, null, -1, row.sourceUrls)
+                    is ConversationJournal.DeviceNotice -> {
+                        if (out.isNotEmpty()) out.append("\n\n")
+                        turnOffsets += out.length
+                        out.append(row.text)
+                    }
                     is ConversationJournal.DocumentReply -> addTurn(row.question, row.answer, null, -1)
                 }
             }
@@ -3084,7 +3089,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderTurnNavVisibility() {
         // Считаются ходы на экране — вместе со скрытыми: прыжки и «Убрать ход»
         // работают по тому, что видно.
-        val turns = journal.turnCount + journal.screenTurns.value.count { it.question.isNotEmpty() || it is ConversationJournal.DocumentReply }
+        val turns = journal.turnCount + journal.screenTurns.value.count { it.visible }
         val jumps = if (turns >= TURN_NAV_MIN_TURNS) View.VISIBLE else View.GONE
         binding.buttonTurnPrev.visibility = jumps
         binding.buttonTurnNext.visibility = jumps
@@ -5185,7 +5190,7 @@ class MainActivity : AppCompatActivity() {
         // Последним на экране стоит скрытый ход — убирается он, а не ход
         // ленты перед ним.
         val screenTurn = journal.screenTurns.value.lastOrNull()
-            ?.takeIf { it.afterTurn == journal.turnCount && it.question.isNotEmpty() }
+            ?.takeIf { it.afterTurn == journal.turnCount && (it.question.isNotEmpty() || it is ConversationJournal.DeviceNotice) }
         when (screenTurn) {
             is ConversationJournal.Hidden -> {
                 showDropHiddenDialog(screenTurn)
@@ -5195,6 +5200,17 @@ class MainActivity : AppCompatActivity() {
                 AlertDialog.Builder(this)
                     .setTitle("Убрать результат поиска из ленты?")
                     .setPositiveButton("Убрать") { _, _ -> journal.dropLastWeb(screenTurn) }
+                    .setNegativeButton("Отмена", null)
+                    .show()
+                return
+            }
+            is ConversationJournal.DeviceNotice -> {
+                AlertDialog.Builder(this)
+                    .setTitle("Убрать сообщение телефона из ленты?")
+                    .setPositiveButton("Убрать") { _, _ ->
+                        journal.dropLastDeviceNotice(screenTurn)
+                        backToConversation()
+                    }
                     .setNegativeButton("Отмена", null)
                     .show()
                 return
@@ -5761,15 +5777,20 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             var previousWeb = journal.screenTurns.value.filterIsInstance<ConversationJournal.Web>()
+            var previousNotice = journal.screenTurns.value.lastOrNull { it is ConversationJournal.DeviceNotice }
             journal.screenTurns.collect { rows ->
                 val web = rows.filterIsInstance<ConversationJournal.Web>()
                 renderProgress()
-                if (web != previousWeb && feedShowsConversation()) {
+                val notice = rows.lastOrNull { it is ConversationJournal.DeviceNotice }
+                // При принятии хода экран сам рисует ещё и набираемый ответ.
+                val newNotice = notice !== previousNotice && !turns.busy.value
+                if ((web != previousWeb || newNotice) && feedShowsConversation()) {
                     autoScrollIfAtBottom()
                     binding.textResults.text = renderJournal()
                     renderTurnNavVisibility()
                 }
                 previousWeb = web
+                previousNotice = notice
             }
         }
 
@@ -6994,7 +7015,7 @@ class MainActivity : AppCompatActivity() {
                 // и отвечает ход. Сбой чтения — молчать: рассказ терминальный.
                 val homeStore = HomeEventStore(applicationContext)
                 val homeTell = if (selfGapLine != null) null else runCatching {
-                    HomeEvents.tell(homeStore.read(), homeStore.toldUpTo(), ::fmtMoment)
+                    homeStore.notice(::fmtMoment)
                 }.getOrNull()
                 val gapCandidate = if (selfGapLine != null || homeTell != null) null
                 else (gapDecision as? CuriosityAsk.GapDecision.Ask)?.gap
@@ -7023,7 +7044,7 @@ class MainActivity : AppCompatActivity() {
                 curiosityAskLine = when {
                     promiseFollowUp != null -> "Спросить: предложена сверка обещания по теме разговора"
                     selfGapLine != null -> "Спросить: в этой реплике предложено выбрать себе имя"
-                    homeTell != null -> "Спросить: в этой реплике предложено рассказать о доме — ${homeTell.what}"
+                    homeTell != null -> "Спросить: пропускаю, есть сообщение телефона"
                     else -> CuriosityAsk.meter(gapDecision, tellDecision, askDecision)
                 }
                 val toldTeller = if (askedGap != null || promiseFollowUp != null || selfGapLine != null || homeTell != null) null
@@ -7038,7 +7059,7 @@ class MainActivity : AppCompatActivity() {
                     when {
                         dreamNote != null -> null
                         dreamRefusal != null && nightUnpromptedRefusal == null ->
-                            if (homeTell != null) "в этом ходе рассказывается о доме" else "в этом ходе рассказывается мысль из сна"
+                            if (homeTell != null) "есть сообщение телефона" else "в этом ходе рассказывается мысль из сна"
                         else -> listOfNotNull(dreamRefusal, nightUnpromptedRefusal?.let { "без вопроса: $it" }).joinToString(" · ")
                     },
                 )
@@ -7095,7 +7116,6 @@ class MainActivity : AppCompatActivity() {
                         ?.let { "Перед репликой я спросил, актуально ли моё обещание «${it.sentence.take(180)}». " +
                             "Это контекст, не разрешение на действие. Если человек сменил тему, следуй новой теме." }
                         ?: selfGapLine
-                        ?: homeTell?.line
                         ?: gapEvidence
                         ?: askedGap?.let { CuriosityAsk.gapLine(it) }
                         ?: promiseFollowUp?.let(CuriosityFollowUp::promiseLine)
@@ -7268,8 +7288,6 @@ class MainActivity : AppCompatActivity() {
                         runCatching { curiosityAskMarker.markAsked(leader, repliedAt) }
                             .onFailure { curiosityAskFailure = it.javaClass.simpleName }
                     }
-                    // Рассказ о доме ушёл — всё кончившееся до него рассказано.
-                    if (homeTell != null) runCatching { homeStore.markTold(repliedAt) }
                     nightThoughtTeller?.takeIf { it.leader != askedLeader }?.let { teller ->
                         runCatching { curiosityAskMarker.markAsked(teller.leader, repliedAt) }
                             .onFailure { curiosityAskFailure = it.javaClass.simpleName }
@@ -7336,6 +7354,10 @@ class MainActivity : AppCompatActivity() {
                     recall = recall,
                     liveRead = razvilkaOrder,
                     onAccepted = {
+                        // Отдельная строка до вопроса, без просьбы к модели пересказать её.
+                        if (homeTell != null) runCatching {
+                            homeStore.publish(homeTell, journal::showDeviceNotice)
+                        }.onFailure { Log.w("Home", "Не удалось показать сообщение телефона", it) }
                         // Экран показывает всю ленту плюс начатый ход. Поле НЕ
                         // очищается: разговор копится, а не заменяется. Токены ниже
                         // дописываются в конец, поэтому последней строкой стоит
@@ -7852,6 +7874,8 @@ class MainActivity : AppCompatActivity() {
         // При открытом экране модель по сигналу памяти не выгружается, а
         // выгруженная, пока экрана не было, поднимается здесь (safety.MemoryWatch).
         MemoryWatch.screenShown = true
+        runCatching { HomeEventStore(applicationContext).restoreNotice(journal::restoreDeviceNotice) }
+            .onFailure { Log.w("Home", "Не удалось восстановить сообщение телефона", it) }
         if (MemoryWatch.unloadedBySignal && ::llmEngine.isInitialized && !llmEngine.isLoaded) {
             MemoryWatch.unloadedBySignal = false
             tryAutoLoadOnStartup()

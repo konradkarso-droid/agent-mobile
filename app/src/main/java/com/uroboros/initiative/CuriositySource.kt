@@ -33,7 +33,7 @@ class CuriositySource(
             is CuriosityAsk.Decision.Ask -> decision.leader
         }
         return InitiativeSource.Offer.Say(
-            line = InitiativeDecision.SILENCE_WORDS + " " + CuriosityAsk.lineFirst(leader),
+            line = CuriosityAsk.lineFirst(leader),
             what = "сон «${DreamView.brief(leader.brief.kind, leader.brief.texts)}»",
             onSent = { at -> marker.markAsked(leader, at) },
             onAppended = { DreamPickup.afterTurn("", listOf(leader.dream)) },
