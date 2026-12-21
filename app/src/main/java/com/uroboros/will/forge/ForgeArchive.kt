@@ -370,7 +370,10 @@ internal class ForgeArchive private constructor(val dir: File) {
     private fun moduleFiles(meta: JSONObject, row: JSONObject, code: String): List<Pair<String, String>> {
         check(meta.getString("runId") == dir.name && !meta.has("dependencies") && !meta.has("fragments"))
         val spec = requireNotNull(compositionSpec(meta, row, code))
-        val module = requireNotNull(FunctionPlan.from(spec, null) as? KotlinModule)
+        // В ранних архивах с объявлениями сразу после package нет KDoc.
+        // Восстанавливаем одну из двух точных форм. Произвольные комментарии не удаляем.
+        check(spec is IntExamples.Spec)
+        val module = requireNotNull(KotlinModule.from(spec.goal, explain = !code.startsWith(KotlinModule.HEADER + "fun ")))
         check(meta.getInt("stages") == module.count && module.code == code &&
             module.matchesOpen(spec) && module.check(code, spec, true)?.matched == spec.controlCount)
         val hash = fingerprint(module)
