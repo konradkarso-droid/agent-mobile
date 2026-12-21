@@ -119,6 +119,22 @@ class BehaviorTest(unittest.TestCase):
         self.assertEqual(result["open"]["python"], 2)
         self.assertEqual(result["control"], dict(kotlin=2, python=1, total=2, different=1, both_wrong=0))
 
+    def test_ask_before_choosing_a_side(self):
+        examples = [[["a"], "aa"], [["aa"], "aaa"]]
+        # Одинаковые открытые пары. Оба ответа на уточнение допустимы в разных задачах.
+        for kotlin, answer, expected in (('"a$name"', "ax", "aZ"), ('"${name}a"', "xa", "Za")):
+            self.change(py="def greet(name: str) -> str:\n    return name",
+                        kt="fun greet(name: String): String = " + kotlin,
+                        spec_changes=dict(examples=examples), hidden=[[["Z"], expected]])
+            stopped = self.repair("stopped")
+            self.assertEqual(stopped["reason"], "needs_example")
+            self.assertEqual(stopped["question"]["inputs"], ["x"])
+            clarified = examples + [[stopped["question"]["inputs"], answer]]
+            self.change(spec_changes=dict(examples=clarified))
+            result = self.repair("passed")
+            self.assertEqual(result["control"]["python"], 1)
+            self.assertEqual(result["control"]["kotlin"], 1)
+
     def test_same_tokens_different_behavior(self):
         # Одинаковая последовательность типов даёт один прогноз при любом выборе
         # словаря. Требуем, чтобы независимая проверка различила фактические ответы.

@@ -24,13 +24,29 @@ class EditTest(unittest.TestCase):
             self.assertIsNone(edit.propose(lang, "f", actual, cases))
             self.assertIsNone(edit.propose(lang, "other", src, cases))
 
-    def test_ambiguous_or_unavailable(self):
+    def test_unavailable(self):
         src = b'def f(x: str) -> str:\n    return x'
-        for rows in ([[["a"], "aa"]], [[["a"], "aa"], [["aa"], "aaa"]],
+        for rows in ([[["a"], "aa"]],
                      [[["x"], "?"], [[""], "!"]], [[["a", "b"], "a"]]):
             self.assertIsNone(edit.propose("python", "f", src, rows))
         for suffix in (b" # keep", b"\nprint(0)", b"; pass"):
             self.assertIsNone(edit.propose("python", "f", src + suffix, [[["x"], "x!"], [[""], "!"]]))
+
+    def test_one_input_separates_every_placement(self):
+        for repeated in ("a", "x", "ё", "👋"):
+            for count in (1, 2, 5):
+                pad = repeated * count
+                rows = [[[x], "[" + pad + x + "]"] for x in ("", repeated, repeated * 2)]
+                question = edit.frame(rows)
+                self.assertIsInstance(question, edit.Question)
+                self.assertNotIn(question.value, [row[0][0] for row in rows])
+                for i in range(count + 1):
+                    left, right = "[" + pad[:i], pad[i:] + "]"
+                    answer = left + question.value + right
+                    self.assertEqual(edit.frame(rows + [[[question.value], answer]]), (left, right))
+
+    def test_limit_no_slot_for_question(self):
+        self.assertIsNone(edit.frame([[["a" * i], "a" * (i + 1)] for i in range(16)]))
 
     def test_literals(self):
         literal = '{f()} " $x \\ \n'
@@ -55,6 +71,19 @@ class PlanTest(unittest.TestCase):
         self.all = self.open + [[["hidden"], "Привет, hidden!"]]
         self.good = [r[1] for r in self.open]
         self.bad = [self.good[0], "wrong"]
+
+    def test_question_does_not_read_control(self):
+        self.spec["examples"] = [[["a"], "aa"], [["aa"], "aaa"]]
+        for secret in ("ax", "xa"):
+            with patch("mixed.observe", return_value=dict(kotlin=["aa", "aaa"], python=["a", "aa"])) as observe:
+                result = mixed.attempt(None, self.snapshot, self.spec["examples"] + [[["x"], secret]])
+                self.assertEqual(result["status"], "stopped")
+                self.assertEqual(result["reason"], "needs_example")
+                self.assertEqual(result["question"], dict(inputs=["x"], output="text"))
+                self.assertNotIn("repair", result)
+                self.assertNotIn(json.dumps(secret), json.dumps(result))
+                self.assertEqual(observe.call_count, 1)
+                self.assertEqual(observe.call_args.args[-1], self.spec["examples"])
 
     def test_both_fail(self):
         with patch("mixed.observe", return_value=dict(kotlin=self.bad, python=self.bad)), \
