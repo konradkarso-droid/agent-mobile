@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import mixed
 import project
@@ -58,6 +59,49 @@ class BehaviorTest(unittest.TestCase):
         self.assertEqual(project.describe(name, files, updated)[1], patch["revision"])
         self.assertNotEqual(patch["revision"], result["revision"])
         return result
+
+    def test_measure_questions(self):
+        # Счётчик оборачивает настоящий вызов. Сравниваем и полные отчёты с исходниками.
+        for family, py, kt, output, initial, extra, control in (
+            ("frame", 'def greet(s: str) -> str:\n    return s',
+             'fun greet(s: String): String = "a$s"', "text",
+             [[["a"], "aa"], [["aa"], "aaa"]], [[["x"], "ax"]], [[["z"], "az"]]),
+            ("select", 'def greet(a: str, b: str) -> str:\n    return b',
+             'fun greet(a: String, b: String): String = "?"', "text",
+             [[["a", "a"], "a"]], [[["x", "y"], "y"]], [[["z", ""], ""]]),
+            ("predicate", 'def greet(a: str, b: str) -> bool:\n    return False',
+             'fun greet(a: String, b: String): Boolean = b != ""', "boolean",
+             [[["a", "a"], True]], [[["x", "y"], True], [["", "x"], True]], [[["z", ""], False]]),
+        ):
+            reports = []
+            for early in (False, True):
+                visible = initial.copy()
+                self.change(py, kt, dict(inputs=["text"] * len(visible[0][0]),
+                                         output=output, examples=visible), control)
+                with patch.object(mixed, "execute", wraps=mixed.execute) as calls:
+                    for inputs, answer in extra:
+                        if early:
+                            report = mixed.clarify(self.manifest, "contract.json")
+                            self.assertEqual(report["status"], "needs_example")
+                        else:
+                            report = self.repair("stopped")
+                            self.assertEqual(report["reason"], "needs_example")
+                        self.assertEqual(report["question"], dict(inputs=inputs, output=output))
+                        visible.append([inputs, answer])
+                        self.change(spec_changes=dict(examples=visible))
+                    if early:
+                        self.assertEqual(mixed.clarify(self.manifest, "contract.json")["status"], "no_question")
+                        calls.assert_not_called()
+                    reports.append(self.repair("passed"))
+                kotlin = sum(c.args[1] == "kotlin" for c in calls.call_args_list)
+                checks = sum(len(c.args[4]) for c in calls.call_args_list)
+                rounds = 0 if early else len(extra)
+                self.assertEqual((calls.call_count, kotlin), (4 + 2 * rounds, 2 + rounds))
+                previous = sum(len(initial) + i for i in range(rounds))
+                self.assertEqual(checks, 2 * (previous + 2 * len(visible) + len(control)))
+                print(f"{family} early={early} launches={calls.call_count} kotlin={kotlin} checks={checks}",
+                      flush=True)
+            self.assertEqual(reports[0], reports[1])
 
     def test_fix_python(self):
         self.change(py='def greet(name: str) -> str:\n    return "?" if name == "" else f"Привет, {name}!"')
