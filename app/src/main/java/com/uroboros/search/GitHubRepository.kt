@@ -1,6 +1,7 @@
 package com.uroboros.search
 
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.project.ProjectInquiry
 import java.io.IOException
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
@@ -9,6 +10,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 internal data class GitHubProject(val owner: String, val name: String) {
     val label get() = "$owner/$name"
     val url get() = "https://github.com/$label"
+
+    fun allowedFrom(origin: LinkOrigin) = origin == LinkOrigin.GROUP ||
+        label.equals("konradkarso-droid/agent-mobile", ignoreCase = true)
 
     fun api() = "https://api.github.com/repos/".toHttpUrl().newBuilder()
         .addPathSegment(owner).addPathSegment(name)
@@ -42,7 +46,7 @@ internal sealed interface GitHubTarget {
                 url.encodedQuery != null
             ) return null
             val path = url.pathSegments.dropLastWhile { it.isEmpty() }
-            if (path.size < 2 || path.any { it.isBlank() || it == "." || it == ".." || '/' in it || '\\' in it }) return null
+            if (path.size < 2 || path.any { segment -> segment.any { it.isISOControl() } } || path.any { it.isBlank() || it == "." || it == ".." || '/' in it || '\\' in it }) return null
             val owner = path[0]
             val name = path[1].removeSuffix(".git")
             if (!slug.matches(owner) || !slug.matches(name)) return null
@@ -107,6 +111,31 @@ internal class GitHubRepository(
     private val trees = Cache<String, Tree>(3)
     private val sources = Cache<String, RepositorySource>(16)
 
+    // Отдельный читатель на один вопрос. Ни выбор файлов, ни ответы
+    // не зависят от того, что до этого открывали в других чатах.
+    private var groupFiles: MutableMap<String, String>? = null
+
+    suspend fun inspectGroup(
+        target: GitHubTarget, question: String, dictionary: LemmaDictionary? = null,
+        allowed: () -> Boolean,
+    ): Pair<String, String?> {
+        val files = linkedMapOf<String, String>()
+        val reader = GitHubRepository(fetch).apply { groupFiles = files }
+        val stopped = "Чтение проекта остановлено." to null
+        val result = reader.read(target, question, dictionary, allowed)
+        if (!allowed()) return stopped
+        if (result is RepositoryReading.Refused) return "Репозиторий не прочитан. ${result.why}" to null
+        check(result is RepositoryReading.Found)
+        val link = "${result.project.url}/tree/${result.commit}"
+        val report = if (files.isEmpty()) {
+            val paths = result.paths.take(8).joinToString { ProjectInquiry.path(it) }
+            "Для графа нужны исходники Kotlin до 64 КиБ каждый. Код не запускал." +
+                (if (paths.isEmpty()) "" else "\nНа карте · $paths")
+        } else ProjectInquiry.repository(question, files).answer(allowed) ?: return stopped
+        if (!allowed()) return stopped
+        return "${result.status()}\n$link\n$report" to link
+    }
+
     suspend fun read(
         target: GitHubTarget,
         question: String,
@@ -118,7 +147,7 @@ internal class GitHubRepository(
             is GitHubTarget.File -> readFile(target, words, allowed)
             is GitHubTarget.Project -> {
                 val rootListing = Regex("""(?i)главн\p{L}*\s+страниц|(?:список|перечень)\s+(?:файлов|папок)|в\s+корне""").containsMatchIn(question)
-                readProject(target, question.isBlank(), words, allowed, rootListing)
+                readProject(target, groupFiles == null && question.isBlank(), words, allowed, rootListing)
             }
         }
     } catch (failure: Failure) {
@@ -141,6 +170,7 @@ internal class GitHubRepository(
         }
         val candidates = tree.files.asSequence()
             .filter { it.size in 1..CrawlResource.REPOSITORY_SOURCE.limit && isText(it.name) }
+            .filter { groupFiles == null || (it.path.endsWith(".kt") && it.size <= ProjectInquiry.MAX_BYTES) }
             .map { file ->
                 val cached = sources[cacheKey(file.path, file.blob)]
                 val score = if (overview) {
@@ -150,7 +180,13 @@ internal class GitHubRepository(
                         else -> 0
                     }
                 } else words.fileScore(file, cached?.entries.orEmpty())
-                Candidate(file, cached, score)
+                // В отсутствие точного совпадения полезнее исходники, затем тесты.
+                Candidate(file, cached, score + when {
+                    groupFiles == null -> 0
+                    "/test/" in file.path || "/androidTest/" in file.path -> 1
+                    file.name == "Main.kt" || file.name == "MainActivity.kt" -> 3
+                    else -> 2
+                })
             }
             .toMutableList()
 
@@ -270,8 +306,13 @@ internal class GitHubRepository(
     }
 
     private suspend fun download(project: GitHubProject, commit: String, path: String, allowed: () -> Boolean): RepositorySource {
+        if (groupFiles != null && !path.endsWith(".kt")) throw Failure("для разбора по ссылке нужен файл Kotlin")
         val source = response(project.raw(commit, path), CrawlResource.REPOSITORY_SOURCE, allowed)
         if (source.any { it == '\u0000' } || source.isBlank()) throw Failure("GitHub не вернул читаемый исходник.")
+        groupFiles?.let {
+            if (source.toByteArray().size > ProjectInquiry.MAX_BYTES) throw Failure("файл больше 64 КиБ")
+            it[path] = source
+        }
         return RepositorySource.read(path, source)
     }
 

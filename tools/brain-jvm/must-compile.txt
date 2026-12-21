@@ -236,6 +236,7 @@ project/KotlinTree.kt
 project/LocalProject.kt
 project/ProjectContext.kt
 project/ProjectGraph.kt
+project/ProjectInquiry.kt
 project/ProjectReader.kt
 project/ProjectStudy.kt
 project/RepairStudy.kt

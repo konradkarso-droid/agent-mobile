@@ -87,6 +87,9 @@ import com.uroboros.search.CrawlSources
 import com.uroboros.search.DeferredSearchTelegram
 import com.uroboros.search.LinkOrigin
 import com.uroboros.search.SearchCommand
+import com.uroboros.project.ProjectInquiry
+import com.uroboros.search.GitHubTarget
+import com.uroboros.search.LinkAdmission
 import com.uroboros.search.SearchIntent
 import com.uroboros.search.SearchReply
 import kotlinx.coroutines.CancellationException
@@ -193,6 +196,14 @@ object ChatLink {
     /** Строки слов для экрана врат: счёт, согласие, владелец, имена, кольца, ответы. */
     val status: StateFlow<List<String>> get() = _status
 
+    // В ленту попадёт только нейтральная отметка для защиты от повторов.
+    // Данные вопроса живут в очереди до ответа и не восстанавливаются.
+    private const val PROJECT_REASON = "одноразовый разбор исходника"
+    private class ProjectPost(
+        val bot: Long, val grant: String, val inquiry: ProjectInquiry? = null,
+        val url: String? = null, val question: String = "", val linksGrant: String? = null,
+    )
+
     private class Job(
         val chatId: Long,
         val chat: String,
@@ -210,6 +221,7 @@ object ChatLink {
         val taskText: String? = null,
         val documentKey: String? = null,
         val voiceInput: Boolean = false,
+        val project: ProjectPost? = null,
     )
 
     private val queue = Channel<Job>(Channel.UNLIMITED)
@@ -329,9 +341,38 @@ object ChatLink {
     }.getOrNull()?.also { installedAtCache = it }
 
     /** Сообщение без файла из канала. Зовёт опрос [GateLink] на своём потоке. */
+    internal suspend fun projectQuestion(
+        app: Context, m: GateBotApi.Message, me: GateBotApi.Me, inquiry: ProjectInquiry, grant: String,
+    ) {
+        val question = GateBotApi.questionHeader(m, inquiry.header)
+        receive(app, question, me, ProjectPost(me.id, grant, inquiry))
+    }
+
     suspend fun heard(app: Context, m: GateBotApi.Message, me: GateBotApi.Me) {
+        val url = LinkFollow.telegramUrl(m)
+        val target = url?.let { LinkAdmission.admit(it) }?.let { GitHubTarget.parse(it, null) }
+        if (target != null && !m.privateChat) {
+            val text = m.text.orEmpty()
+            if (m.chatType !in setOf("group", "supergroup") || m.documentCaption ||
+                m.voice != null || m.audio != null || SearchIntent.forbidsSearch(text)) return
+            val grant = ChatPrefs.consent(app)?.id ?: return
+            val links = ChatPrefs.groupLinks(app)?.id ?: return GateLink.note("Для разбора проекта нужны ссылки в группах")
+            receive(app, m, me, ProjectPost(me.id, grant, url = url, linksGrant = links,
+                question = LinkFollow.question(text, requireNotNull(url))))
+            return
+        }
+        receive(app, m, me, null)
+    }
+
+    private suspend fun receive(app: Context, m: GateBotApi.Message, me: GateBotApi.Me, post: ProjectPost?) {
+        if (post != null) {
+            val owner = ChatPrefs.owner(app)?.key?.let { GateTelegram.userId(it) }
+            if (m.messageId <= 0 || m.forwarded || GateBotApi.attachmentRefusal(m, me, owner) != null ||
+                GateLink.activeBotId() != post.bot || ChatPrefs.consent(app)?.id != post.grant ||
+                com.uroboros.move.MoveState.holdReason(app) != null) return
+        }
         this.me = me
-        val taskTarget = if (isOwnerMessage(app, m, m.chatType in setOf("group", "supergroup") || (m.privateChat && m.chatId == m.fromId)) && m.messageId > 0) ChatPrefs.consent(app)?.let {
+        val taskTarget = if (post == null && isOwnerMessage(app, m, m.chatType in setOf("group", "supergroup") || (m.privateChat && m.chatId == m.fromId)) && m.messageId > 0) ChatPrefs.consent(app)?.let {
             DeferredSearchTelegram(me.id, m.chatId, m.messageId, it.id, requireNotNull(m.fromId), m.threadId?.takeIf { m.topicMessage })
         } else null
         val tasks = ProcessObjects.get(app).tasks
@@ -356,8 +397,8 @@ object ChatLink {
         val repositoryUrl = if (taskTarget != null && m.privateChat && !documentRequest && !SearchIntent.forbidsSearch(taskText))
             ProcessObjects.get(app).search.repositoryFile(repositoryScope, taskText) else null
         val taskWords = repositoryUrl == null && taskTarget != null && taskText.isNotBlank() && tasks.accepts(taskText, taskTarget)
-        val command = SearchCommand.parse(ownerRaw, me.username)
-            ?: if (!taskWords && isSearchOwner(app, m)) {
+        val command = if (post != null) null else SearchCommand.parse(ownerRaw, me.username)
+            ?: if (post == null && !taskWords && isSearchOwner(app, m)) {
                 val prior = lastWebReply?.topicFor(me.id, m.chatId, m.messageId, m.replyToMessageId, System.nanoTime())
                 if (prior != null) loadCuriosityLexicon(app)
                 SearchCommand.fromOwnerWords(ownerRaw, prior)
@@ -396,6 +437,7 @@ object ChatLink {
         val route = ChatAddress.refine(w, identity, m.replyToMessageId, initial) {
             dao.recent(w.chat.id, w.thread, ChatAddress.WINDOW)
         }
+        if (post != null && AddressSorter.answer(route.ring) != AddressSorter.Answer.ANSWER) return
         val acceptedTarget = taskTarget.takeIf { taskWords }
         val documentKey = documentScope?.takeIf { taskWords }?.let { scope ->
             val sourceId = if (m.documentCaption) m.messageId else replyToDocument
@@ -406,7 +448,8 @@ object ChatLink {
             ChatLine(
                 chat = w.chat.id, thread = w.thread, messageId = w.messageId, sender = w.message.sender.id,
                 name = w.name, signature = w.signature, isBot = w.senderIsBot, isAgent = false,
-                text = w.message.text, ring = route.ring.name, reason = route.reason,
+                text = if (post == null) w.message.text else "Вопрос о проекте Kotlin",
+                ring = route.ring.name, reason = if (post == null) route.reason else PROJECT_REASON,
                 replyTo = w.message.replyTo?.id, at = w.atMs, place = w.place.name,
                 taskBot = acceptedTarget?.botId, taskOwner = acceptedTarget?.ownerId,
                 taskGrant = acceptedTarget?.consentId, taskText = taskText.takeIf { taskWords },
@@ -420,7 +463,7 @@ object ChatLink {
         tallies.compute(tallyKey) { _, old -> chatName to ((old?.second ?: AddressSorter.Tally()) + route) }
 
         val owner = ChatPrefs.owner(app)?.key == w.message.sender
-        val memo = remember(app, w, route, owner, LinkFollow.withoutLinks(m))
+        val memo = if (post == null) remember(app, w, route, owner, LinkFollow.withoutLinks(m)) else "исходники в память не идут"
         GateLink.note("Слова (${w.name}, ${placeWord(w.place)}): ${ringWord(route.ring)} — ${route.reason}; $memo")
 
         // Ссылка из сообщения: матрица разрешений решает до всякой сети, отказ
@@ -428,7 +471,7 @@ object ChatLink {
         // ответ: иначе на одно сообщение приходило бы два, и разговорный
         // отвечал бы о странице, которой не читал.
         var linkOwnsReply = false
-        (LinkFollow.telegramUrl(m) ?: repositoryUrl)?.takeUnless { SearchIntent.forbidsSearch(ownerText) }?.let { sentLink ->
+        if (post == null) (LinkFollow.telegramUrl(m) ?: repositoryUrl)?.takeUnless { SearchIntent.forbidsSearch(ownerText) }?.let { sentLink ->
             val where = when {
                 w.place == Place.DIRECT && owner -> LinkFollow.Where.OWNER_DIRECT
                 w.place == Place.DIRECT -> LinkFollow.Where.STRANGER_DIRECT
@@ -466,7 +509,7 @@ object ChatLink {
                         place = w.place, chatTitle = w.chatTitle, tallyKey = tallyKey,
                         documentKey = documentKey,
                         taskTarget = acceptedTarget, taskText = taskText.takeIf { taskWords },
-                        voiceInput = m.voice != null,
+                        voiceInput = m.voice != null, project = post,
                     )
                 )
             }
@@ -776,6 +819,7 @@ object ChatLink {
 
     /** Задание ответа из строки ленты; null — строка не того вида (ключ чата, кольцо, место). */
     private fun jobOf(l: ChatLine): Job? {
+        if (l.reason == PROJECT_REASON) return null
         val chat = PersonKey(l.chat)
         val chatId = GateTelegram.chatId(chat) ?: return null
         val ring = AddressSorter.Ring.entries.firstOrNull { it.name == l.ring } ?: return null
@@ -868,6 +912,27 @@ object ChatLink {
 
     private suspend fun answer(app: Context, job: Job, upTo: List<ChatLine>): String {
         val objects = ProcessObjects.get(app)
+        job.project?.let { post ->
+            val links = if (post.url != null) ChatPrefs.groupLinks(app) else null
+            fun allowed() = GateLink.activeBotId() == post.bot && ChatPrefs.consent(app)?.id == post.grant &&
+                !EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null &&
+                watchdogRefusal(app) == null &&
+                (job.place == Place.GROUP || ChatPrefs.owner(app)?.key == job.sender) &&
+                (post.url == null || (job.place == Place.GROUP && links != null &&
+                    links.id == post.linksGrant && ChatPrefs.groupLinks(app)?.id == post.linksGrant))
+            if (!allowed()) return "доступ к проекту изменился"
+            val text = if (post.url != null) {
+                val report = objects.search.followLink(LinkOrigin.GROUP, post.url, post.question,
+                    consent = links, stillAllowed = ::allowed, groupProject = true)
+                if (report.sourceUrls.isEmpty()) linkFailed.incrementAndGet() else linkOpened.incrementAndGet()
+                report.text
+            } else post.inquiry?.answer(::allowed) ?: return "разбор остановлен"
+            if (!allowed()) return "ответ о проекте отменён"
+            val sent = sendReply(app, job.chatId, text.take(GateBotApi.TEXT_LIMIT).trimEnd { it.isHighSurrogate() },
+                job.messageId, job.thread, ActionProvenance.CODE, disablePreview = true,
+                stillAllowed = ::allowed, botId = post.bot)
+            return sent.failure ?: "отправил разбор проекта"
+        }
         job.taskTarget?.let { target ->
             if (GateLink.activeBotId() != target.botId || !deferredSearchAllowed(app, target)) return "поручение остановлено: разрешение изменилось"
             val history = upTo.dropLast(1).filter { it.isAgent || it.ring in readRings }.takeLast(5).joinToString("\n") { it.name + ": " + it.text }

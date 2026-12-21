@@ -87,6 +87,7 @@ import com.uroboros.initiative.StudySession
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.project.ProjectPanel
 import com.uroboros.project.ProjectGraph
+import com.uroboros.project.ProjectInquiry
 import com.uroboros.will.forge.ForgeOrder
 import com.uroboros.move.MoveState
 import com.uroboros.memory.HourglassMemory
@@ -3243,6 +3244,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun closeConversation() {
         processObjects.forge.dialogue.clear()
+        inquiryJob?.cancel()
         journal.clear()
         processObjects.lastSentDocument = null
         expandedTurns.clear()
@@ -5417,19 +5419,24 @@ class MainActivity : AppCompatActivity() {
         if (granted) startScreenHearing() else Toast.makeText(this, "Без микрофона слух с экрана не работает", Toast.LENGTH_LONG).show()
     }
 
+    private var inquiryJob: kotlinx.coroutines.Job? = null
+
     private val pickDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         presenceLock.endExternalPicker()
         if (uri != null) lifecycleScope.launch {
             binding.buttonDocument.isEnabled = false
+            val asking = ProjectInquiry.targets(binding.editTextInput.text.toString()) != null
             try {
                 val document = withContext(Dispatchers.IO) {
                     check(!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null) { "Работа с файлами остановлена" }
                     val name = requireNotNull(DocumentFile.fromSingleUri(this@MainActivity, uri)?.name) { "Имя файла недоступно" }
                     // Через «+» код открывается отдельно. Для ремонта нужно ещё одно подтверждение.
-                    if (name.endsWith(".kt", ignoreCase = true)) return@withContext null
+                    val kotlin = name.endsWith(".kt", ignoreCase = true)
+                    if (kotlin && !asking) return@withContext null
                     val bytes = requireNotNull(contentResolver.openInputStream(uri)) { "Файл недоступен" }
-                        .use { DocumentText.bounded(it, DocumentText.MAX_BYTES) }
-                    ChatDocuments.read(name, bytes)
+                        .use { DocumentText.bounded(it, if (kotlin) ProjectInquiry.MAX_BYTES else DocumentText.MAX_BYTES) }
+                    if (kotlin) ChatDocuments.Attachment(name, "kt", bytes.decodeToString(throwOnInvalidSequence = true))
+                    else ChatDocuments.read(name, bytes)
                 }
                 if (document == null) confirmForge("", ForgeAdmission.FILE_ORDER, uri)
                 else processObjects.documentDraft.value = document
@@ -5528,6 +5535,7 @@ class MainActivity : AppCompatActivity() {
         val phrase = binding.editTextInput.text.toString()
         binding.buttonSend.isEnabled = (processObjects.forge.dialogue.active && phrase.isNotBlank()) ||
             documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
+            ProjectInquiry.inline(phrase) != null ||
             processObjects.tasks.accepts(phrase) ||
             SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null)) ||
@@ -6260,6 +6268,36 @@ class MainActivity : AppCompatActivity() {
             }
             if (journal.pendingWeb != null) {
                 Toast.makeText(this, "Поиск уже идёт", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            // Только текущий вопрос и его источник. Ни прошлый документ,
+            // ни проект самого агента в снимок не входят.
+            val inquiry = if (draft != null) ProjectInquiry.attachment(userText, draft.name, draft.text)
+                else ProjectInquiry.inline(userText)?.takeUnless {
+                    ProjectGraph.snippet(userText) != null && ProjectInquiry.targets(it.header).isNullOrEmpty()
+                }
+            if (inquiry == null && draft?.format == "kt") {
+                Toast.makeText(this, "Задайте вопрос о коде или уберите вложение", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (inquiry != null) {
+                if (!presenceLock.isUnlocked || isToteRunning || !localProjectSafe() || inquiryJob?.isActive == true) {
+                    Toast.makeText(this, "Разбор приостановлен. Проверьте допуск, температуру и текущую работу.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                processObjects.forge.dialogue.clear()
+                binding.editTextInput.text.clear()
+                if (draft != null) processObjects.documentDraft.compareAndSet(draft, null)
+                inquiryJob = lifecycleScope.launch {
+                    val active = coroutineContext[kotlinx.coroutines.Job]!!
+                    val result = withContext(Dispatchers.Default) {
+                        inquiry.answer { active.isActive && localProjectSafe() }
+                    }
+                    if (presenceLock.isUnlocked && !isToteRunning && localProjectSafe() && result != null) {
+                        journal.showDocumentReply(inquiry.header, result, draft?.name)
+                        backToConversation()
+                    } else Toast.makeText(this@MainActivity, "Разбор остановлен", Toast.LENGTH_SHORT).show()
+                }
                 return@setOnClickListener
             }
             val outputFile = ChatDocuments.requestsAppFile(userText)
@@ -7956,6 +7994,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        inquiryJob?.cancel()
         super.onStop()
         if (::processObjects.isInitialized) processObjects.forge.dialogue.clear()
         MemoryWatch.screenShown = false
