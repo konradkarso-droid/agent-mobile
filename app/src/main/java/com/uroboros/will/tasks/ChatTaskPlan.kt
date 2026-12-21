@@ -60,9 +60,16 @@ internal object ChatTaskPlan {
                 words.none { it in setOf("функцию", "функции", "функция", "метод", "программу") } ||
                 words.any { it in setOf("про", "объясни", "расскажи", "опиши", "зачем", "почему", "пример") }))
             return false
-        val direct = words.dropWhile { it in SentenceKind.LEAD_INS || it == "мне" }
-        if (direct.size > 2 && direct.take(2) in listOf(listOf("хочу", "функцию"), listOf("нужна", "функция")))
-            return true
+        val direct = words.dropWhile { it in SentenceKind.LEAD_INS }
+        val subject = direct.indexOfFirst { it in setOf("функцию", "функция") }
+        if (subject in 1 until direct.lastIndex) {
+            val lead = direct.take(subject)
+            val want = lead.any { it in setOf("хочу", "нужна", "хотелось", "хотел", "хотела") } ||
+                ("бы" in lead && "мне" in lead)
+            if (want && lead.all { it in setOf("мне", "бы", "хочу", "нужна", "хотелось", "хотел", "хотела",
+                    "я", "чтобы", "такая", "такую", "простая", "простую", "небольшая", "небольшую") })
+                return true
+        }
         val action = words.indexOfFirst { it in setOf("напиши", "создай", "построй", "сделай", "реализуй", "собери") ||
             (it == "запили" && SentenceKind.of(phrase).isSureRequest) }
         val index = if (action >= 0) action else {

@@ -25,8 +25,8 @@ internal class ForgeDialogue {
     /** Ссылку передаёт только системный выбор файла. Реплика не может её назначить. */
     fun askGoal(selected: String? = null): Reply {
         draft = Draft("", selected)
-        return Reply(if (selected == null) "Что должна делать функция? Опиши своими словами. Можно сказать «отмена»."
-            else "Что должна делать исправленная функция? Опиши своими словами. Работаю с копией. Можно сказать «отмена».")
+        return Reply(if (selected == null) "Что должна делать функция? Опиши своими словами."
+            else "Что должна делать исправленная функция? Опиши своими словами. Работаю с копией.")
     }
 
     private fun ask(next: Draft): Reply {
@@ -34,14 +34,14 @@ internal class ForgeDialogue {
         val numbers = next.numbers
         val question = when {
             numbers == null -> "С чем работает функция — с числом или с текстом?"
-            next.example == null -> if (numbers) "Какой результат нужен для числа 3? Напиши только число."
-                else "Что должно получиться из « Ёж »? По краям есть пробелы. Напиши одно слово. Чтобы сохранить пробелы, заключи ответ в «…»."
+            next.example == null -> if (numbers) "Какой результат нужен для числа 3?"
+                else "Что должно получиться из « Ёж »? Пробелы по краям тоже учитываются."
             else -> "Вот как я понял задачу.\n${next.goal}\n${next.example}\n" +
                 "Проверим на другом примере. Ответ не передам модели. " +
-                if (numbers) "Что должно получиться для −7? Напиши только число."
-                else "Что должно получиться из « ЛЁН »? Напиши одно слово. Чтобы сохранить пробелы, заключи ответ в «…»."
+                if (numbers) "Что должно получиться для −7?"
+                else "Что должно получиться из « ЛЁН »? Пробелы по краям тоже учитываются."
         }
-        return Reply("$question\nМожно ответить «поправить» или «отмена».")
+        return Reply(question)
     }
 
     private fun goal(text: String, selected: String?): Reply {
@@ -51,21 +51,48 @@ internal class ForgeDialogue {
             clear()
             return Reply("Проверю указанные примеры перед подтверждением.", text, selected)
         }
-        val numbers = kind(text)
         val folded = TextFold.fold(text)
         val words = Regex("""\p{L}+""").findAll(folded).map { it.value }.toList()
-        val proposed = when {
-            // Отрицание и составное условие требуют ответа автора.
-            words.any { it in setOf("не", "кроме", "если", "затем", "но", "и", "без") } -> null
-            numbers == true && words.any { it.startsWith("удво") || it.startsWith("удваива") } -> "3 → 6"
-            numbers == true && "модуль" in words -> "3 → 3"
-            numbers == false && "нижн" in folded && "регистр" in folded -> "« Ёж » → « ёж »"
-            numbers == false && "верхн" in folded && "регистр" in folded -> "« Ёж » → « ЁЖ »"
-            numbers == false && "пробел" in folded && "кра" in folded -> "« Ёж » → «Ёж»"
+        // Образцы зафиксированы независимо от генератора. Любая непонятая
+        // оговорка оставляет выбор примеров за человеком.
+        val sample = preset(words, folded)
+        if (sample != null) {
+            val (shown, held) = sample
+            val task = "$text\nПримеры: $shown\nКонтроль: $held"
+            if (ForgeRepair.validTask(task) && TaskExamples.parse(task)?.controlCount == 1) {
+                clear()
+                return Reply("Проверю $shown. Отдельно проверю $held. Оба условия покажу перед сборкой.", task, selected)
+            }
+        }
+        return ask(Draft(text, selected, kind(text)))
+    }
+
+    private fun preset(words: List<String>, folded: String): Pair<String, String>? {
+        if (folded.any { !it.isLetter() && it !in " ,.!-" }) return null
+        val content = words.filterNot { it in framing }
+        fun only(vararg stems: String) = content.isNotEmpty() &&
+            content.all { word -> stems.any { word.startsWith(it) } }
+        return when {
+            only("удво", "удваива", "числ", "целое") &&
+                content.any { it.startsWith("удво") || it.startsWith("удваива") } ->
+                "3 → 6, 0 → 0" to "-7 → -14"
+            only("пробел", "края", "строк", "текст", "убер", "убир", "удал", "обрез") &&
+                content.any { it.startsWith("пробел") } && "краям" in content &&
+                content.any { it.startsWith("убер") || it.startsWith("убир") || it.startsWith("удал") || it.startsWith("обрез") } ->
+                "« Ёж » → «Ёж», «а б» → «а б»" to "« ЛЁН » → «ЛЁН»"
+            only("перев", "прив", "строк", "текст", "нижн", "регистр") &&
+                content.any { it.startsWith("нижн") } && content.any { it.startsWith("регистр") } ->
+                "« Ёж » → « ёж »" to "«ЛЁН» → «лён»"
+            only("перев", "прив", "строк", "текст", "верхн", "регистр") &&
+                content.any { it.startsWith("верхн") } && content.any { it.startsWith("регистр") } ->
+                "« Ёж » → « ЁЖ »" to "«лён» → «ЛЁН»"
             else -> null
         }
-        return ask(Draft(text, selected, numbers, proposed))
     }
+
+    private val framing = setOf("мне", "такую", "такая", "хочу", "нужна", "напиши", "создай", "сделай",
+        "функция", "функцию", "которая", "чтобы", "в", "на", "по", "у", "из", "для",
+        "кузница", "кузнице", "пожалуйста", "бы", "я", "хотел", "хотела", "хотелось", "простую", "простая")
 
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */
     fun receive(text: String, build: Boolean): Reply? {
@@ -74,20 +101,29 @@ internal class ForgeDialogue {
         if (build) return goal(phrase, previous?.takeIf { it.goal.isEmpty() }?.selected)
         if (previous == null) return null
         val folded = TextFold.fold(phrase).trimEnd('.', '!')
-        when (folded) {
-            "отмена", "отмени", "не надо", "стоп" -> {
-                clear()
-                return Reply("Отменил постановку. Сборку не запускал.")
-            }
-            "поправить", "заново", "изменить" -> return askGoal(previous.selected)
-            "да", "нет" -> return Reply("Сборку не запускал. Нужен пример или отмена.")
+        val words = Regex("""\p{L}+""").findAll(folded).map { it.value }.toList()
+        val forms = words.flatMap { listOf(it) + LemmaHolder.loaded?.lemmas(it).orEmpty() }.toSet()
+        if (words.any { it in setOf("отмена", "отмени", "передумал", "передумала", "стоп", "отбой") } ||
+            ("не" in words && forms.any { it in setOf("надо", "нужно", "нужна", "хочу", "стоит", "будем") })) {
+            clear()
+            return Reply("Оставил задачу. Сборку не запускал.")
         }
+        if (folded in setOf("да", "нет", "ага", "ладно")) return if (folded == "нет") askGoal(previous.selected)
+            else if (previous.goal.isEmpty()) askGoal(previous.selected) else ask(previous)
+        if (words.firstOrNull() in setOf("нет", "лучше", "вместо", "точнее", "поправка") ||
+            folded.startsWith("я имел в виду") || folded.startsWith("я имела в виду")) {
+            val correction = phrase.substringAfter(',').trim()
+            return if (correction.length > 3 && kind(correction) != null) goal(correction, previous.selected)
+                else askGoal(previous.selected)
+        }
+        if (forms.any { it in setOf("поправить", "заново", "изменить", "переиначить") } && words.size <= 4)
+            return askGoal(previous.selected)
         if (previous.goal.isEmpty()) return goal(phrase, previous.selected)
         if (previous.numbers == null) {
             val type = kind(phrase)
             if (type != null) return ask(previous.copy(numbers = type))
         } else {
-            val answer = if (previous.numbers) phrase.replace('−', '-').toIntOrNull()?.toString()
+            val answer = if (previous.numbers) number(folded)
                 else stringAnswer(text)
             if (answer != null) {
                 val shown = previous.example ?: return ask(previous.copy(
@@ -95,13 +131,20 @@ internal class ForgeDialogue {
                 val control = if (previous.numbers) "-7 → $answer" else "« ЛЁН » → $answer"
                 val task = "${previous.goal}\nПримеры: $shown\nКонтроль: $control"
                 if (!ForgeRepair.validTask(task) || TaskExamples.parse(task)?.controlCount != 1)
-                    return Reply("Не удалось записать примеры. Скажи «поправить» и опиши задачу короче или «отмена».")
+                    return Reply("Не удалось записать примеры. Попробуем описать задачу короче?")
                 clear()
                 return Reply("Проверю оба примера. Для запуска нужно отдельное подтверждение.", task, previous.selected)
             }
         }
         clear()
         return null
+    }
+
+    private fun number(text: String): String? {
+        val raw = text.replace('−', '-').replace(Regex("""минус\s+"""), "-")
+        val match = Regex("""(?:(?:будет|получится|это|должно|получиться|выйдет|значит|ну|ответ)[ ,]+)*(-?\d+)""")
+            .matchEntire(raw) ?: return null
+        return match.groupValues[1].toIntOrNull()?.toString()
     }
 
     private fun stringAnswer(raw: String): String? {
