@@ -198,6 +198,14 @@ def attempt(boundary, snapshot, examples, check_empty=False):
     return dict(result, **info, repair=dict(path=path, revision=revision, source=replacement.decode()))
 
 
+def checked_boundary(root):
+    app = root.resolve() / ".stand/Sandbox/prostranstvo/app"
+    boundary = stand.module(app / "model_sandbox.py", stand.BOUNDARY_SHA)
+    if stand.fingerprint(boundary.SEAL) != stand.SEAL_SHA or boundary.check() is not None:
+        return None
+    return boundary
+
+
 def check_snapshot(root, snapshot, read_control, *, repair=False):
     """До сверки объявлений контроль не читается. Источник повторно проверяет вызывающая сторона."""
     spec = snapshot[-1]
@@ -208,9 +216,8 @@ def check_snapshot(root, snapshot, read_control, *, repair=False):
     digest = inspection["contract"]["sha256"]
     control = read_control()
     examples = cases(snapshot, digest, control)
-    app = root.resolve() / ".stand/Sandbox/prostranstvo/app"
-    boundary = stand.module(app / "model_sandbox.py", stand.BOUNDARY_SHA)
-    if stand.fingerprint(boundary.SEAL) != stand.SEAL_SHA or boundary.check() is not None:
+    boundary = checked_boundary(root)
+    if boundary is None:
         return dict(status="blocked")
     sources = snapshot[2]
     if repair:

@@ -176,3 +176,86 @@ class OrderTest(unittest.TestCase):
         self.assertEqual(result["status"], "stopped")
         self.assertNotIn("repair", result)
         self.assertFalse((self.out / "result.zip").exists())
+
+
+class HypothesisTest(unittest.TestCase):
+    """Только логика заказа. Ответы исполнителей заданы, изоляцию это не проверяет."""
+
+    def setUp(self):
+        import hypothesis
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        shutil.copytree(project.HERE / "example", self.root / "sample")
+        self.manifest = self.root / "sample/project.json"
+        self.controls = self.root / "controls.json"
+        shutil.copy(project.HERE / "controls.json", self.controls)
+        self.args = self.manifest, "contract.json", self.controls, None
+        self.plan = hypothesis.prepare(*self.args)[2]
+        self.granted = True
+
+    def probe(self, plan=None):
+        import hypothesis
+        return hypothesis.probe(self.root, *self.args, plan or self.plan["plan"], lambda: self.granted)
+
+    def test_plan_needs_no_sandbox_and_does_not_authorize_execution(self):
+        import hypothesis
+        with patch("mixed.checked_boundary", side_effect=AssertionError):
+            self.assertEqual(self.plan["inputs"], [""])
+            self.assertEqual("planned", self.plan["status"])
+            self.assertEqual("stale", self.probe("wrong")["status"])
+            self.granted = False
+            self.assertEqual("revoked", self.probe()["status"])
+            with self.assertRaises(ValueError):
+                hypothesis.prepare(*self.args[:-1], 3)
+
+    def test_modified_control_invalidates_plan(self):
+        control = mixed.read_controls(self.controls)
+        control["examples"][0][1] = "changed"
+        self.controls.write_text(json.dumps(control))
+        with patch("mixed.checked_boundary", side_effect=AssertionError):
+            self.assertEqual({"status": "stale"}, self.probe())
+
+    def test_no_stand_no_evidence(self):
+        with patch("mixed.execute", side_effect=AssertionError):
+            self.assertEqual({"status": "blocked"}, self.probe())
+
+    @staticmethod
+    def answer(boundary, lang, target, sources, inputs, kind):
+        return ["Привет, " + row[0] + "!" for row in inputs]
+
+    def test_visible_example_does_not_override_control(self):
+        def answer(boundary, lang, target, sources, inputs, kind):
+            values = self.answer(boundary, lang, target, sources, inputs, kind)
+            if lang == "python" and inputs[0][0] != "":
+                values[0] = "control-private"
+            return values
+        with patch("mixed.checked_boundary"), patch("mixed.execute", side_effect=answer) as run:
+            report = self.probe()
+            self.assertEqual(4, run.call_count)
+        self.assertEqual("mismatch", report["status"])
+        self.assertEqual(report["expected"], report["observed"]["python"])
+        self.assertTrue(report["candidate"]["matched"]["python"])
+        self.assertFalse(report["candidate"]["control_passed"]["python"])
+        self.assertTrue(report["candidate"]["control_passed"]["kotlin"])
+        for secret in ("control-private", "Ёж", "A\tB"):
+            self.assertNotIn(secret, str(report))
+        for value in ("Привет", "greet", "Greeting.kt", self.plan["revision"]):
+            self.assertNotIn(value, str(report["candidate"]))
+
+    def test_revocation_and_change_stop_before_second_invocation(self):
+        for reason in ("revoked", "stale"):
+            self.granted = True
+            def change(*args):
+                if reason == "revoked":
+                    self.granted = False
+                else:
+                    (self.manifest.parent / "greeting.py").write_text("")
+                return self.answer(*args)
+            with patch("mixed.checked_boundary"), patch("mixed.execute", side_effect=change) as run:
+                self.assertEqual({"status": reason}, self.probe())
+                self.assertEqual(1, run.call_count)
+
+    def test_failed_runtime_does_not_produce_observation(self):
+        with patch("mixed.checked_boundary"), patch("mixed.execute", return_value={"status": "unsupported"}):
+            self.assertEqual({"status": "unsupported"}, self.probe())
