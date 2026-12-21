@@ -8,6 +8,7 @@ import com.uroboros.will.forge.ForgeCore
 import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
+import com.uroboros.will.forge.IntChain
 import com.uroboros.will.forge.ForgeFragment
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.TaskExamples
@@ -142,7 +143,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             clear()
             return Reply("Проверю указанные примеры перед подтверждением.", text, selected)
         }
-        val sample = FirstDraft.preset(text)
+        val sample = FirstDraft.preset(text) ?: if (!repair) IntChain.longExamples(text) else null
         if (sample != null) {
             val (shown, held) = sample
             val task = "$text\nПримеры: $shown\nКонтроль: $held"

@@ -41,7 +41,7 @@ internal class FragmentBook {
             val run = JSONObject(read("run.json", 16384))
             require(run.getString("revision") == revision && run.getString("runId") == name &&
                 run.getString("orderId") == ForgeAdmission.TASK_ORDER && run.getString("origin") == "CORE" &&
-                !run.has("fragments"))
+                !run.has("fragments") && !run.has("stages"))
             val report = JSONObject(read("report.json", 32768))
             require(report.getString("state") == "FINISHED" && report.isNull("stop") &&
                 report.getInt("attempts") == 1 && report.getInt("lastTested") == 1 &&

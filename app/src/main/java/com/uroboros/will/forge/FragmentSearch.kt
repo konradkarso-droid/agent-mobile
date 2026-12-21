@@ -9,7 +9,7 @@ sealed class ForgeFragment(
 
 internal class IntFragment(run: String, revision: String, val chain: IntChain) :
     ForgeFragment(run, revision, "Int") {
-    override val program = ExampleSearch.Program("n", type, chain.description, expression = chain::expression)
+    override val program = chain.program()
 }
 
 internal class TextFragment(run: String, revision: String, override val program: ExampleSearch.Program) :
@@ -73,14 +73,14 @@ internal object FragmentSearch {
             required = { x -> question = format(x); null }, stopOnUnknown = true,
         )
         val pick = trial.selection
-        val program = if (pick.decision == ForgeCore.Decision.UNIQUE) {
-            val a = parts[pick.picks[0]].program
-            val b = parts[pick.picks[1]].program
-            ExampleSearch.Program(a.parameter, a.type, "${a.description} → ${b.description}") {
-                b.expression(a.expression(it))
-            }
-        } else null
-        return base.copy(program = program, question = question,
+        if (pick.decision != ForgeCore.Decision.UNIQUE) return base.copy(question = question,
+            comparisons = base.comparisons + comparisons, composition = trial)
+        val a = parts[pick.picks[0]].program
+        val b = parts[pick.picks[1]].program
+        val program = ExampleSearch.Program(a.parameter, a.type, "${a.description} → ${b.description}") {
+            b.expression(a.expression(it))
+        }
+        return base.copy(program = program, question = question, stages = StagePlan(a, b),
             comparisons = base.comparisons + comparisons, composition = trial)
     }
 }
