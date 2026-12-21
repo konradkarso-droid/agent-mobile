@@ -10,6 +10,7 @@ from unittest.mock import patch, Mock
 import mixed
 import mixed_worker
 import project
+import run_order
 
 
 class MixedTest(unittest.TestCase):
@@ -64,3 +65,114 @@ class MixedTest(unittest.TestCase):
                 patch("mixed.execute", side_effect=observe):
             result = mixed.check(self.root, self.manifest, "contract.json", self.controls)
             self.assertEqual(dict(status="stale"), result)
+
+
+class OrderTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.order = self.root / "order.json"
+        self.out = self.root / "result"
+        self.job = dict(mode="build", project="demo", function="pick", inputs=["text", "text"], output="text",
+                        examples=[[["К", "К"], "К"]], control=[[["", "СКРЫТО"], "СКРЫТО"]])
+        self.save()
+
+    def save(self):
+        self.order.write_text(json.dumps(self.job, ensure_ascii=False))
+
+    def submit(self, answer=None):
+        return run_order.run(self.root, self.order, self.out, json.dumps(answer) if answer else None)
+
+    def test_questions_survive_restart_and_wrong_answer(self):
+        with patch("mixed.check_snapshot", side_effect=AssertionError):
+            first = self.submit()
+            self.assertEqual(first["question"]["inputs"], ["x", "y"])
+            self.assertEqual(first, self.submit())
+            self.assertEqual(self.submit([["wrong", "y"], "x"])["reason"], "wrong_question")
+            self.assertEqual(self.submit([["x", "y"], True])["status"], "rejected")
+            second = self.submit([["x", "y"], "x"])
+            self.assertEqual(second["question"]["inputs"], ["", "x"])
+            self.assertEqual(self.submit(), second)
+            self.assertEqual(self.submit([["x", "y"], "x"])["reason"], "wrong_question")
+        self.assertEqual(len(list(self.out.iterdir())), 2)
+        for path in self.out.iterdir():
+            self.assertNotIn("СКРЫТО", path.read_text())
+        with patch("mixed.check_snapshot", return_value=dict(status="blocked")) as check:
+            self.assertEqual(self.submit([["", "x"], "x"])["status"], "blocked")
+            sources = check.call_args.args[1][2]
+            self.assertIn(b'if (a != "") a else b', sources["Solution.kt"])
+            self.assertIn(b'a if a != "" else b', sources["solution.py"])
+        self.assertFalse((self.out / "result.zip").exists())
+
+    def test_no_control_in_inference_or_result_on_failure(self):
+        with patch("run_order.build", wraps=run_order.build) as build:
+            self.submit()
+            self.assertNotIn("СКРЫТО", str(build.call_args))
+        self.job["control"][0][1] = "новый"
+        self.save()
+        self.assertEqual(self.submit([["x", "y"], "x"]), dict(status="stale"))
+
+    def test_stale_source_before_answer(self):
+        shutil.copytree(project.HERE / "orders", self.root, dirs_exist_ok=True)
+        self.order = self.root / "repair.json"
+        question = dict(status="stopped", reason="needs_example", question={"inputs": ["", "x"], "output": "text"})
+        with patch("mixed.check_snapshot", return_value=question) as check:
+            self.assertEqual(self.submit(), question)
+            (self.root / "Pick.kt").write_text("changed")
+            self.assertEqual(self.submit([["", "x"], "x"]), dict(status="stale"))
+            check.assert_called_once()
+        self.assertFalse((self.out / "result.zip").exists())
+
+    def test_stale_before_publication(self):
+        def changed(*args):
+            self.order.write_text(self.order.read_text() + "\n")
+            return dict(status="passed"), b"obsolete"
+        with patch("run_order.evaluate", side_effect=changed):
+            self.assertEqual(self.submit(), dict(status="stale"))
+        self.assertFalse(any(self.out.iterdir()))
+
+    def test_missing_bad_or_overlapping_control(self):
+        with patch("mixed.check_snapshot", side_effect=AssertionError):
+            for bad in ([], None, [[["К", "К"], "К"]], [[["X", "Y"], 1]]):
+                self.job["control"] = bad
+                self.save()
+                self.assertEqual(self.submit()["status"], "rejected")
+            del self.job["control"]
+            self.save()
+            self.assertEqual(self.submit()["status"], "rejected")
+        self.assertFalse(any(self.out.iterdir()))
+
+    def test_no_overwrite_and_no_path_escape(self):
+        self.out.mkdir()
+        (self.out / "result.zip").write_bytes(b"keep")
+        self.assertEqual(self.submit()["status"], "closed")
+        self.assertEqual((self.out / "result.zip").read_bytes(), b"keep")
+        self.out = self.root / "other"
+        self.job.update(mode="repair", files=["../a.kt", "b.py"])
+        self.save()
+        self.assertEqual(self.submit()["status"], "rejected")
+        (self.root / "a.kt").symlink_to(self.order)
+        self.job.update(files=["a.kt", "b.py"])
+        (self.root / "b.py").write_text("other")
+        self.save()
+        self.assertEqual(self.submit()["status"], "rejected")
+
+    def test_no_rule_or_bad_function_name(self):
+        self.job.update(examples=[[["a", "b"], "c"]])
+        self.save()
+        self.assertEqual(self.submit()["reason"], "no_unique_rule")
+        self.job.update(function="g()\nfun other")
+        self.save()
+        self.assertEqual(self.submit()["status"], "rejected")
+
+    def test_waiting_file_cannot_claim_success(self):
+        self.submit()
+        path = self.out / "question-1.json"
+        state = json.loads(path.read_bytes())
+        state["report"] = dict(status="passed", repair="unverified")
+        path.write_text(json.dumps(state))
+        result = self.submit()
+        self.assertEqual(result["status"], "stopped")
+        self.assertNotIn("repair", result)
+        self.assertFalse((self.out / "result.zip").exists())

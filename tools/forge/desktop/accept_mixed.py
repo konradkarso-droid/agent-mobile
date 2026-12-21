@@ -5,8 +5,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 import mixed
@@ -351,6 +354,88 @@ class BehaviorTest(unittest.TestCase):
     def test_kotlin_call(self):
         self.change(kt='fun greet(name: String): String = name.uppercase()')
         self.assertEqual(self.verify("unsupported")["language"], "kotlin")
+
+
+class OrderAcceptance(unittest.TestCase):
+    """Настоящая команда с чистым каталогом. Код исполняется только в Sandbox."""
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.orders = self.root / "orders"
+        shutil.copytree(project.HERE / "orders", self.orders)
+        self.out = self.root / "run"
+        self.archive = self.out / "result.zip"
+
+    def submit(self, order, *flags, code=0, reply=""):
+        cmd = [sys.executable, "-B", str(project.HERE / "run_order.py"),
+               os.environ["FORGE_STAND"], str(self.orders / order), str(self.out), *flags]
+        process = subprocess.run(cmd, input=reply, capture_output=True, text=True, timeout=240)
+        self.assertEqual(process.returncode, code, process.stderr + process.stdout)
+        report = json.loads(process.stdout)
+        print("single_order", order, report["status"], report.get("reason", "-"), flush=True)
+        self.assertNotIn("repair", report)
+        return report
+
+    def check_archive(self, report):
+        self.assertEqual(report["status"], "passed")
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertEqual(sorted(z.namelist()), sorted(["Solution.kt", "solution.py", "project.json",
+                                                          "contract.json", "receipt.json"]))
+            self.assertEqual(json.loads(z.read("receipt.json")), report)
+            self.assertNotIn("examples", report["control"])
+            self.assertEqual(report["control"]["kotlin"], report["control"]["total"])
+            self.assertEqual(report["control"]["python"], report["control"]["total"])
+            self.assertNotIn("control", json.loads(z.read("contract.json")))
+            dest = self.root / "copy"
+            z.extractall(dest)
+        checked = project.inspect_project(dest / "project.json", "contract.json")
+        self.assertEqual(checked["status"], "declarations_match")
+        self.assertEqual(checked["revision"], report["revision"])
+        self.assertEqual(checked["contract"]["sha256"], report["contract"])
+        return dest
+
+    def test_build_without_sources(self):
+        report = self.submit("build.json")
+        dest = self.check_archive(report)
+        self.assertIn("fun greet", (dest / "Solution.kt").read_text())
+        self.assertIn("def greet", (dest / "solution.py").read_text())
+        before = self.archive.read_bytes()
+        self.assertEqual(self.submit("build.json", code=1)["status"], "closed")
+        self.assertEqual(self.archive.read_bytes(), before)
+
+    def test_repair_after_restart(self):
+        before = {p.name: p.read_bytes() for p in self.orders.iterdir()}
+        first = self.submit("repair.json", code=2)
+        self.assertEqual(first["question"]["inputs"], ["", "x"])
+        self.assertFalse(self.archive.exists())
+        report = self.submit("repair.json", "--answer", '[["","x"],"x"]')
+        dest = self.check_archive(report)
+        self.assertEqual(report["repaired"], "kotlin")
+        self.assertNotEqual(report["revision"], report["original"])
+        self.assertIn('if (a != "") a else b', (dest / "Solution.kt").read_text())
+        self.assertEqual((dest / "solution.py").read_bytes(), before["pick.py"])
+        self.assertEqual({p.name: p.read_bytes() for p in self.orders.iterdir()}, before)
+
+    def test_build_with_two_interactive_answers(self):
+        order = dict(mode="build", project="demo", function="pick", inputs=["text", "text"], output="text",
+                     examples=[[["К", "К"], "К"]], control=[[["", "Ю"], "Ю"], [["A", "B"], "A"]])
+        (self.orders / "new.json").write_text(json.dumps(order))
+        report = self.submit("new.json", "--interactive", reply="x\nx\n")
+        dest = self.check_archive(report)
+        self.assertEqual(report["open"]["total"], 3)
+        self.assertNotIn("Ю", (dest / "contract.json").read_text())
+
+    def test_same_error_blocked_by_control(self):
+        path = self.orders / "build.json"
+        order = json.loads(path.read_text())
+        order["control"] = [[["К"], "другое"]]
+        path.write_text(json.dumps(order))
+        result = self.submit(path.name, code=1)
+        self.assertEqual(result["status"], "mismatch")
+        self.assertEqual(result["control"]["both_wrong"], 1)
+        self.assertFalse(self.archive.exists())
+        self.assertEqual(self.submit(path.name, code=1)["status"], "closed")
 
 
 if __name__ == "__main__":

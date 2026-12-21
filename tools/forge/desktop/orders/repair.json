@@ -1,0 +1,15 @@
+{
+  "mode": "repair",
+  "project": "pick",
+  "function": "pick",
+  "files": ["Pick.kt", "pick.py"],
+  "inputs": ["text", "text"],
+  "output": "text",
+  "examples": [
+    [["А", "Б"], "А"]
+  ],
+  "control": [
+    [["", "Я"], "Я"],
+    [[" ", "Ю"], " "]
+  ]
+}
