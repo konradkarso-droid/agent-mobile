@@ -35,7 +35,8 @@ internal class IntChain private constructor(private val steps: List<Step>) {
     }
 
     val description get() = steps.joinToString(" → ") { it.describe() }
-    val code get() = "fun transform(n: Int): Int = " + steps.fold("n") { expr, step -> step.render(expr) }
+    val code get() = "fun transform(n: Int): Int = " + expression("n")
+    fun expression(parameter: String) = steps.fold(parameter) { expr, step -> step.render(expr) }
 
     fun examples(): FirstDraft.Preset {
         fun example(x: Int) = "$x → " + steps.fold(x) { value, step -> step.apply(value) }

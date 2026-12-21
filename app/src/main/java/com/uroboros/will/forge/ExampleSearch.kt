@@ -11,27 +11,46 @@ internal object ExampleSearch {
 
     private val numeric = setOf("целых", "чисел", "числа", "числовую", "числами")
     private val text = setOf("текста", "текстом", "строки", "строк", "строками", "строковую", "текстовую")
-    fun requested(goal: String, strings: Boolean? = null): Boolean {
+    private val repairWords = setOf("исправь", "поправь", "почини", "исправить", "починить")
+    fun requested(goal: String, strings: Boolean? = null, repair: Boolean = false): Boolean {
         val tokens = goal.lowercase().trim(' ', '.', '!', ',').split(spaces)
-        return tokens.all { it in words || (strings != true && it in numeric) || (strings != false && it in text) } &&
+        return tokens.all { it in words || (repair && it in repairWords) ||
+            (strings != true && it in numeric) || (strings != false && it in text) } &&
             tokens.any { it in setOf("примерам", "парам", "закономерность", "правило") }
     }
 
-    data class Program(val code: String, val description: String)
-    data class Result(val meeting: ForgeCore.Meeting<*, *>, val program: Program?, val question: String?) {
+    fun validRepair(spec: TaskExamples) = spec.count >= 2 && spec.controlCount > 0 &&
+        requested(spec.goal, spec is StringExamples.Spec, repair = true)
+
+    // Для копии сразу строим выражение с именем из сигнатуры. Никаких замен по тексту кода.
+    class Program(parameter: String, type: String, val description: String, val expression: (String) -> String) {
+        val code = "fun transform($parameter: $type): $type = " + expression(parameter)
+    }
+
+    data class Result(
+        val meeting: ForgeCore.Meeting<*, *>, val program: Program?, val question: String?,
+        /** Сравнения полных выходов после встречи. Отдельно от числа узлов поиска. */
+        val comparisons: Int,
+    ) {
         val decision get() = meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
             "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}"
     }
 
-    fun from(spec: TaskExamples?): Result? {
-        if (spec == null || spec.count < 2 || !requested(spec.goal, spec is StringExamples.Spec)) return null
+    fun from(spec: TaskExamples?, repair: Boolean = false, first: Int? = null): Result? {
+        if (spec == null || spec.count < 2 || !requested(spec.goal, spec is StringExamples.Spec, repair)) return null
+        // Ошибка исходника меняет только очередность. Остальные пары и лимит остаются прежними.
         return when (spec) {
-            is StringExamples.Spec -> StringSearch.find(spec.examples)
+            is StringExamples.Spec -> {
+                val rows = if (first == null || first == 0) spec.examples
+                    else spec.examples.toMutableList().apply { add(0, removeAt(first)) }
+                StringSearch.find(rows)
+            }
             is IntExamples.Spec -> {
-                val r = IntSearch.find(spec.examples)
-                Result(r.meeting, r.chain?.let { Program(it.code, it.description) }, r.meeting.question?.toString())
+                val r = IntSearch.find(spec.examples, first = first)
+                Result(r.meeting, r.chain?.let { Program("n", "Int", it.description, it::expression) },
+                    r.meeting.question?.toString(), r.comparisons)
             }
         }
     }

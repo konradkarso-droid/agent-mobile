@@ -16,6 +16,9 @@ internal class FileRepair private constructor(
     val line = prefix.count { it == '\n' } + 1
     val lastLine = line + function.count { it == '\n' }
 
+    fun apply(program: ExampleSearch.Program, spec: TaskExamples): String? =
+        apply(function.dropLast(expression.length) + program.expression(key[1]), spec)
+
     fun apply(answer: String, spec: TaskExamples): String? {
         val proposal = read(answer, spec) ?: return null
         if (proposal.key != key || proposal.prefix.isNotEmpty() || proposal.suffix.isNotEmpty()) return null

@@ -1,10 +1,7 @@
 package com.uroboros.will.forge
 
-/**
- * Проверка модели одного выражения, без запуска файла. Нет разрешения имён
- * проекта, импортов, пользовательских вызовов или обхода непонятных участков.
- * Поддерживаем только целый файл известной формы после успешной компиляции.
- */
+/** Проверка одного выражения после компиляции без запуска файла.
+ * Импорты, имена проекта и пользовательские вызовы не поддерживаются. */
 internal object IntExamples {
     data class Case(val input: Int, val expected: Int)
     data class Failure(val sample: Case, val actual: Int) {
@@ -21,8 +18,11 @@ internal object IntExamples {
     class Spec(goal: String, prompt: String, val examples: List<Case>, val controls: List<Case>) :
         TaskExamples(goal, prompt, examples.size, controls.size, "Int") {
         override fun check(code: String, hidden: Boolean): TaskExamples.Result? {
-            val result = IntExamples.check(code, if (hidden) controls else examples) ?: return null
-            return TaskExamples.Result(result.total, result.matched, result.failures.firstOrNull()?.describe())
+            val rows = if (hidden) controls else examples
+            val result = IntExamples.check(code, rows) ?: return null
+            val first = result.failures.firstOrNull()
+            return TaskExamples.Result(result.total, result.matched, first?.describe(),
+                if (hidden) null else first?.let { rows.indexOf(it.sample) })
         }
     }
 

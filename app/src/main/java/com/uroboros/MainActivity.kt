@@ -4391,8 +4391,13 @@ class MainActivity : AppCompatActivity() {
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
                 if (repairing) {
                     appendLine("Сначала проверю исходник. До двух компиляций в Termux. Код не исполняется.")
-                    appendLine("При необходимости локальная модель получит функцию, открытую задачу и диагностику. Один запрос.")
-                    if (!llmEngine.isLoaded) appendLine("Модель не загружена. Доступны проверка и локальная замена букв.")
+                    if (input.searchRepair) {
+                        appendLine("При ошибке подберу выражение по открытым примерам без модели. Проверю контроль отдельно.")
+                        if (input.spec?.type == "Int") appendLine("У очень больших чисел возможно переполнение Int.")
+                    } else {
+                        appendLine("При необходимости локальная модель получит функцию, открытую задачу и диагностику. Один запрос.")
+                        if (!llmEngine.isLoaded) appendLine("Модель не загружена. Доступны проверка и локальная замена букв.")
+                    }
                     appendLine("Изменить можно только выражение после =. Оригинал останется на месте.")
                     appendLine("Примеры: ${input.exampleCount}. Скрытый контроль: ${input.controlCount}.")
                     appendLine("Задача, код и диагностика сохранятся в архиве Кузницы.")
