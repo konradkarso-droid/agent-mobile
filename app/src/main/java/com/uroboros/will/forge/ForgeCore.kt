@@ -267,17 +267,24 @@ internal object ForgeCore {
         if (pool.cut || left.size < 2) return finish(pool.cut)
         val iterator = inputs.iterator()
         while (left.size > 1) {
-            if (budget - pool.nodes - evaluations < left.size) return finish(true)
+            if (!stopOnUnknown && budget - pool.nodes - evaluations < left.size) return finish(true)
             if (!iterator.hasNext()) break
             val input = iterator.next()
             probes++
-            val answers = left.map { predict(it, input) }
-            evaluations += answers.size
-            if (answers.all { it == answers.first() }) continue
-            if (stopOnUnknown) {
-                required(input)
-                return finish(false)
+            // Для вопроса достаточно первого расхождения. При известном ответе
+            // нужны все прогнозы, чтобы оставить все подходящие варианты.
+            val answers = ArrayList<A>(left.size)
+            for (picks in left) {
+                if (pool.nodes + evaluations >= budget) return finish(true)
+                val answer = predict(picks, input)
+                evaluations++
+                if (stopOnUnknown && answers.isNotEmpty() && answer != answers.first()) {
+                    required(input)
+                    return finish(false)
+                }
+                answers.add(answer)
             }
+            if (answers.all { it == answers.first() }) continue
             if (pool.nodes + evaluations >= budget) return finish(true)
             evaluations++
             val target = required(input) ?: continue

@@ -467,6 +467,60 @@ class ForgeBuildTest {
         assertNull(chat.receive("42", false))
     }
 
+    @Test fun textMeetingAsksBeforeUsingASeparateControlAndExportsOnlyVerifiedCode() = runBlocking {
+        val chat = ForgeDialogue()
+        val phrase = "Напиши функцию по примерам: « ЁЖ » → «еж», «ДОМ» → «дом»"
+        val first = requireNotNull(chat.receive(phrase, ChatTaskPlan.forgeBuildRequest(phrase)))
+        assertNull(first.task)
+        assertTrue(first.message, "« Ёж и ёж »" in first.message)
+        val check = requireNotNull(chat.receive("еж_и_еж", false))
+        assertTrue(check.message, "« ЛЁН и мёд »" in check.message)
+        val task = requireNotNull(chat.receive("«лен_и_мед»", false)?.task)
+        val input = ForgeAdmission.read(id, null, task, assets::getValue)
+        assertTrue(input.localFirst)
+        assertTrue("подчёркивания" in input.localSteps!!)
+        assertFalse("лен_и_мед" in input.spec!!.prompt)
+        val wiring = ForgeWiring({ CompileResult.Success("") }, { _, _ -> error("лишний вызов модели") })
+        val dir = folder.newFolder()
+        val report = wiring.runArchived(dir, input, { true }) {}
+        assertNull(report.stop)
+        assertEquals(1, report.attempts)
+        assertEquals(3, report.exampleMatches)
+        assertEquals(1, report.controlMatches)
+        assertEquals("елка_и_лед", StringExamples.parse(report.draft)!!(" Ёлка и лёд "))
+        ZipInputStream(ForgeArchive.history(dir).single().exportZip().inputStream()).use {
+            assertEquals("report.json", it.nextEntry.name)
+            assertEquals("CORE", JSONObject(it.readBytes().decodeToString()).getString("finalOrigin"))
+        }
+        val wrong = ForgeAdmission.read(id, null, task.replace("лен_и_мед", "другое"), assets::getValue)
+        assertEquals(input.localSteps, wrong.localSteps)
+        val failed = wiring.runArchived(folder.newFolder(), wrong, { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
+        assertEquals(report.draft, failed.draft)
+        assertEquals(1, failed.attempts)
+    }
+
+    @Test fun quotedDataDoesNotBecomeACommandOrAuthorization() {
+        val goal = "Нужна функция по примерам"
+        val chat = ForgeDialogue()
+        assertNull(chat.receive(goal, true)!!.task)
+        val question = chat.receive("«отмена» → «отмена», «ДОМ» → «дом»", false)!!
+        assertTrue(question.message, chat.active)
+        assertTrue("« Ёж и ёж »" in question.message)
+        chat.receive("отмена", false)
+        assertFalse(chat.active)
+        for (request in listOf(
+            "«Напиши функцию по примерам: 1 → 5»", "Объясни функцию по примерам: «ч» → «Ч»",
+            "Не пиши функцию по примерам: «ч» → «Ч»", "Напиши функцию по примерам: «ч» → «Ч» и отправь",
+            "Напиши функцию по примерам: «ч» → 1", "Примеры: «Напиши функцию» → «да»",
+        )) assertFalse(request, ChatTaskPlan.forgeBuildRequest(request))
+        val tied = "$goal\nПримеры: «1» → «1», «2» → «2»\nКонтроль: « Ёж и ёж » → «еж_и_еж»"
+        assertNull(FirstDraft.create(TaskExamples.parse(tied)!!))
+        assertThrows(IllegalArgumentException::class.java) { ForgeAdmission.read(id, null, tied, assets::getValue) }
+        assertNull(chat.receive("Нужна функция по примерам: «1» → «1», «1» → «2»", true)?.task)
+        assertFalse(chat.active)
+    }
+
     @Test fun manualExamplesRemainUsable() {
         val original = "В Кузнице напиши функцию удвоения. Примеры: 1 → 2. Контроль: 2 → 4"
         val chat = ForgeDialogue()

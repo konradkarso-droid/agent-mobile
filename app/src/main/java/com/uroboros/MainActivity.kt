@@ -4401,7 +4401,10 @@ class MainActivity : AppCompatActivity() {
                     append(input.initialDraft)
                 } else if (task != null) {
                     input.search?.let { appendLine(it.evidence()) }
-                    input.localSteps?.let { appendLine("Действия по порядку — $it. У очень больших чисел возможна смена знака из-за переполнения Int.") }
+                    input.localSteps?.let {
+                        appendLine("Действия по порядку — $it.")
+                        if (input.spec?.type == "Int") appendLine("У очень больших чисел возможна смена знака из-за переполнения Int.")
+                    }
                     appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
                         else "Локальная модель создаст код. Возможен один ремонт.")
                     appendLine("До двух компиляций в Termux.")

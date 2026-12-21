@@ -43,8 +43,8 @@ internal object ForgeAdmission {
         val localFirst by lazy {
             intake.orderId == TASK_ORDER && spec?.let { FirstDraft.create(it, search) } != null
         }
-        val search by lazy { if (intake.orderId == TASK_ORDER) IntSearch.from(spec) else null }
-        val localSteps get() = if (localFirst) (search?.chain ?: spec?.goal?.let(IntChain::parse))?.description else null
+        val search by lazy { if (intake.orderId == TASK_ORDER) ExampleSearch.from(spec) else null }
+        val localSteps get() = if (localFirst) search?.program?.description ?: spec?.goal?.let(IntChain::parse)?.description else null
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }
@@ -114,7 +114,7 @@ internal object ForgeAdmission {
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
         if (id == TASK_ORDER) {
             val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task)
-            if (spec is IntExamples.Spec && IntSearch.requested(spec.goal)) {
+            if (spec != null && ExampleSearch.requested(spec.goal)) {
                 require(input.localFirst) {
                     "По этим примерам пока нельзя выбрать одно правило. Уточните задачу в чате и оставьте отдельный контроль."
                 }
