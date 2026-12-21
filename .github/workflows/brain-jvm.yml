@@ -60,7 +60,7 @@ jobs:
         run: |
           bash tools/forge/desktop/build.sh
           cd tools/forge/desktop
-          python3 -B -m unittest -v test_stand.OrderTest test_project test_interface test_spectrum
+          python3 -B -m unittest -v test_stand.OrderTest test_project test_interface test_spectrum test_mixed
 
       - name: Кэш org.json
         uses: actions/cache@v4

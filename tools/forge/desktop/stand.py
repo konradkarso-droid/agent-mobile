@@ -93,14 +93,14 @@ def solve(job):
     return status, int(count), "" if program == "-" else program
 
 
-def command(boundary, path):
+def command(boundary, path, worker=WORKER):
     # Как в helene_bridge.py стенда, меняем только файл обработчика.
     # Аргументы изоляции, ограничения ресурсов и сетевая печать остаются штатными.
     args = boundary.command(path, script=True)
     index = args.index(str(boundary.SERVE))
     if args[index - 1:index + 2] != ["--ro-bind", str(boundary.SERVE), "/model/serve.py"]:
         raise ValueError("Неизвестный формат запуска Sandbox")
-    args[index] = str(WORKER)
+    args[index] = str(worker)
     return args
 
 

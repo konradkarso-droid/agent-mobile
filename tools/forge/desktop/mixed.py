@@ -1,0 +1,158 @@
+"""Сверка поведения двух функций на Linux. Эталоны остаются у проверяющего."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+import interface_check
+import project
+import stand
+
+
+def read_controls(path):
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        return json.loads(project.read_file(fd, path.name, 32768).decode("utf-8-sig"),
+                          object_pairs_hook=project.unique)
+    finally:
+        os.close(fd)
+
+
+def cases(snapshot, contract_hash, control):
+    name, files, sources, spec = snapshot
+    if (type(control) is not dict or set(control) != {"contract", "examples"}
+            or control["contract"] != contract_hash):
+        raise ValueError("Другой контракт")
+    interface_check.validate({**spec, "examples": control["examples"]}, name, files)
+    examples = spec["examples"] + control["examples"]
+    if len(set(tuple(row) for row, _ in examples)) != len(examples):
+        raise ValueError("Повтор открытого входа")
+    if len(spec["inputs"]) > 4 or any(isinstance(v, str) and len(v.encode()) > 1024
+                                       for row, answer in examples for v in row + [answer]):
+        raise ValueError("Превышен размер примера")
+    for lang in interface_check.LANGUAGES:
+        target = spec[lang]
+        if (len(sources[target["path"]]) > 8192
+                or not re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,127}", target["name"])):
+            raise ValueError("Функция вне поддерживаемых границ")
+    return examples
+
+
+def command(boundary, path, language):
+    args = stand.command(boundary, path, stand.HERE / "mixed_worker.py")
+    if language == "python":
+        return args
+    end = args.index("--") - 2
+    if args[end:end + 2] != ["--remount-ro", "/"]:
+        raise ValueError("Неизвестный формат Sandbox")
+    home = os.environ.get("KOTLIN_HOME")
+    if not home:
+        raise FileNotFoundError("KOTLIN_HOME")
+    lib = Path(home).resolve() / "lib"
+    build = project.SPECTRUM.parent
+    # Только файлы доверенного обработчика и окружения, без каталогов проекта.
+    mounts = [(build / f, "/model/" + f) for f in ("mixed.so", "mixed.jar")]
+    for jar in ("kotlin-compiler", "kotlin-stdlib", "kotlin-reflect", "kotlin-script-runtime",
+                "annotations-13.0", "trove4j"):
+        mounts.append((lib / (jar + ".jar"), "/model/kotlin/lib/" + jar + ".jar"))
+    config = "/etc/java-17-openjdk"
+    for item in ("security/java.security", "security/policy", "logging.properties"):
+        mounts.append((Path(config) / item, config + "/" + item))
+    args[end:end] = [arg for src, dst in mounts
+                     for arg in ("--ro-bind", str(src.resolve(strict=True)), dst)]
+    return args
+
+
+def parse(raw, count, kind):
+    lines = raw.splitlines()
+    if len(lines) != 2 or lines[0] != b"ready" or len(raw) > 400000:
+        raise ValueError("Неполный ответ Sandbox")
+    values = json.loads(lines[1].decode("ascii"))
+    if (type(values) is not list or len(values) != count
+            or any(type(v) is not interface_check.TYPES[kind]
+                   or isinstance(v, str) and (len(v) > 1024 or len(v.encode()) > 4096)
+                   for v in values)):
+        raise ValueError("Неверный тип или число ответов")
+    return values
+
+
+def execute(boundary, language, target, sources, inputs, kind):
+    payload = dict(language=language, name=target["name"], inputs=inputs,
+                   source=sources[target["path"]].decode("utf-8-sig"))
+    with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as output:
+        path = Path(work) / "steps.json"
+        path.write_bytes(json.dumps(payload).encode())
+        proc = subprocess.run(command(boundary, path, language), env={}, timeout=60,
+                              stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
+        if proc.returncode:
+            return dict(status={12: "unsupported", 13: "compile_error"}.get(proc.returncode, "failed"),
+                        language=language, code=proc.returncode)
+        output.seek(0)
+        return parse(output.read(400001), len(inputs), kind)
+
+
+def score(examples, answers, cut):
+    result = {}
+    for group, interval in (("open", range(cut)), ("control", range(cut, len(examples)))):
+        row = dict(total=len(interval), different=0, both_wrong=0, kotlin=0, python=0)
+        for i in interval:
+            expected = examples[i][1]
+            k, p = answers["kotlin"][i], answers["python"][i]
+            row["kotlin"] += k == expected
+            row["python"] += p == expected
+            row["different"] += k != p
+            row["both_wrong"] += k == p and k != expected
+        result[group] = row
+    passed = all(r["kotlin"] == r["python"] == r["total"] for r in result.values())
+    return dict(status="passed" if passed else "mismatch", **result)
+
+
+def check(root, manifest, contract, controls):
+    snapshot = project.read_snapshot(manifest, contract)
+    inspection = project.inspect_snapshot(*snapshot)
+    if inspection["status"] != "declarations_match":
+        return dict(status="precondition", reason=inspection["status"])
+    digest = inspection["contract"]["sha256"]
+    control = read_controls(controls)
+    examples = cases(snapshot, digest, control)
+    inputs = [row for row, _ in examples]
+    app = root.resolve() / ".stand/Sandbox/prostranstvo/app"
+    boundary = stand.module(app / "model_sandbox.py", stand.BOUNDARY_SHA)
+    if stand.fingerprint(boundary.SEAL) != stand.SEAL_SHA or boundary.check() is not None:
+        return dict(status="blocked")
+    _, _, sources, spec = snapshot
+    answers = {}
+    for language in interface_check.LANGUAGES:
+        observed = execute(boundary, language, spec[language], sources, inputs, spec["output"])
+        if isinstance(observed, dict):
+            return observed
+        answers[language] = observed
+    if snapshot != project.read_snapshot(manifest, contract) or control != read_controls(controls):
+        return dict(status="stale")
+    return dict(revision=inspection["revision"], contract=digest,
+                **score(examples, answers, len(spec["examples"])))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stand", type=Path)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--contract", required=True)
+    parser.add_argument("--controls", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        report = check(args.stand, args.manifest, args.contract, args.controls)
+    except subprocess.TimeoutExpired:
+        report = dict(status="timeout")
+    except (ValueError, OSError, RuntimeError):
+        report = dict(status="rejected")
+    print(json.dumps(report))
+    return 0 if report["status"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
