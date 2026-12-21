@@ -25,6 +25,7 @@ import com.uroboros.will.forge.TaskExamples
  * ухода с экрана, без записи ответов в очередь поручений или историю модели.
  */
 internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
+    enum class ProjectTurn { NONE, START, DETAIL }
     data class Reply(val message: String, val task: String? = null, val selected: String? = null,
                      val question: StagePlan.Question? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
@@ -227,10 +228,10 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     }
 
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */
-    fun receive(text: String, build: Boolean): Reply? {
+    fun receive(text: String, build: Boolean, projectTurn: ProjectTurn = ProjectTurn.NONE): Reply? {
         val phrase = text.trim()
         val previous = draft
-        if (build && ChatTaskPlan.applicationRequest(phrase)) return project(phrase)
+        if (build && projectTurn == ProjectTurn.START) return project(phrase)
         if (build) {
             if (previous?.application == true) clear()
             return goal(phrase, previous?.takeIf { it.goal.isEmpty() }?.selected)
@@ -241,7 +242,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             clear()
             if (folded in setOf("отмена", "отмени", "стоп", "передумал", "передумала", "не надо", "нет"))
                 return Reply("Оставил проект. Сборку не запускал.")
-            if (!ChatTaskPlan.plainProjectText(phrase) || previous.goal.length + phrase.length + 1 > 1600)
+            if (projectTurn != ProjectTurn.DETAIL || previous.goal.length + phrase.length + 1 > 1600)
                 return null
             return when {
                 folded.startsWith("для ") || folded.startsWith("чтобы ") -> project(previous.goal + " " + phrase)

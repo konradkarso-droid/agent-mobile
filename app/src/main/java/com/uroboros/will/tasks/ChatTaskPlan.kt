@@ -73,7 +73,18 @@ internal object ChatTaskPlan {
         }
     }
 
-    fun plainProjectText(text: String): Boolean = text.length in 1..1600 &&
+    // Распознавание ссылок остаётся на стороне чата. Чистому диалогу доступен
+    // только вид реплики, без зависимости от сетевого поиска.
+    fun receiveForge(dialogue: ForgeDialogue, text: String, build: Boolean): ForgeDialogue.Reply? {
+        val turn = when {
+            build && applicationRequest(text.trim()) -> ForgeDialogue.ProjectTurn.START
+            !build && plainProjectText(text.trim()) -> ForgeDialogue.ProjectTurn.DETAIL
+            else -> ForgeDialogue.ProjectTurn.NONE
+        }
+        return dialogue.receive(text, build, turn)
+    }
+
+    private fun plainProjectText(text: String): Boolean = text.length in 1..1600 &&
         '?' !in text && !quoted.containsMatchIn(text) && !SearchIntent.hasLink(text) && !ForgeOrder.mentionsOrder(text)
 
     /** Новое задание предлагает диалог. Текст реплики не управляет заказами из APK. */

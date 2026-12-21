@@ -8,7 +8,7 @@ import org.junit.Test
 class ApplicationPlanTest {
     private val request = "Сделай мне приложение для учёта расходов, с диаграммами и возможностью работать без интернета"
 
-    private fun ForgeDialogue.say(line: String) = receive(line, ChatTaskPlan.forgeBuildRequest(line))
+    private fun ForgeDialogue.say(line: String) = ChatTaskPlan.receiveForge(this, line, ChatTaskPlan.forgeBuildRequest(line))
 
     @Test fun expensePlanHasNoAuthorityOrTestEvidence() {
         val chat = ForgeDialogue { error("Для проекта не нужны фрагменты") }

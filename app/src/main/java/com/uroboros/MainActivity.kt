@@ -6218,7 +6218,7 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, "Диалог Кузницы приостановлен. Проверьте допуск и текущий прогон.", Toast.LENGTH_SHORT).show()
                         return@setOnClickListener
                     }
-                    val reply = dialogue.receive(userText, build)
+                    val reply = ChatTaskPlan.receiveForge(dialogue, userText, build)
                     if (reply != null) {
                         binding.editTextInput.text.clear()
                         journal.showDocumentReply(userText, reply.message, null)
