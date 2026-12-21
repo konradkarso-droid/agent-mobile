@@ -35,8 +35,8 @@ internal object LinkedChange {
     fun prepare(graph: ProjectGraph, revision: String, rename: String, original: List<Dependency>): Plan {
         require(graph.project == "agent-mobile" && graph.revision == revision) { "Граф и заказ из разных снимков" }
         val (old, new) = requireNotNull(rule.matchEntire(rename)) { "Ожидается имя -> новоеИмя" }.destructured
-        require(old != new && original.size in 2..3 && original.distinctBy { it.path }.size == original.size) {
-            "Для переименования нужны разные имена и два или три файла"
+        require(old != new && original.size in 2..KotlinModule.MAX_FILES && original.distinctBy { it.path }.size == original.size) {
+            "Для переименования нужны разные имена и от двух до ${KotlinModule.MAX_FILES} файлов"
         }
         val nodes = original.map { source ->
             val file = graph.files.singleOrNull { it.path == ROOT + source.path }
@@ -93,10 +93,13 @@ internal object LinkedChange {
             val lines = contents[i].toMutableList()
             edits.filter { it.path == source.path }.forEach { lines[it.line - 1] = it.after }
             val text = lines.joinToString("\n")
-            require(PromptBudget.fits(text, if (i == 0) ForgeRun.MAX_DRAFT_BYTES else 8192)) {
+            require(PromptBudget.fits(text, if (i == 0) ForgeRun.MAX_DRAFT_BYTES else KotlinModule.PART_BYTES)) {
                 "После правки превышен размер ${source.path}"
             }
             Dependency(source.path, text)
+        }
+        require(KotlinModule.fitsBundle(updated.first().text, updated.drop(1).map { it.text })) {
+            KotlinModule.SIZE_MESSAGE
         }
         // Тесты, найденные через вызывающие функции, только рекомендуем.
         // Они зависят от окружения проекта и не входят в команду Termux.

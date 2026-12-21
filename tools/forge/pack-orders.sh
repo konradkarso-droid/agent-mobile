@@ -27,7 +27,8 @@ git ls-tree -r --name-only "$revision" -- docs/orders/ | while IFS= read -r path
         # Имя ресурса однозначно задаётся путём. Нет подстановки по позиции.
         deps=$(sed -n '/^~~~forge-intake$/,/^~~~$/s/^dependencies: //p' "$order")
         IFS=, read -ra sources <<< "$deps"
-        if (( ${#sources[@]} <= 2 )); then
+        # Максимум 16 файлов вместе с главным. Общий объём повторно проверяется при допуске.
+        if (( ${#sources[@]} <= 15 )); then
             for dep in "${sources[@]}"; do
                 [[ "$dep" =~ ^([a-zA-Z0-9_]+/)*[a-zA-Z0-9_]+\.kt$ ]] || continue
                 obj="$revision:app/src/main/java/com/uroboros/$dep"

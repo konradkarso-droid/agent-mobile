@@ -30,6 +30,7 @@ class ForgeSourcesTest {
                 "$id.kt" -> code
                 "$id.dep.util.LexemeSpectrum.kt" -> requireNotNull(text)
                 "$id.dep.a.kt" -> "class A"
+                "$id.dep.b.kt" -> "class B"
                 else -> error(name)
             }
         }
@@ -37,7 +38,9 @@ class ForgeSourcesTest {
     @Test fun onlyCompleteBoundedL1Snapshots() {
         assertNotEquals(read(), read(text = dependency + "\n"))
         assertEquals(listOf(dependency, "class A"), read("$path,a.kt").dependencies.map { it.text })
-        for (paths in listOf(main, "$path,$path", "../a.kt", "missing.kt", "$path,a.kt,b.kt")) {
+        assertEquals(3, read("$path,a.kt,b.kt").dependencies.size)
+        val tooMany = (1..16).joinToString(",") { "Part$it.kt" }
+        for (paths in listOf(main, "$path,$path", "../a.kt", "missing.kt", tooMany)) {
             assertThrows(IllegalArgumentException::class.java) { read(paths) }
         }
         for (text in listOf(null, " ", "я".repeat(4097))) {

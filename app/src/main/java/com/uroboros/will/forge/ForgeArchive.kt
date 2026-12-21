@@ -330,7 +330,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         val deps = meta.getJSONArray("dependencies")
         check(meta.getString("orderId") == LinkedChange.ORDER &&
             plan.getString("revision") == meta.getString("revision") &&
-            members.length() in 2..3 && members.length() == deps.length() + 1 &&
+            members.length() in 2..KotlinModule.MAX_FILES && members.length() == deps.length() + 1 &&
             row.getString("state") == "FINISHED" && row.isNull("stop") &&
             row.optBoolean("compiled") && row.optInt("attempts") == 1 && row.optInt("lastTested") == 1 &&
             lastTested() == 1 && outcome(1) == "SUCCEEDED") { "Комплект не прошёл совместную сборку" }
@@ -373,7 +373,11 @@ internal class ForgeArchive private constructor(val dir: File) {
         // В ранних архивах с объявлениями сразу после package нет KDoc.
         // Восстанавливаем одну из двух точных форм. Произвольные комментарии не удаляем.
         check(spec is IntExamples.Spec)
-        val module = requireNotNull(KotlinModule.from(spec.goal, explain = !code.startsWith(KotlinModule.HEADER + "fun ")))
+        // Первые длинные цепочки всегда укладывались в три файла. Отпечаток
+        // по-прежнему должен совпасть с полным набором из проверенного плана.
+        val module = requireNotNull(KotlinModule.from(spec.goal,
+            explain = !code.startsWith(KotlinModule.HEADER + "fun "),
+            compact = meta.getJSONArray("module").length() <= 3))
         check(meta.getInt("stages") == module.count && module.code == code &&
             module.matchesOpen(spec) && module.check(code, spec, true)?.matched == spec.controlCount)
         val hash = fingerprint(module)

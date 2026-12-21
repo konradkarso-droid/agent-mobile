@@ -9,23 +9,32 @@ internal sealed interface FunctionParts : FunctionPlan {
 }
 
 internal class KotlinModule private constructor(
-    private val plan: FunctionParts, twoFiles: Boolean, explain: Boolean
+    private val plan: FunctionParts, fileCount: Int, explain: Boolean
 ) : FunctionPlan {
     override val count = plan.count
     private fun file(functions: List<String>) = HEADER +
         functions.joinToString("\n\n") { "internal $it" }
 
-    // В Termux можно передать до двух зависимостей. Отделяем общий
-    // первый шаг от остальных, сохраняя исходный порядок функций.
+    // Сохраняем старое расположение двух и трёх файлов. В более крупных
+    // модулях части делятся по границам функций без перестановки шагов.
     private val otherFiles = buildList {
-        if (twoFiles) add("Steps.kt" to file(plan.helpers))
-        else {
-            add("Start.kt" to file(plan.helpers.take(1)))
-            add("Steps.kt" to file(plan.helpers.drop(1)))
+        when (fileCount) {
+            2 -> add("Steps.kt" to file(plan.helpers))
+            3 -> {
+                add("Start.kt" to file(plan.helpers.take(1)))
+                add("Steps.kt" to file(plan.helpers.drop(1)))
+            }
+            else -> {
+                val groups = fileCount - 1
+                repeat(groups) { i ->
+                    val first = i * count / groups
+                    val end = (i + 1) * count / groups
+                    add("Steps${i + 1}.kt" to file(plan.helpers.subList(first, end)))
+                }
+            }
         }
     }
     val dependencies = otherFiles.map { it.second }
-    private val otherBytes = dependencies.sumOf { it.toByteArray().size }
 
     // В исходник попадают лишь известная форма расчёта и номера его узлов.
     // Комментарий входит в проверяемый текст до компиляции и в отпечаток ZIP.
@@ -43,7 +52,7 @@ internal class KotlinModule private constructor(
         }
         "/** $why\n * При переполнении Int значение переходит через границу диапазона. */\n"
     }.takeIf { comment ->
-        (HEADER + comment + plan.entry).toByteArray().size + otherBytes <= ForgeRun.MAX_DRAFT_BYTES
+        fitsBundle(HEADER + comment + plan.entry, dependencies)
     }.orEmpty()
     override val code = HEADER + note + plan.entry
     val files = listOf("Transform.kt" to code) + otherFiles
@@ -51,9 +60,7 @@ internal class KotlinModule private constructor(
 
     init {
         require(count >= 2 && count == plan.helpers.size)
-        require(code.toByteArray().size + otherBytes <= ForgeRun.MAX_DRAFT_BYTES) {
-            "Весь модуль должен помещаться в бюджет одного черновика"
-        }
+        require(fitsBundle(code, dependencies)) { SIZE_MESSAGE }
     }
 
     override fun check(source: String, spec: TaskExamples, hidden: Boolean): TaskExamples.Result? {
@@ -66,11 +73,31 @@ internal class KotlinModule private constructor(
     }
 
     companion object {
+        // На один вызов Termux исходники передаются в Base64. Ограничиваем и
+        // каждый аргумент, и всю посылку до кодирования. В модель части не идут.
+        const val MAX_FILES = 16
+        const val PART_BYTES = 8192
+        const val TOTAL_BYTES = 64 * 1024
+        const val SIZE_MESSAGE = "Для совместной сборки допустимо до 16 файлов и 64 КиБ исходников."
+
+        fun fitsBundle(entry: String, parts: List<String>): Boolean {
+            if (parts.size >= MAX_FILES || entry.length > ForgeRun.MAX_DRAFT_BYTES || entry.isBlank()) return false
+            var total = entry.toByteArray().size
+            if (total > ForgeRun.MAX_DRAFT_BYTES) return false
+            for (part in parts) {
+                if (part.length > PART_BYTES || part.isBlank()) return false
+                val size = part.toByteArray().size
+                total += size
+                if (size > PART_BYTES || total > TOTAL_BYTES) return false
+            }
+            return true
+        }
+
         const val HEADER = "package forge.generated\n\n"
         const val LIMIT = "Для модуля опиши несколько действий над целым числом или две ветки с общим результатом."
         private val subject = Regex("""^(?:мне )?(?:напиши|собери|создай|сделай|построй|реализуй|нужен|хочу) (?:мне )?(?:kotlin )?модуль(?: kotlin)?,? (?:который |чтобы )?""")
-        private val layout = Regex("""(?<!\p{L})в (двух|2|трёх|трех|3|нескольких) файлах(?!\p{L})""")
-        private val suffix = Regex("""[.,]? (?:раздели|разбей|разнеси) (?:код |её |ее )?на (два|три|несколько) файл(?:а|ов)\.?$""")
+        private val layout = Regex("""(?<!\p{L})в (двух|трёх|трех|четырёх|четырех|пяти|нескольких|[0-9]+) файлах(?!\p{L})""")
+        private val suffix = Regex("""[.,]? (?:раздели|разбей|разнеси) (?:код |её |ее )?на (два|три|четыре|пять|несколько|[0-9]+) файл(?:а|ов)\.?$""")
         private val spaces = Regex("""\s+""")
         private fun fold(text: String) = text.trim().lowercase().replace(spaces, " ")
 
@@ -90,14 +117,24 @@ internal class KotlinModule private constructor(
                 ?: IntChain.longExamples(action)
         }
 
-        fun from(goal: String, explain: Boolean = true): KotlinModule? {
+        fun from(goal: String, explain: Boolean = true, compact: Boolean = false): KotlinModule? {
             if (!requested(goal)) return null
             val text = fold(goal)
             val action = calculation(text)
-            val plan = FunctionGraph.parse(action) ?: StagePlan.module(action) ?: return null
-            val two = layout.find(text)?.groupValues?.get(1) in setOf("двух", "2") ||
-                suffix.find(text)?.groupValues?.get(1) == "два"
-            return KotlinModule(plan, two, explain)
+            val requested = layout.find(text)?.groupValues?.get(1) ?: suffix.find(text)?.groupValues?.get(1)
+            val explicit = when (requested) {
+                "двух", "два" -> 2
+                "трёх", "трех", "три" -> 3
+                "четырёх", "четырех", "четыре" -> 4
+                "пяти", "пять" -> 5
+                null, "несколько", "нескольких" -> null
+                else -> requested.toIntOrNull() ?: return null
+            }
+            if (explicit != null && explicit !in 2..MAX_FILES) return null
+            val plan = FunctionGraph.parse(action) ?: StagePlan.module(action, (explicit ?: 3) - 1) ?: return null
+            val files = explicit ?: if (compact || plan.count <= 4) 3 else minOf(MAX_FILES, plan.count + 1)
+            if (files > plan.count + 1) return null
+            return KotlinModule(plan, files, explain)
         }
     }
 }
