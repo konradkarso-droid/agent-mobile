@@ -73,16 +73,16 @@ class ForgeWiring internal constructor(
                 }
                 if (attempt == 2) {
                     val previous = capture?.let { archive.observe(input, draft, it) }
-                    val prechecked = lesson?.prechecked(draft) == true
+                    val reused = lesson?.reused(draft) == true
                     // Ремонт копии и локальные строковые правки уже прошли открытые входы.
                     val passed = when {
-                        prechecked || input.exampleCount == 0 -> false
+                        reused || input.exampleCount == 0 -> false
                         input.intake.orderId == ForgeAdmission.REPAIR_ORDER || latest?.stringRepair == true -> true
                         else -> input.spec?.check(draft, hidden = false)?.matched == input.exampleCount
                     }
                     val prior = if (input.stageRepair != null) RepairMirror(RepairMirror.Basis.STAGES, true, true)
                         else if (input.participants.isNotEmpty()) RepairMirror(RepairMirror.Basis.FRAGMENTS, true, true)
-                        else RepairMirror.forecast(previous, passed, input.controlCount > 0, prechecked)
+                        else RepairMirror.forecast(previous, passed, input.controlCount > 0, reused)
                     archive.forecast(draft, prior)
                     prediction = prior
                 }

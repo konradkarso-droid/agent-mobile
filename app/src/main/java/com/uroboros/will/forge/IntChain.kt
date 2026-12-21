@@ -6,10 +6,10 @@ package com.uroboros.will.forge
  * требуют уточнения. В Kotlin попадают только разобранные целые и операции.
  * До четырёх шагов на функцию и три цифры на число.
  */
-internal class IntChain private constructor(private val steps: List<Step>) {
-    private enum class Op { ADD, SUBTRACT, MULTIPLY, CLAMP }
+internal class IntChain private constructor(val steps: List<Step>) {
+    enum class Op { ADD, SUBTRACT, MULTIPLY, CLAMP }
 
-    private data class Step(val op: Op, val n: Int, val high: Int = n) {
+    data class Step(val op: Op, val n: Int, val high: Int = n) {
         fun describe() = when (op) {
             Op.ADD -> "прибавить $n"
             Op.SUBTRACT -> "вычесть $n"
@@ -63,10 +63,11 @@ internal class IntChain private constructor(private val steps: List<Step>) {
     fun examples(): FirstDraft.Preset {
         fun example(x: Int) = "$x → " + apply(x)
         val inputs = if (steps.any { it.op == Op.CLAMP }) listOf(3, 0, -1000, 1000) else listOf(3, 0)
-        return FirstDraft.Preset(inputs.joinToString(", ", transform = ::example), example(-7), code)
+        return FirstDraft.Preset(inputs.joinToString(", ", transform = ::example), example(CONTROL_INPUT), code)
     }
 
     companion object {
+        const val CONTROL_INPUT = -7
         private val lead = setOf("в", "кузнице", "кузница", "мне", "бы", "такую", "такая", "я", "хочу",
             "нужна", "напиши", "создай", "сделай", "функция", "функцию", "которая", "чтобы", "пожалуйста",
             "простую", "простая", "сначала", "сперва", "kotlin")
@@ -118,6 +119,8 @@ internal class IntChain private constructor(private val steps: List<Step>) {
             if (steps.isEmpty()) steps += Step(Op.MULTIPLY, 1)
             return IntChain(steps)
         }
+
+        fun forChecks(goal: String) = read(goal, 1..limit)
 
         fun segment(goal: String) = read(goal, 1..4)?.let(::IntChain)
 

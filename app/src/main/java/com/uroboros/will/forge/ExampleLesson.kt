@@ -22,14 +22,13 @@ internal class ExampleLesson private constructor(
     private val scope = ForgeIntake.checklistRef("int-v1\n$revision\n${spec.goal}")
     private var book: LessonBook? = null
     private var selected: LessonEdit? = null
-    private val all = spec.examples + spec.controls
     private var original: String? = null
     private var suggestion: String? = null
     private var pending: LessonEdit? = null
     private var byPattern = false
-    // Повтор уже проверялся на скрытых входах. Его нельзя считать прогнозом контроля.
-    private var inspected: String? = null
-    fun prechecked(code: String) = inspected == code
+    // Урок мог встречать этот контроль в прошлой задаче. Зеркало
+    // воздерживается от прогноза даже при другом входе в этом прогоне.
+    fun reused(code: String) = applied && suggestion == code
     private var applied = false
     private var allowLearning = false
     private var status: String? = null
@@ -68,8 +67,7 @@ internal class ExampleLesson private constructor(
             val revised = code.replaceRange(requireNotNull(part).range, row.number)
             if (exact) require(row.after == ForgeIntake.checklistRef(revised))
             else require(row.fixedPattern == pattern(revised))
-            inspected = revised
-            val now = IntExamples.check(revised, all) ?: return
+            val now = IntExamples.check(revised, spec.examples) ?: return
             selected = row
             if (now.failures.isNotEmpty()) {
                 revoke("новый контрпример")

@@ -191,6 +191,11 @@ object ForgeRun {
                     else -> "Первый черновик собран локально без запроса модели"
                 }
             ))
+            if (local != null && spec is IntExamples.Spec) {
+                TestStrength.score(spec.goal, spec.examples)?.let { score ->
+                    report = report.copy(samples = report.samples + score.describe())
+                }
+            }
             onReport(report)
         }
         if (coreOrder != null) {
@@ -267,13 +272,15 @@ object ForgeRun {
                     samples = report.samples + (if (stages == null) emptyList() else
                         listOf("Проверено частей: ${stages.count}, промежуточные значения совпали на ${checked.total} входах")) +
                         "Попытка ${report.attempts} · ${checked.describe()}")
-                if (spec.controlCount > 0 && (!searchRepair || checked.firstError == null)) {
+                // Контроль видит только завершённый кандидат. Расхождение
+                // на открытых примерах ведёт к ремонту без чтения ответа контроля.
+                if (spec.controlCount > 0 && checked.firstError == null) {
                     val held = verify(true)
                         ?: return finish(Stop.SAMPLES, "Контроль не проверен. Выражение не определено на входе.")
                     report = report.copy(controlMatches = held.matched,
                         samples = report.samples + "Попытка ${report.attempts} · скрытый контроль ${held.matched}/${held.total}")
                     // При утечке контрольной пары в запрос она перестанет быть независимой.
-                    if (checked.firstError == null && held.firstError != null)
+                    if (held.firstError != null)
                         return finish(Stop.SAMPLES, "Примеры совпали, скрытый контроль не пройден. " +
                             held.firstError)
                 }

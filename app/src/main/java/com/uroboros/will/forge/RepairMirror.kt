@@ -10,14 +10,14 @@ internal data class RepairMirror(val basis: Basis, val build: Boolean?, val cont
         FRAGMENTS("связка фрагментов на открытых примерах"),
         PROTOTYPE("прошлая сборка похожей функции"),
         PUBLIC("открытые примеры"),
-        LESSON("повтор урока, контроль уже известен"),
+        LESSON("повтор урока, независимость прогноза не гарантирована"),
         NONE("недостаточно данных"),
     }
 
     companion object {
         fun forecast(previousBuild: Boolean?, publicPassed: Boolean, hasControl: Boolean,
-                     prechecked: Boolean): RepairMirror = when {
-            prechecked -> RepairMirror(Basis.LESSON, true, null)
+                     reused: Boolean): RepairMirror = when {
+            reused -> RepairMirror(Basis.LESSON, true, null)
             publicPassed -> RepairMirror(Basis.PUBLIC, true, true.takeIf { hasControl })
             previousBuild != null -> RepairMirror(Basis.PROTOTYPE, previousBuild, null)
             else -> RepairMirror(Basis.NONE, null, null)

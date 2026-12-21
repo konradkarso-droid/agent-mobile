@@ -538,6 +538,21 @@ internal class ForgeArchive private constructor(val dir: File) {
         append("Последняя испытанная попытка: " + (lastTested().takeIf { it > 0 }?.toString() ?: "нет"))
     }
 
+    /** Последний испытанный одиночный файл мог провалить контроль.
+     * Это диагностическая запись, даже если компилятор принял исходник. */
+    private fun controlAllows(meta: JSONObject, row: JSONObject, code: String): Boolean {
+        if (dir.parentFile?.name != ForgeAdmission.TASK_ORDER) return true
+        val spec = TaskExamples.parse(File(dir, "task.txt").readText()) ?: return false
+        if (spec.controlCount == 0) return !row.has("controlCases")
+        if (!row.isNull("stop") || !row.optBoolean("compiled") ||
+            row.optInt("expressionCases") != spec.count || row.optInt("expressionMatches") != spec.count ||
+            row.optInt("controlCases") != spec.controlCount || row.optInt("controlMatches") != spec.controlCount)
+            return false
+        // У составных планов своя повторная проверка всех частей.
+        if (meta.has("fragments") || meta.has("stages")) return true
+        return spec.check(code, false)?.matched == spec.count && spec.check(code, true)?.matched == spec.controlCount
+    }
+
     fun canExport(): Boolean {
         if (isLinked) return try {
             val main = File(dir, "final.kt").readText()
@@ -551,6 +566,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             val row = json("report.json")
             val meta = json("run.json")
             val code = File(dir, "final.kt").readText()
+            if (!controlAllows(meta, row, code)) return false
             if (isModule(meta, row, code)) {
                 moduleFiles(meta, row, code)
                 true
@@ -572,6 +588,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         val code = File(dir, "final.kt").readText()
         check(code == File(dir, "draft-$n.kt").readText() &&
             ForgeIntake.checklistRef(code) == row.getString("finalHash")) { "Черновик повреждён" }
+        check(controlAllows(meta, row, code)) { "Нет подтверждения примеров и контроля" }
         val change = if (isFileRepair) checkNotNull(verifiedChange(meta, row, code)) {
             "Копия не прошла проверку или архив повреждён"
         } else null

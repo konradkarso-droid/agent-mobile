@@ -61,11 +61,11 @@ internal class KotlinModule private constructor(
             return subject.containsMatchIn(text) || layout.containsMatchIn(text) || suffix.containsMatchIn(text)
         }
 
-        private fun calculation(text: String) = text.replace(suffix, "").replace(layout, "")
+        fun calculation(text: String) = fold(text).replace(suffix, "").replace(layout, "")
             .replace(" ,", ",").replace(spaces, " ").trim().replace(subject, "")
 
         fun examples(goal: String): FirstDraft.Preset? {
-            val action = calculation(fold(goal))
+            val action = calculation(goal)
             return FunctionGraph.parse(action)?.examples() ?: IntChain.parse(action)?.examples()
                 ?: IntChain.longExamples(action)
         }

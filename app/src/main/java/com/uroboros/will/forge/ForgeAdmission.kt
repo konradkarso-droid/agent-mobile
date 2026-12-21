@@ -145,6 +145,10 @@ internal object ForgeAdmission {
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
         if (id == TASK_ORDER) {
             val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task, fragments = available)
+            if (spec is IntExamples.Spec) {
+                val conflict = TestStrength.conflict(spec.goal, spec.examples)
+                require(conflict == null) { conflict.orEmpty() }
+            }
             if (spec != null && KotlinModule.requested(spec.goal))
                 require(input.module != null) { KotlinModule.LIMIT }
             if (spec != null && (ExampleSearch.requested(spec.goal) || input.stages != null)) {
