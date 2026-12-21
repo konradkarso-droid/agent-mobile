@@ -13,6 +13,12 @@ _HEAD = {
     "python": rf"def[ \t]+(?P<name>{_NAME})\s*\(\s*(?P<arg>{_NAME})\s*:\s*(?P<t>str|bool)"
               r"\s*\)\s*->\s*(?P=t)\s*:\s*return[ \t]+",
 }
+_PAIR_HEAD = {
+    "kotlin": rf"fun[ \t]+(?P<name>{_NAME})\s*\(\s*(?P<arg>{_NAME})\s*:\s*String\s*,"
+              rf"\s*(?P<other>{_NAME})\s*:\s*String\s*\)\s*:\s*(?P<t>String|Boolean)\s*=\s*",
+    "python": rf"def[ \t]+(?P<name>{_NAME})\s*\(\s*(?P<arg>{_NAME})\s*:\s*str\s*,"
+              rf"\s*(?P<other>{_NAME})\s*:\s*str\s*\)\s*->\s*(?P<t>str|bool)\s*:\s*return[ \t]+",
+}
 
 
 def locate(examples, answers):
@@ -28,7 +34,41 @@ def locate(examples, answers):
 
 @dataclass(frozen=True)
 class Question:
-    value: str
+    inputs: tuple[str, ...]
+
+
+# Общие выражения для Kotlin и Python. В шаблон подставляются только имена параметров.
+_RULES = {
+    str: (("{0}", lambda a, b: a), ("{1}", lambda a, b: b)),
+    bool: (("{0} == {1}", lambda a, b: a == b),
+           ("{0} != {1}", lambda a, b: a != b),
+           ('{0} == ""', lambda a, b: a == ""),
+           ('{0} != ""', lambda a, b: a != ""),
+           ('{1} == ""', lambda a, b: b == ""),
+           ('{1} != ""', lambda a, b: b != "")),
+}
+
+
+def pair(examples):
+    kind = type(examples[0][1])
+    if any(len(row) != 2 or any(type(v) is not str for v in row) or type(answer) is not kind
+           for row, answer in examples):
+        return None
+    options = [(pattern, rule) for pattern, rule in _RULES.get(kind, ())
+               if all(rule(*row) == answer for row, answer in examples)]
+    if len(options) == 1:
+        return options[0][0]
+    if not options or len(examples) >= 16:
+        return None
+    # Все сочетания равенства и пустоты. Максимизируем гарантированное число
+    # исключённых правил. Уже виденный вход даёт всем один ответ и нулевой выигрыш.
+    best, question = 0, None
+    for row in (("x", "y"), ("", "x"), ("x", ""), ("x", "x"), ("", "")):
+        answers = [rule(*row) for _, rule in options]
+        removed = len(options) - max(answers.count(v) for v in set(answers))
+        if removed > best:
+            best, question = removed, Question(row)
+    return question
 
 
 def frame(examples):
@@ -51,7 +91,7 @@ def frame(examples):
                 # Оставляем место для новой пары в контракте из 16 примеров.
                 if len(examples) >= 16:
                     return None
-                return Question("y" if anchor.startswith("x") else "x")
+                return Question(("y" if anchor.startswith("x") else "x",))
             result = left, right
     return result
 
@@ -74,27 +114,38 @@ def template(language, arg, left, right):
 
 
 def propose(language, name, source, examples):
-    if not examples or any(len(row) != 1 or type(row[0]) is not type(expected)
-                           for row, expected in examples):
+    if not examples or len(examples) > 16:
         return None
+    arity = len(examples[0][0])
+    if arity not in (1, 2):
+        return None
+    head = _HEAD if arity == 1 else _PAIR_HEAD
     code = source.decode("utf-8")
-    match = re.fullmatch(r"\ufeff?\s*" + _HEAD[language] + r"(?P<body>\S(?:[^\r\n]*\S)?)\s*", code)
+    match = re.fullmatch(r"\ufeff?\s*" + head[language] + r"(?P<body>\S(?:[^\r\n]*\S)?)\s*", code)
     if not match or match["name"] != name:
         return None
     # Комментарии в теле и многострочные выражения требуют отдельного редактора.
     if any(marker in match["body"] for marker in (("#", ";") if language == "python" else ("//", "/*", ";"))):
         return None
     arg = match["arg"]
-    if match["t"] in ("Boolean", "bool"):
-        if type(examples[0][1]) is not bool:
+    kind = bool if match["t"] in ("Boolean", "bool") else str
+    if any(len(row) != arity or type(answer) is not kind for row, answer in examples):
+        return None
+    if arity == 2:
+        if arg == match["other"]:
             return None
+        pattern = pair(examples)
+        if pattern is None or isinstance(pattern, Question):
+            return pattern
+        expression = pattern.format(arg, match["other"])
+    elif any(type(row[0]) is not kind for row, _ in examples):
+        return None
+    elif kind is bool:
         invert = {value != expected for (value,), expected in examples}
         if len(invert) != 1:
             return None
         expression = (("!" if language == "kotlin" else "not ") if invert.pop() else "") + arg
     else:
-        if type(examples[0][1]) is not str:
-            return None
         parts = frame(examples)
         if parts is None or isinstance(parts, Question):
             return parts

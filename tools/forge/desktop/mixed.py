@@ -32,6 +32,11 @@ def cases(snapshot, contract_hash, control):
     examples = spec["examples"] + control["examples"]
     if len(set(tuple(row) for row, _ in examples)) != len(examples):
         raise ValueError("Повтор открытого входа")
+    limits(spec, sources, examples)
+    return examples
+
+
+def limits(spec, sources, examples):
     if len(spec["inputs"]) > 4 or any(isinstance(v, str) and len(v.encode()) > 1024
                                        for row, answer in examples for v in row + [answer]):
         raise ValueError("Превышен размер примера")
@@ -40,7 +45,29 @@ def cases(snapshot, contract_hash, control):
         if (len(sources[target["path"]]) > 8192
                 or not re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]{0,127}", target["name"])):
             raise ValueError("Функция вне поддерживаемых границ")
-    return examples
+
+
+def clarify(manifest, contract):
+    """Только открытые требования. Без разбора функций, чтения контроля и исполнения."""
+    snapshot = project.read_snapshot(manifest, contract)
+    name, files, sources, spec = snapshot
+    _, revision = project.describe(name, files, sources)
+    if revision != spec["revision"]:
+        return dict(status="stale")
+    visible = spec["examples"]
+    limits(spec, sources, visible)
+    if spec["inputs"] == ["text", "text"]:
+        choice = mixed_repair.pair(visible)
+    elif spec["inputs"] == ["text"] and spec["output"] == "text":
+        choice = mixed_repair.frame(visible)
+    else:
+        choice = None
+    if snapshot != project.read_snapshot(manifest, contract):
+        return dict(status="stale")
+    if isinstance(choice, mixed_repair.Question):
+        return dict(status="needs_example", revision=revision,
+                    question=dict(inputs=list(choice.inputs), output=spec["output"]))
+    return dict(status="no_question", revision=revision)
 
 
 def command(boundary, path, language):
@@ -153,7 +180,7 @@ def attempt(boundary, snapshot, examples):
     if isinstance(replacement, mixed_repair.Question):
         # Только открытый вход. До уточнения не исполняем ни один из вариантов.
         return dict(status="stopped", reason="needs_example",
-                    question=dict(inputs=[replacement.value], output=spec["output"]), **info)
+                    question=dict(inputs=list(replacement.inputs), output=spec["output"]), **info)
     if replacement is None:
         return dict(status="stopped", reason="no_unique_edit", **info)
     updated = {**sources, path: replacement}
@@ -200,19 +227,30 @@ def check(root, manifest, contract, controls, *, repair=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stand", type=Path)
+    parser.add_argument("stand", type=Path, nargs="?")
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--contract", required=True)
-    parser.add_argument("--controls", type=Path, required=True)
+    parser.add_argument("--controls", type=Path)
+    parser.add_argument("--clarify", action="store_true", help="Задать вопрос до запуска стенда по открытым примерам")
     parser.add_argument("--repair", action="store_true", help="Предложить одну проверенную правку без записи в проект")
     args = parser.parse_args()
+    if args.clarify:
+        if args.repair or args.controls or args.stand:
+            parser.error("--clarify принимает только описание проекта и --contract")
+    elif not args.controls or not args.stand:
+        parser.error("Для проверки нужны стенд и --controls")
     try:
-        report = check(args.stand, args.manifest, args.contract, args.controls, repair=args.repair)
+        if args.clarify:
+            report = clarify(args.manifest, args.contract)
+        else:
+            report = check(args.stand, args.manifest, args.contract, args.controls, repair=args.repair)
     except subprocess.TimeoutExpired:
         report = dict(status="timeout")
     except (ValueError, OSError, RuntimeError):
         report = dict(status="rejected")
     print(json.dumps(report))
+    if args.clarify:
+        return 0 if report["status"] in ("needs_example", "no_question") else 1
     return 0 if report["status"] == "passed" else 1
 
 

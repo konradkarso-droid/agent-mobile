@@ -2,6 +2,9 @@
 
 import json
 from pathlib import Path
+import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -39,14 +42,96 @@ class EditTest(unittest.TestCase):
                 rows = [[[x], "[" + pad + x + "]"] for x in ("", repeated, repeated * 2)]
                 question = edit.frame(rows)
                 self.assertIsInstance(question, edit.Question)
-                self.assertNotIn(question.value, [row[0][0] for row in rows])
+                self.assertNotIn(question.inputs[0], [row[0][0] for row in rows])
                 for i in range(count + 1):
                     left, right = "[" + pad[:i], pad[i:] + "]"
-                    answer = left + question.value + right
-                    self.assertEqual(edit.frame(rows + [[[question.value], answer]]), (left, right))
+                    answer = left + question.inputs[0] + right
+                    self.assertEqual(edit.frame(rows + [[[question.inputs[0]], answer]]), (left, right))
 
     def test_limit_no_slot_for_question(self):
         self.assertIsNone(edit.frame([[["a" * i], "a" * (i + 1)] for i in range(16)]))
+
+    def test_pair_rules_from_every_start(self):
+        # Ожидания заданы отдельно от таблицы правил. Каждый вход по очереди первый.
+        rows = [["x", "y"], ["", "x"], ["x", ""], ["x", "x"], ["", ""]]
+        for expression, answers in (
+            ("a", ["x", "", "x", "x", ""]),
+            ("b", ["y", "x", "", "x", ""]),
+            ("a == b", [False, False, False, True, True]),
+            ("a != b", [True, True, True, False, False]),
+            ('a == ""', [False, True, False, False, True]),
+            ('a != ""', [True, False, True, True, False]),
+            ('b == ""', [False, False, True, False, True]),
+            ('b != ""', [True, True, False, True, False]),
+        ):
+            boolean = type(answers[0]) is bool
+            for first in range(len(rows)):
+                visible = [[rows[first], answers[first]]]
+                while isinstance(question := edit.pair(visible), edit.Question):
+                    row = list(question.inputs)
+                    self.assertNotIn(row, [r for r, _ in visible])
+                    visible.append([row, answers[rows.index(row)]])
+                    self.assertLessEqual(len(visible), 3 if boolean else 2)
+                for language, header in (
+                    ("python", "def f(a: str, b: str) -> " + ("bool" if boolean else "str") + ":\r\n    return "),
+                    ("kotlin", "fun f(a: String, b: String): " + ("Boolean" if boolean else "String") + " = "),
+                ):
+                    old = ("False" if language == "python" else "false") if boolean else '"?"'
+                    source = (header + old + "  \r\n").encode()
+                    updated = edit.propose(language, "f", source, visible)
+                    self.assertEqual(updated, (header + expression + "  \r\n").encode())
+                    self.assertIsNone(edit.propose(language, "f", updated, visible))
+                    if language == "python":
+                        mixed_worker.python_tree(updated.decode(), "f")
+
+    def test_pair_limits_and_conflicts(self):
+        src = b'def f(a: str, b: str) -> str:\n    return "?"'
+        for rows in ([[["a", "b"], "c"]], [[["a", "b"], "a"], [["y", "x"], "x"]],
+                     [[["a", True], "a"]], [[["a", "a"], True]],
+                     [[[str(i), str(i)], str(i)] for i in range(16)]):
+            self.assertIsNone(edit.propose("python", "f", src, rows))
+        for bad in (src.replace(b"b: str", b"b: bool"), src.replace(b"b:", b"a:"),
+                    src + b" # keep", src + b"\n    pass"):
+            self.assertIsNone(edit.propose("python", "f", bad, [[["a", "b"], "a"]]))
+
+    def test_clarify_command_without_stand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "project"
+            shutil.copytree(project.HERE / "example", root)
+            path = root / "contract.json"
+            spec = json.loads(path.read_bytes())
+            spec["examples"] = [[["a"], "aa"], [["aa"], "aaa"]]
+            path.write_text(json.dumps(spec))
+            cmd = [sys.executable, "-B", str(project.HERE / "mixed.py"), "--clarify",
+                   str(root / "project.json"), "--contract", path.name]
+            result = json.loads(subprocess.check_output(cmd))
+            self.assertEqual(result["status"], "needs_example")
+            self.assertEqual(result["question"], dict(inputs=["x"], output="text"))
+            for flags in (["--repair"], ["--controls", "hidden.json"]):
+                self.assertEqual(subprocess.run(cmd + flags, capture_output=True).returncode, 2)
+            (root / "greeting.py").write_text("")
+            stale = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(stale.returncode, 1)
+            self.assertEqual(json.loads(stale.stdout), dict(status="stale"))
+
+    def test_preflight_has_no_access_to_controls_or_executors(self):
+        manifest = project.HERE / "example/project.json"
+        snapshot = project.read_snapshot(manifest, "contract.json")
+        spec = snapshot[-1]
+        spec.update(inputs=["text", "text"], output="boolean", examples=[[["a", "a"], True]])
+        with patch("project.read_snapshot", return_value=snapshot), \
+                patch("mixed.read_controls", side_effect=AssertionError), \
+                patch("project.inspect_snapshot", side_effect=AssertionError), \
+                patch("mixed.execute", side_effect=AssertionError):
+            for expected, answer in ((["x", "y"], True), (["", "x"], True)):
+                result = mixed.clarify(manifest, "contract.json")
+                self.assertEqual(result["status"], "needs_example")
+                self.assertEqual(result["question"], dict(inputs=expected, output="boolean"))
+                self.assertNotIn("repair", result)
+                spec["examples"].append([expected, answer])
+            self.assertEqual(mixed.clarify(manifest, "contract.json")["status"], "no_question")
+            spec["revision"] = "0" * 64
+            self.assertEqual(mixed.clarify(manifest, "contract.json"), dict(status="stale"))
 
     def test_literals(self):
         literal = '{f()} " $x \\ \n'
