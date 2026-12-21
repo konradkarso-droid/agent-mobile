@@ -933,11 +933,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun showStudy() {
         if (!presenceLock.isUnlocked || !boardVisible) return
-        val previous = study.results()
+        lifecycleScope.launch {
+            val previous = try { study.results() } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Не удалось прочитать отчёты"
+            }
+            if (presenceLock.isUnlocked && boardVisible) showStudyDialog(previous)
+        }
+    }
+
+    private fun showStudyDialog(previous: String) {
         val running = study.active()
         val plan = "1. Проверю до 128 завершённых прогнозов Зеркала. Могли ли они сбыться?\n" +
             "2. Поищу открытый вопрос в последних 96 ходах приложения. Для одного вопроса изучу до шести сохранённых страниц.\n" +
-            "3. Сохраню два местных отчёта, включая вопрос и найденные выдержки.\n\n" +
+            "3. Выберу одну связь из трёх последних ночей. Поищу обе темы в другой записи среди 192 записей экрана.\n" +
+            "Сохраню вопрос и выдержки. Для сна сохраню только номера записей и ночи.\n\n" +
             "Без сети, Telegram и вызова Falcon. В свободное время в зоне нормы. Разрешение на сутки для одного цикла."
         val dialog = AlertDialog.Builder(this).setTitle("Исследования · ${study.status()}")
             .setMessage(listOf(previous, if (running) "" else plan).filter { it.isNotBlank() }.joinToString("\n\n"))

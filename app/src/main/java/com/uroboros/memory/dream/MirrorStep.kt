@@ -28,6 +28,7 @@ import kotlinx.coroutines.ensureActive
  * сохраняется. Ответ, оборванный сторожем, — не ответ: вариантов нет.
  */
 object MirrorStep {
+    private val pending = MirrorPending()
 
     /**
      * Потолок выдачи. Объявленное число, не подобранное: три коротких варианта
@@ -48,9 +49,10 @@ object MirrorStep {
         engine: LlmEngine,
         nightAt: Long,
         talk: ConversationTurns.LastTalk?,
+        automatic: Boolean,
         whyNot: () -> String?,
     ): String = try {
-        attempt(db, engine, nightAt, talk, whyNot)
+        attempt(db, engine, nightAt, talk, automatic, whyNot)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (t: Throwable) {
@@ -62,6 +64,7 @@ object MirrorStep {
         engine: LlmEngine,
         nightAt: Long,
         talk: ConversationTurns.LastTalk?,
+        automatic: Boolean,
         whyNot: () -> String?,
     ): String {
         if (talk == null) return Mirror.silentOutcome("лента пуста, архив ленты не прочитался")
@@ -71,9 +74,16 @@ object MirrorStep {
         }
         whyNot()?.let { return Mirror.silentOutcome(it) }
 
+        val key = pending.key(request, talk.turns.lastOrNull()?.at)
+        if (pending.waiting(key, nightAt, automatic) { db.mirrorDao().awaitingFirstReply(it) }) {
+            return Mirror.silentOutcome("разговор прежний, прошлый прогноз ждёт первой реплики")
+        }
+
         fun failed(reason: String) =
             Mirror.lookedOutcome(request.fromTurn, request.toTurn, 0, reason, request.archiveIndex)
 
+        currentCoroutineContext().ensureActive()
+        whyNot()?.let { return Mirror.silentOutcome(it) }
         val answer = try {
             EngineJudgeLlm(engine, ANSWER_TOKENS).answer(Mirror.SYSTEM, request.text)
         } catch (broken: JudgeGenerationException) {
@@ -112,6 +122,9 @@ object MirrorStep {
                 )
             }
         )
+        pending.recorded(key, nightAt, variants.any {
+            Mirror.check(it, request.excludedStems, 0, it)?.fulfilledWords != null
+        })
         return looked()
     }
 }

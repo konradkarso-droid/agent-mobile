@@ -17,16 +17,18 @@ internal object LocalStudy {
     const val PAGES = 6
     const val CHARS = 6000
 
-    enum class Step { MIRROR, GAP }
+    enum class Step { MIRROR, GAP, DREAM }
 
-    fun next(start: Long, now: Long, mirrorDone: Boolean, gapDone: Boolean): Step? = when {
+    fun next(start: Long, now: Long, mirrorDone: Boolean, gapDone: Boolean, dreamDue: Boolean = false): Step? = when {
         start <= 0 || now < start || now - start >= TERM -> null
         !mirrorDone -> Step.MIRROR
         !gapDone -> Step.GAP
+        dreamDue -> Step.DREAM
         else -> null
     }
 
-    data class Score(val closed: Int, val impossible: Int, val hits: Int, val inconsistent: Int) {
+    data class Score(val closed: Int, val impossible: Int, val hits: Int, val inconsistent: Int,
+                     val replyEvents: Int = hits) {
         fun report(): String = buildString {
             appendLine("Мог ли каждый прогноз Зеркала сбыться по правилу проверки?")
             if (closed == 0) {
@@ -34,6 +36,8 @@ internal object LocalStudy {
                 return@buildString
             }
             appendLine("Завершено $closed. Совпадений $hits. Повтор собственного текста не прошли $impossible.")
+            if (hits > 0) appendLine("Разных моментов ответа с совпадением $replyEvents. " +
+                "Совпадения из одной реплики учитываю вместе.")
             when {
                 inconsistent > 0 -> append("Есть расхождения с сохранённым итогом ($inconsistent). Проверьте версию правила.")
                 impossible > 0 -> append("Для части вариантов не хватает новых основ даже при дословном повторе. " +
@@ -49,19 +53,20 @@ internal object LocalStudy {
         var closed = 0
         var impossible = 0
         var hits = 0
+        val events = mutableSetOf<Long>()
         var inconsistent = 0
         for (row in rows.take(VARIANTS)) {
             val hit = row.fulfilledAt != null
             if (!hit && row.repliesSeen < Mirror.CHECK_WINDOW) continue
             closed++
-            if (hit) hits++
+            row.fulfilledAt?.let { hits++; events.add(it) }
             val replay = Mirror.check(row.text, Mirror.splitStems(row.excludedStems), 0, row.text)
             if (replay?.fulfilledWords == null) {
                 impossible++
                 if (hit) inconsistent++
             }
         }
-        return Score(closed, impossible, hits, inconsistent)
+        return Score(closed, impossible, hits, inconsistent, events.size)
     }
 
     data class Topic(val question: String, val subject: Set<String>, val terms: List<String>)

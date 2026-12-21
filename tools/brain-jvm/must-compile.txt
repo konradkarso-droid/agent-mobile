@@ -57,6 +57,7 @@ gate/store/GateDao.kt
 gate/store/GateRows.kt
 initiative/CuriositySource.kt
 initiative/DeskInitiative.kt
+initiative/DreamStudy.kt
 initiative/FirstOfSources.kt
 initiative/ForgeInitiative.kt
 initiative/GapCuriosity.kt
@@ -161,6 +162,7 @@ memory/dream/Gaps.kt
 memory/dream/Mirror.kt
 memory/dream/MirrorChecker.kt
 memory/dream/MirrorDao.kt
+memory/dream/MirrorPending.kt
 memory/dream/MirrorVariant.kt
 memory/dream/MirrorVariantRow.kt
 memory/dream/NightSteps.kt

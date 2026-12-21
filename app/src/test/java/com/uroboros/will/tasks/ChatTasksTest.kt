@@ -361,14 +361,14 @@ class ChatTasksTest {
 
     @Test fun correctionsNeedRepeatedEvidenceAndIgnoreWatchdogCuts() {
         val history = JSONArray()
-        TaskReview.record(history, "a", "memory", "missing")
-        TaskReview.record(history, "a", "memory", "missing")
-        TaskReview.record(history, "b", "watchdog", "cut")
-        assertEquals("", TaskReview.hint(history))
-        TaskReview.record(history, "c", "memory", "missing")
-        assertTrue(TaskReview.hint(history).contains("2 из 2"))
-        repeat(TaskReview.WINDOW) { TaskReview.record(history, "ok-$it", "memory", "ok") }
+        TaskReview.record(history, "a", "memory", "missing", "a", "model")
+        TaskReview.record(history, "a", "memory", "missing", "a", "model")
+        TaskReview.record(history, "b", "watchdog", "cut", "b", "model")
+        assertNull(TaskReview.select(history, "next", "model", false))
+        TaskReview.record(history, "c", "memory", "missing", "c", "model")
+        assertEquals("memory", TaskReview.select(history, "next", "model", false))
+        repeat(TaskReview.WINDOW) { TaskReview.record(history, "ok-$it", "memory", "ok", "ok-$it", "model") }
         assertEquals(TaskReview.WINDOW, history.length())
-        assertEquals("", TaskReview.hint(history))
+        assertNull(TaskReview.select(history, "next", "model", false))
     }
 }
