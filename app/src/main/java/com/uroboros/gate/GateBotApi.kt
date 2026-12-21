@@ -211,13 +211,46 @@ object GateBotApi {
     }
 
     /**
-     * Скачивать ли файл сообщения: только то, что [GateTelegram.incoming] может
-     * пустить во врата, и не больше предела размера врат. Остальное не
-     * скачивается — отказ скажет [GateTelegram.incoming] без файла.
+     * Допуск обычных документов и звука до getFile. Служебный путь [needsFile] отделён.
+     * Для чтения вложения нужны координаты Telegram. Имя в разговоре,
+     * прежняя переписка и подпись пересылки из другой группы их не заменяют.
+     */
+    fun attachmentRefusal(m: Message, me: Me, ownerId: Long?): String? {
+        val sender = m.fromId
+        if (m.edited) return "правка сообщения"
+        if (sender == null || sender <= 0 || sender == me.id || m.fromIsBot || m.senderChatId != null)
+            return "нет личного отправителя"
+        if (m.privateChat || m.chatType == "private") {
+            return if (m.privateChat && m.chatType == "private" && m.chatId == sender && sender == ownerId)
+                null else "в личке принимаю вложения только от владельца"
+        }
+        if (m.chatType != "group" && m.chatType != "supergroup") return "неизвестный вид чата"
+        if (m.forwarded) return "пересланное сообщение в группе"
+        val reply = m.replyToMessageId
+        if (m.replyToFromId == me.id && reply != null && reply > 0 && !m.replyToTopicRoot &&
+            !(m.topicMessage && reply == m.threadId)) return null
+        val text = m.text.orEmpty()
+        val mentioned = m.entities.any { e ->
+            if (e.offset < 0 || e.length <= 0 || e.offset > text.length - e.length) return@any false
+            when (e.type) {
+                "text_mention" -> e.userId == me.id
+                "mention" -> !me.username.isNullOrBlank() &&
+                    text.substring(e.offset, e.offset + e.length).equals("@${me.username}", ignoreCase = true)
+                else -> false
+            }
+        }
+        return if (mentioned) null else "нет прямого ответа или упоминания бота в группе"
+    }
+
+    /**
+     * Только закрытая от чата ветка протокола (docs/protokol, §1). Первое
+     * знакомство не требует известного ключа. Имя файла произвольно.
+     * При неизвестном размере поток всё равно ограничен пределом конверта.
      */
     fun needsFile(m: Message, limits: GateIntake.Limits = GateIntake.Limits.DECLARED): Boolean =
-        !m.edited && m.senderChatId == null && m.fromId != null && m.privateChat &&
-            m.doc != null && GateTelegram.worthFetching(m.doc.size, limits.copy(maxBytes = maxOf(limits.maxBytes, limits.maxKonvertBytes)))
+        m.privateChat && m.chatType == "private" && m.fromIsBot && m.chatId > 0 && m.chatId == m.fromId &&
+            !m.edited && !m.forwarded && m.senderChatId == null && m.voice == null && m.audio == null &&
+            m.doc != null && (m.doc.size == null || m.doc.size in 1..maxOf(limits.maxBytes, limits.maxKonvertBytes))
 
     /** Путь файла из ответа `getFile`. */
     fun filePath(result: Any?): String? = TgJson.obj(result)?.let { TgJson.str(it["file_path"]) }

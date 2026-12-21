@@ -313,6 +313,27 @@ object GateLink {
         if (m.fromId != null && fromUsername != null) names[fromUsername.lowercase(Locale.ROOT)] = m.fromId
         GateClock.selfCheck(m.dateSec * 1000, System.currentTimeMillis(), GateTelegram.SERVER)?.let { note(it) }
         val doc = m.doc
+        if (doc != null || m.voice != null || m.audio != null) {
+            if (EmergencyStop.isActive() || com.uroboros.move.MoveState.holdReason(app) != null) {
+                note("Вложение не скачано — работа с файлами остановлена")
+                return
+            }
+            // Бот может впервые представиться. Даже файл с расширением txt
+            // здесь идёт только во Врата, без перехода к документам при отказе.
+            if (m.fromIsBot) {
+                if (doc != null && m.fromId != s.me.id && GateBotApi.needsFile(m))
+                    receiveForm(s, m, doc)
+                else note("Вложение не скачано — вне условий протокола Врат")
+                return
+            }
+            val ownerId = if (m.privateChat) ChatPrefs.owner(app)?.key?.let { GateTelegram.userId(it) } else null
+            val refusal = GateBotApi.attachmentRefusal(m, s.me, ownerId)
+            if (refusal != null) {
+                // Не связываем подпись пропущенного файла с прошлым документом чата.
+                note("Вложение не скачано — $refusal")
+                return
+            }
+        }
         if (doc == null) {
             // Звук без подписи слова чата не берут (gate.TgWords — «не текст»),
             // и ход тонул целиком. Строку ленте собирают приборы по байтам
@@ -328,52 +349,35 @@ object GateLink {
             return
         }
         val name = doc.name
-        val sender = m.fromId
-        var fetched: ByteArray? = null
-        val ordinary = name != null && ChatDocuments.format(name) != null && !m.edited &&
-            sender != null && !m.fromIsBot && m.senderChatId == null && !EmergencyStop.isActive() &&
-            (m.chatType in setOf("group", "supergroup") || (m.privateChat && ChatPrefs.owner(app)?.key == GateTelegram.userKey(sender)))
-        if (ordinary) {
-            val documentKey = ChatDocuments.scope(s.me.id, m.chatId, m.threadId.takeIf { m.topicMessage })
-            val bytes = try {
-                require((doc.size ?: 0) <= DocumentText.MAX_BYTES) { "Файл слишком велик" }
-                val contents = fetch(s, doc.fileId, DocumentText.MAX_BYTES)
-                if (com.uroboros.gate.GateWire.formOf(contents) == null) {
-                    check(!EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null) { "Работа с файлами остановлена" }
-                    ChatDocuments.attach(app, documentKey, requireNotNull(name), contents, "tg:user:$sender", m.messageId)
-                    null
-                } else contents
-            } catch (c: kotlinx.coroutines.CancellationException) {
-                throw c
-            } catch (e: Exception) {
-                note("Документ не принят: ${GateBotApi.scrub(e.message.orEmpty(), s.token)}")
-                return
-            }
-            if (bytes == null) {
-                note("Документ принят: $name")
-                // Сообщение с документом БЕЗ подписи прежде выпадало из ленты:
-                // слова чата не берут сообщение без текста, и ход терялся целиком
-                // (ARCHITECTURE.md §5: тихих потерь не бывает). Подпись есть —
-                // идёт как была; нет — идёт синтетический текст о вложении,
-                // чтобы лента и память знали, что документ пришёл.
-                val documentText = ChatDocuments.latest(app, documentKey)?.optString("text") ?: ""
-                val text = m.text?.takeIf { it.isNotBlank() }
-                    ?: "[Приложен документ «$name», ${documentText.length} знаков]"
-                ChatLink.heard(app, m.copy(doc = null, text = text), s.me)
-                return
-            }
-            fetched = bytes
+        if (name == null || ChatDocuments.format(name) == null) {
+            note("Вложение не скачано — для чата поддерживаются TXT и DOCX")
+            return
         }
-        var file: ByteArray? = null
-        if (GateBotApi.needsFile(m) && doc != null) {
-            file = try {
-                fetched ?: fetch(s, doc.fileId)
-            } catch (e: IOException) {
-                note("Не пакет: файл не скачан — ${e.message}")
-                return
-            }
-        } else if (doc != null && !GateTelegram.worthFetching(doc.size, KONVERT_LIMITS)) {
-            note("Не пакет: файл ${doc.size} Б больше предела врат — не скачан")
+        val documentKey = ChatDocuments.scope(s.me.id, m.chatId, m.threadId.takeIf { m.topicMessage })
+        try {
+            require((doc.size ?: 0) <= DocumentText.MAX_BYTES) { "Файл слишком велик" }
+            val contents = fetch(s, doc.fileId, DocumentText.MAX_BYTES)
+            require(com.uroboros.gate.GateWire.formOf(contents) == null) { "Форма Врат не является документом чата" }
+            check(!EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null) { "Работа с файлами остановлена" }
+            ChatDocuments.attach(app, documentKey, name, contents, "tg:user:${m.fromId}", m.messageId)
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            note("Документ не принят: ${GateBotApi.scrub(e.message.orEmpty(), s.token)}")
+            return
+        }
+        note("Документ принят: $name")
+        val documentText = ChatDocuments.latest(app, documentKey)?.optString("text") ?: ""
+        val text = m.text?.takeIf { it.isNotBlank() }
+            ?: "[Приложен документ «$name», ${documentText.length} знаков]"
+        ChatLink.heard(app, m.copy(doc = null, text = text), s.me)
+    }
+
+    private fun receiveForm(s: Session, m: GateBotApi.Message, doc: GateBotApi.Doc) {
+        val file = try {
+            fetch(s, doc.fileId, KONVERT_LIMITS.maxBytes)
+        } catch (e: IOException) {
+            note("Врата: файл не скачан — ${GateBotApi.scrub(e.message.orEmpty(), s.token)}")
             return
         }
         when (val inc = GateTelegram.incoming(m.toTg(file))) {
@@ -435,7 +439,7 @@ object GateLink {
         )
     }
 
-    private fun fetch(s: Session, fileId: String, limit: Int = KONVERT_LIMITS.maxBytes): ByteArray {
+    private fun fetch(s: Session, fileId: String, limit: Int): ByteArray {
         val path = when (val r = s.http.call(GateBotApi.getFileUrl(s.token, fileId))) {
             is GateBotApi.Reply.Error -> throw IOException("getFile: ${r.code} ${GateBotApi.scrub(r.description, s.token)}")
             is GateBotApi.Reply.Ok -> GateBotApi.filePath(r.result) ?: throw IOException("getFile: без пути")
