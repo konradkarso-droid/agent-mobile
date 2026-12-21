@@ -137,7 +137,7 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
-        var stages: StagePlan? = null
+        var stages: FunctionPlan? = null
         val selected = if (fileRepair) FileRepair.read(initialDraft, requireNotNull(spec)) else null
         if (fileRepair) report = report.copy(samples = listOf("Проверка выбранного файла без генерации"))
         val stageRepair = if (fileRepair && selected == null && spec != null) {
@@ -164,11 +164,11 @@ object ForgeRun {
                     "Используй целую арифметику, minOf, maxOf или coerceIn. Реши общее правило."
             }
             val search = if (preferLocal) ExampleSearch.from(spec, fragments = fragments) else null
-            stages = if (preferLocal) StagePlan.from(spec, search) else null
+            stages = if (preferLocal) FunctionPlan.from(spec, search) else null
             val local = when {
                 stages != null -> {
                     report = report.copy(attemptLimit = 1)
-                    if (!stages.matchesOpen(spec)) return finish(Stop.SAMPLES, "Цепочка не прошла предварительную проверку")
+                    if (!stages.matchesOpen(spec)) return finish(Stop.SAMPLES, "Части расчёта не прошли предварительную проверку")
                     stages.code
                 }
                 preferLocal -> FirstDraft.create(spec, search)

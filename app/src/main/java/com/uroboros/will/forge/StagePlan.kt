@@ -4,11 +4,11 @@ package com.uroboros.will.forge
  * встречного поиска. Произвольный Kotlin не читаем. */
 internal class StagePlan private constructor(
     private val parts: List<ExampleSearch.Program>, private val explicitSteps: Boolean,
-) {
+) : FunctionPlan {
     constructor(a: ExampleSearch.Program, b: ExampleSearch.Program) : this(listOf(a, b), false)
 
-    val count = parts.size
-    val description = parts.mapIndexed { i, part -> "${i + 1}) ${part.description}" }.joinToString(". ")
+    override val count = parts.size
+    override val description = parts.mapIndexed { i, part -> "${i + 1}) ${part.description}" }.joinToString(". ")
     private val names = parts.indices.map { i ->
         when (i) {
             0 -> "prepare"
@@ -21,15 +21,12 @@ internal class StagePlan private constructor(
         part.code.replaceFirst("fun transform(", "fun ${names[i]}(")
     }
     private val signature = parts.first().code.substringBefore(" = ") + " = "
-    val code = signature + names.fold(parts.first().parameter) { value, name -> "$name($value)" } +
+    override val code = signature + names.fold(parts.first().parameter) { value, name -> "$name($value)" } +
         helpers.joinToString("") { "\n\nprivate $it" }
-
-    fun matchesOpen(spec: TaskExamples) = spec.count >= 2 && spec.controlCount > 0 &&
-        check(code, spec, false)?.matched == spec.count
 
     /** При проверке границ вход очередной части задан планом. Даже если
      * последующий шаг обнулит результат, ошибку в середине пропустить нельзя. */
-    fun check(source: String, spec: TaskExamples, hidden: Boolean): TaskExamples.Result? {
+    override fun check(source: String, spec: TaskExamples, hidden: Boolean): TaskExamples.Result? {
         if (source != code || parts.any { it.type != spec.type }) return null
         val cases = examples(spec, hidden) ?: return null
         for (i in parts.indices) {

@@ -44,7 +44,7 @@ internal object ForgeAdmission {
         val designMd get() = intake.designMd
         val spec by lazy { task?.let(TaskExamples::parse) }
         val stages by lazy {
-            if (intake.orderId == TASK_ORDER) spec?.let { StagePlan.from(it, search) } else null
+            if (intake.orderId == TASK_ORDER) spec?.let { FunctionPlan.from(it, search) } else null
         }
         val stageRepair by lazy {
             if (intake.orderId != REPAIR_ORDER) null else spec?.let {

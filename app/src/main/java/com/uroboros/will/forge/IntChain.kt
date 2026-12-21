@@ -118,6 +118,8 @@ internal class IntChain private constructor(private val steps: List<Step>) {
             return IntChain(steps)
         }
 
+        fun segment(goal: String) = read(goal, 1..4)?.let(::IntChain)
+
         fun parse(goal: String) = read(goal, 2..4)?.let(::IntChain)
 
         // Объявленный предел на длину явной цепочки. Один шаг — одно
