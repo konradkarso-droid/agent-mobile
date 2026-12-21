@@ -104,6 +104,7 @@ object ForgeRun {
         author: (suspend (String, String) -> String?)? = null,
         fileRepair: Boolean = false,
         preferLocal: Boolean = false,
+        fragments: List<IntFragment> = emptyList(),
     ): ForgeReport {
         require((task == null) == (author == null))
         require(!fileRepair || task != null)
@@ -115,8 +116,9 @@ object ForgeRun {
             else ForgeGates.gates(designMd, auditMapJson, newFiles)
         val checkFold = coreOrder == LocalOrder.TEXT_FOLD || (coreOrder == null && textFoldStudy)
         val fits = fitsDraft(initialDraft)
+        val oneAttempt = (!fileRepair && fragments.isNotEmpty()) || coreOrder != null || (repair == null && author == null)
         var report = ForgeReport(refused, plan.orEmpty(), false, 0, emptyList(), if (fits) initialDraft else "",
-            attemptLimit = if (coreOrder != null || (repair == null && author == null)) 1 else ForgeRepair.MAX_ATTEMPTS)
+            attemptLimit = if (oneAttempt) 1 else ForgeRepair.MAX_ATTEMPTS)
         fun finish(stop: Stop? = null, reason: String? = null): ForgeReport {
             report = report.copy(stop = stop, stopReason = reason)
             onReport(report)
@@ -153,14 +155,20 @@ object ForgeRun {
                 else -> " Одна функция fun с одним параметром Int и результатом Int, тело через =, без импортов. " +
                     "Используй целую арифметику, minOf, maxOf или coerceIn. Реши общее правило."
             }
-            val local = if (preferLocal) FirstDraft.create(spec) else null
+            val search = if (preferLocal) ExampleSearch.from(spec, fragments = fragments) else null
+            val local = if (preferLocal) FirstDraft.create(spec, search) else null
+            if (fragments.isNotEmpty() && (local == null || search?.composition == null))
+                return finish(Stop.SAMPLES, "Не удалось повторить сборку из фрагментов")
             val first = local ?: ForgeRepair.code(author(instruction, spec.prompt))
             if (first != null && !fitsDraft(first)) return finish(Stop.SIZE, "первый ответ больше $MAX_DRAFT_BYTES байт")
             ForgeRepair.taskRejection(first)?.let { return finish(Stop.GENERATION, it) }
             candidate = checkNotNull(first)
             report = report.copy(draft = candidate, samples = listOf(
-                if (local == null) "Первый черновик получен от модели"
-                else "Первый черновик собран локально без запроса модели"
+                when {
+                    local == null -> "Первый черновик получен от модели"
+                    search?.composition != null -> "Собрал из двух проверенных фрагментов без модели · " + search.evidence()
+                    else -> "Первый черновик собран локально без запроса модели"
+                }
             ))
             onReport(report)
         }
@@ -236,6 +244,8 @@ object ForgeRun {
                 }
                 return finish()
             }
+            if (!fileRepair && fragments.isNotEmpty())
+                return finish(Stop.REPAIR_DISABLED, "Составной черновик не прошёл проверку, модель не вызываю")
             if (coreOrder != null) return if (mismatch != null) finish(Stop.SAMPLES, "После сборки обнаружено расхождение")
                 else finish(Stop.REPAIR_DISABLED, "Локальный заказ не вызывает модель")
             if ((mismatch != null || failure != null) && report.attempts >= ForgeRepair.MAX_ATTEMPTS)
@@ -248,7 +258,7 @@ object ForgeRun {
                     return finish(Stop.REPAIR_STOPPED, "Ошибка вне выбранной функции")
                 if (searchRepair && selected != null) {
                     val first = visible?.firstIndex
-                    val result = requireNotNull(ExampleSearch.from(spec, repair = true, first = first))
+                    val result = requireNotNull(ExampleSearch.from(spec, repair = true, first = first, fragments = fragments))
                     val priority = if (first == null) "" else " · ошибка исходника на примере №${first + 1}"
                     report = report.copy(samples = report.samples + result.evidence() +
                         "Сравнений после встречи ${result.comparisons}$priority")

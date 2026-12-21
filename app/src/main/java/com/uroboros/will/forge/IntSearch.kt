@@ -16,6 +16,8 @@ internal object IntSearch {
 
     private val ends = (-5..5).flatMap { listOf(End(it, false), End(it, true)) }
     private val probes = listOf(-10, 101, 0, 1, -1, 10, 50, -100, 100, -2, 2, 20)
+    fun questions(rows: List<IntExamples.Case>) = probes.asSequence().filter { x -> rows.none { it.input == x } }
+
     data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?, val comparisons: Int) {
         val decision get() = meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
@@ -54,7 +56,7 @@ internal object IntSearch {
                     right[j].apply(row.input * factors[i]) == row.expected
                 }
             },
-            inputs = probes.asSequence().filter { x -> rows.none { it.input == x } },
+            inputs = questions(rows),
             predict = { i, j, x -> right[j].apply(x * factors[i]) },
         )
         val pick = meeting.trial.selection

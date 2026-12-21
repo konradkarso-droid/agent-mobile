@@ -6,6 +6,7 @@ import com.uroboros.project.RepairStudy
 import com.uroboros.safety.SafetyZone
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.forge.ForgeWiring
+import com.uroboros.will.forge.FragmentBook
 import com.uroboros.will.forge.CodePrototype
 import com.uroboros.llm.LiveReadOrder
 import com.uroboros.llm.LayerRead
@@ -38,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -192,6 +194,13 @@ object ProcessObjects {
                 }
             }
         }
+        val fragments = FragmentBook()
+        processScope.launch(Dispatchers.IO) {
+            combine(watchdog.zone, watchdog.power) { _, _ -> canStudy() }.first { it }
+            val revision = runCatching { app.assets.open("forge-orders/revision").bufferedReader().use { it.readText().trim() } }
+                .getOrNull() ?: return@launch
+            fragments.refresh(app.filesDir, revision, ::canStudy)
+        }
         val forge = ForgeTask(processScope, watchdog, safeToWork = {
             !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&
                 watchdog.longRunBlockReason() == null
@@ -202,8 +211,14 @@ object ProcessObjects {
             app.assets.open("project.graph.gz").use(com.uroboros.project.GraphSnapshot::read).also {
                 check(canStudy()) { "Допуск отозван при чтении графа" }
             }
-        }) { request, cooled, observe ->
-            forgeWiring.runArchived(app.filesDir, request, cooled, observe)
+        }, fragments = { fragments.entries }) { request, cooled, observe ->
+            val result = forgeWiring.runArchived(app.filesDir, request, cooled, observe)
+            if (request.localFirst && request.participants.isEmpty() && result.stop == null && canStudy()) {
+                withContext(Dispatchers.IO) {
+                    request.intake.orderSha?.let { fragments.refresh(app.filesDir, it, ::canStudy) }
+                }
+            }
+            result
         }
         processScope.launch {
             EmergencyStop.active.collect { if (it) forge.stop() }

@@ -10,6 +10,7 @@ import com.uroboros.will.ToteResult
 import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeRun
+import com.uroboros.will.forge.IntFragment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -38,6 +39,7 @@ internal class ForgeTask(
     private val safeToWork: () -> Boolean,
     private val asset: (String) -> String,
     private val graph: (() -> com.uroboros.project.ProjectGraph)? = null,
+    private val fragments: () -> List<IntFragment> = { emptyList() },
     private val runForge: suspend (ForgeAdmission.Input, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
 ) {
     enum class Phase { IDLE, RUNNING, FINISHED, STOPPED }
@@ -71,14 +73,14 @@ internal class ForgeTask(
         }
     }
 
-    val dialogue = ForgeDialogue()
+    val dialogue = ForgeDialogue(fragments)
     private val mutableObservation = MutableStateFlow(Observation())
     val observation: StateFlow<Observation> = mutableObservation
     @Volatile private var job: Job? = null
 
     /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
     fun prepare(id: String, selected: String? = null, task: String? = null) =
-        ForgeAdmission.read(id, selected, task, graph, asset)
+        ForgeAdmission.read(id, selected, task, graph, asset, fragments())
 
     private fun refuse(reason: String): Boolean {
         mutableObservation.value = Observation(phase = Phase.STOPPED, reason = reason,

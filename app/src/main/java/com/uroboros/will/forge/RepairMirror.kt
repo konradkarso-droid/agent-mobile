@@ -1,11 +1,12 @@
 package com.uroboros.will.forge
 
 /**
- * Ожидание перед второй компиляцией. Один прогноз на один черновик.
+ * Ожидание перед компиляцией ремонта или составной функции. Один прогноз на один черновик.
  * Нет весов и счётчика побед. Проверка не меняет решение Кузницы.
  */
 internal data class RepairMirror(val basis: Basis, val build: Boolean?, val control: Boolean?) {
     enum class Basis(val label: String) {
+        FRAGMENTS("связка фрагментов на открытых примерах"),
         PROTOTYPE("прошлая сборка похожей функции"),
         PUBLIC("открытые примеры"),
         LESSON("повтор урока, контроль уже известен"),

@@ -1,0 +1,224 @@
+package com.uroboros.will.forge
+
+import com.uroboros.will.CompileResult
+import com.uroboros.will.tasks.ForgeDialogue
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.ZipInputStream
+
+class FragmentSearchTest {
+    @get:Rule val folder = TemporaryFolder()
+    private val revision = "a".repeat(40)
+    private val root = listOf(File("."), File("..")).first { File(it, "CHECKLIST.md").isFile }
+    private val first = "Напиши функцию, которая удваивает число и прибавляет 3"
+    private val second = "Напиши функцию, которая умножает число на 4 и вычитает 1"
+    private val pairs = "1 → 19, 3 → 35"
+    private val goal = "Напиши функцию по примерам"
+    private val task = "$goal\nПримеры: $pairs\nКонтроль: -7 → -45"
+    private val expected = "fun transform(n: Int): Int = ((((n * 2) + 3) * 4) - 1)"
+    private val ok = CompileResult.Success("")
+    private val wiring = ForgeWiring({ ok }, { _, _ -> error("вызов модели") })
+
+    private fun asset(name: String) = when (name) {
+        "revision" -> revision
+        "CHECKLIST.md" -> File(root, name).readText()
+        "audit.map" -> """"util/TextFold.kt":"L1","""
+        else -> File(root, "docs/orders/$name").readText()
+    }
+
+    private fun input(text: String, parts: List<IntFragment> = emptyList(), code: String? = null) =
+        ForgeAdmission.read(if (code == null) ForgeAdmission.TASK_ORDER else ForgeAdmission.REPAIR_ORDER,
+            code, text, null, ::asset, parts)
+
+    private suspend fun seed(goal: String) {
+        val ready = ForgeDialogue().receive(goal, true)!!
+        val r = wiring.runArchived(folder.root, input(ready.task!!), { true }) {}
+        assertNull(r.stop)
+    }
+
+    private fun load() = FragmentBook().apply { refresh(folder.root, revision) { true } }.entries
+
+    private fun parts(vararg goals: String) = goals.mapIndexed { i, text ->
+        IntFragment(i.toString(), revision, IntChain.parse(text)!!)
+    }
+
+    @Test fun archivedChainsSolveANewTaskWithoutCallingTheModel() = runBlocking {
+        assertTrue(runCatching { input(task) }.isFailure)
+        seed(first)
+        seed(second)
+        val library = load()
+        assertEquals(2, library.size)
+        val chat = ForgeDialogue { library }
+        assertTrue("фрагментов" in chat.receive("$goal: $pairs", true)!!.message)
+        val ready = chat.receive("-45", false)!!
+        assertEquals(task, ready.task)
+        val approved = input(ready.task!!, library)
+        assertTrue(approved.localFirst)
+        val compiler = ForgeWiring({ code ->
+            assertEquals(expected, code)
+            val dir = ForgeArchive.history(folder.root).single { File(it.dir, "forecast-1.json").isFile }.dir
+            assertFalse(File(dir, "result-1.json").exists())
+            assertEquals("FRAGMENTS", JSONObject(File(dir, "forecast-1.json").readText()).getString("basis"))
+            ok
+        }, { _, _ -> error("модель") })
+        val result = compiler.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(1, result.attempts)
+        assertEquals(1, result.attemptLimit)
+        assertEquals(1, result.controlMatches)
+        assertTrue("совпало" in result.mirror!!)
+        val entry = ForgeArchive.history(folder.root).single { File(it.dir, "forecast-1.json").isFile }
+        assertTrue(entry.canExport())
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            assertEquals("report.json", zip.nextEntry.name)
+            val receipt = zip.readBytes().decodeToString()
+            assertTrue(JSONObject(receipt).getBoolean("fragmentComposition"))
+            assertFalse(library.any { it.run in receipt })
+            assertEquals("final.kt", zip.nextEntry.name)
+            assertEquals(expected, zip.readBytes().decodeToString())
+        }
+        assertEquals(2, load().size)
+        val source = ForgeArchive.open(folder.root, ForgeAdmission.TASK_ORDER, library[0].run)
+        File(source.dir, "final.kt").appendText(" ")
+        assertEquals(1, load().size)
+        assertFalse(entry.canExport())
+        assertTrue(runCatching { entry.exportZip() }.isFailure)
+        assertTrue(runCatching { ForgeArchive.begin(folder.root, approved) }.isFailure)
+    }
+
+    @Test fun repairDoesNotTeachTheBookFromPrivateFiles() = runBlocking {
+        seed(first)
+        seed(second)
+        val library = load()
+        val original = "// file\nfun score(x: Int): Int = x\n"
+        val result = wiring.runArchived(folder.root, input(task, library, original), { true }) {}
+        assertNull(result.stop)
+        assertEquals(2, result.attempts)
+        assertEquals(original.replace("= x", "= ((((x * 2) + 3) * 4) - 1)"), result.draft)
+        val file = ForgeArchive.history(folder.root).single { it.isFileRepair }
+        assertTrue(file.canExport())
+        assertTrue(file.exportZip().isNotEmpty())
+        assertEquals(library.map { it.run }, load().map { it.run })
+    }
+
+    @Test fun disagreementAsksOnlyWhenBudgetRemains() {
+        val pool = parts("Умножь число на 6 и прибавь 1",
+            "Ограничь число от 0 до 100 и удвой результат", "Удвой число и прибавь 0")
+        fun search(rows: String) = ExampleSearch.from(TaskExamples.parse("$goal\nПримеры: $rows"), fragments = pool)!!
+        val split = search("0 → 2, 3 → 38")
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, split.decision)
+        assertEquals("-10", split.question)
+        assertNull(split.program)
+        assertNotNull(search("0 → 2, 3 → 38, -10 → 0").program)
+        val cut = search("1 → 14, 3 → 38")
+        assertEquals(ForgeCore.Decision.BUDGET, cut.decision)
+        assertEquals(ForgeCore.Profile.MOBILE.budget, cut.spent)
+        assertNull(cut.program)
+        assertNull(cut.question)
+        assertNull(search("1 → 5, 3 → 9").composition)
+        assertNull(search("1 → 5, 3 → 9, -10 → -17").composition)
+    }
+
+    @Test fun hiddenAnswerOnlyScoresTheProposalAndFailedCompositionCannotBeExported() = runBlocking {
+        seed(first)
+        seed(second)
+        val library = load()
+        val wrong = input(task.replace("-45", "-44"), library)
+        val report = wiring.runArchived(folder.root, wrong, { true }) {}
+        assertEquals(expected, report.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, report.stop)
+        assertEquals(0, report.controlMatches)
+        assertTrue("промах" in report.mirror!!)
+        val failed = ForgeWiring({ CompileResult.CompileFailure("", "e: X.kt:1:3 syntax error", 1) },
+            { _, _ -> error("модель") }).runArchived(folder.root, input(task, library), { true }) {}
+        assertEquals(1, failed.attempts)
+        assertNotNull(failed.stop)
+        for (entry in ForgeArchive.history(folder.root).filter { File(it.dir, "forecast-1.json").exists() }) {
+            assertFalse(entry.canExport())
+            assertTrue(runCatching { entry.exportZip() }.isFailure)
+        }
+        assertEquals(2, load().size)
+    }
+
+    @Test fun scopeAndEvidenceBoundThePool() = runBlocking {
+        seed(first)
+        seed(first)
+        assertEquals(1, load().size)
+        val cold = FragmentBook()
+        cold.refresh(folder.root, revision) { false }
+        assertTrue(cold.entries.isEmpty())
+        cold.refresh(folder.root, "b".repeat(40)) { true }
+        assertTrue(cold.entries.isEmpty())
+        seed(second)
+        seed("Удвой число и прибавь 9")
+        seed("Удвой число и вычти 1")
+        assertEquals(3, load().size)
+        for (entry in ForgeArchive.history(folder.root)) {
+            val file = File(entry.dir, "report.json")
+            file.writeText(JSONObject(file.readText()).put("controlMatches", 0).toString())
+        }
+        assertTrue(load().isEmpty())
+    }
+
+    @Test fun archivedRulesByExampleAlsoQualifyButModelAndFailedControlDoNot() = runBlocking {
+        val goal = "Напиши функцию по примерам\nПримеры: 1 → 5, 3 → 9, -10 → -17\nКонтроль: -7 → -11"
+        val mismatch = wiring.runArchived(folder.root, input(goal.replace("-11", "-12")), { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, mismatch.stop)
+        val model = ForgeWiring({ ok }, { _, _ -> "fun transform(n: Int): Int = ((n * 2) + 3)" })
+        val other = model.runArchived(folder.root, input(goal.replace("по примерам", "для счёта")), { true }) {}
+        assertNull(other.stop)
+        assertTrue(load().isEmpty())
+        val result = wiring.runArchived(folder.root, input(goal), { true }) {}
+        assertNull(result.stop)
+        assertEquals(result.draft, load().single().chain.code)
+    }
+
+    @Test fun equivalentOrdersNeedNoQuestionButClampsCannotUseThatShortcut() {
+        val both = parts("Удвой число и прибавь 1", "Умножь число на 7 и прибавь 6")
+        val spec = TaskExamples.parse("$goal\nПримеры: 1 → 27, 3 → 55")!!
+        for (pool in listOf(both, both.reversed())) {
+            val result = ExampleSearch.from(spec, fragments = pool)!!
+            assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+            assertNull(result.question)
+            assertEquals(14 to 13, pool.first().chain.affineAfter(pool.last().chain))
+        }
+        val clamp = IntChain.parse("Удвой число и ограничь результат от 0 до 100")!!
+        assertNull(clamp.affineAfter(both.first().chain))
+        assertNull(both.last().chain.affineAfter(clamp))
+    }
+
+    @Test fun orderedPairsKeepTheSharedBudgetAndMatchOnOtherInputs() {
+        var native = 0
+        var solved = 0
+        var trials = 0
+        for (m in 1..16) {
+            val params = listOf(2 to m, (m + 3) to -1, 7 to m + 5)
+            val library = params.mapIndexed { i, (k, b) ->
+                IntFragment("$i", revision, IntChain.parse("Умножь число на $k и прибавь $b")!!)
+            }
+            for ((k, b) in params) for ((t, s) in params) {
+                fun row(x: Int) = IntExamples.Case(x, (x * k + b) * t + s)
+                val spec = IntExamples.Spec(goal, "", listOf(-2, 1, 3).map(::row),
+                    listOf(-7, 0, 9, Int.MIN_VALUE, Int.MAX_VALUE).map(::row))
+                trials++
+                if (ExampleSearch.from(spec)!!.program != null) native++
+                val result = ExampleSearch.from(spec, fragments = library)!!
+                assertTrue(result.spent <= ForgeCore.Profile.MOBILE.budget)
+                val program = result.program ?: continue
+                assertEquals(spec.controlCount, spec.check(program.code, true)?.matched)
+                val original = FileRepair.read("fun repair(value: Int): Int = value", spec)!!
+                val fixed = original.apply(program, spec)!!
+                assertEquals(spec.controlCount, spec.check(fixed, true)?.matched)
+                solved++
+            }
+        }
+        assertEquals(144, trials)
+        assertEquals(1, native)
+        assertEquals(144, solved)
+    }
+}

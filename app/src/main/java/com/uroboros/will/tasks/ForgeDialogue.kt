@@ -8,6 +8,7 @@ import com.uroboros.will.forge.ForgeCore
 import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
+import com.uroboros.will.forge.IntFragment
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.TaskExamples
 
@@ -17,7 +18,7 @@ import com.uroboros.will.forge.TaskExamples
  * На телефоне проверяем одно целое число или одну строку. Диалог живёт до
  * ухода с экрана, без записи ответов в очередь поручений или историю модели.
  */
-internal class ForgeDialogue {
+internal class ForgeDialogue(private val fragments: () -> List<IntFragment> = { emptyList() }) {
     data class Reply(val message: String, val task: String? = null, val selected: String? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null)
@@ -83,14 +84,16 @@ internal class ForgeDialogue {
             }
             return ask(input, hint)
         }
-        val result = requireNotNull(ExampleSearch.from(spec, repair))
+        val result = requireNotNull(ExampleSearch.from(spec, repair, fragments = fragments()))
         if (result.program != null) {
             val input = when (spec) {
                 is IntExamples.Spec -> (-7..5).first { x -> spec.examples.none { it.input == x } }.toString()
                 is StringExamples.Spec -> (1..12).map { if (it == 1) " ЛЁН и мёд " else " ЛЁН и мёд $it " }
                     .first { x -> spec.examples.none { it.input == x } }.let { "«$it»" }
             }
-            return ask(input, "Нашёл один вариант среди проверенных. Оставлю ещё один ответ для отдельной проверки.", true)
+            val found = if (result.composition != null) "Подошла одна связка двух проверенных фрагментов."
+                else "Нашёл один вариант среди проверенных."
+            return ask(input, "$found Оставлю ещё один ответ для отдельной проверки.", true)
         }
         if (result.question != null && spec.count < 11)
             return ask(result.question, "Подходят разные правила. На следующем примере они дают разные ответы.")
