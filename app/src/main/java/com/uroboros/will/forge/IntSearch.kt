@@ -14,17 +14,18 @@ internal object IntSearch {
         }
     }
 
-    private val ends = (-5..5).flatMap { listOf(End(it, false), End(it, true)) }
+    private const val SHIFT = 5
+    private val ends = (-SHIFT..SHIFT).flatMap { listOf(End(it, false), End(it, true)) }
     private val probes = listOf(-10, 101, 0, 1, -1, 10, 50, -100, 100, -2, 2, 20)
     fun questions(rows: List<IntExamples.Case>) = probes.asSequence().filter { x -> rows.none { it.input == x } }
 
-    data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?, val comparisons: Int) {
+    data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?, val comparisons: Int, val skipped: Int) {
         val decision get() = meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
     }
 
     fun find(
-        rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget, first: Int? = null,
+        rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget, first: Int? = null, relay: Boolean = true,
     ): Result {
         require(rows.size in 2..12 && rows.distinctBy { it.input }.size == rows.size)
         // Ноль сразу ограничивает окончания. За пределами диапазона отсекается
@@ -45,15 +46,39 @@ internal object IntSearch {
             if (exact.size >= 2 && edges.remove(failed)) edges.add(0, failed)
             edges + exact
         }
+        // Встречная сторона получает доказанный отказ одного множителя
+        // только в рамках текущих открытых примеров. Бюджет узлов прежний.
+        val blocked = if (relay && first != null && exact.size < rows.size) BooleanArray(factors.size) else null
+        var skipped = 0
         var comparisons = 0
         val meeting = ForgeCore.meet(
             factors.size, right.size, ForgeCore.Profile.MOBILE, budget,
             forward = { i -> exact.map { it.input * factors[i] } },
             backward = { j -> exact.map { it.expected - right[j].shift } },
             accepts = { i, j ->
-                checks.all { row ->
+                if (blocked != null && blocked[i]) {
+                    skipped++
+                    false
+                } else checks.all { row ->
                     comparisons++
-                    right[j].apply(row.input * factors[i]) == row.expected
+                    val v = row.input * factors[i]
+                    val end = right[j]
+                    val passed = end.apply(v) == row.expected
+                    if (!passed && blocked != null) {
+                        // На внутреннем входе равенство в ключе уже фиксирует
+                        // сдвиг (в том числе при переполнении Int). Остаются
+                        // две формы одного ответа, с ограничением и без него.
+                        blocked[i] = if (exact.isNotEmpty()) {
+                            val raw = v + end.shift
+                            (row.expected == 0 && raw > 0) || (row.expected == 100 && raw < 100)
+                        } else {
+                            // На одних границах проверяем весь диапазон сдвигов.
+                            // Если возможно переполнение, этот вывод недопустим.
+                            v in (Int.MIN_VALUE + SHIFT)..(Int.MAX_VALUE - SHIFT) &&
+                                ((row.expected == 0 && v > SHIFT) || (row.expected == 100 && v < 100 - SHIFT))
+                        }
+                    }
+                    passed
                 }
             },
             inputs = questions(rows),
@@ -64,6 +89,6 @@ internal object IntSearch {
             val end = right[pick.picks[1]]
             IntChain.compose(factors[pick.picks[0]], end.shift, end.clamp)
         } else null
-        return Result(meeting, chain, comparisons)
+        return Result(meeting, chain, comparisons, skipped)
     }
 }
