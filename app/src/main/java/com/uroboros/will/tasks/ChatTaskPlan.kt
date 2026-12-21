@@ -47,11 +47,23 @@ internal object ChatTaskPlan {
         "выполни", "выполняй", "прогони", "продолжи", "возобнови")
     private val discussion = Regex("""(?<!\p{L})(не|без|если|как|зачем|почему|обсуди|объясни|расскажи|покажи|напиши|опиши|обзор|сводку|информацию|сведения)(?!\p{L})""")
 
-    // Читаем начало просьбы до предмета, чтобы «объясни, как сделать приложение»
-    // и названия в чужой речи остались в обычном разговоре.
+    // Отделяем только приветствие и предложение попробовать инструмент.
+    // Искать императив после произвольной точки опасно: до неё могли быть
+    // запрет, условие или указание, что дальше приведены чужие слова.
+    private val greeting = Regex(
+        """^(?:привет|здравствуй(?:те)?|добрый (?:день|вечер)|доброе утро)[!,.\n]+\s*""", RegexOption.IGNORE_CASE)
+    private val trial = Regex(
+        """^(?:(?:ну|так)(?:\s+что)?[,\s]+)?(?:давай(?:те)?\s+)?""" +
+            """(?:испытаем|проверим|попробуем|протестируем)\s+(?:нашу\s+)?кузницу[.!?,:\n]+\s*""",
+        RegexOption.IGNORE_CASE)
+
+    private fun projectGoal(text: String) = trial.replaceFirst(greeting.replaceFirst(text, ""), "")
+
     fun applicationRequest(text: String): Boolean {
-        if (!plainProjectText(text)) return false
-        val words = tokens.findAll(TextFold.fold(text)).map { it.value }.toList().dropWhile { it in SentenceKind.LEAD_INS }
+        if (text.length !in 1..1600) return false
+        val goal = projectGoal(text.trim())
+        if (!plainProjectText(goal)) return false
+        val words = tokens.findAll(TextFold.fold(goal)).map { it.value }.toList().dropWhile { it in SentenceKind.LEAD_INS }
         val subject = words.indexOfFirst { it in setOf("приложение", "программу", "программа", "apk", "апк") }
         if (subject !in 1..8) return false
         val lead = words.take(subject)
@@ -81,7 +93,8 @@ internal object ChatTaskPlan {
             !build && plainProjectText(text.trim()) -> ForgeDialogue.ProjectTurn.DETAIL
             else -> ForgeDialogue.ProjectTurn.NONE
         }
-        return dialogue.receive(text, build, turn)
+        val goal = if (turn == ForgeDialogue.ProjectTurn.START) projectGoal(text.trim()) else text
+        return dialogue.receive(goal, build, turn)
     }
 
     private fun plainProjectText(text: String): Boolean = text.length in 1..1600 &&

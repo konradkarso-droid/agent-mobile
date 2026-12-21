@@ -40,7 +40,7 @@ internal class ApplicationPlan private constructor(
         if (target == Target.DESKTOP || target == Target.BOTH)
             appendLine("На компьютере нужны местные инструменты и зависимости для каждого языка.")
         if (target != Target.DESKTOP) {
-            appendLine("На телефоне пока доступна проверка фрагментов Kotlin.")
+            if ("Kotlin" in languages) appendLine("Фрагменты Kotlin можно проверить на телефоне.")
             if ("Python" in languages) appendLine("Для Python на телефоне ещё нужна среда выполнения." +
                 if ("Kotlin" in languages) " Для связи с Kotlin нужен обмен данными между частями." else "")
         }

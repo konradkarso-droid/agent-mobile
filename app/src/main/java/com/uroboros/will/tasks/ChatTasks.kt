@@ -91,10 +91,11 @@ internal class ChatTasks(
     }
 
     // Шаг A: заказ пока не читается из репозитория. Не реконструируем его из ленты
-    // и не выдаём текстовый план за допущенную постановку.
+    // и не выдаём текстовый план за допущенную постановку. Наблюдение храним
+    // в записи задачи. Отсутствие заказа не объясняет паузу обычного поручения.
     private fun intakeMissing() = JSONArray(ForgeIntake.missing(null, ForgeIntake.Stage.PLAN))
 
-    private fun status(row: JSONObject, includeIntake: Boolean = false): String {
+    private fun status(row: JSONObject): String {
         val steps = row.optJSONArray("plan")
         val done = row.getJSONArray("results")
         val plan = steps?.let { list ->
@@ -103,22 +104,13 @@ internal class ChatTasks(
                 "$mark ${list.getJSONObject(i).getString("goal")}"
             }
         }
-        val status = when (row.getString("state")) {
+        return when (row.getString("state")) {
             "done", "ready" -> if (row.has("format")) "Готов файл result.${row.getString("format")}" else done.optString(done.length() - 1)
             "sending" -> "Результат готов. Доставка в Telegram пока не подтверждена."
             "cancelled" -> "Поручение отменено."
             "paused" -> "Пауза. ${row.optString("why")} Выполнено пунктов: ${done.length()}."
             else -> if (steps == null) (if (row.optBoolean("cooling")) "Жду охлаждения перед составлением плана." else "Составляю короткий план…") else (if (row.optBoolean("cooling")) "Жду охлаждения телефона.\n" else "") + "План\n$plan"
         }
-        // Итоговый текст/файл остаётся отдельным предметом; по запросу состояния
-        // можно увидеть и постановку, даже после завершения.
-        if (!includeIntake && row.getString("state") !in setOf("work", "paused")) return status
-        if (row.optString("why") == forgePause) return status
-        val missing = row.optJSONArray("intakeMissing") ?: intakeMissing()
-        val reasons = (0 until missing.length()).map(missing::getString)
-        return status + "\nПостановка Кузницы: " +
-            if (reasons.isEmpty()) "предусловия заполнены (наблюдение)" else
-                "не записана (наблюдение, не блокирует план): " + reasons.joinToString("; ")
     }
 
     @Synchronized fun ownsTelegramMessage(lineId: Long): Boolean =
@@ -156,7 +148,7 @@ internal class ChatTasks(
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old, includeIntake = true), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
+                "status" -> return listOf(status(old), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
                 "cancel" -> {
                     old.put("version", old.optInt("version") + 1)
                     TaskTrajectory.interrupt(old)
