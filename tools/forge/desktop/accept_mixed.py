@@ -459,5 +459,42 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(self.submit(path.name, code=1)["status"], "closed")
 
 
+class WholeProjectTest(unittest.TestCase):
+    def scenario(self, language):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            shutil.copytree(project.HERE / "expenses", root / "example")
+            sample = root / "example"
+            args = sample / language / "project.json", sample / "tests.json", sample / "controls.json"
+            original = {p: p.read_bytes() for p in sample.rglob("*") if p.is_file()}
+            plan = repair_project.repair(*args)
+            answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                           confirm=plan["plan"], out=root)
+            self.assertEqual(answer["status"], "verified", answer)
+            self.assertEqual(answer["failed_before"], [1, 2, 4, 5])
+            self.assertEqual(answer["trials"], 2)
+            self.assertEqual([c["chain"] for c in answer["changes"]],
+                             [["payable", "subtotal"], ["payable", "qualifies"]])
+            self.assertEqual(original, {p: p.read_bytes() for p in sample.rglob("*") if p.is_file()})
+            with zipfile.ZipFile(root / "result.zip") as z:
+                self.assertEqual(json.loads(z.read("receipt.json")), answer)
+                self.assertNotIn("controls.json", z.namelist())
+                for path in json.loads(args[0].read_text())["files"]:
+                    content = original[args[0].parent / path]
+                    if "amounts" in path.lower():
+                        prefix, suffix = content.rsplit(b"a - b", 1)
+                        content = prefix + b"a + b" + suffix
+                    elif "limits" in path.lower():
+                        content = content.replace(b"amount > limit", b"amount >= limit")
+                    self.assertEqual(z.read("project/" + path), content)
+
+    def test_python_project(self):
+        self.scenario("python")
+
+    def test_kotlin_project(self):
+        self.scenario("kotlin")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

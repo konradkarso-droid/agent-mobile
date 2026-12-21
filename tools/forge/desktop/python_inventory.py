@@ -83,7 +83,18 @@ def units(tree, source):
         yield " ".join(tokens)
 
 
-def locations(fn, detail):
+def operators(source):
+    # tokenize даёт столбцы в символах. AST использует смещения в байтах UTF-8.
+    found = {}
+    text = source.replace("\r\n", "\n").replace("\r", "\n")
+    for t in tokenize.generate_tokens(io.StringIO(text).readline):
+        if t.string in {"+", "-", "*", "//", "%", ">", "<", ">=", "<=", "==", "!=", "and", "or"}:
+            line, col = t.start
+            found.setdefault(line, []).append((col, t.string))
+    return text.split("\n"), found
+
+
+def locations(fn, detail, edits=None):
     """Имена вызовов и места решений. Не импортируем проект и не вычисляем аргументы."""
     result = []
     stack = list(reversed(fn.body))
@@ -111,6 +122,16 @@ def locations(fn, detail):
         if tag:
             result.append(f"{node.lineno}:{tag}")
         stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    if edits:
+        lines, tokens = edits
+        start = fn.body[0]
+        col = len(lines[start.lineno - 1].encode()[:start.col_offset].decode())
+        for line in range(start.lineno, fn.end_lineno + 1):
+            for pos, op in tokens.get(line, ()):
+                if line > start.lineno or pos >= col:
+                    result.append(f"{line}:edit:{pos}:{op}")
+                    if len(result) > 64:
+                        return ";".join(result[:65])
     return ";".join(result)
 
 
@@ -130,6 +151,7 @@ def main():
         except SyntaxError:
             print("1\t0")
             continue
+        edits = operators(source) if sys.argv[1:] == ["--repair"] else None
         module = set(tree.body)
         functions = [node for node in ast.walk(tree)
                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -144,8 +166,8 @@ def main():
             if sys.argv[1:] == ["--choices"]:
                 eligible = types in ("text,text,text", "text,text,boolean") and len(tree.body) == 1
                 fields.append(comparison_shape(fn, types == "text,text,boolean") if eligible else "-")
-            if sys.argv[1:] in (["--detail"], ["--trace"]):
-                fields.append(locations(fn, sys.argv[1] == "--detail"))
+            if sys.argv[1:] in (["--detail"], ["--trace"], ["--repair"]):
+                fields.append(locations(fn, sys.argv[1] == "--detail", edits))
             print("\t".join(fields))
 
 

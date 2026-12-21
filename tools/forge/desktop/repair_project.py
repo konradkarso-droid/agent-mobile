@@ -1,0 +1,301 @@
+"""F33. Ремонт снимка по примерам. До подтверждения доступен только статический разбор."""
+
+import argparse
+import difflib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import zipfile
+
+import mixed
+import project
+import run_order
+
+# Одна проба проверяет весь открытый набор. Две финальные проверки вне бюджета поиска.
+TRIALS = 16
+OPTIONS = {
+    "+": ("-", "*"), "-": ("+", "*"), "*": ("+", "-"), "/": ("*",), "//": ("*",), "%": ("*",),
+    ">": (">=", "<", "<="), ">=": (">", "<=", "<"), "<": ("<=", ">", ">="), "<=": ("<", ">=", ">"),
+    "==": ("!=",), "!=": ("==",), "and": ("or",), "or": ("and",), "&&": ("||",), "||": ("&&",),
+}
+
+
+def scalar(x):
+    return (type(x) is bool or type(x) is int and -(2**31) <= x < 2**31
+            or type(x) is str and len(x) <= 1024 and len(x.encode()) <= 4096)
+
+
+def read(manifest, tests, controls):
+    name, files, sources, _ = project.read_snapshot(manifest)
+    if len(set(files.values())) != 1:
+        raise ValueError("Для совместного запуска нужен один язык")
+    # Имена в архиве должны оставаться однозначными и при распаковке на Windows.
+    if len({s.casefold() for s in files}) != len(files) or any(":" in s for s in files):
+        raise ValueError("Конфликт имён файлов")
+    revision = project.describe(name, files, sources)[1]
+    public, control = map(mixed.read_controls, (tests, controls))
+    seen = set()
+    for suite in (public, control):
+        if type(suite) is not list or not 1 <= len(suite) <= 64:
+            raise ValueError("Нужны открытые и отдельные контрольные примеры")
+        for case in suite:
+            if type(case) is not list or len(case) != 3:
+                raise ValueError("Нужны функция, аргументы и ожидаемый ответ")
+            fn, args, expected = case
+            if (not isinstance(fn, str) or not re.fullmatch(r"[a-zA-Z_]\w{0,95}", fn, re.ASCII)
+                    or type(args) is not list or len(args) > 16 or not all(map(scalar, args + [expected]))):
+                raise ValueError("Некорректный пример")
+            key = json.dumps(case[:2])
+            if key in seen:
+                raise ValueError("Повтор входа")
+            seen.add(key)
+    digest = hashlib.sha256(json.dumps(["F33-v1", revision, public, control]).encode()).hexdigest()
+    return name, files, sources, revision, public, control, digest
+
+
+def analyze(language, sources, tests):
+    report = project.inspect_language(language, sources, trace="--repair")
+    functions, graph = {}, {}
+    for path, part in report.items():
+        if part["status"] != "parsed":
+            raise ValueError("Разбор не завершён")
+        for fn in part["functions"]:
+            name = fn["name"]
+            if name in functions or len(fn["sites"]) > 64:
+                raise ValueError("Неоднозначная функция или неполный граф")
+            functions[name] = (path, fn)
+            graph[name] = set()
+            for site in fn["sites"]:
+                if site["kind"] == "call":
+                    graph[name].add(site["name"])
+                elif site["kind"] != "edit":
+                    raise ValueError("Косвенный вызов")
+    # Снизу исключаем листья. Неразрешённые вызовы и циклы не считаем полной цепочкой.
+    pending = {name: set(edges) for name, edges in graph.items()}
+    parents = {name: set() for name in graph}
+    for name, edges in graph.items():
+        for callee in edges:
+            if callee not in graph:
+                raise ValueError("Внешний вызов")
+            parents[callee].add(name)
+    queue = [name for name in graph if not pending[name]]
+    for leaf in queue:
+        for parent in parents[leaf]:
+            pending[parent].remove(leaf)
+            if not pending[parent]:
+                queue.append(parent)
+    if len(queue) != len(graph):
+        raise ValueError("Цикл вызовов")
+    paths = []
+    for root, args, _ in tests:
+        if root not in functions or functions[root][1]["parameters"] != len(args):
+            raise ValueError("Нет точки входа с такими параметрами")
+        distances = {root: 0}
+        for name in reversed(queue):
+            if name in distances:
+                for child in graph[name]:
+                    distances[child] = max(distances.get(child, 0), distances[name] + 1)
+        paths.append(distances)
+    return functions, paths
+
+
+def witness(functions, route, name):
+    """Один возможный путь от входа. Статический граф не доказывает посещение ветки."""
+    chain = [name]
+    while route[name]:
+        name = min(parent for parent, depth in route.items()
+                   if depth == route[name] - 1 and any(site.get("name") == name
+                                                      for site in functions[parent][1]["sites"]))
+        chain.append(name)
+    return list(reversed(chain))
+
+
+def candidates(functions, paths, failed, used):
+    # Сверху — провалившиеся примеры. Снизу — общие зависимости этих входов.
+    def rank(name):
+        hits = [paths[i][name] for i in failed if name in paths[i]]
+        return -len(hits), sum(name in p for p in paths) - len(hits), -sum(hits), functions[name][0], name
+
+    for name in sorted(set().union(*(paths[i] for i in failed)), key=rank):
+        path, fn = functions[name]
+        for site in fn["sites"]:
+            if site["kind"] != "edit":
+                continue
+            key = path, site["line"], site["column"]
+            if key in used:
+                continue
+            for new in OPTIONS[site["op"]]:
+                yield key, dict(path=path, function=name, line=key[1], column=key[2],
+                                old=site["op"], new=new)
+
+
+def edited(original, changes):
+    # Все координаты относятся к оригиналу. Справа налево длина замены не сдвигает соседей.
+    result = original.copy()
+    for path in {c["path"] for c in changes}:
+        data = original[path]
+        codec = "utf-8-sig" if data.startswith(b"\xef\xbb\xbf") else "utf-8"
+        rows = re.split(r"(\r\n|\r|\n)", data.decode(codec))
+        for change in sorted((c for c in changes if c["path"] == path), key=lambda c: -c["column"]):
+            i, j, old = 2 * (change["line"] - 1), change["column"], change["old"]
+            if i >= len(rows) or not rows[i].startswith(old, j):
+                raise ValueError("Устаревшая позиция")
+            rows[i] = rows[i][:j] + change["new"] + rows[i][j+len(old):]
+        result[path] = "".join(rows).encode(codec)
+    return result
+
+
+def answers(raw, count):
+    lines = raw.splitlines()
+    if len(raw) > 400000 or len(lines) != 2 or lines[0] != b"ready":
+        raise ValueError("Неполный ответ Sandbox")
+    values = json.loads(lines[1].decode("ascii"))
+    if type(values) is not list or len(values) != count or not all(map(scalar, values)):
+        raise ValueError("Повреждённый результат")
+    return values
+
+
+def archive(name, files, original, sources, public, report):
+    diff = []
+    for path in files:
+        if original[path] != sources[path]:
+            diff.extend(difflib.unified_diff(original[path].decode().splitlines(True),
+                                             sources[path].decode().splitlines(True), "a/"+path, "b/"+path))
+    note = [f"Проект «{name}». Исправлена отдельная копия.",
+            "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
+    for c in report["changes"]:
+        note.append("Путь по коду — " + " → ".join(c["chain"]) + ".")
+        note.append(f'{c["path"]}, строка {c["line"]}, {c["function"]} — {c["old"]} → {c["new"]}. '
+                    'Теперь проходят примеры № ' + ", ".join(map(str, c["fixed"])) + ".")
+    note.append(f'Повторно прошли все {len(public)} открытых и {report["controls"]} контрольных примеров.')
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
+        for path, content in sources.items():
+            z.writestr("project/" + path, content)
+        z.writestr("project/project.json", json.dumps(dict(project=name, files=list(files),
+                                                          languages=sorted(set(files.values())))))
+        z.writestr("tests.json", json.dumps(public, ensure_ascii=False))
+        z.writestr("repair.txt", "\n".join(note) + "\n")
+        z.writestr("repair.diff", "".join(diff))
+        z.writestr("receipt.json", json.dumps(report, ensure_ascii=False, indent=2))
+    return data.getvalue()
+
+
+class Stop(Exception):
+    pass
+
+
+def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True):
+    """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
+    paths = manifest, tests, controls
+    name, files, original, revision, public, control, plan = read(*paths)
+    language = next(iter(files.values()))
+    if confirm is not None and plan != confirm:
+        return dict(status="stale")
+    functions, routes = analyze(language, original, public + control)
+    routes = routes[:len(public)]  # Даже имена входов контроля не влияют на порядок проб.
+    report = dict(status="planned", revision=revision, language=language, files=len(files),
+                  functions=len(functions), tests=len(public), controls=len(control), trials=0)
+    if confirm is None:
+        return dict(report, plan=plan)
+    if stand is None or out is None or out.resolve().is_relative_to(manifest.parent.resolve()):
+        raise ValueError("Нужны стенд и отдельный каталог выдачи")
+
+    def guard():
+        if not allowed():
+            raise Stop("revoked")
+        if read(*paths)[-1] != plan:
+            raise Stop("stale")
+
+    def check(sources, suite, *, trial=False):
+        guard()
+        payload = dict(language=language, program={p: b.decode("utf-8-sig") for p, b in sources.items()},
+                       tests=[row[:2] for row in suite])
+        values = mixed.invoke(boundary, language, payload, lambda raw: answers(raw, len(suite)))
+        if isinstance(values, dict):
+            if trial and values["status"] in ("compile_error", "unsupported"):
+                return None
+            raise Stop(values["status"])
+        return {i for i, (_, _, expected) in enumerate(suite)
+                if type(values[i]) is not type(expected) or values[i] != expected}
+
+    def numbers(indices):
+        return [i+1 for i in sorted(indices)]
+
+    try:
+        guard()
+        boundary = mixed.checked_boundary(stand)
+        if boundary is None:
+            raise Stop("blocked")
+        changes, used = [], set()
+        current = original
+        failed = check(original, public)
+        report["failed_before"] = numbers(failed)
+        if not failed:
+            raise Stop("no_failure")
+        while failed:
+            for key, candidate in candidates(functions, routes, failed, used):
+                if report["trials"] >= TRIALS:
+                    raise Stop("limit")
+                report["trials"] += 1
+                proposal = edited(original, changes + [candidate])
+                remaining = check(proposal, public, trial=True)
+                # Нельзя обменять одну старую ошибку на новую, даже при росте балла.
+                if remaining is not None and remaining < failed:
+                    used.add(key)
+                    fixed = failed - remaining
+                    name = candidate["function"]
+                    paths_fixed = [routes[i] for i in fixed if name in routes[i]]
+                    if not paths_fixed:
+                        raise Stop("unexplained")
+                    route = max(paths_fixed, key=lambda p: p[name])
+                    changes.append(dict(candidate, fixed=numbers(fixed), chain=witness(functions, route, name)))
+                    current, failed = proposal, remaining
+                    break
+            else:
+                raise Stop("no_progress")
+        if check(current, public):
+            raise Stop("unstable")
+        # Закрытый набор не участвует в подборе. После отказа не ищем другой вариант.
+        if check(current, control):
+            raise Stop("control_failed")
+        report.update(status="verified", changes=changes, result=project.describe(name, files, current)[1])
+        data = archive(name, files, original, current, public, report)
+        guard()
+        fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if Path(f"/proc/self/fd/{fd}").resolve(strict=True).is_relative_to(manifest.parent.resolve()):
+                raise Stop("invalid_output")
+            run_order.publish(fd, "result.zip", data)
+        finally:
+            os.close(fd)
+        return report
+    except Stop as stop:
+        return dict(status=str(stop), trials=report["trials"])
+    except FileExistsError:
+        return dict(status="exists")
+    except subprocess.TimeoutExpired:
+        return dict(status="timeout")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("manifest", "tests", "controls"):
+        parser.add_argument(key, type=Path)
+    parser.add_argument("--stand", type=Path)
+    parser.add_argument("--confirm")
+    parser.add_argument("--out", type=Path)
+    try:
+        result = repair(**vars(parser.parse_args()))
+    except (ValueError, OSError, RecursionError, RuntimeError):
+        result = dict(status="unavailable")
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["status"] in ("planned", "verified") else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -297,3 +297,89 @@ class HypothesisTest(unittest.TestCase):
     def test_failed_runtime_does_not_produce_observation(self):
         with patch("mixed.checked_boundary"), patch("mixed.execute", return_value={"status": "unsupported"}):
             self.assertEqual({"status": "unsupported"}, self.probe())
+
+
+class ProjectRepairTest(unittest.TestCase):
+    """Эти тесты проверяют отбор и выдачу. Реальный запуск обоих языков в accept_mixed."""
+
+    def setUp(self):
+        import repair_project
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.sample = self.root / "sample"
+        shutil.copytree(project.HERE / "expenses", self.sample)
+        self.args = (self.sample / "python/project.json", self.sample / "tests.json",
+                     self.sample / "controls.json")
+        self.repair = repair_project.repair
+        with patch("mixed.checked_boundary") as boundary:
+            plan = self.repair(*self.args)
+            boundary.assert_not_called()
+        self.options = dict(stand=self.root, confirm=plan["plan"], out=self.root)
+        self.original = [0, 0, 0, 4, False, "a - b"]
+        self.partial = [200, 0, 0, 10, False, "a - b"]
+        self.correct = [200, 200, 0, 10, True, "a - b"]
+
+    def attempt(self, values, status, **options):
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=values) as run:
+            report = self.repair(*self.args, **{**self.options, **options})
+        self.assertEqual(report["status"], status, report)
+        if status != "verified":
+            self.assertFalse((self.root / "result.zip").exists())
+        return report, run
+
+    def test_repair_two_files_and_withhold_control(self):
+        import zipfile
+        values = [self.original, self.partial, self.correct, self.correct, [13, 0, 8]]
+        report, run = self.attempt(values, "verified")
+        self.assertEqual(report["trials"], 2)
+        self.assertEqual(report["changes"][0]["chain"], ["payable", "subtotal"])
+        for call in run.call_args_list:
+            payload = call.args[2]
+            self.assertEqual(set(payload), {"language", "program", "tests"})
+            self.assertTrue(all(len(row) == 2 for row in payload["tests"]))
+        self.assertEqual([len(c.args[2]["tests"]) for c in run.call_args_list], [6, 6, 6, 6, 3])
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertEqual(z.read("project/app.py"), (self.sample / "python/app.py").read_bytes())
+            self.assertIn(b"return a + b", z.read("project/amounts.py"))
+            self.assertIn(b"amount >= limit", z.read("project/limits.py"))
+            self.assertNotIn(b"9, 4, 13", b"".join(z.read(n) for n in z.namelist()))
+
+    def test_reject_regression_even_with_better_score(self):
+        worse = self.correct.copy()
+        worse[2] = 200
+        self.attempt([self.original] + [worse] * 5, "no_progress")
+
+    def test_holdout_and_repeat_are_vetoes(self):
+        prefix = [self.original, self.partial, self.correct]
+        self.attempt(prefix + [self.original], "unstable")
+        self.attempt(prefix + [self.correct, [13, 0, 9]], "control_failed")
+        self.attempt([self.correct], "no_failure")
+
+    def test_revocation_and_change(self):
+        permission = Mock(side_effect=[True, True, False])
+        self.attempt([self.original], "revoked", allowed=permission)
+        def alter(*args):
+            (self.sample / "python/limits.py").write_text("")
+            return self.original
+        self.attempt(alter, "stale")
+
+    def test_deny_unsafe_output_and_overlapping_examples(self):
+        with self.assertRaises(ValueError):
+            self.repair(*self.args, **{**self.options, "out": self.args[0].parent})
+        self.args[2].write_bytes(self.args[1].read_bytes())
+        with self.assertRaises(ValueError):
+            self.repair(*self.args)
+
+    def test_ambiguous_or_cyclic_graph(self):
+        app = self.sample / "python/app.py"
+        for line in ("def loop(): return loop()", "def subtotal(): return 1"):
+            app.write_text(app.read_text().split("# end")[0] + "# end\n" + line + "\n")
+            with self.assertRaises(ValueError):
+                self.repair(*self.args)
+
+    def test_no_boundary_and_no_plan(self):
+        self.attempt([], "stale", confirm="wrong")
+        with patch("mixed.checked_boundary", return_value=None), patch("mixed.invoke") as run:
+            self.assertEqual(self.repair(*self.args, **self.options)["status"], "blocked")
+            run.assert_not_called()

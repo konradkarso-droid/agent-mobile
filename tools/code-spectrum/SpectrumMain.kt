@@ -231,13 +231,22 @@ private fun comparisonShape(fn: KtNamedFunction, predicate: Boolean): String {
 // без путей. Имена в Base64 не могут добавить строку отчёта.
 // Координаты в теле выбранной функции. Объявления вложенных функций
 // и тела лямбд не считаем безусловной частью пути внешней функции.
-private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean): String {
+private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?): String {
     val result = mutableListOf<String>()
     val body = fn.bodyExpression ?: return ""
     body.accept(object : KtTreeVisitorVoid() {
         override fun visitElement(element: com.intellij.psi.PsiElement) {
             if (result.size > 64 || element is KtNamedFunction || element is KtClassOrObject ||
                 element is KtLambdaExpression) return
+            // Для ремонта нужны позиции оператора в исходнике, без комментариев и строк.
+            if (repairText != null && element is KtBinaryExpression) {
+                val op = element.operationReference
+                if (op.text in setOf("+", "-", "*", "/", "%", ">", "<", ">=", "<=", "==", "!=", "&&", "||")) {
+                    val offset = op.textOffset
+                    val start = repairText.lastIndexOf('\n', offset - 1) + 1
+                    result.add("${lines.at(offset)}:edit:${repairText.codePointCount(start, offset)}:${op.text}")
+                }
+            }
             val tag = when (element) {
                 is KtCallExpression -> {
                     val name = (element.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
@@ -283,7 +292,7 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
                 "text,text,boolean" -> comparisonShape(fn, true)
                 else -> "-"
             }
-            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail")
+            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" })
             println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$sites")
         }
     }
@@ -296,7 +305,7 @@ fun main(args: Array<String>) {
         }
     }
     val choices = args.contentEquals(arrayOf("--inventory", "--choices"))
-    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail") }
+    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--repair") }
     if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices || trace != null) {
         val disposable = Disposer.newDisposable()
         try {
