@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.forge.expenses.test">
+    <application android:allowBackup="false" android:label="F32" />
+    <instrumentation android:name="org.forge.expenses.test.ExpenseCheck"
+        android:targetPackage="org.forge.expenses.local" />
+</manifest>

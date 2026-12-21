@@ -7,6 +7,7 @@ export ANDROID_HOME="$(realpath "$ANDROID_HOME")"
 export PATH="$ANDROID_HOME/build-tools/34.0.0:$PATH"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+host_home="$HOME"
 export HOME="$tmp"
 src=app/src/main/java/com/uroboros
 kotlinc "$src"/util/TextFold.kt "$src"/will/forge/{ChecklistGraph,ApplicationModules,ApplicationPlan,ExpenseProject,ExpenseApk}.kt \
@@ -23,3 +24,9 @@ for name in diagram simple; do
     test -s "$tmp/$name.dex"
 done
 if cmp -s "$tmp/diagram.dex" "$tmp/simple.dex"; then echo 'Одинаковый код двух вариантов' >&2; exit 1; fi
+echo 'F31 BUILD PASS'
+if [[ "${1:-}" == --accept ]]; then
+    bash tools/forge/apk/accept/build.sh "$tmp"
+    # adb читает ключ консоли эмулятора из домашней папки запустившего его процесса.
+    HOME="$host_home" bash tools/forge/apk/accept/run.sh "$tmp"
+fi
