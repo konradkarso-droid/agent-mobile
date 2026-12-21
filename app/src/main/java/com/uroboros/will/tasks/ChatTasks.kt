@@ -131,7 +131,8 @@ internal class ChatTasks(
         val row = read(key)?.takeIf { target != null || appTask(it) }
         val document = if (target == null) ChatDocuments.requestsAppFile(text) else ChatDocuments.requested(text, hasAttachment(key))
         return (row != null && control(text, row) != null) || document ||
-            ChatTaskPlan.forgeRequest(text) || ChatTaskPlan.accepts(text)
+            ChatTaskPlan.forgeRequest(text) || ChatTaskPlan.accepts(text) ||
+            (target == null && ChatTaskPlan.conversationGoal(text) != null)
     }
 
     private fun control(text: String, row: JSONObject) = ChatTaskPlan.control(
@@ -355,7 +356,9 @@ internal class ChatTasks(
                 "Если поручение невозможно этими инструментами, верни пустой массив. Сохрани ограничения пользователя. Верни объекты с полями tool и goal. goal — конкретный ожидаемый результат. Инструменты: memory (найти прежние сведения), " +
                 "write (подготовить текст по поручению). Последний пункт write даёт весь ответ. " +
                 (if (queries.isEmpty()) "Интернет для этого поручения недоступен." else "Добавь по пункту web для каждой темы по порядку: ${queries.joinToString()}.")
-            var plan = ChatTaskPlan.searchAndWrite(request, queries)
+            val local = if (key == "app" && queries.isEmpty()) ChatTaskPlan.conversationGoal(request) else null
+            var plan = if (local != null) JSONArray().put(JSONObject().put("tool", "write").put("goal", local))
+                else ChatTaskPlan.searchAndWrite(request, queries)
             var raw: String? = null
             var planningModel: String? = null
             var suggested: String? = null

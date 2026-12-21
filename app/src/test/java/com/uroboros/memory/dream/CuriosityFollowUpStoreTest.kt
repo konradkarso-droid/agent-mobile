@@ -54,4 +54,27 @@ class CuriosityFollowUpStoreTest {
         assertTrue(store().claim(offer, now + Promises.TERM_MS + 1))
         assertEquals(1, saved.size)
     }
+
+    @Test fun anOfferIsNotFulfilmentAndOnlyExplicitFeedbackClosesIt() {
+        val p = Promises.Promise("Проверю рубанок.", "Проверь рубанок.", now - CuriosityFollowUp.MIN_AGE_MS, false)
+        val chat = Promises.To("ему", "с ним", "группа", "chat:123")
+        assertNull(store().resolve(p, "Ты уже проверил", now))
+        assertTrue(store().claim(DeskInitiative.choose(null, listOf(p), null, now)!!, now))
+        for (reply in listOf("да", "нет", "Ты уже проверил?", "Ты ещё не проверил",
+            "Ты уже сделал другое", "Он сказал, что ты уже сделал", "Мне ещё нужно", "Я сам сделал")) {
+            assertNull(reply, store().resolve(p, reply, now))
+        }
+        assertFalse(store().closed(p))
+        assertNull(store().resolve(p.copy(to = chat), "Ты уже проверил", now))
+        assertTrue(store().resolve(p, "Спасибо, ты уже это сделал!", now)!!.contains("по твоим словам"))
+        assertTrue(store().closed(p))
+        assertFalse(store().closed(p.copy(asked = "Другая просьба")))
+        assertFalse(store().closed(p.copy(to = chat)))
+        assertNull(store().resolve(p, "Больше не надо", now))
+        val next = p.copy(at = p.at - 1)
+        store().note(CuriosityFollowUp.SCREEN, next, now)
+        assertTrue(store().resolve(next, "Мне это уже не нужно.", now)!!.contains("Снимаю"))
+        assertTrue(store().closed(next))
+        assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
+    }
 }

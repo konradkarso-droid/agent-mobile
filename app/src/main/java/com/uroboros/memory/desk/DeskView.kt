@@ -39,6 +39,7 @@ class DeskView(
     private val db get() = MemoryDatabase.getInstance(context)
     private val conclusionView by lazy { ConclusionView(context) }
     private val gauge by lazy { CuriosityGauge(context) }
+    private val followUps by lazy { com.uroboros.memory.dream.CuriosityFollowUpStore(context) }
     private val marker by lazy { CuriosityAskMarker(context) }
 
     internal data class Snapshot(
@@ -68,6 +69,10 @@ class DeskView(
                 Desk.Question.Ask("сон «${DreamView.brief(d.leader.brief.kind, d.leader.brief.texts)}»")
         }
         val found = promises(now)
+        // Для выбора инициативы сохраняем порядок всей доски. Иначе после
+        // ответа на свежий вопрос стали бы поднимать подряд все старые.
+        val open = if (found is Promises.Found.Ok)
+            found.copy(promises = found.promises.filterNot(followUps::closed)) else found
         val projection = Desk.project(
             Desk.Inputs(
                 night = last?.let { Desk.Night(it.nightAt, it.dreamTopics) },
@@ -75,7 +80,7 @@ class DeskView(
                 question = question,
                 ageForModel = { ProvenanceLabels.ageForModel(it, now) },
                 moment = { DreamView.moment(it) },
-                promises = found,
+                promises = open,
                 dayForModel = { SimpleDateFormat("d MMMM", Locale("ru")).format(Date(it)) },
             ),
         )

@@ -76,6 +76,30 @@ internal object DeskInitiative {
         return curiosity?.let { Offer(Kind.CURIOSITY, it, "Проверьте, есть ли связь. Это гипотеза агента.") }
     }
 
+    /** Отметка владельца об одном конкретном обещании. Общее согласие, пересказ,
+     * вопрос и отрицание исполнения ничего не закрывают. */
+    enum class Resolution(val answer: String) {
+        CONFIRMED("Спасибо, отмечу, что по твоим словам я это уже сделал."),
+        RELEASED("Понял, это больше не требуется. Снимаю обещание с доски."),
+    }
+
+    fun resolution(reply: String): Resolution? {
+        val text = com.uroboros.util.TextFold.fold(reply.trim()).trimEnd('.', '!')
+        if (text.isEmpty() || text.length > 120 || text.any { !it.isLetter() && it !in " ,-" }) return null
+        val words = text.split(Regex("[ ,]+")).dropWhile { it in setOf("да", "нет", "спасибо", "пожалуй") }
+        val core = words.filterNot { it in setOf("это", "ты", "уже", "все", "мне", "теперь", "тут", "больше", "было") }
+        return when {
+            "ты" in words && "уже" in words && core.singleOrNull() in
+                setOf("сделал", "выполнил", "прислал", "проверил", "ответил", "нашел", "рассказал") -> Resolution.CONFIRMED
+            core.joinToString(" ") in setOf("не надо", "не нужно", "не требуется", "не актуально",
+                "неактуально", "можешь забыть", "не нужно делать") -> Resolution.RELEASED
+            else -> null
+        }
+    }
+
+    fun question(promise: Promises.Promise): String =
+        "Я говорил «${brief(promise.sentence)}». Не вижу подтверждения, что выполнил обещание. Это ещё актуально?"
+
     private fun brief(text: String) = text.trim().let {
         if (it.length <= 240) it else it.take(240).trimEnd { c -> c.isHighSurrogate() } + "…"
     }
