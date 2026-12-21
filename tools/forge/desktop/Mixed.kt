@@ -21,7 +21,8 @@ private fun allowed(e: KtExpression?, names: Set<String>): Boolean = when (e) {
     is KtConstantExpression -> e.text in setOf("true", "false")
     is KtStringTemplateExpression -> e.entries.all {
         it is KtLiteralStringTemplateEntry || it is KtEscapeStringTemplateEntry ||
-            it is KtSimpleNameStringTemplateEntry && it.expression?.text in names
+            it is KtStringTemplateEntryWithExpression && it.expression is KtNameReferenceExpression &&
+            it.expression?.text in names
     }
     is KtIfExpression -> allowed(e.condition, names) && allowed(e.then, names) && allowed(e.`else`, names)
     is KtParenthesizedExpression -> allowed(e.expression, names)
