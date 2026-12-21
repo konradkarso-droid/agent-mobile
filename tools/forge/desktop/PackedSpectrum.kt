@@ -16,14 +16,14 @@ internal object PackedSpectrum {
     private const val VERSION = "FORGE_PYTHON_1"
     private const val MAX_POINTS = 100_000
 
-    private fun pack(model: LexemeSpectrum, key: String): ByteArray {
+    fun pack(model: LexemeSpectrum, key: String, version: String = VERSION): ByteArray {
         val rows = model.contexts()
         val words = listOf("", LexemeSpectrum.START, LexemeSpectrum.END) + model.lexemes().map { it.token }
         require(words.size <= 255)
         val index = words.withIndex().associate { it.value to it.index }
         val bytes = ByteArrayOutputStream()
         DataOutputStream(GZIPOutputStream(bytes)).use { out ->
-            out.writeUTF(VERSION)
+            out.writeUTF(version)
             out.writeUTF(key)
             out.writeByte(words.size)
             words.forEach(out::writeUTF)
@@ -41,14 +41,14 @@ internal object PackedSpectrum {
         return bytes.toByteArray()
     }
 
-    private fun unpack(bytes: ByteArray, key: String): LexemeSpectrum =
+    fun unpack(bytes: ByteArray, key: String, version: String = VERSION, limit: Int = MAX_POINTS): LexemeSpectrum =
         DataInputStream(GZIPInputStream(ByteArrayInputStream(bytes))).use { input ->
-            require(input.readUTF() == VERSION && input.readUTF() == key) { "Другая библиотека или корпус" }
+            require(input.readUTF() == version && input.readUTF() == key) { "Другая библиотека или корпус" }
             val words = List(input.readUnsignedByte()) { input.readUTF().also { require(it.length <= 64) } }
             require(words.take(3) == listOf("", LexemeSpectrum.START, LexemeSpectrum.END))
             require(words.distinct().size == words.size)
             fun word() = words[input.readUnsignedByte()]
-            var left = MAX_POINTS * 2
+            var left = limit * 2
             val model = LexemeSpectrum.restore(buildMap {
                 repeat(input.readInt().also { require(it in 1..left) }) {
                     val context = LexemeSpectrum.Context(word().ifEmpty { null }, word())

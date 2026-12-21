@@ -59,8 +59,9 @@ jobs:
       - name: Кузница на JVM — отдельная сборка и проверка заказа без внешнего стенда
         run: |
           bash tools/forge/desktop/build.sh
+          bash tools/forge/desktop/build-units.sh
           cd tools/forge/desktop
-          python3 -B -m unittest -v test_stand.OrderTest test_project test_interface test_spectrum test_mixed test_mixed_repair
+          python3 -B -m unittest -v test_stand.OrderTest test_project test_interface test_spectrum test_mixed test_mixed_repair test_dictionaries
 
       - name: Кэш org.json
         uses: actions/cache@v4

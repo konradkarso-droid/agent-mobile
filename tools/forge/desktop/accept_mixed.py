@@ -1,5 +1,6 @@
 """Приёмка на настоящем стенде. Независимые примеры, без пропуска при отказе Sandbox."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import unittest
 
 import mixed
 import project
+import python_inventory
 
 
 class BehaviorTest(unittest.TestCase):
@@ -116,6 +118,22 @@ class BehaviorTest(unittest.TestCase):
         result = self.verify("mismatch")
         self.assertEqual(result["open"]["python"], 2)
         self.assertEqual(result["control"], dict(kotlin=2, python=1, total=2, different=1, both_wrong=0))
+
+    def test_same_tokens_different_behavior(self):
+        # Одинаковая последовательность типов даёт один прогноз при любом выборе
+        # словаря. Требуем, чтобы независимая проверка различила фактические ответы.
+        good = 'def greet(name: str) -> str:\n    return f"Привет, {name}!"'
+        wrong = good.replace("!", "?")
+        forms = [list(python_inventory.units(ast.parse(code), code)) for code in (good, wrong)]
+        self.assertTrue(forms[0])
+        self.assertEqual(*forms)
+        self.change(py=good)
+        self.verify("passed")
+        self.change(py=wrong)
+        result = self.repair("passed")
+        self.assertEqual(result["before"]["python"], 0)
+        self.assertEqual(result["repair"]["source"], good)
+        self.assertEqual(result["control"]["python"], 2)
 
     def test_interpolation_call(self):
         self.change(kt='fun greet(name: String): String = "${name.uppercase()}"')

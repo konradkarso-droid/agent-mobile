@@ -6,7 +6,7 @@ mkdir -p build
 out=build/forge-core.jar
 "${KOTLINC:-kotlinc}" "$src"/util/{PromptBudget,LexemeSpectrum}.kt \
     "$src"/will/forge/{ChecklistGraph,Counterexamples,ForgeCore,ForgeIntake,ForgeLayout,ShortlistStudy,StringExamples,TaskExamples,IntExamples}.kt \
-    tools/forge/desktop/{Main,PackedSpectrum}.kt -include-runtime -d "$out"
+    tools/forge/desktop/{Main,PackedSpectrum,SpectrumMirror,DictionaryRun}.kt -include-runtime -d "$out"
 python3 - "$out" <<'PY'
 import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'a') as jar:
