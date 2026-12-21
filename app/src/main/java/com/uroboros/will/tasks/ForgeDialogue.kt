@@ -8,6 +8,7 @@ import com.uroboros.will.forge.ForgeCore
 import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
+import com.uroboros.will.forge.FunctionGraph
 import com.uroboros.will.forge.IntChain
 import com.uroboros.will.forge.ForgeFragment
 import com.uroboros.will.forge.ForgeRepair
@@ -177,7 +178,11 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         }
         if (IntChain.tooLong(text))
             return Reply("В одной цепочке можно проверить до ${IntChain.limit} действий. Пришли первую часть задачи.")
-        val sample = FirstDraft.preset(text) ?: if (!repair || draft?.stagedFile == true) IntChain.longExamples(text) else null
+        val sample = FirstDraft.preset(text) ?: when {
+            !repair -> FunctionGraph.parse(text)?.examples() ?: IntChain.longExamples(text)
+            draft?.stagedFile == true -> IntChain.longExamples(text)
+            else -> null
+        }
         if (sample != null) {
             val (shown, held) = sample
             val task = "$text\nПримеры: $shown\nКонтроль: $held"

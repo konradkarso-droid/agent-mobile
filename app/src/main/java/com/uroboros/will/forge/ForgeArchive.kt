@@ -353,7 +353,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         val spec = TaskExamples.parse(task) ?: return false
         val search = ExampleSearch.from(spec, fragments = fragments(meta))
         if (meta.has("stages")) {
-            val stages = StagePlan.from(spec, search) ?: return false
+            val stages = FunctionPlan.from(spec, search) ?: return false
             return meta.getInt("stages") == stages.count && meta.has("fragments") == (search?.composition != null) &&
                 stages.code == code && stages.matchesOpen(spec) &&
                 row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
@@ -495,7 +495,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             val meta = json("run.json")
             if (meta.has("fragments") || meta.has("stages")) verifiedComposition(meta, row, File(dir, "final.kt").readText())
             else if (meta.optString("origin") == "CORE" && meta.optString("orderId") == ForgeAdmission.TASK_ORDER &&
-                StagePlan.looksStaged(File(dir, "final.kt").readText())) false
+                File(dir, "final.kt").readText().let { StagePlan.looksStaged(it) || it.startsWith("fun transform(n: Int): Int {\n    val v") }) false
             else row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
         } catch (_: Exception) { false }
     }

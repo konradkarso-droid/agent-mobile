@@ -564,7 +564,7 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val current = approved.stageRepair!!.plan
         assertTrue(reply.question!!.matches(original, current))
         assertFalse(reply.question!!.matches(original + "\n", current))
-        assertFalse(reply.question!!.matches(original, input(unclear.replace("от 0 до 10", "от 0 до 9")).stages))
+        assertFalse(reply.question!!.matches(original, input(unclear.replace("от 0 до 10", "от 0 до 9")).stages as StagePlan))
         assertFalse(reply.question!!.matches(original, null))
         assertEquals(3, approved.stageRepair!!.changes.single().example)
         val result = wiring.runArchived(folder.root, approved, { true }) {}
@@ -595,7 +595,7 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
 
     @Test fun noQuestionForEquivalentProgramsMaskedDifferencesOrExhaustedSearch() {
         val spec = TaskExamples.parse(unclear)!!
-        val plan = input(unclear).stages!!
+        val plan = input(unclear).stages as StagePlan
         val changed = plan.code.replace("0, 10", "0, 8")
         for (budget in 0..3) {
             val refusal = runCatching { plan.repair(changed, spec, budget) }.exceptionOrNull()
