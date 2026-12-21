@@ -6,6 +6,7 @@ package com.uroboros.will.forge
  */
 internal data class RepairMirror(val basis: Basis, val build: Boolean?, val control: Boolean?) {
     enum class Basis(val label: String) {
+        STAGES("разбиение расчёта на две функции"),
         FRAGMENTS("связка фрагментов на открытых примерах"),
         PROTOTYPE("прошлая сборка похожей функции"),
         PUBLIC("открытые примеры"),

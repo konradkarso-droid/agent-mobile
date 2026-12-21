@@ -51,6 +51,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .put("pending", JSONArray(input.pending))
                     .apply {
                         if (refs != null) put("fragments", refs)
+                        if (input.stages != null) put("stages", 2)
                         if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
                             if (input.searchRepair) put("searchRepair", true)
@@ -126,7 +127,7 @@ internal class ForgeArchive private constructor(val dir: File) {
 
     /** Записывается до вызова компилятора. Ни входов, ни текста заказа, ни вектора. */
     fun forecast(draft: String, prediction: RepairMirror) {
-        check((count == 2 || count == 1 && prediction.basis == RepairMirror.Basis.FRAGMENTS) &&
+        check((count == 2 || count == 1 && prediction.basis in setOf(RepairMirror.Basis.FRAGMENTS, RepairMirror.Basis.STAGES)) &&
             !File(dir, "result-$count.json").exists())
         val data = JSONObject().put("attempt", count).put("run", dir.name).put("draft", ForgeIntake.checklistRef(draft))
             .put("basis", prediction.basis.name).put("build", prediction.build ?: JSONObject.NULL)
@@ -300,8 +301,16 @@ internal class ForgeArchive private constructor(val dir: File) {
         val task = File(dir, "task.txt").readText()
         if (meta.getString("taskHash") != ForgeIntake.checklistRef(task)) return false
         val spec = TaskExamples.parse(task) ?: return false
-        val search = ExampleSearch.from(spec, fragments = fragments(meta)) ?: return false
-        return search.composition != null && FirstDraft.create(spec, search) == code &&
+        val search = ExampleSearch.from(spec, fragments = fragments(meta))
+        if (meta.has("stages")) {
+            val stages = StagePlan.from(spec, search) ?: return false
+            return meta.getInt("stages") == 2 && meta.has("fragments") == (search?.composition != null) &&
+                stages.code == code && stages.matchesOpen(spec) &&
+                row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
+                stages.check(code, spec, true)?.matched == spec.controlCount
+        }
+        // Старые связки хранят одно выражение.
+        return search?.composition != null && FirstDraft.create(spec, search) == code &&
             row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
             spec.check(code, true)?.matched == spec.controlCount
     }
@@ -399,7 +408,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
         }
-        if (meta.has("fragments") && !isFileRepair && !canExport())
+        if ((meta.has("fragments") || meta.has("stages")) && !isFileRepair && !canExport())
             appendLine("Нет подтверждения результата или исходных фрагментов. Выдача закрыта.")
         if (isLinked) {
             if (canExport()) appendLine(File(dir, "changes.txt").readText())
@@ -423,7 +432,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         return try {
             val row = json("report.json")
             val meta = json("run.json")
-            if (meta.has("fragments")) verifiedComposition(meta, row, File(dir, "final.kt").readText())
+            if (meta.has("fragments") || meta.has("stages")) verifiedComposition(meta, row, File(dir, "final.kt").readText())
             else row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
         } catch (_: Exception) { false }
     }
@@ -482,7 +491,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             linked != null -> "CORE"
-            meta.has("fragments") && change == null -> {
+            (meta.has("fragments") || meta.has("stages")) && change == null -> {
                 check(verifiedComposition(meta, row, code)) { "Не подтверждены фрагменты или результат сборки" }
                 "CORE"
             }
@@ -510,6 +519,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         if (isFileRepair || origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)
             receipt.put("revisionScope", "ORDER_ONLY")
         if (meta.has("fragments")) receipt.put("fragmentComposition", true)
+        if (meta.has("stages")) receipt.put("stages", 2)
         receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()

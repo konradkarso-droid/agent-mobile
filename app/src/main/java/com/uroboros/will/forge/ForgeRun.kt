@@ -137,6 +137,7 @@ object ForgeRun {
         // Кандидат живёт только до следующего результата. Пока не испытан,
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
+        var stages: StagePlan? = null
         val selected = if (fileRepair) {
             val original = FileRepair.read(initialDraft, requireNotNull(spec)) ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             report = report.copy(samples = listOf("Проверка выбранного файла без генерации"))
@@ -156,7 +157,16 @@ object ForgeRun {
                     "Используй целую арифметику, minOf, maxOf или coerceIn. Реши общее правило."
             }
             val search = if (preferLocal) ExampleSearch.from(spec, fragments = fragments) else null
-            val local = if (preferLocal) FirstDraft.create(spec, search) else null
+            stages = if (preferLocal) StagePlan.from(spec, search) else null
+            val local = when {
+                stages != null -> {
+                    report = report.copy(attemptLimit = 1)
+                    if (!stages.matchesOpen(spec)) return finish(Stop.SAMPLES, "Две функции не прошли предварительную проверку")
+                    stages.code
+                }
+                preferLocal -> FirstDraft.create(spec, search)
+                else -> null
+            }
             if (fragments.isNotEmpty() && (local == null || search?.composition == null))
                 return finish(Stop.SAMPLES, "Не удалось повторить сборку из фрагментов")
             val first = local ?: ForgeRepair.code(author(instruction, spec.prompt))
@@ -166,7 +176,8 @@ object ForgeRun {
             report = report.copy(draft = candidate, samples = listOf(
                 when {
                     local == null -> "Первый черновик получен от модели"
-                    search?.composition != null -> "Собрал из двух проверенных фрагментов без модели · " + search.evidence()
+                    stages != null -> "Две функции без модели · ${stages.description}" +
+                        (search?.let { " · " + it.evidence() } ?: "")
                     else -> "Первый черновик собран локально без запроса модели"
                 }
             ))
@@ -218,12 +229,14 @@ object ForgeRun {
                 FileRepair.read(candidate, requireNotNull(spec))?.function ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             } else candidate
             val visible = if (log == null && spec != null && spec.count > 0) {
-                val checked = spec.check(function, hidden = false)
+                val checked = (if (stages != null) stages.check(function, spec, false) else spec.check(function, hidden = false))
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
-                    samples = report.samples + "Попытка ${report.attempts} · ${checked.describe()}")
+                    samples = report.samples + (if (stages == null) emptyList() else
+                        listOf("Обе функции проверены отдельно, промежуточные значения совпали на ${checked.total} входах")) +
+                        "Попытка ${report.attempts} · ${checked.describe()}")
                 if (spec.controlCount > 0 && (!searchRepair || checked.firstError == null)) {
-                    val held = spec.check(function, hidden = true)
+                    val held = (if (stages != null) stages.check(function, spec, true) else spec.check(function, hidden = true))
                         ?: return finish(Stop.SAMPLES, "Контроль не проверен. Выражение не определено на входе.")
                     report = report.copy(controlMatches = held.matched,
                         samples = report.samples + "Попытка ${report.attempts} · скрытый контроль ${held.matched}/${held.total}")
@@ -244,7 +257,7 @@ object ForgeRun {
                 }
                 return finish()
             }
-            if (!fileRepair && fragments.isNotEmpty())
+            if (stages != null)
                 return finish(Stop.REPAIR_DISABLED, "Составной черновик не прошёл проверку, модель не вызываю")
             if (coreOrder != null) return if (mismatch != null) finish(Stop.SAMPLES, "После сборки обнаружено расхождение")
                 else finish(Stop.REPAIR_DISABLED, "Локальный заказ не вызывает модель")

@@ -20,7 +20,11 @@ class FragmentSearchTest {
     private val pairs = "1 → 19, 3 → 35"
     private val goal = "Напиши функцию по примерам"
     private val task = "$goal\nПримеры: $pairs\nКонтроль: -7 → -45"
-    private val expected = "fun transform(n: Int): Int = ((((n * 2) + 3) * 4) - 1)"
+    private val expected = """fun transform(n: Int): Int = finish(prepare(n))
+
+private fun prepare(n: Int): Int = ((n * 2) + 3)
+
+private fun finish(n: Int): Int = ((n * 4) - 1)"""
     private val ok = CompileResult.Success("")
     private val wiring = ForgeWiring({ ok }, { _, _ -> error("вызов модели") })
 
@@ -248,7 +252,9 @@ class FragmentSearchTest {
         assertNull(r.stop)
         assertEquals(1, r.controlMatches)
         assertEquals(1, r.attempts)
-        assertTrue(r.draft.contains("text.replace('-', ' ').trim().lowercase()"))
+        assertTrue("finish(prepare(text))" in r.draft)
+        assertTrue("private fun prepare(text: String): String = text.replace('-', ' ')" in r.draft)
+        assertTrue("private fun finish(text: String): String = text.trim().lowercase()" in r.draft)
         val before = "// Из файла\r\nfun fix(s: String): String = s.trim()\r\n"
         val fixed = wiring.runArchived(folder.root, input(request, library, before), { true }) {}
         assertNull(fixed.stop)
@@ -302,5 +308,86 @@ class FragmentSearchTest {
         seed(first)
         val mixed = FragmentBook.snapshot(load())
         assertTrue(runCatching { FragmentBook.restore(folder.root, revision, mixed) }.isFailure)
+    }
+
+    private val longGoal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
+        "прибавляет 3, умножает на 4, вычитает 1 и удваивает результат"
+
+    @Test fun dialogueSplitsAfterClampAndArchiveRechecksBothHelpers() = runBlocking {
+        val request = ForgeDialogue().receive(longGoal, true)!!.task!!
+        assertTrue("3 → 70" in request && "-7 → 22" in request)
+        val approved = input(request)
+        assertTrue(approved.localFirst && approved.participants.isEmpty())
+        assertTrue("от 0 до 10. 2) прибавить 3" in approved.localSteps!!)
+        val r = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(r.stop)
+        assertEquals(1, r.attemptLimit)
+        assertEquals(1, r.attempts)
+        assertEquals(4, r.exampleMatches)
+        assertEquals(1, r.controlMatches)
+        assertTrue(r.samples.any { "промежуточные значения" in it })
+        assertTrue("private fun prepare(n: Int): Int = (n * 2).coerceIn(0, 10)" in r.draft)
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        assertTrue(load().isEmpty())
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            assertEquals("report.json", zip.nextEntry.name)
+            assertEquals(2, JSONObject(zip.readBytes().decodeToString()).getInt("stages"))
+            assertEquals("final.kt", zip.nextEntry.name)
+            assertEquals(r.draft, zip.readBytes().decodeToString())
+        }
+        val forged = r.draft.replace("finish(prepare(n))", "prepare(finish(n))")
+        File(entry.dir, "draft-1.kt").writeText(forged)
+        File(entry.dir, "final.kt").writeText(forged)
+        val report = File(entry.dir, "report.json")
+        report.writeText(JSONObject(report.readText()).put("finalHash", ForgeIntake.checklistRef(forged)).toString())
+        assertFalse(entry.canExport())
+        assertTrue(runCatching { entry.exportZip() }.isFailure)
+    }
+
+    @Test fun hiddenAnswerDoesNotChangeTheSplitAndCoolingStopsBeforeCompilation() = runBlocking {
+        val task = ForgeDialogue().receive(longGoal, true)!!.task!!
+        val original = input(task)
+        val wrong = input(task.replace("-7 → 22", "-7 → 23"))
+        val r = wiring.runArchived(folder.root, wrong, { true }) {}
+        assertEquals(original.stages!!.code, r.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, r.stop)
+        assertEquals(0, r.controlMatches)
+        assertFalse(ForgeArchive.history(folder.root).single().canExport())
+        assertTrue(runCatching { input(task.replace("3 → 70", "3 → 71")) }.isFailure)
+        assertTrue(runCatching { input(task.substringBefore("\nКонтроль")) }.isFailure)
+        var gates = 0
+        val stopped = wiring.runArchived(folder.root, original, { ++gates == 1 }) {}
+        assertEquals(ForgeRun.Stop.COOLING, stopped.stop)
+        assertEquals(0, stopped.attempts)
+    }
+
+    @Test fun aConstantFinalAnswerCannotHideABrokenFirstStage() {
+        val spec = TaskExamples.parse("Умножь на ноль\nПримеры: 1 → 0, 2 → 0\nКонтроль: 3 → 0")!!
+        val bad = ExampleSearch.Program("n", "Int", "удвоить", intOperation = { it * 2 }) { "($it + 1)" }
+        val zero = IntChain.compose(0, 0, false).program()
+        assertEquals(2, spec.check("fun f(n: Int): Int = (n + 1) * 0", false)?.matched)
+        val stages = StagePlan(bad, zero)
+        assertFalse(stages.matchesOpen(spec))
+        assertNull(stages.check(stages.code, spec, true))
+    }
+
+    @Test fun onlyNewTasksWithFiveToEightRecognizedOperationsSplit() {
+        fun goal(n: Int) = "Напиши функцию, которая " + List(n) { "прибавляет 2" }.joinToString(", ")
+        for (n in 2..9) {
+            assertEquals(n in 2..4, IntChain.parse(goal(n)) != null)
+            assertEquals(n in 5..8, IntChain.split(goal(n)) != null)
+            if (n !in 5..8) continue
+            val spec = TaskExamples.parse(ForgeDialogue().receive(goal(n), true)!!.task!!)!!
+            val plan = StagePlan.from(spec, null)!!
+            assertTrue(plan.matchesOpen(spec))
+            assertEquals(1, plan.check(plan.code, spec, true)?.matched)
+            assertNull(plan.check(plan.code + "\nfun extra() = 0", spec, false))
+        }
+        for (suffix in listOf(", если число положительное", ", удваивает исходное число", ", удаляет файл"))
+            assertNull(IntChain.split(goal(5) + suffix))
+        val chat = ForgeDialogue()
+        chat.askGoal("file")
+        assertNull(chat.receive(longGoal, true)!!.task)
     }
 }

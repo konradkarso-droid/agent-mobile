@@ -41,15 +41,20 @@ internal object ForgeAdmission {
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
         val designMd get() = intake.designMd
         val spec by lazy { task?.let(TaskExamples::parse) }
+        val stages by lazy {
+            if (intake.orderId == TASK_ORDER) spec?.let { StagePlan.from(it, search) } else null
+        }
         val localFirst by lazy {
-            intake.orderId == TASK_ORDER && spec?.let { FirstDraft.create(it, search) } != null
+            intake.orderId == TASK_ORDER && spec?.let {
+                stages?.matchesOpen(it) ?: (search?.composition == null && FirstDraft.create(it, search) != null)
+            } == true
         }
         val search by lazy {
             if (intake.orderId == TASK_ORDER || fragments.isNotEmpty())
                 ExampleSearch.from(spec, repair = searchRepair, fragments = fragments) else null
         }
         val participants get() = if (search?.composition != null) fragments else emptyList()
-        val localSteps get() = if (localFirst) search?.program?.description ?: spec?.goal?.let(IntChain::parse)?.description else null
+        val localSteps get() = if (localFirst) stages?.description ?: search?.program?.description ?: spec?.goal?.let(IntChain::parse)?.description else null
         val searchRepair get() = intake.orderId == REPAIR_ORDER &&
             spec?.let { ExampleSearch.requested(it.goal, repair = true) } == true
         val exampleCount get() = spec?.count ?: 0
@@ -124,7 +129,7 @@ internal object ForgeAdmission {
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
         if (id == TASK_ORDER) {
             val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task, fragments = available)
-            if (spec != null && ExampleSearch.requested(spec.goal)) {
+            if (spec != null && (ExampleSearch.requested(spec.goal) || input.stages != null)) {
                 require(input.localFirst) {
                     "По этим примерам пока нельзя выбрать одно правило. Уточните задачу в чате и оставьте отдельный контроль."
                 }

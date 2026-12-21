@@ -53,7 +53,7 @@ class ForgeWiring internal constructor(
             it.isNotBlank() && input.intake.orderId == ShortlistStudy.ORDER
         }
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
-        val lesson = if (input.participants.isEmpty()) ExampleLesson.open(archive.dir, input) else null
+        val lesson = if (input.stages == null && input.participants.isEmpty()) ExampleLesson.open(archive.dir, input) else null
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
@@ -61,8 +61,9 @@ class ForgeWiring internal constructor(
         val recording = ForgeWiring({ draft ->
             val n = withContext(Dispatchers.IO) {
                 val attempt = archive.before(draft)
-                if (attempt == 1 && input.localFirst && input.participants.isNotEmpty()) {
-                    val prior = RepairMirror(RepairMirror.Basis.FRAGMENTS, true, true)
+                if (attempt == 1 && input.localFirst && input.stages != null) {
+                    val basis = if (input.participants.isEmpty()) RepairMirror.Basis.STAGES else RepairMirror.Basis.FRAGMENTS
+                    val prior = RepairMirror(basis, true, true)
                     archive.forecast(draft, prior)
                     prediction = prior
                 }

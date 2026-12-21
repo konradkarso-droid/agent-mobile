@@ -213,7 +213,7 @@ object ProcessObjects {
             }
         }, fragments = { fragments.entries }) { request, cooled, observe ->
             val result = forgeWiring.runArchived(app.filesDir, request, cooled, observe)
-            if (request.localFirst && request.participants.isEmpty() && result.stop == null && canStudy()) {
+            if (request.localFirst && request.stages == null && result.stop == null && canStudy()) {
                 withContext(Dispatchers.IO) {
                     request.intake.orderSha?.let { fragments.refresh(app.filesDir, it, ::canStudy) }
                 }

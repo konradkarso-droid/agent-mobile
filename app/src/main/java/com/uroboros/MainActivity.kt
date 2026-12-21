@@ -4378,7 +4378,7 @@ class MainActivity : AppCompatActivity() {
                 notifyUser("Запуск Кузницы приостановлен. Проверьте допуск и повторите выбор.")
                 return@launch
             }
-            if (!repairing && task != null && !llmEngine.isLoaded && input.participants.isEmpty()) {
+            if (!repairing && task != null && !llmEngine.isLoaded && input.stages == null) {
                 notifyUser("Для создания кода загрузите локальную модель и повторите запрос.")
                 return@launch
             }
@@ -4413,8 +4413,8 @@ class MainActivity : AppCompatActivity() {
                         appendLine("Действия по порядку — $it.")
                         if (input.spec?.type == "Int") appendLine("У очень больших чисел возможна смена знака из-за переполнения Int.")
                     }
-                    if (input.participants.isNotEmpty()) {
-                        appendLine("Два проверенных фрагмента. Одна компиляция в Termux без модели. При ошибке остановлюсь.")
+                    if (input.stages != null) {
+                        appendLine("Две функции и общий вход. Проверю каждую часть и весь результат. Одна компиляция в Termux без модели. При ошибке остановлюсь.")
                     } else {
                         appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
                             else "Локальная модель создаст код. Возможен один ремонт.")
@@ -4425,10 +4425,10 @@ class MainActivity : AppCompatActivity() {
                         "Неподдерживаемая форма остановит проверку.")
                     if (input.controlCount > 0) {
                         appendLine("Скрытых входов: ${input.controlCount}. Модель их не увидит.")
-                        if (type == "Int" && input.participants.isEmpty()) {
+                        if (type == "Int" && input.stages == null) {
                             appendLine("Кузница может запомнить и повторно проверить замену одного числа.")
                         }
-                        if (input.localFirst && input.participants.isEmpty() && input.exampleCount >= 2)
+                        if (input.localFirst && input.stages == null && input.exampleCount >= 2)
                             appendLine("Проверенная цепочка сможет участвовать в новых задачах этой сборки.")
                     }
                     appendLine("Задача, код и диагностика сохранятся в архиве. Код не исполняется.")

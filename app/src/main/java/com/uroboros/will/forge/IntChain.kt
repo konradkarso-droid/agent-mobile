@@ -4,7 +4,7 @@ package com.uroboros.will.forge
  * Последовательность над одним Int. Читаем каждую часть целиком, в порядке
  * упоминания. Условия, ссылки на исходное число во втором шаге и пропуски
  * требуют уточнения. В Kotlin попадают только разобранные целые и операции.
- * Лимит разбора — четыре шага и три цифры на число.
+ * До четырёх шагов на функцию и три цифры на число.
  */
 internal class IntChain private constructor(private val steps: List<Step>) {
     private enum class Op { ADD, SUBTRACT, MULTIPLY, CLAMP }
@@ -37,6 +37,8 @@ internal class IntChain private constructor(private val steps: List<Step>) {
     val description get() = steps.joinToString(" → ") { it.describe() }
     val code get() = "fun transform(n: Int): Int = " + expression("n")
     fun expression(parameter: String) = steps.fold(parameter) { expr, step -> step.render(expr) }
+
+    fun program() = ExampleSearch.Program("n", "Int", description, intOperation = ::apply, expression = ::expression)
 
     fun apply(input: Int) = steps.fold(input) { value, step -> step.apply(value) }
 
@@ -116,13 +118,26 @@ internal class IntChain private constructor(private val steps: List<Step>) {
             return IntChain(steps)
         }
 
-        fun parse(goal: String): IntChain? {
+        fun parse(goal: String) = read(goal, 2..4)?.let(::IntChain)
+
+        fun longExamples(goal: String) = read(goal, 5..8)?.let(::IntChain)?.examples()
+
+        fun split(goal: String): Pair<IntChain, IntChain>? {
+            val steps = read(goal, 5..8) ?: return null
+            // Сначала граница диапазона, иначе две близкие по длине части.
+            val cut = (2..4).filter { steps.size - it in 2..4 }.minWith(
+                compareBy<Int> { steps[it - 1].op != Op.CLAMP }
+                    .thenBy { kotlin.math.abs(steps.size - 2 * it) })
+            return IntChain(steps.take(cut)) to IntChain(steps.drop(cut))
+        }
+
+        private fun read(goal: String, size: IntRange): List<Step>? {
             val text = goal.trim().lowercase().replace('−', '-').replace(spaces, " ")
                 .removeSuffix(".").removeSuffix("!")
             val start = text.split(' ').dropWhile { it.removeSuffix(",") in lead }.joinToString(" ")
-            val parts = separator.replace(start, ",").split(',', limit = 5)
-            if (parts.size !in 2..4) return null
-            return IntChain(parts.mapIndexed { i, part -> step(part.trim(), i == 0) ?: return null })
+            val parts = separator.replace(start, ",").split(',', limit = size.last + 1)
+            if (parts.size !in size) return null
+            return parts.mapIndexed { i, part -> step(part.trim(), i == 0) ?: return null }
         }
     }
 }
