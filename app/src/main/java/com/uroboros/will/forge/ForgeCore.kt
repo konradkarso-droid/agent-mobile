@@ -257,6 +257,37 @@ internal object ForgeCore {
         return resolve(pool, budget, inputs, predict, required, stopOnUnknown)
     }
 
+    /**
+     * Пары полностью проверены и отвергнуты как готовые ответы. Для каждой
+     * сохранённой пары оплачиваем только продолжения. Неполный обход никогда
+     * не даёт UNIQUE, даже если на последнем доступном узле был успех.
+     */
+    internal fun <I, A : Any> extendPairs(
+        pairs: Trial<I, A>, prefixes: List<List<Int>>, width: Int, profile: Profile, budget: Int,
+        idempotent: Set<Int>,
+        accepts: (List<Int>) -> Boolean, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
+        required: (I) -> A?,
+    ): Trial<I, A> {
+        require(pairs.selection.decision == Decision.EXHAUSTED && pairs.evaluations == 0)
+        require(width in 1..12 && pairs.selection.nodes == 1 + width + width * width)
+        require(budget in pairs.selection.nodes..profile.budget)
+        require(prefixes.size <= width * width && prefixes.distinct().size == prefixes.size &&
+            prefixes.all { it.size == 2 && it.all { index -> index in 0 until width } })
+        var nodes = pairs.selection.nodes
+        var rejected = pairs.selection.rejected
+        val options = mutableListOf<List<Int>>()
+        for (prefix in prefixes) for (i in 0 until width) {
+            // Такая тройка в точности равна уже отвергнутой паре.
+            if (i == prefix.last() && i in idempotent) continue
+            if (nodes == budget) return resolve(Pool(options, nodes, rejected, true), budget,
+                inputs, predict, required, stopOnUnknown = true)
+            nodes++
+            val path = prefix + i
+            if (accepts(path)) options += path else rejected++
+        }
+        return resolve(Pool(options, nodes, rejected, false), budget, inputs, predict, required, stopOnUnknown = true)
+    }
+
     private fun <I, A : Any> resolve(
         pool: Pool, budget: Int, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
         required: (I) -> A?, stopOnUnknown: Boolean,

@@ -51,6 +51,135 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         IntFragment(i.toString(), revision, IntChain.parse(text)!!)
     }
 
+    // a(x) = 2x+3, b(x) = 4x-1. Только a(b(a(x))) даёт 16x+25.
+    private val three = "$goal\nПримеры: 0 → 25, 3 → 73\nКонтроль: -7 → -87"
+
+    @Test fun failedPairsBecomePrefixesForAThreeStageDraftAndFileRepair() = runBlocking {
+        seed(first)
+        seed(second)
+        val library = load()
+        val chat = ForgeDialogue { library }
+        val ask = chat.receive("$goal: 0 → 25, 3 → 73", true)!!
+        assertTrue(ask.message, "трёх проверенных фрагментов" in ask.message)
+        assertEquals(three, chat.receive("-87", false)!!.task)
+        val request = input(three, library)
+        val search = request.search!!
+        assertEquals(4, search.resumedPairs)
+        assertEquals(15, search.spent)
+        assertEquals(3, request.stages!!.count)
+        val run = wiring.runArchived(folder.root, request, { true }) {}
+        assertNull(run.stop)
+        assertEquals(1, run.attempts)
+        assertEquals(1, run.controlMatches)
+        assertTrue("finish(stage2(prepare(n)))" in run.draft)
+        assertTrue(run.samples.any { "продолжено 4" in it })
+        val original = "// test\nfun score(n: Int): Int = n\n"
+        val fixed = wiring.runArchived(folder.root, input(three, library, original), { true }) {}
+        assertNull(fixed.stop)
+        assertTrue(fixed.draft.startsWith("// test\nfun score(n: Int): Int = "))
+        assertEquals(2, fixed.attempts)
+        val entries = ForgeArchive.history(folder.root).filter { File(it.dir, "run.json").readText().contains("\"fragments\"") }
+        assertEquals(2, entries.size)
+        assertTrue(entries.all { it.canExport() && it.exportZip().isNotEmpty() })
+        val failed = wiring.runArchived(folder.root, input(three.replace("-87", "-86"), library), { true }) {}
+        assertEquals(run.draft, failed.draft)
+        assertEquals(run.attempts, failed.attempts)
+        assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
+        assertEquals(0, failed.controlMatches)
+        assertTrue(ForgeArchive.history(folder.root).any { JSONObject(File(it.dir, "report.json").readText()).optInt("controlMatches", -1) == 0 && !it.canExport() })
+    }
+
+    @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {
+        val library = parts(first, second)
+        val spec = TaskExamples.parse("$goal\nПримеры: 1 → 41, 3 → 73")!!
+        val result = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.BUDGET, result.decision)
+        assertEquals(1, result.composition!!.candidates)
+        assertEquals(43, result.spent)
+        assertEquals(3, result.resumedPairs)
+        assertNull(result.program)
+        assertNull(result.stages)
+        assertNull(result.question)
+        assertEquals(0, ExampleSearch.from(TaskExamples.parse(task), fragments = library)!!.resumedPairs)
+        assertEquals(0, ExampleSearch.from(TaskExamples.parse(three))!!.resumedPairs)
+    }
+
+    @Test fun sameAffinePrefixesCanShareOneContinuation() {
+        val library = parts("Удвой число и прибавь 1", "Умножь число на 7 и прибавь 6")
+        val spec = TaskExamples.parse("$goal\nПримеры: 0 → 27, 3 → 111")!!
+        val result = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(3, result.resumedPairs)
+        assertEquals(13, result.spent)
+        assertNotNull(result.program)
+    }
+
+    @Test fun repeatsOfASingleCharacterSubstitutionCannotChangeAnAlreadyRejectedPair() = runBlocking {
+        seed(spaces)
+        seed(normalize)
+        seed("Напиши функцию, которая заменяет точки на дефисы")
+        val library = load()
+        val task = "$goal\nПримеры: «.ДОМ.» → «дом», «СИНЕ.ЗЕЛЁНЫЙ» → «сине зелёный»\nКонтроль: «-К.И-» → «к и»"
+        val request = input(task, library)
+        val search = request.search!!
+        assertEquals(7, search.resumedPairs)
+        // Встреча 6 + 1, поиск пар 1 + 3 + 9, продолжения 7 * 3 - 4.
+        assertEquals(37, search.spent)
+        assertEquals(ForgeCore.Decision.UNIQUE, search.decision)
+        val run = wiring.runArchived(folder.root, request, { true }) {}
+        assertNull(run.stop)
+        assertEquals(1, run.controlMatches)
+        assertEquals(1, run.attempts)
+        assertTrue(run.draft.contains("finish(stage2(prepare(text)))"))
+    }
+
+    @Test fun disagreementBetweenTriplesNeedsAnOpenAnswer() {
+        val library = listOf("Замени точки на дефисы", spaces, normalize).mapIndexed { i, text ->
+            TextFragment(i.toString(), revision, FirstDraft.preset(text)!!.text!!)
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: «Д.О.М» → «д о м», «Ё.Ж» → «ё ж»\nКонтроль: «-К.И-» → «к и»")!!
+        val result = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, result.decision)
+        assertEquals("« -Ёж-ёж- »", result.question)
+        assertNull(result.program)
+        assertNull(result.stages)
+    }
+
+    @Test fun cachedIntermediateValuesAreComputedOncePerOpenInput() {
+        val calls = mutableListOf<String>()
+        val step = ExampleSearch.Program("text", "String", "добавить знак", textOperation = {
+            calls.add(it)
+            it + "!"
+        }) { """$it + "!"""" }
+        val spec = TaskExamples.parse("$goal\nПримеры: «А» → «А!!!», «Б» → «Б!!!»\nКонтроль: «В» → «В!!!»")!!
+        val result = ExampleSearch.from(spec, fragments = listOf(TextFragment("1", revision, step)))!!
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(listOf("А", "А!", "А!!", "Б", "Б!", "Б!!"), calls)
+    }
+
+    @Test fun orderedTriplesRetainVerifiedPrefixesAndAgreeOnOtherInputs() {
+        var trials = 0
+        var triples = 0
+        for (m in 1..16) {
+            val library = parts("Умножь число на 2 и прибавь $m", "Умножь число на 4 и вычти 1")
+            for (a in library) for (b in library) for (c in library) {
+                fun row(x: Int) = IntExamples.Case(x, c.chain.apply(b.chain.apply(a.chain.apply(x))))
+                val spec = IntExamples.Spec(goal, "", listOf(0, 1, 3).map(::row),
+                    listOf(-7, 9, Int.MIN_VALUE, Int.MAX_VALUE).map(::row))
+                val result = ExampleSearch.from(spec, fragments = library)!!
+                assertTrue(result.spent <= ForgeCore.Profile.MOBILE.budget)
+                assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+                val code = result.program!!.code
+                assertEquals(spec.controlCount, spec.check(code, true)?.matched)
+                if (result.resumedPairs > 0) triples++
+                trials++
+            }
+        }
+        println("Triple search trials=$trials replanned=$triples")
+        assertEquals(128, trials)
+        assertEquals(128, triples)
+    }
+
     @Test fun archivedChainsSolveANewTaskWithoutCallingTheModel() = runBlocking {
         assertTrue(runCatching { input(task) }.isFailure)
         seed(first)

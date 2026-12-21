@@ -1,7 +1,7 @@
 package com.uroboros.will.forge
 
-/** Один фиксированный вход. Явная цепочка операций или единственная пара
- * встречного поиска. Произвольный Kotlin не читаем. */
+/** Один фиксированный вход. Явная цепочка операций или одна связка
+ * проверенных фрагментов. Произвольный Kotlin не читаем. */
 internal class StagePlan private constructor(
     private val parts: List<ExampleSearch.Program>, private val explicitSteps: Boolean,
 ) : FunctionParts {
@@ -270,6 +270,11 @@ internal class StagePlan private constructor(
     }
 
     companion object {
+        fun fromFragments(parts: List<ExampleSearch.Program>): StagePlan {
+            require(parts.size in 2..3 && parts.all { it.type == parts.first().type })
+            return StagePlan(parts, explicitSteps = false)
+        }
+
         // Только подсказка для диалога и обнаружения неполной квитанции.
         // Для допуска сравниваем весь файл с планом.
         fun looksStaged(source: String): Boolean {

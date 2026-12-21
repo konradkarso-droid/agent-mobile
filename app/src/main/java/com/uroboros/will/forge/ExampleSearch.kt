@@ -26,6 +26,8 @@ internal object ExampleSearch {
     class Program(
         val parameter: String, val type: String, val description: String,
         val textOperation: ((String) -> String)? = null, val intOperation: ((Int) -> Int)? = null,
+        /** Пометка локального конструктора, только если f(f(x)) = f(x) на всех входах. */
+        val idempotent: Boolean = false,
         val expression: (String) -> String,
     ) {
         val code = "fun transform($parameter: $type): $type = " + expression(parameter)
@@ -37,13 +39,18 @@ internal object ExampleSearch {
         val comparisons: Int,
         val composition: ForgeCore.Trial<*, *>? = null,
         val stages: StagePlan? = null,
+        /** Сколько разных пар продолжили, когда готового решения из двух частей не было. */
+        val resumedPairs: Int = 0,
     ) {
         val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
             (composition?.let { it.selection.nodes + it.evaluations } ?: 0)
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
             "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}" +
-            (composition?.let { " · из пар проверенных фрагментов подошло ${it.candidates}" } ?: "")
+            (composition?.let {
+                if (resumedPairs > 0) " · пары не подошли, продолжено $resumedPairs · троек подошло ${it.candidates}"
+                else " · из пар проверенных фрагментов подошло ${it.candidates}"
+            } ?: "")
     }
 
     fun from(spec: TaskExamples?, repair: Boolean = false, first: Int? = null,

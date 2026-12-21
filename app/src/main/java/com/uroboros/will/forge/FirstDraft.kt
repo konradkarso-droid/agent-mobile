@@ -51,7 +51,7 @@ internal object FirstDraft {
         val to = separators[words[3]] ?: return null
         if (from == to) return null
         val program = ExampleSearch.Program("text", "String", "заменить ${words[1]} на ${words[3]}",
-            { it.replace(from, to) }) { "$it.replace('$from', '$to')" }
+            { it.replace(from, to) }, idempotent = true) { "$it.replace('$from', '$to')" }
         fun pair(x: String) = "«$x» → «${x.replace(from, to)}»"
         return Preset(pair("А${from}Б") + ", " + pair("Дом"), pair("${from}Ёж$from"), program.code, program)
     }

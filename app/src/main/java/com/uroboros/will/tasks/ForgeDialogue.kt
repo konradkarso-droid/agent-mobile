@@ -130,8 +130,11 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
                         .first { x -> spec.examples.none { it.input == x } }.let { "«$it»" }
                 }
             }
-            val found = if (result.composition != null) "Подошла одна связка двух проверенных фрагментов."
-                else "Нашёл один вариант среди проверенных."
+            val found = when {
+                result.resumedPairs > 0 -> "Двух частей не хватило. Подошла одна связка трёх проверенных фрагментов."
+                result.composition != null -> "Подошла одна связка двух проверенных фрагментов."
+                else -> "Нашёл один вариант среди проверенных."
+            }
             return ask(input, "$found Оставлю ещё один ответ для отдельной проверки.", true)
         }
         if (result.question != null && spec.count < 11)
