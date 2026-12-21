@@ -25,6 +25,7 @@ import com.uroboros.gate.ChatPortrait
 import com.uroboros.gate.ChatPromises
 import com.uroboros.gate.ChatQuiet
 import com.uroboros.gate.ChatRecall
+import com.uroboros.gate.ChatAddress
 import com.uroboros.gate.ChatReply
 import com.uroboros.gate.ChatRevive
 import com.uroboros.gate.ChatThread
@@ -390,7 +391,11 @@ object ChatLink {
             return
         }
         val prior = dao.recent(w.chat.id, w.thread, 1).firstOrNull()?.let(::priorOf)
-        val route = AddressSorter.sort(w.message, self(app, me), prior)
+        val identity = self(app, me)
+        val initial = AddressSorter.sort(w.message, identity, prior)
+        val route = ChatAddress.refine(w, identity, m.replyToMessageId, initial) {
+            dao.recent(w.chat.id, w.thread, ChatAddress.WINDOW)
+        }
         val acceptedTarget = taskTarget.takeIf { taskWords }
         val documentKey = documentScope?.takeIf { taskWords }?.let { scope ->
             val sourceId = if (m.documentCaption) m.messageId else replyToDocument
@@ -1573,7 +1578,9 @@ object ChatLink {
                 ChatLine(
                     chat = job.chat, thread = job.thread, messageId = sent.messageId ?: 0L,
                     sender = GateTelegram.userKey(meId).id, name = "агент", signature = "", isBot = true, isAgent = true,
-                    text = text, ring = null, reason = null, replyTo = job.sender.id, at = now, place = job.place.name,
+                    text = text, ring = null, replyTo = job.sender.id, at = now, place = job.place.name,
+                    reason = if (provenance == ActionProvenance.CODE && text == ChatReply.ASK_TEXT)
+                        ChatAddress.askReason(job.messageId) else null,
                     recall = ChatOwnSpeech.pack(records),
                     dreamNote = dreamNote,
                 )

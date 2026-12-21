@@ -54,7 +54,7 @@ jobs:
         "audio/android/FileFetch.kt":"L2","audio/android/WhisperOnPhone.kt":"L2","audio/android/WhisperStore.kt":"L2",
         "documents/ChatDocuments.kt":"L2","documents/DocumentText.java":"L2",
         "gate/ChatFeed.kt":"L2","gate/ChatOwnSpeech.kt":"L2","gate/ChatPortrait.kt":"L2","gate/ChatPromises.kt":"L2",
-        "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatRevive.kt":"L2",
+        "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatAddress.kt":"L2","gate/ChatRevive.kt":"L2",
         "gate/ChatThread.kt":"L2","gate/ChatTurnMeter.kt":"L2","gate/CrossChannel.kt":"L2","gate/GateAck.kt":"L2",
         "gate/GateBotApi.kt":"L2","gate/GateBox.kt":"L2","gate/GateCard.kt":"L2","gate/GateClock.kt":"L2",
         "gate/GateIntake.kt":"L2","gate/GateJson.kt":"L2","gate/GateKeys.kt":"L2","gate/GateOutbox.kt":"L2",
