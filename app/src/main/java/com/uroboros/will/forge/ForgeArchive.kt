@@ -92,7 +92,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .put("pending", JSONArray(input.pending))
                     .apply {
                         if (refs != null) put("fragments", refs)
-                        if (input.stages != null) put("stages", 2)
+                        input.stages?.let { put("stages", it.count) }
                         if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
                             val patch = input.stageRepair
@@ -354,7 +354,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         val search = ExampleSearch.from(spec, fragments = fragments(meta))
         if (meta.has("stages")) {
             val stages = StagePlan.from(spec, search) ?: return false
-            return meta.getInt("stages") == 2 && meta.has("fragments") == (search?.composition != null) &&
+            return meta.getInt("stages") == stages.count && meta.has("fragments") == (search?.composition != null) &&
                 stages.code == code && stages.matchesOpen(spec) &&
                 row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
                 stages.check(code, spec, true)?.matched == spec.controlCount
@@ -494,6 +494,8 @@ internal class ForgeArchive private constructor(val dir: File) {
             val row = json("report.json")
             val meta = json("run.json")
             if (meta.has("fragments") || meta.has("stages")) verifiedComposition(meta, row, File(dir, "final.kt").readText())
+            else if (meta.optString("origin") == "CORE" && meta.optString("orderId") == ForgeAdmission.TASK_ORDER &&
+                StagePlan.looksStaged(File(dir, "final.kt").readText())) false
             else row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
         } catch (_: Exception) { false }
     }
@@ -584,7 +586,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         if (isFileRepair || origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)
             receipt.put("revisionScope", "ORDER_ONLY")
         if (meta.has("fragments")) receipt.put("fragmentComposition", true)
-        if (meta.has("stages")) receipt.put("stages", 2)
+        if (meta.has("stages")) receipt.put("stages", meta.getInt("stages"))
         receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()

@@ -372,15 +372,17 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertNull(stages.check(stages.code, spec, true))
     }
 
-    @Test fun onlyNewTasksWithFiveToEightRecognizedOperationsSplit() {
+    @Test fun onlyRecognizedChainsWithinTheMobileBudgetSplit() {
         fun goal(n: Int) = "Напиши функцию, которая " + List(n) { "прибавляет 2" }.joinToString(", ")
-        for (n in 2..9) {
+        for (n in 2..IntChain.limit + 1) {
             assertEquals(n in 2..4, IntChain.parse(goal(n)) != null)
-            assertEquals(n in 5..8, IntChain.split(goal(n)) != null)
-            if (n !in 5..8) continue
+            assertEquals(n in 5..IntChain.limit, IntChain.split(goal(n)) != null)
+            if (n !in 5..IntChain.limit) continue
             val spec = TaskExamples.parse(ForgeDialogue().receive(goal(n), true)!!.task!!)!!
             val plan = StagePlan.from(spec, null)!!
+            assertEquals((n + 3) / 4, plan.count)
             assertTrue(plan.matchesOpen(spec))
+            assertEquals(3 + 2 * n, (spec as IntExamples.Spec).examples.first().expected)
             assertEquals(1, plan.check(plan.code, spec, true)?.matched)
             assertNull(plan.check(plan.code + "\nfun extra() = 0", spec, false))
         }
@@ -761,5 +763,104 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertNull(result.stop)
         assertEquals(good, result.draft)
         assertTrue(ForgeArchive.history(folder.root).single { it.isFileRepair }.canExport())
+    }
+
+    private val nine = "Напиши функцию, которая удваивает число, прибавляет 3, вычитает 1, " +
+        "умножает на 3, прибавляет 4, ограничивает результат от 0 до 100, " +
+        "удваивает результат, прибавляет 5 и вычитает 1."
+
+    @Test fun threeStagesFromChatCompileOnceAndReplayAllBoundaries() = runBlocking {
+        val request = ForgeDialogue().receive(nine, true)!!.task!!
+        assertTrue(request.contains("3 → 60") && request.contains("-7 → 4"))
+        val approved = input(request)
+        val plan = approved.stages!!
+        assertEquals(3, plan.count)
+        assertTrue(plan.code.contains("finish(stage2(prepare(n)))"))
+        assertTrue(plan.code.contains("private fun stage2(n: Int): Int = ((n * 3) + 4).coerceIn(0, 100)"))
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(1, result.attempts)
+        assertEquals(4, result.exampleMatches)
+        assertEquals(1, result.controlMatches)
+        assertTrue(result.samples.any { "Проверено частей: 3" in it })
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            assertEquals("report.json", zip.nextEntry.name)
+            assertEquals(3, JSONObject(zip.readBytes().decodeToString()).getInt("stages"))
+            assertEquals("final.kt", zip.nextEntry.name)
+            assertEquals(plan.code, zip.readBytes().decodeToString())
+        }
+        val run = File(entry.dir, "run.json")
+        run.writeText(JSONObject(run.readText()).put("stages", 2).toString())
+        assertFalse(entry.canExport())
+        assertTrue(runCatching { entry.exportZip() }.isFailure)
+        run.writeText(JSONObject(run.readText()).apply { remove("stages") }.toString())
+        assertFalse(entry.canExport())
+        assertTrue(runCatching { entry.exportZip() }.isFailure)
+        val wrong = input(request.replace("-7 → 4", "-7 → 5"))
+        val failed = wiring.runArchived(folder.root, wrong, { true }) {}
+        assertEquals(plan.code, failed.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
+    @Test fun middleProbeUsesAllStagesAndPreservesBothNeighbours() = runBlocking<Unit> {
+        val request = "$nine Примеры: 3 → 60, 0 → 24. Контроль: -7 → 4"
+        val correct = input(request).stages!!.code
+        assertTrue(StagePlan.looksStaged(correct))
+        val old = correct.replace("0, 100", "0, 90")
+        val chat = ForgeDialogue()
+        val q = questionFor(request, old)
+        assertEquals("101", q.input)
+        assertEquals("184", q.original)
+        assertEquals("204", q.proposed)
+        chat.askStage(request, "file.kt", q)
+        val reply = chat.receive("204", false)!!
+        val approved = ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, old, reply.task, null, ::asset,
+            question = reply.question)
+        assertEquals("stage2", approved.stageRepair!!.changes.single().helper)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(2, result.attempts)
+        assertEquals(correct, result.draft)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+        val reordered = old.replace("stage2(prepare(n))", "prepare(stage2(n))")
+        assertThrows(IllegalArgumentException::class.java) { input(request, code = reordered) }
+    }
+
+    @Test fun twoNonAdjacentChangesAndMaskedMiddleStillRequireEvidence() = runBlocking {
+        val request = ForgeDialogue().receive(nine, true)!!.task!!
+        val correct = input(request).stages!!.code.replace("\n", "\r\n") + "\r\n"
+        val old = correct.replace(" + 3)", " + 2)").replace(" + 5)", " + 6)")
+        val approved = input(request, code = old)
+        assertEquals(listOf("prepare", "finish"), approved.stageRepair!!.changes.map { it.helper })
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(correct, result.draft)
+        val third = old.replace("n * 3", "n * 4")
+        assertThrows(IllegalArgumentException::class.java) { input(request, code = third) }
+
+        val zero = nine.replace("удваивает результат", "умножает результат на 0")
+        val masked = ForgeDialogue().receive(zero, true)!!.task!!
+        val good = input(masked).stages!!.code
+        val faulty = good.replace("n * 3", "n * 4")
+        assertEquals("stage2", input(masked, code = faulty).stageRepair!!.changes.single().helper)
+    }
+
+    @Test fun longestChainDoesNotNeedDeepExpressionsOrASecondAttempt() = runBlocking<Unit> {
+        fun goal(n: Int) = "Напиши функцию, которая " + List(n) { "удваивает" }.joinToString(", ")
+        val request = ForgeDialogue().receive(goal(IntChain.limit), true)!!.task!!
+        val approved = input(request)
+        assertEquals(11, approved.stages!!.count)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(1, result.attempts)
+        assertEquals(1, result.controlMatches)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+        val tooLong = goal(IntChain.limit + 1)
+        assertNull(ForgeDialogue().receive(tooLong, true)!!.task)
+        val hand = "$tooLong. Примеры: 3 → 0, 0 → 0. Контроль: -7 → 0"
+        assertThrows(IllegalArgumentException::class.java) { input(hand) }
     }
 }

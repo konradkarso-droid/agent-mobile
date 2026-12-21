@@ -18,8 +18,12 @@ internal object IntExamples {
     class Spec(goal: String, prompt: String, val examples: List<Case>, val controls: List<Case>) :
         TaskExamples(goal, prompt, examples.size, controls.size, "Int") {
         override fun check(code: String, hidden: Boolean): TaskExamples.Result? {
+            return check(hidden, operation(code) ?: return null)
+        }
+
+        fun check(hidden: Boolean, evaluate: (Int) -> Int?): TaskExamples.Result? {
             val rows = if (hidden) controls else examples
-            val result = IntExamples.check(code, rows) ?: return null
+            val result = IntExamples.check(rows, evaluate) ?: return null
             val first = result.failures.firstOrNull()
             return TaskExamples.Result(result.total, result.matched, first?.describe(),
                 if (hidden) null else first?.let { rows.indexOf(it.sample) })
@@ -82,8 +86,11 @@ internal object IntExamples {
     }
 
     fun check(code: String, cases: List<Case>): Check? {
+        return check(cases, operation(code) ?: return null)
+    }
+
+    private fun check(cases: List<Case>, evaluate: (Int) -> Int?): Check? {
         if (cases.size !in 1..12) return null
-        val evaluate = operation(code) ?: return null
         return Check(cases.size, cases.mapNotNull { sample ->
             val value = evaluate(sample.input) ?: return null
             if (value == sample.expected) null else Failure(sample, value)

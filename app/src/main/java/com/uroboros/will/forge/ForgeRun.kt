@@ -168,7 +168,7 @@ object ForgeRun {
             val local = when {
                 stages != null -> {
                     report = report.copy(attemptLimit = 1)
-                    if (!stages.matchesOpen(spec)) return finish(Stop.SAMPLES, "Две функции не прошли предварительную проверку")
+                    if (!stages.matchesOpen(spec)) return finish(Stop.SAMPLES, "Цепочка не прошла предварительную проверку")
                     stages.code
                 }
                 preferLocal -> FirstDraft.create(spec, search)
@@ -183,7 +183,7 @@ object ForgeRun {
             report = report.copy(draft = candidate, samples = listOf(
                 when {
                     local == null -> "Первый черновик получен от модели"
-                    stages != null -> "Две функции без модели · ${stages.description}" +
+                    stages != null -> "Без модели · частей ${stages.count} · ${stages.description}" +
                         (search?.let { " · " + it.evidence() } ?: "")
                     else -> "Первый черновик собран локально без запроса модели"
                 }
@@ -233,12 +233,12 @@ object ForgeRun {
                 check.failures.firstOrNull()
             } else null
             if (stageRepair != null) {
-                if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка файла из двух функций не прошла")
+                if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка цепочки не прошла")
                 if (report.attempts == 1 && stageRepair.changes.isNotEmpty()) {
                     report = report.copy(samples = report.samples +
                         stageRepair.diagnosis() + if (stageRepair.changes.size == 2)
                             "Обе замены проверены отдельно. Соберу одну копию."
-                        else "Замена проверена отдельно, соседняя функция сохранена.")
+                        else "Замена проверена отдельно, остальные части сохранены.")
                     onReport(report)
                     candidate = stageRepair.fixed
                     continue
@@ -258,7 +258,7 @@ object ForgeRun {
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
                     samples = report.samples + (if (stages == null) emptyList() else
-                        listOf("Обе функции проверены отдельно, промежуточные значения совпали на ${checked.total} входах")) +
+                        listOf("Проверено частей: ${stages.count}, промежуточные значения совпали на ${checked.total} входах")) +
                         "Попытка ${report.attempts} · ${checked.describe()}")
                 if (spec.controlCount > 0 && (!searchRepair || checked.firstError == null)) {
                     val held = verify(true)
