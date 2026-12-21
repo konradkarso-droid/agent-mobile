@@ -1,6 +1,8 @@
 package com.uroboros.will.forge
 
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.ApplicationModules.Data
+import com.uroboros.will.forge.ApplicationModules.Part
 
 /**
  * Проект из разговора. Выбор языка описывает намерение владельца. Он ничего
@@ -14,22 +16,14 @@ internal class ApplicationPlan private constructor(
     val languages: List<String>,
     val offline: Boolean,
     val researchRequested: Boolean,
-    val steps: Map<String, String>,
+    val modules: ApplicationModules,
     val example: String?,
     val proposed: String?,
 ) {
     enum class Target { ANDROID, DESKTOP, BOTH, OPEN }
 
-    val graph = ChecklistGraph.Graph(steps.keys.map { id ->
-        val needs = when (id) {
-            "input" -> emptyList()
-            "store", "logic" -> listOf("input")
-            "result" -> listOf("logic")
-            "check" -> steps.keys.filter { it != "check" }
-            else -> error("Неизвестная часть проекта")
-        }
-        ChecklistGraph.Item(id, false, if (id == "check") ChecklistGraph.Gate.TEST else ChecklistGraph.Gate.L1, needs)
-    })
+    val graph get() = modules.graph
+    val steps = modules.order.associate { it.id to it.describe() }
 
     fun describe(): String = buildString {
         val platform = when (target) {
@@ -52,10 +46,18 @@ internal class ApplicationPlan private constructor(
         }
         if (researchRequested)
             appendLine("Для проектирования можно отдельно сверить источники. Поиск не запускал.")
-        appendLine("Предлагаю такой порядок работы")
-        checkNotNull(ChecklistGraph.design(graph)).forEachIndexed { n, id ->
-            appendLine("${n + 1}. ${steps.getValue(id)}")
+        appendLine("Предлагаю такие части и проверки")
+        steps.values.forEachIndexed { n, step -> appendLine("${n + 1}. $step") }
+        val bridges = modules.order.filter { part ->
+            part.language != null && part.inputs.keys.any { key ->
+                val source = modules.order.first { it.id == key }.language
+                source != null && source != part.language
+            }
         }
+        if (languages.size > 1 && modules.order.none { it.language != null })
+            appendLine("Нужно уточнить распределение языков между частями.")
+        if (bridges.isNotEmpty())
+            appendLine("На стыке языков проверить передачу данных и ошибок в обе стороны.")
         if (example != null) appendLine("Твой пример для проверки · $example")
         else if (proposed != null) appendLine("Предлагаю проверить на примере · $proposed")
         append("План составлен без сети. Сборку и тесты не запускал, APK не создан.")
@@ -102,15 +104,48 @@ internal class ApplicationPlan private constructor(
                 !Regex("""(?<!\p{L})без\s+(диаграмм|график)""").containsMatchIn(text)
             val store = (expenses || words.any { it.startsWith("сохран") || it.startsWith("заметк") || it == "заметок" }) &&
                 "без сохранения" !in text && "не сохраня" !in text
-            val steps = linkedMapOf<String, String>()
-            steps["input"] = if (expenses) "Ввести расходы по одному." else "Определить, какие данные вводит человек."
-            if (store) steps["store"] = "Сохранить записи на устройстве и открыть их после перезапуска."
-            steps["logic"] = if (expenses) "Посчитать сумму расходов." else "Отделить обработку данных от экрана."
-            steps["result"] = if (chart) "Показать диаграмму и сверить её значения с данными." else "Показать результат на экране."
-            steps["check"] = if (offline) "Отключить сеть и повторить весь сценарий." else "Сверить результат с ожидаемым."
             val proposed = if (expenses) "120 и 80 дают итог 200" +
                 (if (store) " и после перезапуска" else "") + "." else null
-            return ApplicationPlan(goal, target, languages, offline, research, steps, example, proposed)
+            val acceptance = ApplicationModules.Acceptance(if (expenses) Data.TOTAL else Data.VALUE,
+                store, chart, offline, example ?: proposed)
+            val modules = parts(target, languages, acceptance)
+            return ApplicationPlan(goal, target, languages, offline, research, modules, example, proposed)
+        }
+
+        // Для известной пары предлагаем интерфейс на Kotlin и обработку на Python.
+        // Остальные сочетания требуют распределения ролей при уточнении заказа.
+        private fun parts(target: Target, languages: List<String>,
+                          acceptance: ApplicationModules.Acceptance): ApplicationModules {
+            val (value, store, chart, offline) = acceptance
+            val expenses = value == Data.TOTAL
+            val mixed = languages.toSet() == setOf("Kotlin", "Python")
+            val ui = when {
+                mixed || (languages.isEmpty() && target == Target.ANDROID) -> "Kotlin"
+                else -> languages.singleOrNull()
+            }
+            val core = if (mixed) "Python" else ui
+            val records = if (expenses) Data.AMOUNTS else Data.RECORDS
+            val parts = mutableListOf<Part>()
+            parts += Part("input", "Ввод", ui, emptyMap(), records,
+                if (expenses) "Отличить пустое поле от нуля." else "Проверить пустой ввод.")
+            if (store) parts += Part("store", "Хранение", ui, mapOf("input" to records), records,
+                "Сверить записи после перезапуска.")
+            val source = mapOf((if (store) "store" else "input") to records)
+            parts += Part("logic", if (expenses) "Подсчёт" else "Обработка", core, source, value,
+                if (expenses) "Учесть каждую сумму один раз." else "Сверить с примером владельца.")
+            val display = linkedMapOf("logic" to value)
+            if (chart) {
+                parts += Part("chart", "Диаграмма", ui, source, Data.CHART,
+                    "Сравнить значения с исходными записями.")
+                display["chart"] = Data.CHART
+            }
+            parts += Part("result", "Вывод", ui, display, Data.SCREEN,
+                if (chart) "Сверить диаграмму и результат." else "Сверить показанное с результатом обработки.")
+            val required = linkedMapOf("result" to Data.SCREEN)
+            if (store) required["store"] = records
+            parts += Part("check", "Приёмка", null, required, Data.VERDICT,
+                if (offline) "Отключить сеть и повторить весь сценарий." else "Повторить весь сценарий.")
+            return checkNotNull(ApplicationModules.connect(parts, acceptance))
         }
     }
 }
