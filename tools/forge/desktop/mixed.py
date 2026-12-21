@@ -59,9 +59,11 @@ def command(boundary, path, language):
     for jar in ("kotlin-compiler", "kotlin-stdlib", "kotlin-reflect", "kotlin-script-runtime",
                 "annotations-13.0", "trove4j"):
         mounts.append((lib / (jar + ".jar"), "/model/kotlin/lib/" + jar + ".jar"))
-    config = "/etc/java-17-openjdk"
-    for item in ("security/java.security", "security/policy", "logging.properties"):
-        mounts.append((Path(config) / item, config + "/" + item))
+    # У системного OpenJDK конфигурация вынесена из /usr/lib. В готовом JDK она внутри.
+    config = Path("/etc/java-17-openjdk")
+    if (config / "security/java.security").is_file():
+        for item in ("security/java.security", "security/policy", "logging.properties"):
+            mounts.append((config / item, str(config / item)))
     args[end:end] = [arg for src, dst in mounts
                      for arg in ("--ro-bind", str(src.resolve(strict=True)), dst)]
     return args
