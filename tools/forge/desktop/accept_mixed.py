@@ -380,8 +380,10 @@ class OrderAcceptance(unittest.TestCase):
     def check_archive(self, report):
         self.assertEqual(report["status"], "passed")
         with zipfile.ZipFile(self.archive) as z:
-            self.assertEqual(sorted(z.namelist()), sorted(["Solution.kt", "solution.py", "project.json",
-                                                          "contract.json", "receipt.json"]))
+            expected = ["Solution.kt", "solution.py", "project.json", "contract.json", "receipt.json"]
+            if "repaired" in report:
+                expected.append("repair.txt")
+            self.assertEqual(sorted(z.namelist()), sorted(expected))
             self.assertEqual(json.loads(z.read("receipt.json")), report)
             self.assertNotIn("examples", report["control"])
             self.assertEqual(report["control"]["kotlin"], report["control"]["total"])
@@ -412,6 +414,12 @@ class OrderAcceptance(unittest.TestCase):
         report = self.submit("repair.json", "--answer", '[["","x"],"x"]')
         dest = self.check_archive(report)
         self.assertEqual(report["repaired"], "kotlin")
+        note = (dest / "repair.txt").read_text()
+        self.assertIn('String = "?"', note)
+        self.assertIn('if (a != "") a else b', note)
+        self.assertNotIn("Ю", note)
+        self.assertEqual(report["change"]["line"], 1)
+        self.assertEqual(report["change"]["example"], 1)
         self.assertNotEqual(report["revision"], report["original"])
         self.assertIn('if (a != "") a else b', (dest / "Solution.kt").read_text())
         self.assertEqual((dest / "solution.py").read_bytes(), before["pick.py"])
