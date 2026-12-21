@@ -36,6 +36,8 @@ internal object ForgeAdmission {
         val task: String? = null,
         val linked: LinkedChange.Plan? = null,
         val fragments: List<ForgeFragment> = emptyList(),
+        val probeOrder: ProbeOrder? = null,
+        val question: StagePlan.Question? = null,
     ) {
         val compileDraft get() = linked?.files?.first()?.text ?: initialDraft
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
@@ -48,7 +50,8 @@ internal object ForgeAdmission {
             if (intake.orderId != REPAIR_ORDER) null else spec?.let {
                 if (FileRepair.read(initialDraft, it) != null) null
                 else StagePlan.from(it, search)?.repair(initialDraft, it,
-                    probeBudget = ForgeCore.Profile.MOBILE.budget - (search?.spent ?: 0))
+                    probeBudget = ForgeCore.Profile.MOBILE.budget - (search?.spent ?: 0),
+                    order = probeOrder ?: ProbeOrder(), revision = intake.orderSha)
             }
         }
         val localFirst by lazy {
@@ -80,7 +83,9 @@ internal object ForgeAdmission {
         read(id, selected, task, null, asset)
 
     fun read(id: String, selected: String?, task: String?, graph: (() -> ProjectGraph)?, asset: (String) -> String,
-             fragments: List<ForgeFragment> = emptyList()): Input {
+             fragments: List<ForgeFragment> = emptyList(), probeOrder: ProbeOrder? = null,
+             question: StagePlan.Question? = null): Input {
+        require(question == null || id == REPAIR_ORDER)
         require((id == TASK_ORDER || id == REPAIR_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
         val spec = task?.let {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
@@ -152,9 +157,14 @@ internal object ForgeAdmission {
         }
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
         if (id == REPAIR_ORDER) {
-            val input = Input(record, map, files, draft, material, source, plan, stages.pending, task = task, fragments = available)
-            require(FileRepair.read(draft, requireNotNull(spec)) != null || input.stageRepair != null) {
+            val single = FileRepair.read(draft, requireNotNull(spec)) != null
+            val input = Input(record, map, files, draft, material, source, plan, stages.pending, task = task,
+                fragments = available, probeOrder = if (single || question != null) null else probeOrder, question = question)
+            require(single || input.stageRepair != null) {
                 FileRepair.FORM + " Для файла Кузницы повторите исходную задачу или подбор по примерам."
+            }
+            require(question == null || question.confirmed(input)) {
+                "Изменился файл, пример или план. Выберите файл заново."
             }
             if (input.searchRepair) {
                 require(ExampleSearch.validRepair(spec)) {

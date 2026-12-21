@@ -58,27 +58,54 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
     class Question(
         val input: String, val original: String, val proposed: String, val spent: Int,
         private val sourceHash: String, private val planHash: String,
+        val hit: ProbeOrder.Hit? = null, val reordered: Boolean = false,
     ) : IllegalArgumentException("Для ремонта нужен ещё один открытый пример.") {
+        fun confirmed(request: ForgeAdmission.Input): Boolean {
+            val repair = request.stageRepair ?: return false
+            if (repair.example != request.exampleCount || !matches(request.initialDraft, repair.plan)) return false
+            val revision = request.intake.orderSha ?: return false
+            val line = if (repair.helper == "prepare") 2 else 4
+            if (hit != null && hit.scope != ProbeOrder.scope(revision, line, repair.plan.code,
+                    request.initialDraft.lines()[line])) return false
+            return when (val spec = request.spec) {
+                is IntExamples.Spec -> spec.examples.last().let {
+                    input == it.input.toString() && proposed == it.expected.toString()
+                }
+                is StringExamples.Spec -> spec.examples.last().let {
+                    input == "«${it.input}»" && proposed == "«${it.expected}»"
+                }
+                null -> false
+            }
+        }
+
         fun matches(source: String, plan: StagePlan?) = plan != null &&
             sourceHash == ForgeIntake.checklistRef(source) && planHash == ForgeIntake.checklistRef(plan.code)
     }
 
     // Два прогноза полного результата на вход. Расхождение в середине, которое
     // скроет вторая функция, не позволяет владельцу выбрать по конечному ответу.
-    private fun distinguish(source: String, lines: List<String>, spec: TaskExamples, budget: Int): Question? {
+    private fun distinguish(source: String, lines: List<String>, spec: TaskExamples, budget: Int,
+                            order: ProbeOrder, scope: String?): Question? {
         require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         if (budget < 2 || spec.count + spec.controlCount >= 12) return null
         val left = lines[2].removePrefix("private ")
         val right = lines[4].removePrefix("private ")
-        fun <T : Any> find(inputs: Sequence<T>, old: (T) -> T?, new: (T) -> T,
+        fun <T : Any> find(inputs: Sequence<T>, standard: List<T>, old: (T) -> T?, new: (T) -> T,
                            format: (T) -> String): Question? {
+            val eligible = inputs.distinct().take(budget / 2).toList()
+            val prior = scope?.let { order.preferred(it, standard, eligible) }
+            val queue = if (prior == null) eligible else listOf(prior) + eligible.filterNot { it == prior }
             var spent = 0
-            for (x in inputs.distinct().take(budget / 2)) {
+            for (x in queue) {
                 spent += 2
                 val before = old(x) ?: continue
                 val after = new(x)
-                if (before != after) return Question(format(x), format(before), format(after), spent,
-                    ForgeIntake.checklistRef(source), ForgeIntake.checklistRef(code))
+                if (before == after) continue
+                val id = standard.indexOf(x)
+                val hit = if (scope != null && id >= 0) ProbeOrder.Hit(scope, id,
+                    if (prior != null && x != prior) standard.indexOf(prior) else -1) else null
+                return Question(format(x), format(before), format(after), spent,
+                    ForgeIntake.checklistRef(source), ForgeIntake.checklistRef(code), hit, prior != null)
             }
             return null
         }
@@ -93,7 +120,7 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
                     sequenceOf(Int.MIN_VALUE, Int.MAX_VALUE)).filter { x ->
                     spec.examples.none { it.input == x } && spec.controls.none { it.input == x }
                 }
-                find(inputs, { prepare(it)?.let(finish) }, { end(start(it)) }, { it.toString() })
+                find(inputs, IntSearch.questions(emptyList()).toList(), { prepare(it)?.let(finish) }, { end(start(it)) }, { it.toString() })
             }
             is StringExamples.Spec -> {
                 val prepare = StringExamples.parse(left) ?: return null
@@ -101,14 +128,15 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
                 val start = a.textOperation ?: return null
                 val end = b.textOperation ?: return null
                 val inputs = StringSearch.questions(spec.examples).filter { x -> spec.controls.none { it.input == x } }
-                find(inputs, { finish(prepare(it)) }, { end(start(it)) }, { "«$it»" })
+                find(inputs, StringSearch.questions(emptyList()).toList(), { finish(prepare(it)) }, { end(start(it)) }, { "«$it»" })
             }
         }
     }
 
     /** Только точная форма F16 с одним изменённым выражением. Любое отличие
      * входа, подписей или второй части запрещает замену. Никаких ответов контроля. */
-    fun repair(source: String, spec: TaskExamples, probeBudget: Int = 0): Repair {
+    fun repair(source: String, spec: TaskExamples, probeBudget: Int = 0,
+               order: ProbeOrder = ProbeOrder(), revision: String? = null): Repair {
         require(spec.count >= 2 && spec.controlCount > 0 && spec.type == a.type && a.type == b.type) {
             "Для двух функций нужны минимум два открытых примера и отдельный контроль."
         }
@@ -143,7 +171,8 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
         require(spec.check(flat, false)?.matched == spec.count) { "Порядок действий расходится с примерами." }
         if (index == null) return Repair(this, source, null, null, null)
         if (example == null) {
-            distinguish(source, lines, spec, probeBudget)?.let { throw it }
+            val scope = revision?.let { ProbeOrder.scope(it, index, code, lines[index]) }
+            distinguish(source, lines, spec, probeBudget, order, scope)?.let { throw it }
             throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
         }
         val helper = if (index == 2) "prepare" else "finish"

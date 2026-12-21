@@ -20,10 +20,48 @@ import java.util.zip.ZipOutputStream
 internal class ForgeArchive private constructor(val dir: File) {
     private var count = 0
     private var forecastHash: String? = null
+    private var pendingHit: ProbeOrder.Hit? = null
+
+    /** Восстанавливаем очередь только из кратких показаний в локальном
+     * отчёте. Код, тексты задач и контрольные пары для этого не читаем. */
+    class ProbeHistory {
+        @Volatile var order = ProbeOrder()
+            private set
+
+        @Synchronized fun refresh(files: File, allowed: () -> Boolean) {
+            if (!allowed()) return
+            val root = File(files, ForgeLayout.dir(ForgeAdmission.REPAIR_ORDER))
+            val recent = root.listFiles().orEmpty().filter { it.isDirectory && runName.matches(it.name) }
+                .sortedByDescending { it.name }.take(ProbeOrder.HISTORY)
+            val hits = mutableListOf<ProbeOrder.Hit>()
+            for (dir in recent) {
+                if (!allowed()) return
+                try {
+                    val file = File(dir, "report.json")
+                    if (file.length() !in 1L..32768L) continue
+                    val row = JSONObject(file.readText())
+                    val hit = row.optJSONObject("probe") ?: continue
+                    if (!successfulRepair(row) || hit.getString("run") != dir.name) continue
+                    hits += ProbeOrder.Hit(hit.getString("scope"), hit.getInt("winner"), hit.getInt("missed"))
+                } catch (_: Exception) {
+                    // Пропуск одного повреждённого отчёта не блокирует ремонт.
+                }
+            }
+            if (allowed()) order = ProbeOrder(hits)
+        }
+    }
 
     companion object {
         const val FORECAST = "forecast-2.json"
         private val runName = Regex("""[0-9]+-[a-f0-9-]{36}""")
+
+        private fun successfulRepair(row: JSONObject) =
+            row.optString("state") == "FINISHED" && row.has("stop") && row.isNull("stop") &&
+                row.optInt("attempts") == 2 && row.optInt("lastTested") == 2 && row.optBoolean("compiled") &&
+                row.optString("compilation") == "SUCCEEDED" && row.optString("buildForecast") == "MATCH" &&
+                row.optString("controlForecast") == "MATCH" && row.optInt("expressionCases") >= 3 &&
+                row.optInt("expressionCases") == row.optInt("expressionMatches") && row.optInt("controlCases") > 0 &&
+                row.optInt("controlCases") == row.optInt("controlMatches")
 
         fun begin(files: File, input: ForgeAdmission.Input): ForgeArchive {
             val record = input.intake
@@ -40,6 +78,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             val run = File(order, "${System.currentTimeMillis()}-${UUID.randomUUID()}")
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
+                pendingHit = input.question?.takeIf { it.confirmed(input) }?.hit
                 write("order.md", input.designMd)
                 input.task?.let { write("task.txt", it) }
                 if (ForgeRun.LocalOrder.from(record.orderId) != null) write("template.kt", input.initialDraft)
@@ -239,6 +278,10 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.put("buildForecast", checked?.build?.verdict ?: "INVALID")
             row.put("controlForecast", checked?.control?.verdict ?: "INVALID")
             checked?.describe() ?: "Зеркало ремонта · запись повреждена, нет сверки"
+        }
+        pendingHit?.takeIf { successfulRepair(row) }?.let {
+            row.put("probe", JSONObject().put("run", dir.name).put("scope", it.scope)
+                .put("winner", it.winner).put("missed", it.missed))
         }
         write("report.json", row.toString())
         return summary
