@@ -1,6 +1,7 @@
 package com.uroboros.search
 
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.SemanticFeatures
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -49,8 +50,107 @@ internal fun semanticTokens(text: String): Sequence<String> = word.findAll(text)
 
 internal data class MatchScore(val missingWords: List<String>, val weight: Double)
 
-internal class SearchWords(query: String, dictionary: LemmaDictionary? = null) {
-    private val groups = searchGroups(query, dictionary)
+/**
+ * Связи для отбора текста. По одной группе на понятие, сколько бы склонений,
+ * переводов и времён ни нашлось. Цитату, адрес обхода и исходный код не меняем.
+ * Таблица двуязычных связей мала и независима от таблицы словоизменения.
+ */
+internal class EnglishLinks(
+    private val forms: LemmaDictionary,
+    lines: Sequence<String>,
+    private val semantics: () -> SemanticFeatures? = { SemanticFeatures.available() },
+) {
+    private val toEnglish = mutableMapOf<String, MutableSet<String>>()
+    private val toRussian = mutableMapOf<String, MutableSet<String>>()
+
+    init {
+        for (line in lines) {
+            val fields = line.split(' ')
+            require(fields.size == 2)
+            val (ru, en) = fields
+            val roots = ru.split(',')
+            val equivalents = en.split(',')
+            require(roots.all { word.matches(it) } && equivalents.all { word.matches(it) })
+            for (root in roots) toEnglish.getOrPut(root) { linkedSetOf() }.addAll(equivalents)
+            for (term in equivalents) {
+                toRussian.getOrPut(term) { linkedSetOf() }.add(roots.first())
+            }
+        }
+    }
+
+    private fun base(token: String): String? {
+        if (token in toRussian) return token
+        val lemmas = forms.lemmas(token)
+        return if (lemmas.isEmpty()) token else lemmas.singleOrNull()
+    }
+
+    // Другие слова английского текста получают русские координаты только
+    // при однозначном соответствии. Не даём двум догадкам подтвердить друг друга.
+    private fun context(keys: Iterable<String>): Set<String> = keys.mapNotNullTo(linkedSetOf()) { key ->
+        if (key.all { it in 'a'..'z' }) toRussian[key]?.singleOrNull() else key
+    }
+
+    private fun select(roots: Set<String>, nearby: Set<String>): String? = when {
+        roots.size < 2 -> roots.singleOrNull()
+        nearby.isEmpty() -> null
+        else -> semantics()?.chooseMeaning(roots, nearby)
+    }
+
+    private fun russian(term: String, nearby: Set<String>) = select(toRussian[term].orEmpty(), nearby)
+
+    fun expand(groups: List<Set<String>>, dictionary: LemmaDictionary?): List<Set<String>> {
+        val result = linkedMapOf<String, MutableSet<String>>()
+        val candidates = groups.map { group ->
+            val token = group.first()
+            if (token.all { it in 'a'..'z' }) setOfNotNull(base(token))
+            else dictionary?.lemmas(token).orEmpty().ifEmpty { setOf(token) }
+        }
+        val nearby = context(candidates.mapNotNull { it.singleOrNull() })
+        for ((index, group) in groups.withIndex()) {
+            val token = group.first()
+            val latin = token.all { it in 'a'..'z' }
+            val roots = candidates[index]
+            val key = if (roots.size > 1 && roots.none { it in toEnglish }) null else select(roots, nearby)
+            val variants = result.getOrPut(key ?: token) { linkedSetOf() }
+            variants += group
+            if (key == null) continue // Например, saw может быть и пилой, и формой see.
+            val english = if (latin) setOf(key) else toEnglish[key].orEmpty()
+            val extra = linkedSetOf<String>()
+            for (lemma in english) {
+                // На русском запросе также не добавляем двусмысленное английское
+                // слово, если запасной смысл текстом не исключён.
+                if (!latin && (toRussian[lemma]?.size ?: 0) > 1 && russian(lemma, nearby) != key) continue
+                extra += lemma
+                extra += forms.englishForms(lemma)
+            }
+            if (latin) russian(key, nearby)?.let { root ->
+                extra += searchGroups(root, dictionary).flatten()
+            }
+            variants += extra.take(10)
+        }
+        return result.values.toList()
+    }
+
+    // Короткое представление только для русского спектрометра. Не показываем его
+    // модели как факт. Число разборов на раздел ограничено длиной пробы.
+    fun spectrum(text: String): String {
+        val keys = semanticTokens(text.take(500).lowercase(Locale.ROOT))
+            .filter { token -> token.all { it in 'a'..'z' } }.distinct().take(48)
+            .mapNotNull(::base).toSet()
+        val nearby = context(keys)
+        val aliases = keys.asSequence().mapNotNull { russian(it, nearby) }
+            .distinct().take(12).joinToString(" ")
+        return if (aliases.isEmpty()) text else "$aliases $text"
+    }
+}
+
+internal class SearchWords(
+    query: String, dictionary: LemmaDictionary? = null, private val english: EnglishLinks? = null,
+) {
+    private val original = searchGroups(query, dictionary)
+    val crawlTerms = original.flatten().distinct()
+    private val groups = english?.expand(original, dictionary) ?: original
+    fun spectrum(text: String): String = english?.spectrum(text) ?: text
     val terms = groups.flatten().distinct()
     private val termGroups = terms.map { term -> groups.indices.filter { term in groups[it] } }
 

@@ -22,7 +22,7 @@ import java.io.InputStream
  *     основе не годится: «людьмами» спряталось бы за «людьми» из прошлого
  *     ответа — а это и есть главная порча.
  *  2) Буквы. Латиница или иероглиф вплотную к русской букве; заглавная посреди
- *     русского слова («навЫков»); латинское слово от 3 букв вне кавычек и
+ *     русского слова («навЫков»). В русском ответе — латинское слово от 3 букв вне кавычек и
  *     скобок, которого нет в запросе. Иероглифы и латиница в кавычках или
  *     скобках — не порча: это перевод или термин, а китайский агенту разрешён,
  *     перевод даётся в скобках. Латинское слово из запроса — тоже не порча:
@@ -134,7 +134,7 @@ class WordDamage private constructor(private val codes: Packed) {
      * порчи нет. [request] — слова запроса из [requestWords]: слово ответа,
      * стоящее там в той же форме, трафаретом не проверяется.
      */
-    fun check(answer: String, request: Set<String>): List<String> {
+    fun check(answer: String, request: Set<String>, english: Boolean = false): List<String> {
         val found = ArrayList<String>()
         val caps = CAPS.findAll(answer).mapTo(HashSet()) { TextFold.fold(it.value) }
         for (m in WORD.findAll(TextFold.fold(answer))) {
@@ -143,15 +143,16 @@ class WordDamage private constructor(private val codes: Packed) {
             if (!fits(w)) found += w
         }
         GLUED.find(answer)?.let { found += it.value }
-        LATIN.findAll(QUOTED.replace(answer, " "))
+        // Английские слова закономерно новые. Склейку алфавитов проверяем в обоих режимах.
+        if (!english) LATIN.findAll(QUOTED.replace(answer, " "))
             .firstOrNull { it.value.lowercase() !in request }
             ?.let { found += it.value }
         return found
     }
 
     /** Готовая речь вне лестницы ответа, например пересказ статьи. */
-    fun checkedProse(answer: String, request: String): String? =
-        answer.takeIf { it.isNotBlank() && check(it, requestWords(request)).isEmpty() }
+    fun checkedProse(answer: String, request: String, english: Boolean = false): String? =
+        answer.takeIf { it.isNotBlank() && (!english || !ReplyLanguage.wrongLanguage(it)) && check(it, requestWords(request), english).isEmpty() }
 
     /**
      * Слово запроса с падежным окончанием: «Пракс» → «Праксом», «Уроборос» →
@@ -351,4 +352,65 @@ object WordDamageHolder {
             State.Failed(e.message ?: e.javaClass.simpleName)
         }
     }
+}
+
+/**
+ * Язык текущего автора. Историю, имена участников, память и материалы поиска
+ * сюда не передаём. Адрес или пример программы сами по себе язык не задают.
+ */
+internal object ReplyLanguage {
+    const val ENGLISH = "Reply in English to the current speaker."
+    private val ignored = Regex(
+        "(?is)\u0060\u0060\u0060.*?(?:\u0060\u0060\u0060|$)|\u0060[^\u0060]*\u0060|«[^»]*»|“[^”]*”|\"[^\"\\n]*\"|" +
+            "(?m:^[ \\t]*>[^\\n]*)|(?:https?://|www\\.|@)\\S+|[\\w.-]+@[\\w.-]+"
+    )
+    // Обращение с запятой может быть на другом языке. Строка с сигнатурой
+    // функции и телом, как и выделенный фрагмент кода, не является речью.
+    private val address = Regex(
+        """^\s*[А-ЯЁ][а-яё]+\s*,\s*|,\s*[А-ЯЁ][а-яё]+[!.?…]*\s*$"""
+    )
+    private val signature = Regex(
+        """(?m)^[ \t]*(?:[\w.<>]+[ \t]+){1,6}\w+\([^()\n]*\)[ \t]*(?:[:={]|->)[^\n]*"""
+    )
+    private val russianFrame = setOf("объясни", "расскажи", "почему", "зачем", "что", "как", "переведи", "значит")
+    private val token = Regex("[\\p{L}\\p{N}_]+")
+    private val cues = setOf(
+        "i", "you", "we", "he", "she", "they", "it", "your", "my", "me", "is", "are", "was",
+        "can", "could", "do", "does", "did", "will", "would", "should", "what", "why", "how",
+        "when", "where", "which", "who", "the", "a", "an", "and", "for", "to", "please", "tell",
+        "help", "explain", "hi", "hey", "hello", "thanks", "thank", "yes", "no", "sure", "bye",
+        "goodbye", "morning", "evening", "great", "fine", "okay", "sorry", "welcome", "awesome", "good"
+    )
+
+    fun english(text: String): Boolean {
+        var latin = 0
+        var russian = 0
+        var cue = false
+        val content = ignored.replace(text.take(4096), " ")
+        val spoken = signature.replace(content, " ")
+        if (token.find(spoken)?.value.orEmpty().lowercase() in russianFrame) return false
+        val prose = address.replace(spoken, " ")
+        for (m in token.findAll(prose)) {
+            val w = m.value.lowercase()
+            if (w in russianFrame && latin == 0) return false
+            if (w.all { it in 'а'..'я' || it == 'ё' }) russian++
+            if (w.all { it in 'a'..'z' }) {
+                if (w in cues) cue = true
+                latin++
+            }
+        }
+        if (russian > 0) return cue && latin >= russian * 2 + 1
+        if (prose.any { it in "{}=;" } && !prose.contains('?')) return false
+        return cue || (latin >= 2 && prose.none { it in "()" })
+    }
+
+    /** Проверяем и при недоступном трафарете. Короткие числа, URL и код нейтральны. */
+    fun wrongLanguage(answer: String): Boolean {
+        val prose = address.replace(ignored.replace(answer.take(4096), " "), " ")
+        val russian = prose.count { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
+        return russian >= 2 && russian > prose.count { it in 'A'..'Z' || it in 'a'..'z' }
+    }
+
+    fun stub(text: String): String = if (english(text))
+        "I can't give a clear answer right now. Could you rephrase that?" else ConversationJournal.STUB
 }

@@ -110,6 +110,9 @@ class AnswerLadder(
         /** Слова адресата этого ответа. В группе общий хвост может включать других людей. */
         fun speakerText(question: String): String = question
 
+        /** Только сама реплика, без цитат ленты и прошлых ходов. */
+        fun currentText(question: String): String = question
+
         /** Ход ложится ответом [answer]; [rejected] — отброшенный первый ответ или null. */
         fun close(answer: String, rejected: String?)
 
@@ -311,7 +314,8 @@ class AnswerLadder(
         deskGate: () -> String? = { null },
     ): Result {
         val startMs = System.currentTimeMillis()
-        val messages = ribbon.messages(emptySet())
+        val english = ReplyLanguage.english(ribbon.currentText(question))
+        val messages = ribbon.messages(emptySet()) + languageHint(english)
         val stable = ribbon.stableMessages(emptySet())
         var firstTokenAtMs: Long? = null
         var metrics: DecodingMetrics? = null
@@ -353,7 +357,7 @@ class AnswerLadder(
         }
         val close: (String, String?, () -> Set<String>) -> Unit = { text, rejected, words ->
             val content = text.substringBefore(Glance.CALL_OPEN).trimEnd()
-            val damaged = damage()?.check(content, words()).orEmpty()
+            val damaged = problems(damage(), content, words(), english)
             val rejection = if (damaged.isNotEmpty()) Cause.Damage(damaged)
                 else misplaced(content)?.let { Cause.Appropriated(it) }
             if (rejection == null) {
@@ -465,7 +469,7 @@ class AnswerLadder(
                 // Петля до потолка проверяется раньше перехвата: такой ответ
                 // скрывается, а не переспрашивается (см. [loopAtCeiling]).
                 loop = if (finished) loopAtCeiling(answer.toString(), metrics?.tokensPredicted ?: tokensSeen, answerLimit) else null
-                cause = if (finished && loop == null) causeOf(answer.toString(), question, ribbon.history(), ribbon.ownSpeech(), misplaced) { request } else null
+                cause = if (finished && loop == null) causeOf(english, answer.toString(), question, ribbon.history(), ribbon.ownSpeech(), misplaced) { request } else null
                 val looped = loop
                 when {
                     looped != null -> hide(
@@ -482,7 +486,7 @@ class AnswerLadder(
         // Сюда ход доходит, только если первую попытку не отменили (отмена
         // брошена выше, и ход уже закрыт первым ответом).
         val intercept = cause?.takeIf { haltedBy == null }?.let { c ->
-            secondAttempt(c, ribbon, question, answer.toString(), misplaced, { request }, glanceTail, desk, halt = ::stopped, onGlance, onRetry, onThird, onEvent, close, hide)
+            secondAttempt(english, c, ribbon, question, answer.toString(), misplaced, { request }, glanceTail, desk, halt = ::stopped, onGlance, onRetry, onThird, onEvent, close, hide)
         }
         return Result(
             answer = answer.toString(),
@@ -502,7 +506,7 @@ class AnswerLadder(
             deskRefusedBy = deskRefusedBy,
             rejectedFirstCanBeSent = hidden && answer.toString().substringBefore(Glance.CALL_OPEN).trimEnd().let { first ->
                 val detector = damage()
-                detector != null && detector.check(first, request).isEmpty() && misplaced(first) == null
+                detector != null && problems(detector, first, request, english).isEmpty() && misplaced(first) == null
             },
         )
     }
@@ -514,6 +518,7 @@ class AnswerLadder(
      * порча не проверяется вовсе, и об этом говорит его строка на экране.
      */
     private fun causeOf(
+        english: Boolean,
         answer: String,
         question: String,
         history: List<ConversationJournal.Turn>,
@@ -524,7 +529,7 @@ class AnswerLadder(
         EchoIntercept.decide(answer, question, history, ownSpeech)?.let { return Cause.Repeat(it.sentence, it.without, it.withoutRecall) }
         misplaced(answer)?.let { return Cause.Appropriated(it) }
         EchoCheck.mirrorToIntercept(answer, question)?.let { return Cause.Mirror(it) }
-        val found = damage()?.check(answer, request()).orEmpty()
+        val found = problems(damage(), answer, request(), english)
         return if (found.isEmpty()) null else Cause.Damage(found)
     }
 
@@ -635,6 +640,7 @@ class AnswerLadder(
      *    тем самым нагревом.
      */
     private suspend fun secondAttempt(
+        english: Boolean,
         cause: Cause,
         ribbon: Ribbon,
         question: String,
@@ -665,7 +671,7 @@ class AnswerLadder(
         }
         // Доска взгляда — и сюда: повторная попытка отвечает на тот же вопрос
         // о приборах и без доски назвала бы числа из головы.
-        val base = ribbon.messages(without, withoutRecall)
+        val base = ribbon.messages(without, withoutRecall) + languageHint(english)
         val correction = if (cause is Cause.Appropriated) listOf(ConversationJournal.ROLE_SYSTEM to SPEAKER_CORRECTION) else emptyList()
         val stable = ribbon.stableMessages(without)
         // Хвост взгляда этой попытки: доска первого прохода или своя, если
@@ -731,7 +737,7 @@ class AnswerLadder(
                 repeats = EchoIntercept.decide(second.toString(), question, history, ownSpeech) != null
                 mirrors = EchoCheck.mirrorToIntercept(second.toString(), question) != null
                 appropriates = misplaced(second.toString()) != null
-                found = dmg?.check(second.toString(), requestHere()).orEmpty()
+                found = problems(dmg, second.toString(), requestHere(), english)
             }
             needThird = done && (repeats || mirrors || appropriates || found.isNotEmpty())
             replaced = when (cause) {
@@ -751,7 +757,7 @@ class AnswerLadder(
             if (replaced) close(second.toString(), first, requestHere) else close(first, null, request)
         }
         val third = if (needThird) {
-            thirdAttempt(cause, ribbon, question, history, misplaced, appropriates, requestHere, tail, fallback, first, second.toString(), onThird, close, hide)
+            thirdAttempt(english, cause, ribbon, question, history, misplaced, appropriates, requestHere, tail, fallback, first, second.toString(), onThird, close, hide)
         } else {
             null
         }
@@ -805,6 +811,7 @@ class AnswerLadder(
      *    при взятом варианте отброшенным остаётся только первый ответ хода.
      */
     private suspend fun thirdAttempt(
+        english: Boolean,
         cause: Cause,
         ribbon: Ribbon,
         question: String,
@@ -844,7 +851,7 @@ class AnswerLadder(
             onThird()
             val instruction = if (cause is Cause.Appropriated || secondSwappedRoles)
                 "$THREE_VARIANTS_ASK $SPEAKER_CORRECTION" else THREE_VARIANTS_ASK
-            val messages = ribbon.messages(without, withoutRecall) + glanceTail + (ConversationJournal.ROLE_SYSTEM to instruction)
+            val messages = ribbon.messages(without, withoutRecall) + glanceTail + (ConversationJournal.ROLE_SYSTEM to instruction) + languageHint(english)
             // Как у второй попытки: с выкинутыми ходами снимок не снимается.
             engine.generate(messages, sources.joinToString("\n"), ribbon.stableMessages(without), first = false).collect { event ->
                 when (event) {
@@ -881,7 +888,7 @@ class AnswerLadder(
                         EchoIntercept.decide(v, question, history, ownSpeech) != null -> "повтор"
                         EchoCheck.mirrorToIntercept(v, question) != null -> "зеркало"
                         misplaced(v) != null -> "перепутаны «я» и «ты»"
-                        else -> dmg?.check(v, request())?.takeIf { it.isNotEmpty() }
+                        else -> problems(dmg, v, request(), english).takeIf { it.isNotEmpty() }
                             ?.let { "порча «${it.joinToString(", ")}»" }
                     }
                     variants += v to why
@@ -910,6 +917,14 @@ class AnswerLadder(
     }
 
     /** Причина [Ribbon.hide] словами. */
+    // Подсказка остаётся в хвосте текущего запроса. В журнал и память её не записываем.
+    private fun languageHint(english: Boolean) = if (english)
+        listOf(ConversationJournal.ROLE_SYSTEM to ReplyLanguage.ENGLISH) else emptyList()
+
+    private fun problems(detector: WordDamage?, answer: String, words: Set<String>, english: Boolean): List<String> =
+        if (english && ReplyLanguage.wrongLanguage(answer)) listOf("ответ на другом языке")
+        else detector?.check(answer, words, english).orEmpty()
+
     private fun reasonOf(cause: Cause): String = when (cause) {
         is Cause.Repeat -> "повтор «${cause.sentence}»"
         is Cause.Damage -> "порча слов «${cause.words.joinToString(", ")}»"

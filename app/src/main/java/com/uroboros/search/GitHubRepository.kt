@@ -101,6 +101,7 @@ internal sealed interface RepositoryReading {
  * Карта и разобранные файлы помещаются в ограниченный кэш процесса.
  */
 internal class GitHubRepository(
+    private val english: EnglishLinks? = null,
     private val fetch: suspend (HttpUrl, CrawlResource, PageValidators) -> CrawlResponse,
 ) {
     private data class Version(val commit: String, val tree: String)
@@ -120,7 +121,7 @@ internal class GitHubRepository(
         allowed: () -> Boolean,
     ): Pair<String, String?> {
         val files = linkedMapOf<String, String>()
-        val reader = GitHubRepository(fetch).apply { groupFiles = files }
+        val reader = GitHubRepository(english, fetch).apply { groupFiles = files }
         val stopped = "Чтение проекта остановлено." to null
         val result = reader.read(target, question, dictionary, allowed)
         if (!allowed()) return stopped
@@ -142,7 +143,7 @@ internal class GitHubRepository(
         dictionary: LemmaDictionary? = null,
         allowed: () -> Boolean,
     ): RepositoryReading = try {
-        val words = RepositoryWords(question, dictionary)
+        val words = RepositoryWords(question, dictionary, english)
         when (target) {
             is GitHubTarget.File -> readFile(target, words, allowed)
             is GitHubTarget.Project -> {

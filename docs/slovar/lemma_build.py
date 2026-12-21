@@ -3,7 +3,6 @@
 #   ВЫХОД_СЛОВАРЯ — app/src/main/assets/lemma_forms.txt (формат — в LemmaDictionary.kt)
 #   ВЫХОД_ЭТАЛОНА — все формы словаря с разборами, для сверки чтения на Котлине
 import sys, re, collections, time
-import pymorphy3
 
 KEEP = {'NOUN', 'ADJF', 'ADJS', 'COMP', 'VERB', 'INFN', 'PRTF', 'PRTS', 'GRND', 'NUMR', 'ADVB', 'NPRO', 'PRED',
         'PREP', 'CONJ', 'PRCL', 'INTJ', '1per', '2per', '3per', 'sing', 'plur', 'Name', 'Surn', 'Patr', 'Geox',
@@ -30,6 +29,7 @@ def lcp(a, b):
 
 
 def main(out_dict, out_truth):
+    import pymorphy3
     D = pymorphy3.MorphAnalyzer().dictionary
     t0 = time.time()
     lex = collections.defaultdict(set)      # (paradigm, normal) -> {(form, tag)}
@@ -44,13 +44,18 @@ def main(out_dict, out_truth):
         truth[w].add(nf + '|' + t)
     print('форм', len(truth), 'лексем', len(lex), round(time.time() - t0), 'с', file=sys.stderr)
 
+    pack(lex, truth, out_dict, out_truth, PREF)
+
+
+def pack(lex, truth, out_dict, out_truth, prefixes=()):
+    """Общая упаковка LEM1. Приставки сравнительной степени нужны только русскому."""
     pat = collections.Counter()
     rows = []
     for (para, nf), forms in lex.items():
         split = []
         for w, t in sorted(forms):
             pre = ''
-            for p in PREF:
+            for p in prefixes:
                 if w.startswith(p) and not nf.startswith(p) and lcp(w[len(p):], nf) > lcp(w, nf):
                     pre, w = p, w[len(p):]
                     break

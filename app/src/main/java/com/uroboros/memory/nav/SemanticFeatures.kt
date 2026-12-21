@@ -47,6 +47,30 @@ internal class SemanticFeatures(
         return if (norm == 0.0) 0.0 else product / norm
     }
 
+    /**
+     * Выбор между готовыми леммами по теме соседних слов. Здесь нельзя снова
+     * разбирать леммы как поверхность: у «берег» первым бывает «беречь».
+     * Каждое различающее слово голосует отдельно. При споре, слабом сходстве
+     * или отсутствии вектора у одного из соперников оставляем вопрос открытым.
+     * Пороги — для отбора фрагментов, не для подтверждения фактов.
+     */
+    fun chooseMeaning(roots: Set<String>, nearby: Set<String>): String? {
+        if (roots.size !in 2..8 || nearby.isEmpty()) return null
+        fun known(lemma: String) = vectors.vector(lemma)?.let { Word(lemma, lemma, it, false, false) }
+        val candidates = roots.map { known(it) ?: return null }
+        var winner: String? = null
+        for (lemma in nearby.take(MAX_TERMS)) {
+            if (lemma in roots) continue
+            val neighbor = known(lemma) ?: continue
+            val ranked = candidates.map { it.lemma to score(it, neighbor) }.sortedByDescending { it.second }
+            val (choice, best) = ranked[0]
+            if (best < 0.35 || best - ranked[1].second < 0.08) continue
+            if (winner != null && winner != choice) return null
+            winner = choice
+        }
+        return winner
+    }
+
     companion object {
         private const val MAX_TERMS = 24
 

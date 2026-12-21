@@ -4,6 +4,8 @@ import com.uroboros.util.TextFold
 import java.io.InputStream
 
 /**
+ * Английский файл [readEnglish] использует ту же упаковку LEM1 с отдельным алфавитом.
+ * Ниже описаны свойства русского словаря.
  * Словарь начальных форм: для слова — его начальная форма («людьми» →
  * «человек», «шёл» → «идти») и разбор: часть речи, лицо, число, пометка
  * имени, фамилии, отчества, места. Файл — `app/src/main/assets/lemma_forms.txt`
@@ -59,8 +61,9 @@ class LemmaDictionary private constructor(
     private val stemBytes: ByteArray,
     private val stemStart: IntArray,
     private val stemPattern: ShortArray,
-    /** Только образцы с пометкой Name: номер образца → его окончания «приставка|окончание» и номера разборов. */
-    private val nameEndings: HashMap<Int, List<Pair<String, Int>>>,
+    /** В русском — имена, в английском — все образцы: номер образца → его окончания «приставка|окончание» и номера разборов. */
+    private val english: Boolean,
+    private val formEndings: HashMap<Int, List<Pair<String, Int>>>,
 ) {
     /** Один разбор слова: начальная форма и пометки (часть речи, лицо, число, пометки имён). */
     data class Analysis(val lemma: String, val tags: Set<String>) {
@@ -87,14 +90,14 @@ class LemmaDictionary private constructor(
      */
     fun nameForms(name: String): List<NameLexeme> {
         val folded = TextFold.fold(name)
-        if (folded.isEmpty() || folded.any { encode(it) == NOT_A_LETTER }) return emptyList()
+        if (folded.isEmpty() || folded.any { encode(it, english) == NOT_A_LETTER }) return emptyList()
         val out = ArrayList<NameLexeme>()
         val seen = HashSet<Pair<String, Int>>()
         match("", folded) { stem, pattern, tag ->
             val t = tags[tag]
             if ("Name" !in t || "nomn" !in t || "sing" !in t) return@match
             if (stem + lemmaEndings[pattern] != folded || !seen.add(stem to pattern)) return@match
-            val entries = nameEndings[pattern] ?: return@match
+            val entries = formEndings[pattern] ?: return@match
             val forms = LinkedHashMap<String, MutableList<String>>()
             for ((key, ft) in entries) {
                 val tg = tags[ft]
@@ -128,11 +131,23 @@ class LemmaDictionary private constructor(
     /** Все разборы слова в любом регистре и с любой «ё»; незнакомое слово — пустой список. */
     fun analyze(word: String): List<Analysis> {
         val folded = TextFold.fold(word)
-        if (folded.isEmpty() || folded.any { encode(it) == NOT_A_LETTER }) return emptyList()
+        if (folded.isEmpty() || folded.any { encode(it, english) == NOT_A_LETTER }) return emptyList()
         val out = LinkedHashSet<Analysis>()
         collect("", folded, out)
         for (p in prefixes) if (folded.startsWith(p)) collect(p, folded.substring(p.length), out)
         return out.toList()
+    }
+
+    /** Все формы именно этой английской леммы. У омонима saw не подмешиваем формы see. */
+    fun englishForms(lemma: String): Set<String> {
+        if (!english || lemma.length !in 2..48 || lemma.any { it !in 'a'..'z' }) return emptySet()
+        val forms = linkedSetOf<String>()
+        match("", lemma) { stem, pattern, _ ->
+            if (stem + lemmaEndings[pattern] == lemma) {
+                for ((key, _) in formEndings[pattern].orEmpty()) forms += stem + key.substringAfter('|')
+            }
+        }
+        return forms
     }
 
     /** Начальные формы слова; незнакомое слово — пустое множество. */
@@ -147,7 +162,7 @@ class LemmaDictionary private constructor(
      */
     fun stemOf(word: String, lemma: String): String? {
         val folded = TextFold.fold(word)
-        if (folded.isEmpty() || folded.any { encode(it) == NOT_A_LETTER }) return null
+        if (folded.isEmpty() || folded.any { encode(it, english) == NOT_A_LETTER }) return null
         var found: String? = null
         match("", folded) { stem, pattern, _ ->
             if (found == null && stem + lemmaEndings[pattern] == lemma) found = stem
@@ -164,7 +179,7 @@ class LemmaDictionary private constructor(
 
     /** Каждое прочтение [rest] (после приставки [prefix]): основа, номер образца, номер разбора. */
     private inline fun match(prefix: String, rest: String, found: (String, Int, Int) -> Unit) {
-        val bytes = ByteArray(rest.length) { encode(rest[it]) }
+        val bytes = ByteArray(rest.length) { encode(rest[it], english) }
         for (cut in 0..rest.length) {
             val pairs = byEnding[prefix + "|" + rest.substring(cut)] ?: continue
             var row = lowerBound(bytes, cut)
@@ -223,9 +238,10 @@ class LemmaDictionary private constructor(
          * по алфавиту. Основы в файле отсортированы как строки, и двоичный поиск
          * по байтам идёт в том же порядке. Не буква словаря — [NOT_A_LETTER].
          */
-        private fun encode(c: Char): Byte = when (c) {
-            '-' -> 1
-            in 'а'..'я' -> (c - 'а' + 2).toByte()
+        private fun encode(c: Char, english: Boolean): Byte = when {
+            english -> if (c in 'a'..'z') (c - 'a' + 2).toByte() else NOT_A_LETTER
+            c == '-' -> 1
+            c in 'а'..'я' -> (c - 'а' + 2).toByte()
             else -> NOT_A_LETTER
         }
 
@@ -241,7 +257,11 @@ class LemmaDictionary private constructor(
          *    k букв — как у предыдущей основы, k пишется цифрами вплотную к хвосту.
          * Строка не по формату — ошибка чтения: словарь либо цел, либо не загружен.
          */
-        fun read(lines: Sequence<String>): LemmaDictionary {
+        fun read(lines: Sequence<String>): LemmaDictionary = read(lines, english = false)
+
+        fun readEnglish(lines: Sequence<String>): LemmaDictionary = read(lines, english = true)
+
+        private fun read(lines: Sequence<String>, english: Boolean): LemmaDictionary {
             val it = lines.iterator()
             fun next(): String = if (it.hasNext()) it.next() else error("файл словаря оборвался")
             fun count(tag: String): Int {
@@ -269,7 +289,7 @@ class LemmaDictionary private constructor(
             require(patternCount <= Short.MAX_VALUE) { "образцов больше, чем вмещает номер" }
             val lemmaEndings = Array(patternCount) { "" }
             val collected = HashMap<String, MutableList<Int>>()
-            val nameEndings = HashMap<Int, List<Pair<String, Int>>>()
+            val formEndings = HashMap<Int, List<Pair<String, Int>>>()
             for (p in 0 until patternCount) {
                 val line = next()
                 val bar = line.indexOf('|')
@@ -279,7 +299,7 @@ class LemmaDictionary private constructor(
                 for (id in ids) {
                     collected.getOrPut(entryKey[id]!!) { ArrayList() }.apply { add(p); add(entryTag[id]) }
                 }
-                if (ids.any { "Name" in tags[entryTag[it]] }) nameEndings[p] = ids.map { entryKey[it]!! to entryTag[it] }
+                if (english || ids.any { "Name" in tags[entryTag[it]] }) formEndings[p] = ids.map { entryKey[it]!! to entryTag[it] }
             }
             val byEnding = HashMap<String, IntArray>(collected.size * 2)
             for ((k, v) in collected) byEnding[k] = v.toIntArray()
@@ -302,7 +322,7 @@ class LemmaDictionary private constructor(
                 val stem = ByteArray(shared + tail.length)
                 System.arraycopy(prev, 0, stem, 0, shared)
                 for (i in tail.indices) {
-                    val b = encode(tail[i])
+                    val b = encode(tail[i], english)
                     require(b != NOT_A_LETTER) { "в основе $r не буква словаря" }
                     stem[shared + i] = b
                 }
@@ -320,7 +340,7 @@ class LemmaDictionary private constructor(
 
             return LemmaDictionary(
                 tags, lemmaEndings, byEnding, prefixes.toList(), bytes.copyOf(used), stemStart, stemPattern,
-                nameEndings,
+                english, formEndings,
             )
         }
     }

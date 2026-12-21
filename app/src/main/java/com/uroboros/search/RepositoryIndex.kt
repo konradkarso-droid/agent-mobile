@@ -22,9 +22,9 @@ internal fun interface CodeIndexer {
     fun index(source: String): List<CodeEntry>
 }
 
-internal class RepositoryWords(question: String, dictionary: LemmaDictionary? = null) {
+internal class RepositoryWords(question: String, dictionary: LemmaDictionary? = null, english: EnglishLinks? = null) {
     private val exact = tokens.findAll(question).map { it.value.lowercase(Locale.ROOT) }.toSet()
-    private val words = SearchWords(searchable(question), dictionary)
+    private val words = SearchWords(searchable(question), dictionary, english)
     private val relatedTerms = translations.filter { (pattern, _) -> pattern.containsMatchIn(question) }.map { it.second }
     private val actions = relatedTerms.flatten().intersect(setOf("schedule", "enqueue", "send", "execute", "run", "start"))
     val dependencies = Regex("зависим|библиотек|dependency|dependencies|gradle|сборк", RegexOption.IGNORE_CASE)

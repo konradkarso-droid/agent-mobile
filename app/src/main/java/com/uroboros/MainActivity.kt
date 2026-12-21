@@ -1314,7 +1314,7 @@ class MainActivity : AppCompatActivity() {
         fun addScreenTurns(afterTurn: Int) {
             screenByPlace[afterTurn]?.forEach { row ->
                 when (row) {
-                    is ConversationJournal.Hidden -> addTurn(row.question, ConversationJournal.STUB, null, -1)
+                    is ConversationJournal.Hidden -> addTurn(row.question, com.uroboros.llm.ReplyLanguage.stub(row.question), null, -1)
                     is ConversationJournal.Web -> addTurn(row.question, row.answer, null, -1, row.sourceUrls)
                     is ConversationJournal.DeviceNotice -> {
                         if (out.isNotEmpty()) out.append("\n\n")
