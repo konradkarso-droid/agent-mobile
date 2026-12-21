@@ -1,5 +1,6 @@
 package com.uroboros.will.forge
 
+import com.uroboros.initiative.ForgeInitiative
 import com.uroboros.will.CompileResult
 import org.json.JSONArray
 import org.json.JSONObject
@@ -278,6 +279,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 row.put("expressionType", report.expressionType)
                 report.searchComparisons?.let { row.put("searchComparisons", it) }
                 if (report.stringRepair) row.put("stringRepair", true)
+                if (report.explicitRepair) row.put("explicitRepair", true)
                 if (report.repairChecks > 0) {
                     row.put("repairChecks", report.repairChecks).put("handoffs", report.handoffs)
                 }
@@ -467,6 +469,11 @@ internal class ForgeArchive private constructor(val dir: File) {
             val change = replayRepair(row, spec, before.function) ?: return null
             if (before.apply(change, spec) != code) return null
         }
+        if (row.optBoolean("explicitRepair")) {
+            if (spec !is IntExamples.Spec || outcome(1) != "SUCCEEDED" ||
+                spec.check(before.function, false)?.firstError == null ||
+                ForgeInitiative.explicitRepair(before, spec) != code) return null
+        }
         return before.diff(code, spec)
     }
 
@@ -653,7 +660,12 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             n == 1 -> meta.getString("origin")
-            change != null -> if (meta.optBoolean("stageRepair") || meta.optBoolean("searchRepair") || row.optBoolean("stringRepair")) "CORE" else "MODEL"
+            change != null -> when {
+                meta.optBoolean("stageRepair") || meta.optBoolean("searchRepair") ||
+                    row.optBoolean("stringRepair") || row.optBoolean("explicitRepair") -> "CORE"
+                row.optBoolean("lessonApplied") -> "LESSON"
+                else -> "MODEL"
+            }
             row.optBoolean("stringRepair") -> {
                 val task = File(dir, "task.txt").readText()
                 val spec = TaskExamples.parse(task) as? StringExamples.Spec

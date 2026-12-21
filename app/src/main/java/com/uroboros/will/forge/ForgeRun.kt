@@ -42,6 +42,7 @@ object ForgeRun {
         val lessonApplied: Boolean = false,
         val expressionType: String? = null,
         val stringRepair: Boolean = false,
+        val explicitRepair: Boolean = false,
         val searchComparisons: Int? = null,
         val repairChecks: Int = 0,
         val handoffs: Int = 0,
@@ -332,7 +333,7 @@ object ForgeRun {
                     val local = ForgeInitiative.explicitRepair(selected, spec)
                     if (local != null) {
                         candidate = local
-                        report = report.copy(samples = report.samples +
+                        report = report.copy(explicitRepair = true, samples = report.samples +
                             "Восстановил выражение по заданным действиям без модели. Проверю копию.")
                         onReport(report)
                         continue

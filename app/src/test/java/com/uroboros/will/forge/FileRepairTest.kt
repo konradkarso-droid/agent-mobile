@@ -323,6 +323,8 @@ class FileRepairTest {
         assertEquals(2, result.attempts)
         assertEquals(1, result.controlMatches)
         assertTrue(result.draft.startsWith(prefix + head) && result.draft.endsWith(suffix))
+        val archive = ForgeArchive.history(folder.root).single()
+        assertEquals("CORE", JSONObject(zip(archive).getValue("report.json")).getString("finalOrigin"))
         val denied = wiring.runArchived(folder.root, read(file, goal.replace("-1 → 1", "-1 → 0")), { true }) {}
         assertEquals(ForgeRun.Stop.SAMPLES, denied.stop)
         assertEquals(0, denied.controlMatches)
@@ -352,6 +354,10 @@ class FileRepairTest {
         assertEquals(2, repeated.attempts)
         assertEquals(1, repeated.controlMatches)
         assertEquals(prefix + after + suffix, repeated.draft)
+        val origins = ForgeArchive.history(folder.root).filter { it.canExport() }.map {
+            JSONObject(zip(it).getValue("report.json")).getString("finalOrigin")
+        }
+        assertEquals(listOf("LESSON", "MODEL"), origins.sorted())
         assertEquals(1, queries)
         assertEquals(saved, lesson.readText())
         val conflict = run(goal.replace("137 → 100", "137 → 101"))
