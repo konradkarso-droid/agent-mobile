@@ -195,4 +195,58 @@ class HomeEventsTest {
         assertTrue(HomeEvents.meter(listOf(crit), 100, label, time).endsWith("не рассказано 1"))
         assertTrue(HomeEvents.meter(listOf(crit), 100, label, time, toldUpTo = 25).endsWith("несказанного нет"))
     }
+
+    @Test
+    fun `после перезапуска показаны работа длительность и батарея в момент обрыва`() {
+        val sample = (301_999L shl 8) or HomeEvents.Work.TELEGRAM.code.toLong()
+        val cut = HomeEvents.snapshot(sample, power(37.8))
+        val event = HomeEvents.withCut(emptyList(), false, 9L, cut).single()
+        val restored = requireNotNull(HomeEvents.decode(HomeEvents.encode(event)))
+        assertEquals(event, restored)
+        val line = requireNotNull(HomeEvents.tell(listOf(restored), null, time)).line
+        assertEquals("Телефон · t9 · ответ в Telegram · 5 мин 1 с · батарея 37.8 °C. " +
+            "Сторож остановил расчёт модели по лимиту непрерывной работы.", line)
+        assertTrue("ответ в Telegram · 5 мин 1 с · батарея 37.8 °C" in HomeEvents.describe(restored, label, time))
+        assertNull(HomeEvents.tell(listOf(restored), 9, time))
+    }
+
+    @Test
+    fun `нет таймера или датчика — неизвестные значения не показываются`() {
+        val missing = power().copy(temperatureKnown = false)
+        val none = HomeEvents.snapshot(0, missing)
+        assertEquals(HomeEvents.Cut(null, null, null), none)
+        val events = HomeEvents.withCut(emptyList(), true, 6, none)
+        assertEquals(HomeEvents.tell(HomeEvents.withCut(emptyList(), true, 6), null, time),
+            HomeEvents.tell(events, null, time))
+        assertNull(HomeEvents.snapshot(255, power(Double.NaN)).work)
+        assertNull(HomeEvents.snapshot(255, power(Double.NaN)).temperature)
+        val old = requireNotNull(HomeEvents.decode("CUT;6;;;;;1"))
+        assertNull(old.cut)
+        val bad = requireNotNull(HomeEvents.decode("CUT;6;;;;;1;чужая строка;-1;Infinity"))
+        assertEquals(none, bad.cut)
+    }
+
+    @Test
+    fun `каждая метка различима и годится для короткой остановки по нагреву`() {
+        val kinds = HomeEvents.Work.values()
+        assertEquals(kinds.size, kinds.map { it.code }.distinct().size)
+        for (kind in kinds) {
+            val cut = HomeEvents.snapshot((900L shl 8) or kind.code.toLong(), power())
+            assertEquals(kind, cut.work)
+            val events = HomeEvents.withCut(emptyList(), true, 6, cut)
+            val line = requireNotNull(HomeEvents.tell(events, null, time)).line
+            assertTrue(kind.label in line && "<1 с" in line && "опасную зону" in line)
+        }
+    }
+
+    @Test
+    fun `конец опасной зоны не скрывает работу остановленную в этом эпизоде`() {
+        val cut = HomeEvents.Cut(HomeEvents.Work.FORGE, 42_500, 48.0)
+        val events = HomeEvents.withCut(listOf(crit), true, 15, cut)
+        val notice = requireNotNull(HomeEvents.tell(events, null, time))
+        assertTrue("51.2°C" in notice.line)
+        assertTrue("t15 · Кузница · 42 с · батарея 48.0 °C" in notice.line)
+        assertTrue("Других событий" !in notice.line)
+        assertNull(HomeEvents.tell(events, notice.through, time))
+    }
 }

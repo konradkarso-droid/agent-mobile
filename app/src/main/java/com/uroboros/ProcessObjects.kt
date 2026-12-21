@@ -34,6 +34,7 @@ import com.uroboros.memory.dream.SelfLine
 import com.uroboros.safety.AndroidSafetySensors
 import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.safety.HomeEventStore
+import com.uroboros.safety.HomeEvents.Work
 import com.uroboros.search.SearchPlatform
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -131,19 +132,22 @@ object ProcessObjects {
         val turns = ConversationTurns(llmEngine, JournalStore(app), processScope) { message, cause ->
             Log.w("ConversationTurns", message, cause)
         }
-        val writer = EngineJudgeLlm(llmEngine, answerTokens = 380)
-        val shortJudge = EngineJudgeLlm(llmEngine)
-        val infer: suspend (String, String) -> String? = { instruction, material ->
+        val writer = EngineJudgeLlm(llmEngine, answerTokens = 380, work = Work.TASK)
+        val searchWriter = EngineJudgeLlm(llmEngine, answerTokens = 380, work = Work.SEARCH)
+        val forgeWriter = EngineJudgeLlm(llmEngine, answerTokens = 380, work = Work.FORGE)
+        val shortJudge = EngineJudgeLlm(llmEngine, work = Work.CHECK)
+        fun inference(model: EngineJudgeLlm): suspend (String, String) -> String? = { instruction, material ->
             if (!llmEngine.isLoaded) null else turns.aside("поиск и задания") {
                 try {
-                    writer.answer(instruction, material).takeIf(String::isNotBlank)
+                    model.answer(instruction, material).takeIf(String::isNotBlank)
                 } catch (_: JudgeGenerationException) { null }
             }
         }
-        val inferProse: suspend (String, String) -> String? = { instruction, material ->
+        val infer = inference(writer)
+        fun prose(inferText: suspend (String, String) -> String?): suspend (String, String) -> String? = { instruction, material ->
             withContext(Dispatchers.IO) { WordDamageHolder.load { app.assets.open(WordDamageHolder.ASSET) } }
             WordDamageHolder.damage?.let { detector ->
-                infer(instruction, material)?.let { answer ->
+                inferText(instruction, material)?.let { answer ->
                     detector.checkedProse(answer, "$instruction\n$material\n${llmEngine.wallText.orEmpty()}")
                 }
             }
@@ -152,9 +156,9 @@ object ProcessObjects {
             // Причина «модель не загружена» — та же, что экран и чат зовут словами
             // «Накладка: модель не загружена»; здесь она ляжет в строку чтения ссылки.
             modelHalted = { if (!llmEngine.isLoaded) "модель не загружена" else null },
-            infer = inferProse,
+            infer = prose(inference(searchWriter)),
         )
-        val tasks = ChatTasks.forProcess(app, processScope, watchdog, search, { llmEngine.isLoaded }, infer, inferProse,
+        val tasks = ChatTasks.forProcess(app, processScope, watchdog, search, { llmEngine.isLoaded }, infer, prose(infer),
             modelId = { if (llmEngine.isLoaded) llmEngine.loadFingerprint else "no-model" }) { material ->
             turns.aside("проверка задания") {
                 try {
@@ -171,7 +175,7 @@ object ProcessObjects {
             watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null
         val project = ProjectReader({ app.assets.open("project.graph.gz") }, projectMemory,
             { app.assets.open("project.tokens.gz") }, { app.assets.open("project.routes.gz") }, ::canStudy)
-        val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), infer).apply {
+        val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), inference(forgeWriter)).apply {
             newStudy = { RepairStudy(projectMemory, ::canStudy) }
             observeRepair = { instruction, material ->
                 if (!llmEngine.isLoaded) CodePrototype.Draft(null, reason = "модель не загружена")
@@ -179,7 +183,7 @@ object ProcessObjects {
                     val fingerprint = llmEngine.loadFingerprint?.takeIf { canStudy() }
                     val read = fingerprint?.let { LiveReadOrder(CodePrototype.LAYER, "", CodePrototype.TOKENS) }
                     val text = try {
-                        writer.answer(instruction, material, read).takeIf(String::isNotBlank)
+                        forgeWriter.answer(instruction, material, read).takeIf(String::isNotBlank)
                     } catch (e: JudgeGenerationException) {
                         return@aside CodePrototype.Draft(null, reason = "генерация не завершена · " +
                             (e.end ?: llmEngine.lastGenerationEnd).name)
@@ -239,8 +243,8 @@ object ProcessObjects {
                     tasks.recover()
                 }
         }
-        llmEngine.onWatchdogCut = { byHeat ->
-            home.onCut(byHeat, System.currentTimeMillis())
+        llmEngine.onWatchdogCut = { byHeat, cut ->
+            home.onCut(byHeat, System.currentTimeMillis(), cut)
             tasks.watchdogCut()
         }
         return Held(

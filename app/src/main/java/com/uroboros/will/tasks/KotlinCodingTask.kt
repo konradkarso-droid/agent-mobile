@@ -3,6 +3,7 @@ package com.uroboros.will.tasks
 import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.llm.GenerationEnd
 import com.uroboros.llm.LlmEngine
+import com.uroboros.safety.HomeEvents.Work
 import com.uroboros.memory.ConfidenceLevel
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.TrustedMediator
@@ -207,7 +208,7 @@ class KotlinCodingTask(
         // исключением дальше, и запись не случилась бы именно у той генерации,
         // ради которой прибор и заводился, — у прерванной.
         try {
-            llmEngine.generateFlow(query, maxTokens = QUERY_TOKEN_LIMIT).collect { event ->
+            llmEngine.generateFlow(query, maxTokens = QUERY_TOKEN_LIMIT, work = Work.CODE).collect { event ->
                 noteZone()
                 when (event) {
                     is GenerationEvent.Token -> answerText.append(event.text)
@@ -381,7 +382,7 @@ class KotlinCodingTask(
         var tokensPredicted = 0
         // Про finally — см. тот же приём в queryHandler выше.
         try {
-            llmEngine.generateFlow(prompt, maxTokens = OPERATE_TOKEN_LIMIT).collect { event ->
+            llmEngine.generateFlow(prompt, maxTokens = OPERATE_TOKEN_LIMIT, work = Work.CODE).collect { event ->
                 noteZone()
                 when (event) {
                     is GenerationEvent.Token -> generated.append(event.text)

@@ -223,6 +223,9 @@ class GGMLEngine {
      */
     fun computeHeldMs(): Long = GGUFNativeLib.nativeComputeHeldMs()
 
+    /** Время под замком в мс и код текущей работы в младшем байте. */
+    fun computeSample(): Long = GGUFNativeLib.nativeComputeSample()
+
     /** Сколько мс последняя работа модели ждала замка; -1 — работы не было. Без замка. */
     fun lastHoldWaitMs(): Long = GGUFNativeLib.nativeLastHoldWaitMs()
 
@@ -661,13 +664,13 @@ class GGMLEngine {
      *                     `system`, `user`, `assistant`. Anything else
      *                     is remapped to `assistant` on the native side.
      */
-    fun generateMultiTurnFlow(messagesJson: String, maxTokens: Int = 4096): Flow<GenerationEvent> = callbackFlow {
+    fun generateMultiTurnFlow(messagesJson: String, maxTokens: Int = 4096, work: Int = 0): Flow<GenerationEvent> = callbackFlow {
         val cb = streamCallback(::trySend, ::close)
         val job = launch(Dispatchers.IO) {
             val coroutineContext = currentCoroutineContext()
             NativeComputeLock.run {
                 coroutineContext.ensureActive()
-                GGUFNativeLib.nativeGenerateStreamMultiTurn(messagesJson, maxTokens, cb)
+                GGUFNativeLib.nativeGenerateStreamMultiTurn(messagesJson, maxTokens, cb, work)
             }
         }
         awaitClose {

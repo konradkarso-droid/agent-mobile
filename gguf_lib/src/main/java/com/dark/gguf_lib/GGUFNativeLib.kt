@@ -82,7 +82,7 @@ internal object GGUFNativeLib {
     ): Boolean
 
     external fun nativeGenerateStreamMultiTurn(
-        messagesJson: String, maxTokens: Int, callback: StreamCallback,
+        messagesJson: String, maxTokens: Int, callback: StreamCallback, work: Int,
     ): Boolean
 
     external fun nativeStopGeneration()
@@ -122,6 +122,7 @@ internal object GGUFNativeLib {
 
     /** Сколько мс модель уже работает на нынешний вызов; 0 — не работает (GenHold в gguf_lib.cpp). Без замка. */
     external fun nativeComputeHeldMs(): Long
+    external fun nativeComputeSample(): Long
 
     /** Сколько мс последняя работа модели ждала замка; -1 — работы не было (GenHold). Без замка. */
     external fun nativeLastHoldWaitMs(): Long
