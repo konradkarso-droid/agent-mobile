@@ -138,10 +138,17 @@ object ForgeRun {
         // он не перетирает отчёт с последним проверенным черновиком и ошибками.
         var candidate = initialDraft
         var stages: StagePlan? = null
-        val selected = if (fileRepair) {
-            val original = FileRepair.read(initialDraft, requireNotNull(spec)) ?: return finish(Stop.SAMPLES, FileRepair.FORM)
-            report = report.copy(samples = listOf("Проверка выбранного файла без генерации"))
-            original
+        val selected = if (fileRepair) FileRepair.read(initialDraft, requireNotNull(spec)) else null
+        if (fileRepair) report = report.copy(samples = listOf("Проверка выбранного файла без генерации"))
+        val stageRepair = if (fileRepair && selected == null && spec != null) {
+            if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к проверке частей")
+            val search = ExampleSearch.from(spec, repair = true, fragments = fragments)
+            val split = StagePlan.from(spec, search) ?: return finish(Stop.SAMPLES, FileRepair.FORM)
+            try {
+                split.repair(initialDraft, spec)
+            } catch (e: IllegalArgumentException) {
+                return finish(Stop.SAMPLES, e.message)
+            }
         } else null
         val searchRepair = selected != null && spec != null && ExampleSearch.requested(spec.goal, repair = true)
         if (searchRepair && !ExampleSearch.validRepair(requireNotNull(spec)))
@@ -225,18 +232,35 @@ object ForgeRun {
                 if (check == null) return finish(Stop.SAMPLES, "Сопоставить текст с образцом не удалось")
                 check.failures.firstOrNull()
             } else null
-            val function = if (fileRepair) {
+            if (stageRepair != null) {
+                if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка файла из двух функций не прошла")
+                if (report.attempts == 1 && stageRepair.helper != null) {
+                    report = report.copy(samples = report.samples +
+                        "Расхождение в ${stageRepair.helper} на примере №${stageRepair.example}. " +
+                        "Замена проверена отдельно, соседняя функция сохранена.")
+                    onReport(report)
+                    candidate = stageRepair.fixed
+                    continue
+                }
+                stages = stageRepair.plan
+            }
+            val function = if (selected != null) {
                 FileRepair.read(candidate, requireNotNull(spec))?.function ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             } else candidate
             val visible = if (log == null && spec != null && spec.count > 0) {
-                val checked = (if (stages != null) stages.check(function, spec, false) else spec.check(function, hidden = false))
+                fun verify(hidden: Boolean): TaskExamples.Result? = when {
+                    stageRepair != null -> stageRepair.check(function, spec, hidden)
+                    stages != null -> stages.check(function, spec, hidden)
+                    else -> spec.check(function, hidden)
+                }
+                val checked = verify(false)
                     ?: return finish(Stop.SAMPLES, "Примеры не проверены. Выражение не поддерживается или не определено на входе.")
                 report = report.copy(exampleMatches = checked.matched,
                     samples = report.samples + (if (stages == null) emptyList() else
                         listOf("Обе функции проверены отдельно, промежуточные значения совпали на ${checked.total} входах")) +
                         "Попытка ${report.attempts} · ${checked.describe()}")
                 if (spec.controlCount > 0 && (!searchRepair || checked.firstError == null)) {
-                    val held = (if (stages != null) stages.check(function, spec, true) else spec.check(function, hidden = true))
+                    val held = verify(true)
                         ?: return finish(Stop.SAMPLES, "Контроль не проверен. Выражение не определено на входе.")
                     report = report.copy(controlMatches = held.matched,
                         samples = report.samples + "Попытка ${report.attempts} · скрытый контроль ${held.matched}/${held.total}")
@@ -250,7 +274,7 @@ object ForgeRun {
             val failure = visible?.firstError
             onReport(report)
             if (log == null && mismatch == null && failure == null) {
-                if (selected != null) {
+                if (fileRepair) {
                     val note = if (report.attempts == 1) "Исходник прошёл проверки. Правки не нужны."
                         else "Копия проверена. Оригинал сохранён. Различия и ZIP доступны в архиве."
                     report = report.copy(samples = report.samples + note)

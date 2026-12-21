@@ -44,6 +44,12 @@ internal object ForgeAdmission {
         val stages by lazy {
             if (intake.orderId == TASK_ORDER) spec?.let { StagePlan.from(it, search) } else null
         }
+        val stageRepair by lazy {
+            if (intake.orderId != REPAIR_ORDER) null else spec?.let {
+                if (FileRepair.read(initialDraft, it) != null) null
+                else StagePlan.from(it, search)?.repair(initialDraft, it)
+            }
+        }
         val localFirst by lazy {
             intake.orderId == TASK_ORDER && spec?.let {
                 stages?.matchesOpen(it) ?: (search?.composition == null && FirstDraft.create(it, search) != null)
@@ -145,8 +151,10 @@ internal object ForgeAdmission {
         }
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
         if (id == REPAIR_ORDER) {
-            require(FileRepair.read(draft, requireNotNull(spec)) != null) { FileRepair.FORM }
             val input = Input(record, map, files, draft, material, source, plan, stages.pending, task = task, fragments = available)
+            require(FileRepair.read(draft, requireNotNull(spec)) != null || input.stageRepair != null) {
+                FileRepair.FORM + " Для файла Кузницы повторите исходную задачу или подбор по примерам."
+            }
             if (input.searchRepair) {
                 require(ExampleSearch.validRepair(spec)) {
                     "Для подбора нужны две открытые пары и отдельный контроль того же типа, что и функция."
