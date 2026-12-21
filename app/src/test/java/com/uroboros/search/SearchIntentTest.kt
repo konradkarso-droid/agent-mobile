@@ -136,8 +136,8 @@ class SearchIntentTest {
     fun followupUsesOnlyTheSameBotAndChatAndRecentReply() {
         val start = 1_000_000_000L
         val prior = SearchIntent.RecentReply(1, 2, 42, "новости о космосе", start)
-        assertEquals(prior.query, prior.topicFor(1, 2, 43, null, start + 1))
-        assertEquals(prior.query, prior.topicFor(1, 2, 52, 42, start + 1))
+        assertEquals(prior, prior.topicFor(1, 2, 43, null, start + 1))
+        assertEquals(prior, prior.topicFor(1, 2, 52, 42, start + 1))
         assertNull(prior.topicFor(1, 2, 45, null, start + 1))
         assertNull(prior.topicFor(1, 2, 43, 40, start + 1))
         assertNull(prior.topicFor(1, 3, 43, null, start + 1))
@@ -188,5 +188,64 @@ class SearchIntentTest {
             "Она спросила, во сколько обновится индекс?",
             "Свежие новости меня утомляют",
         ).forEach { assertNull(it, SearchCommand.fromOwnerWords(it)) }
+    }
+
+    @Test
+    fun oneOffRequestsNeverGrantStandingConsent() {
+        for (text in listOf(
+            "Индекс устарел. Давай освежим его.", "Обновишь индекс?", "Саша, сам обнови индекс", "Обновим индекс?",
+            "Александр, давай освежим поисковую базу", "Обнови данные поиска",
+            "Освежишь наш поисковый индекс?", "Запусти обновление индекса",
+            "Пора обновить базу поиска", "А можешь сам обновить индекс?",
+        )) assertEquals(text, SearchCommand.Refresh, SearchCommand.fromOwnerWords(text))
+        assertEquals(SearchCommand.AutoRefresh.Enable, SearchCommand.fromOwnerWords("Обновляй индекс каждый день"))
+    }
+
+    @Test
+    fun statusIsLocalAndWordsAboutAnotherIndexCannotStartACrawl() {
+        for (text in listOf(
+            "Обновление индекса", "Обновление индекса, например", "Давно ты обновлял поисковую базу?", "База поиска устарела?",
+            "Когда был последний обход индекса?", "Ты сам обновишь индекс завтра?",
+        )) assertEquals(text, SearchCommand.AutoRefresh.Status, SearchCommand.fromOwnerWords(text))
+        for (text in listOf(
+            "Обнови индекс таблицы", "Обнови индекс цен", "Как ты обновишь индекс?", "Сам обновлю индекс",
+            "Я бы хотел узнать, как обновить индекс", "Не надо выходить в сеть, обнови индекс",
+            "Включи свет и обнови индекс сам", "Отключи музыку и обновляй индекс автоматически",
+            "«Обновишь индекс?»", "Если будет время, обнови индекс", "Запусти обновление приложения и индекса",
+            "А если обновить индекс?", "Обнови поисковую базу через час", "Сам обнови индекс проекта",
+        )) {
+            val result = SearchCommand.fromOwnerWords(text)
+            assertTrue("$text -> $result", result == null || result == SearchCommand.AutoRefresh.Status)
+        }
+    }
+
+    @Test
+    fun refreshOfferBindsOnlyShortDirectedFollowUps() {
+        for (text in listOf("Тогда освежи", "Да, давай его обновим", "А можешь обновить?", "Обновишь сейчас?")) {
+            assertNull(text, SearchCommand.fromOwnerWords(text, "другая тема"))
+            assertEquals(text, SearchCommand.Refresh, SearchCommand.fromOwnerWords(text, refreshOffered = true))
+        }
+        for (text in listOf(
+            "Да", "Давай", "Не обновляй", "Освежи кофе", "Обнови приложение", "Обновляй сам",
+            "Обновляй автоматически", "Давай обновим завтра", "Он сказал обнови", "Освежи без сети",
+            "Ты уже обновил?", "Тогда не надо", "Освежи через час", "Как обновить?",
+        )) assertNull(text, SearchCommand.fromOwnerWords(text, refreshOffered = true))
+        val prior = SearchIntent.RecentReply(1, 2, 42, null, 100)
+        assertEquals(prior, prior.topicFor(1, 2, 43, null, 101))
+        assertNull(prior.topicFor(1, 3, 43, null, 101))
+        assertNull(prior.topicFor(1, 2, 44, null, 101))
+        assertNull(prior.topicFor(1, 2, 43, null, 99))
+        assertNull(prior.topicFor(1, 2, 43, null, 100 + 16L * 60 * 1_000_000_000))
+    }
+
+    @Test
+    fun pronounAloneDoesNotBecomeAWebQuery() {
+        val text = "А что об этом пишут сейчас?"
+        assertNull(SearchCommand.fromOwnerWords(text))
+        val found = SearchCommand.fromOwnerWords(text, "телескопы из N+1 вчера") as SearchCommand.Find
+        val route = SearchRoute.parse(found.query, now)
+        assertEquals("телескопы", route.publication.subject)
+        assertEquals("N+1", route.source?.name)
+        assertEquals("сегодня", route.publication.window?.label)
     }
 }

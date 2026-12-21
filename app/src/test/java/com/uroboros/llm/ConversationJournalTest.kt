@@ -862,4 +862,21 @@ class ConversationJournalHiddenTest {
         assertEquals(0, journal.stableMessageCount())
         assertEquals(listOf(content), journal.messagesFor(content).map { it.second })
     }
+
+    @Test
+    fun indexOfferIsBoundToTheLastCompletedScreenTurn() {
+        val journal = journalWithTwoTurns()
+        val before = journal.messagesFor("Продолжим?")
+        val status = requireNotNull(journal.beginWebTurn("Индекс устарел?", "Проверяю"))
+        assertEquals(null, journal.refreshOfferedAt)
+        journal.finishWebTurn(status, "Могу обновить", emptyList(), 123L)
+        assertEquals(123L, journal.refreshOfferedAt)
+        assertEquals(null, journal.recentWebQuery)
+        assertEquals(before, journal.messagesFor("Продолжим?"))
+        val next = requireNotNull(journal.beginWebTurn("Другой вопрос", "Поиск", "тема"))
+        assertEquals(null, journal.refreshOfferedAt)
+        journal.finishWebTurn(next, "Могу обновить", emptyList())
+        assertEquals(null, journal.refreshOfferedAt)
+        assertEquals("тема", journal.recentWebQuery)
+    }
 }

@@ -127,6 +127,7 @@ internal data class SearchReply(
     val sourceUrls: List<String> = emptyList(),
     val historySaved: Boolean = true,
     val hits: List<SearchHit> = emptyList(),
+    val offersRefresh: Boolean = false,
 )
 
 private fun resultReply(entry: SearchEntry): SearchReply {

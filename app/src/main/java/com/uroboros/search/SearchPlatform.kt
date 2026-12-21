@@ -336,7 +336,9 @@ internal class SearchPlatform(
                     } else autoRefresh.enable(grant)
                     SearchCommand.AutoRefresh.Disable -> autoRefresh.disable()
                     SearchCommand.AutoRefresh.Status -> SearchReply(
-                        "${indexLine(index.status())}\n${autoRefresh.status().text}",
+                        "${indexLine(index.status())}\n${autoRefresh.status().text}\n" +
+                            "Могу разово проверить до $CRAWL_ATTEMPTS страниц через сеть. Расписание останется прежним.",
+                        offersRefresh = true,
                     )
                 }
             } catch (_: IllegalStateException) {
@@ -718,5 +720,5 @@ private fun indexLine(status: IndexStatus): String {
     val date = status.checkedAt?.let {
         DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))
     }
-    return "В локальном индексе страниц: ${status.pages}." + if (date == null) "" else " Последняя проверка: $date."
+    return "В локальном индексе страниц: ${status.pages}." + if (date == null) "" else " Последнюю страницу удалось проверить $date."
 }

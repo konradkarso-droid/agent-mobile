@@ -77,7 +77,9 @@ internal sealed interface SearchCommand {
 
         fun hasDelay(text: String): Boolean = delayInRequest.containsMatchIn(text)
 
-        fun fromOwnerWords(text: String?, previousQuery: String? = null): SearchCommand? {
+        fun fromOwnerWords(
+            text: String?, previousQuery: String? = null, refreshOffered: Boolean = false,
+        ): SearchCommand? {
             val phrase = text?.trim() ?: return null
             if (SearchIntent.forbidsSearch(phrase)) return null
             if (SearchIntent.asksToWiden(phrase, contextual = previousQuery != null)) return previousQuery?.let(SearchRoute::widen)?.let(::Find)
@@ -92,7 +94,7 @@ internal sealed interface SearchCommand {
                     delayInRequest.find(lead)?.let { return Deferred(topic, it.groupValues[1]) }
                     topic
                 }
-                ?: SearchIntent.operation(phrase)?.let { return it }
+                ?: SearchIntent.operation(phrase, refreshOffered)?.let { return it }
                 ?: newsOrSourceRequest.matchEntire(phrase)?.groupValues?.get(1)?.trim()?.takeIf {
                     !SearchIntent.hasLink(it) && (PublicationQuery.isNewsRequest(it) || SearchRoute.startsWithSource(it))
                 }
