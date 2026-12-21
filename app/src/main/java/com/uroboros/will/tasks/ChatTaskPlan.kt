@@ -149,6 +149,47 @@ internal object ChatTaskPlan {
         }
     }
 
+    /** Короткая работа с материалом текущего разговора в приложении.
+     * Пожелание не открывает сеть, память других собеседников или отправку файла.
+     * Семантическая близость уточняет предмет, но не превращает обсуждение в просьбу.
+     */
+    fun conversationGoal(text: String): String? {
+        if (text.length > 500 || '?' in text || '\n' in text || quoted.containsMatchIn(text) ||
+            SearchIntent.hasLink(text)) return null
+        val words = tokens.findAll(TextFold.fold(text)).map { it.value }.toList()
+        if (words.any { it in setOf("не", "ни", "если", "когда", "почему", "зачем", "позже", "завтра",
+                "напомни", "отправь", "поищи", "найди", "проверь", "скачай", "интернет", "интернете", "сети", "файл",
+                "кузнице", "функцию", "функция", "программу", "документ") }) return null
+        val start = words.dropWhile { it in SentenceKind.LEAD_INS }
+        val subject = start.indexOfFirst { it in setOf("сравнить", "сопоставить", "сравнение",
+            "сводку", "сводка", "резюме", "итоги", "обобщить", "подытожить") }
+        if (subject !in 1 until start.lastIndex) return null
+        val lead = start.take(subject)
+        val qualifiers = setOf("краткий", "короткий", "небольшой", "сжатый")
+        if (lead.any { word ->
+                word !in setOf("хочу", "нужно", "нужна", "мне", "бы", "хотелось", "хотел", "хотела",
+                    "я", "кратко", "коротко", "краткая", "краткую", "короткая", "короткую", "подвести", "получить") &&
+                    LemmaHolder.loaded?.lemmas(word)?.any { it in qualifiers } != true
+            } ||
+            (lead.none { it in setOf("хочу", "нужно", "нужна", "хотелось", "хотел", "хотела") } &&
+                !("мне" in lead && "бы" in lead))) return null
+        if (SearchCommand.hasDelay(text) || parts(text).isNotEmpty()) return null
+        val tail = start.drop(subject + 1)
+        val context = setOf("разговор", "беседа", "переписка", "обсуждение", "вариант", "предложение", "решение", "идея")
+        val related = tail.any { word ->
+            word in context || LemmaHolder.loaded?.lemmas(word)?.any { it in context } == true ||
+                listOf("разговор", "бесед", "переписк", "обсужден", "вариант", "предложен", "решени", "иде").any { word.startsWith(it) }
+        }
+        if (!related) {
+            val semantics = SemanticFeatures.available() ?: return null
+            val topics = semantics.words(context)
+            if (semantics.words(tail).none { it.noun && semantics.matches(it, topics, 0.60) }) return null
+        }
+        return if (start[subject] in setOf("сравнить", "сопоставить", "сравнение"))
+            "Сопоставить варианты из разговора по общим критериям. Если неясно, какие варианты нужны, задать один вопрос."
+        else "Кратко подвести итог разговора. Отделить решения от предположений и назвать открытый вопрос, если он остался."
+    }
+
     fun validate(raw: String, webSteps: Int): org.json.JSONArray? = runCatching {
         // Небольшая модель иногда окружает корректный массив пояснением.
         val first = raw.indexOf('[')

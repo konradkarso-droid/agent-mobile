@@ -6,11 +6,28 @@ import com.uroboros.memory.desk.Promises
 import com.uroboros.initiative.DeskInitiative
 import java.security.MessageDigest
 
-/** Отметка поданной сверки. Содержимое обещаний и сведения об их исполнении здесь не хранятся. */
+/** Раздельные отметки показа и ответа владельца. В настройках только отпечатки и время. */
 internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
     constructor(context: Context) : this(context.getSharedPreferences("curiosity_followups", Context.MODE_PRIVATE))
 
-    fun offered(channel: String, promise: Promises.Promise): Boolean = prefs.contains(key(channel, promise))
+    fun offered(channel: String, promise: Promises.Promise): Boolean =
+        prefs.contains(key(channel, promise)) || (channel == CuriosityFollowUp.SCREEN && closed(promise))
+
+    fun closed(promise: Promises.Promise): Boolean = promise.to == null && !promise.together &&
+        DeskInitiative.Resolution.values().any { prefs.contains(resolutionKey(it, promise)) }
+
+    private fun resolutionKey(kind: DeskInitiative.Resolution, promise: Promises.Promise) =
+        key("screen/${kind.name}/${promise.asked}", promise)
+
+    fun resolve(promise: Promises.Promise, reply: String, now: Long = System.currentTimeMillis()): String? =
+        synchronized(lock) {
+            if (promise.to != null || promise.together || promise.asked.isNullOrBlank() ||
+                now - promise.at !in 0..Promises.TERM_MS || closed(promise) ||
+                !prefs.contains(key(CuriosityFollowUp.SCREEN, promise))) return@synchronized null
+            val result = DeskInitiative.resolution(reply) ?: return@synchronized null
+            write(resolutionKey(result, promise), now)
+            result.answer
+        }
 
     fun note(channel: String, promise: Promises.Promise, now: Long = System.currentTimeMillis()) =
         synchronized(lock) { write(key(channel, promise), now) }

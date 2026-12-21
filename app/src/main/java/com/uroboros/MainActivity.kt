@@ -970,11 +970,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var deskReason = "Предложение · жду доску"
+    // Связь со строкой экрана нужна только до следующей реплики в этой же ленте.
+    private var promiseQuestion: Pair<ConversationJournal.DocumentReply, Promises.Promise>? = null
     private var deskOffer: DeskInitiative.Offer? = null
     private var deskGeneration = 0
     private var forgeBoardRead = false
 
     private fun clearDeskOffer() {
+        promiseQuestion = null
         deskGeneration++
         deskOffer = null
         binding.buttonDeskOffer.visibility = View.GONE
@@ -1016,10 +1019,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (button.visibility == View.VISIBLE) return
+        val promise = offer.promise
+        if (promise != null && (!feedShowsConversation() || binding.editTextInput.text.isNotBlank() || journal.pendingWeb != null ||
+                processObjects.documentDraft.value != null)) return
         val fresh = runCatching { curiosityFollowUps.claim(offer) }.getOrNull()
         if (fresh != true) {
             clearDeskOffer()
             deskReason = if (fresh == false) "Предложение · этот повод уже показан" else "Предложение · отметки недоступны"
+            return
+        }
+        if (promise != null) {
+            clearDeskOffer()
+            journal.showDocumentReply("", DeskInitiative.question(promise), null)
+            val row = journal.screenTurns.value.lastOrNull() as? ConversationJournal.DocumentReply ?: return
+            promiseQuestion = row to promise
+            deskReason = "Обещание · спросил в разговоре"
+            if (feedShowsConversation()) backToConversation()
             return
         }
         deskReason = "Предложение · ${offer.kind.title}"
@@ -1288,7 +1303,10 @@ class MainActivity : AppCompatActivity() {
         // ходов ленты: вопрос и заглушка, без строки записей — записи этого
         // хода модели не ушли. Скрытый ход агента (пустой вопрос) не выводится:
         // заглушка без вопроса ничего бы не значила.
-        val screenByPlace = journal.screenTurns.value.filter { it.question.isNotEmpty() }.groupBy { it.afterTurn }
+        // Вопрос о личном обещании начинается со слов агента, у него нет реплики владельца.
+        val screenByPlace = journal.screenTurns.value.filter {
+            it.question.isNotEmpty() || it is ConversationJournal.DocumentReply
+        }.groupBy { it.afterTurn }
         fun addScreenTurns(afterTurn: Int) {
             screenByPlace[afterTurn]?.forEach { row ->
                 when (row) {
@@ -3065,7 +3083,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderTurnNavVisibility() {
         // Считаются ходы на экране — вместе со скрытыми: прыжки и «Убрать ход»
         // работают по тому, что видно.
-        val turns = journal.turnCount + journal.screenTurns.value.count { it.question.isNotEmpty() }
+        val turns = journal.turnCount + journal.screenTurns.value.count { it.question.isNotEmpty() || it is ConversationJournal.DocumentReply }
         val jumps = if (turns >= TURN_NAV_MIN_TURNS) View.VISIBLE else View.GONE
         binding.buttonTurnPrev.visibility = jumps
         binding.buttonTurnNext.visibility = jumps
@@ -5383,7 +5401,8 @@ class MainActivity : AppCompatActivity() {
             documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
             processObjects.tasks.accepts(phrase) ||
             SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
-            (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null))
+            (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null)) ||
+            (promiseQuestion != null && DeskInitiative.resolution(phrase) != null)
     }
 
     private val exportDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -6082,7 +6101,21 @@ class MainActivity : AppCompatActivity() {
             clearRunMetrics()
 
             val userText = binding.editTextInput.text.toString()
+            val askedPromise = promiseQuestion?.takeIf { (row, _) ->
+                row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount
+            }?.second
             clearDeskOffer()
+            if (askedPromise != null && boardAllowed() && !turns.busy.value && processObjects.documentDraft.value == null) {
+                val answer = runCatching { curiosityFollowUps.resolve(askedPromise, userText) }
+                    .getOrElse { "Не удалось записать ответ об обещании." }
+                if (answer != null) {
+                    binding.editTextInput.text.clear()
+                    journal.showDocumentReply(userText, answer, null)
+                    backToConversation()
+                    lifecycleScope.launch { refreshDesk() }
+                    return@setOnClickListener
+                }
+            }
             val draft = processObjects.documentDraft.value
             val document = documentFor(userText)
             val documentQuestion = ChatDocuments.chatLabel(userText, draft?.name)
@@ -7004,7 +7037,10 @@ class MainActivity : AppCompatActivity() {
                     crossChannel = crossChannel,
                     prochnost = prochnostNote,
                     recallAsk = RecallRequest.ASK_BACK.takeIf { recallPlan?.askBack == true },
-                    curiosityAsk = selfGapLine
+                    curiosityAsk = askedPromise?.takeIf { document == null && userText.length <= 100 }
+                        ?.let { "Перед репликой я спросил, актуально ли моё обещание «${it.sentence.take(180)}». " +
+                            "Это контекст, не разрешение на действие. Если человек сменил тему, следуй новой теме." }
+                        ?: selfGapLine
                         ?: homeTell?.line
                         ?: gapEvidence
                         ?: askedGap?.let { CuriosityAsk.gapLine(it) }

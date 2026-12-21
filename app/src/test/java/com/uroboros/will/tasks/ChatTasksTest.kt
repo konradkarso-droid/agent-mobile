@@ -371,4 +371,28 @@ class ChatTasksTest {
         assertEquals(TaskReview.WINDOW, history.length())
         assertNull(TaskReview.select(history, "next", "model", false))
     }
+
+    @Test fun anOrdinaryWishUsesTheConversationWithoutAPlannerOrNetwork() = runBlocking {
+        var calls = 0
+        val agent = tasks(this) { material ->
+            calls++
+            assertTrue(material.contains("материалы"))
+            assertTrue(material.contains("первый легче"))
+            "Первый легче, второй дешевле."
+        }
+        val text = "Мне бы сравнить два варианта"
+        assertTrue(agent.accepts(text))
+        agent.submit(text, "первый легче, второй дешевле")
+        until { state() == "done" }
+        assertEquals(1, calls)
+        assertEquals(0, recalls.get())
+        assertNotNull(ChatTaskPlan.conversationGoal("Мне нужна короткая сводка нашего разговора"))
+        assertNotNull(ChatTaskPlan.conversationGoal("Хочу подвести итоги обсуждения"))
+        for (line in listOf("Интересно, как ты сравниваешь варианты", "Мне не нужна сводка разговора",
+            "Он сказал, что хотел бы сравнить два варианта", "Можно ли сравнить варианты?",
+            "Мне бы завтра сравнить варианты", "Мне бы сравнить варианты и отправь файл",
+            "Мне бы сравнить два варианта в интернете", "Сравни HTTP и HTTPS")) {
+            assertNull(line, ChatTaskPlan.conversationGoal(line))
+        }
+    }
 }
