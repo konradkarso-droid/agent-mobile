@@ -15,6 +15,7 @@ import com.uroboros.memory.evaluate
 import com.uroboros.memory.StandingConsent
 import com.uroboros.memory.dream.CuriosityFollowUp
 import com.uroboros.memory.nav.LemmaHolder
+import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.MeaningHolder
 import com.uroboros.move.MoveState
 import com.uroboros.safety.DeviceSafetyWatchdog
@@ -58,7 +59,18 @@ internal class SearchPlatform(
     private val crawler = WebCrawler(index)
     private val directFetch = CrawlTransport(budgets = FetchBudgets.DIRECT)::fetch
     private val linkOpener = LinkOpener(directFetch)
-    private val github = GitHubRepository(directFetch)
+    // Первое чтение в рабочем потоке поиска. Если ресурс недоступен,
+    // прежний поиск и русский словарь по-прежнему работают.
+    private val english: EnglishLinks? by lazy {
+        try {
+            val dict = app.assets.open("english_forms.txt").bufferedReader().useLines {
+                LemmaDictionary.readEnglish(it)
+            }
+            app.assets.open("english_links.txt").bufferedReader().useLines { EnglishLinks(dict, it) }
+        } catch (_: java.io.IOException) { null }
+        catch (_: RuntimeException) { null }
+    }
+    private val github by lazy { GitHubRepository(english, directFetch) }
     private val reader = PageReader(semantics = {
         if (!blocked() && watchdog.zone.value == SafetyZone.COMFORT) semanticEncoder() else null
     }) { instruction, material ->
@@ -241,16 +253,18 @@ internal class SearchPlatform(
                 // (см. learnSource): белый список растёт из присланых ссылок обоих каналов.
                 learnSource(opened.url)
                 val query = question.trim().ifEmpty { LinkOpener.SUMMARY_QUESTION }
+                LemmaHolder.load { app.assets.open(LemmaHolder.ASSET) }
+                val words = SearchWords(query, LemmaHolder.loaded, english)
                 // Чтение помнит, кончилось ли само: сорванный срок и честный пустой ответ
                 // модели дают одинаковый null, а называются по-разному — владелец
                 // видит причину, а не молчание.
                 var finished = false
                 val answer = withTimeoutOrNull(READ_LIMIT_MS) {
-                    reader.answer(query, listOf(IndexedPage(opened.url, opened.title, opened.text)))
+                    reader.answer(query, listOf(IndexedPage(opened.url, opened.title, opened.text)), words)
                         .also { finished = true }
                 }
                 val text = if (answer == UNCONFIRMED_READING) {
-                    val excerpt = bestExcerpt(IndexedPage(opened.url, opened.title, opened.text), SearchWords(query), 400)
+                    val excerpt = bestExcerpt(IndexedPage(opened.url, opened.title, opened.text), words, 400)
                     "$answer\nВыдержка из статьи\n$excerpt\n\nИсточник: ${opened.url}"
                 } else if (answer != null) "$answer\n\nИсточник: ${opened.url}"
                 else modelUnavailableText(
@@ -414,7 +428,7 @@ internal class SearchPlatform(
         var matches = lookupWithSemantics(request.subject, window, null, allowed)
         var update: SearchPage? = null
         if (allowed() && (window != null || matches.needsRefresh)) {
-            update = refresh(channel, matches.words.terms, allowed, window = window)
+            update = refresh(channel, matches.words.crawlTerms, allowed, window = window)
             if (allowed()) matches = lookupWithSemantics(request.subject, window, null, allowed, build = false)
         }
         if (window == null && matches.indexed.isEmpty() && matches.status.pages == 0 && update != null) return update
@@ -451,7 +465,7 @@ internal class SearchPlatform(
         else sources.map { FeedCheck(it, index.feedState(it.feed.toString()), false) }
         if (!allowed()) return SearchPage(emptyList(), status = SearchStatus.DENIED)
         if (request.subject.isNotBlank()) LemmaHolder.load { app.assets.open(LemmaHolder.ASSET) }
-        val words = SearchWords(newsWords(request.subject), LemmaHolder.loaded)
+        val words = SearchWords(newsWords(request.subject), LemmaHolder.loaded, english)
         val savedHeadlines = index.headlines(sources, window, System.currentTimeMillis())
         val headlines = selectHeadlines(savedHeadlines, words, window, SEARCH_LIMIT)
         val matches = if (headlines.isEmpty() && request.window != null) {
@@ -598,7 +612,7 @@ internal class SearchPlatform(
         val mixed = try {
             withTimeoutOrNull(2_000) {
                 val encoder = semanticEncoder() ?: return@withTimeoutOrNull null
-                val vector = encoder.query(query) ?: return@withTimeoutOrNull emptyList<IndexedMatch>()
+                val vector = encoder.query(base.words.spectrum(query)) ?: return@withTimeoutOrNull emptyList<IndexedMatch>()
                 if (build && watchdog.zone.value == SafetyZone.COMFORT) withTimeoutOrNull(1_000) { index.fillSemantic(encoder) { allowed() && watchdog.zone.value == SafetyZone.COMFORT } }
                 val byMeaning = index.findSemantic(encoder, vector, base.words, CANDIDATE_LIMIT, window, source, allowed)
                 if (byMeaning.isEmpty()) return@withTimeoutOrNull emptyList<IndexedMatch>()
@@ -619,7 +633,7 @@ internal class SearchPlatform(
     ): Matches {
         val status = index.status()
         if (status.pages > 0) LemmaHolder.load { app.assets.open(LemmaHolder.ASSET) }
-        val words = SearchWords(query, LemmaHolder.loaded)
+        val words = SearchWords(query, LemmaHolder.loaded, english)
         val indexed = if (status.pages == 0) emptyList() else index.find(words, CANDIDATE_LIMIT, window, source)
         return Matches(status, words, if (diversify) diverseMatches(indexed, SEARCH_LIMIT) else indexed)
     }

@@ -1174,6 +1174,9 @@ object ChatLink {
         val ribbon = object : AnswerLadder.Ribbon {
             override fun history() = turnsOfWindow
             override fun theirWords() = ForeignSelf.theirWords(recall.message)
+            override fun currentText(question: String) = readRaw.firstOrNull {
+                it.id == job.lineId && !it.isAgent && it.sender == job.sender.id
+            }?.text.orEmpty()
             override fun speakerText(question: String) = readRaw.asSequence()
                 .filter { it.id >= window.startId && !it.isAgent && it.sender == job.sender.id }
                 .filter { it.id == job.lineId || it.ring == AddressSorter.Ring.TO_AGENT.name }
@@ -1268,7 +1271,7 @@ object ChatLink {
         // показывает не то, что модель хотела сказать.
         if (ran.generationEnd != GenerationEnd.COMPLETED) return Generated(null, engine.getGenerationEndReport(), tookMs, said)
         if (ran.hidden && !ran.rejectedFirstCanBeSent) {
-            return Generated(ConversationJournal.STUB, null, tookMs, said, stub = true)
+            return Generated(com.uroboros.llm.ReplyLanguage.stub(ribbon.currentText(question)), null, tookMs, said, stub = true)
         }
         ran.metrics?.let { speeds[job.tallyKey] = String.format(Locale.ROOT, "%.1f", it.tokensPerSecond) }
         val text = TgWords.cut(chosen.orEmpty())

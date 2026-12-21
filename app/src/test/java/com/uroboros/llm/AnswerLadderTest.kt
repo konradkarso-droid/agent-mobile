@@ -46,6 +46,7 @@ class AnswerLadderTest {
         private val own: List<String> = emptyList(),
         private val theirs: List<String> = emptyList(),
         private val speaker: String? = null,
+        private val current: String? = null,
     ) : AnswerLadder.Ribbon {
         var closed: Pair<String, String?>? = null
         var hidden: Pair<String, String>? = null
@@ -53,6 +54,7 @@ class AnswerLadderTest {
         override fun ownSpeech() = own
         override fun theirWords() = theirs
         override fun speakerText(question: String) = speaker ?: question
+        override fun currentText(question: String) = current ?: question
         override fun messages(without: Set<Int>) =
             listOf(ConversationJournal.ROLE_USER to "Иван: вопрос" + if (without.isEmpty()) "" else " (без $without)")
         override fun messages(without: Set<Int>, withoutRecall: Set<String>) =
@@ -89,6 +91,39 @@ class AnswerLadderTest {
     private val call = "<tool_call>\n{\"name\": \"look_at_instruments\", \"arguments\": {}}\n</tool_call>"
 
     // --- Чужое «я» ---
+    @Test fun englishTurnKeepsNewWordsAndOnlyUsesCurrentSpeaker() {
+        val engine = FakeEngine(Reply("My battery is doing well today."))
+        val ribbon = FakeRibbon(current = "Hi, how are you?")
+        val result = run(engine, ribbon, "Остальные участники обсуждают музыку")
+        assertFalse(result.hidden)
+        assertEquals("My battery is doing well today.", ribbon.closed?.first)
+        assertEquals(ReplyLanguage.ENGLISH, engine.calls.single().messages.last().second)
+    }
+
+    @Test fun wrongLanguageAndMixedLettersUseSameBoundedRetries() {
+        val engine = FakeEngine(Reply("Привет."), Reply("Вattery."), Reply("Привет.\nAll good.\nHello."))
+        val ribbon = FakeRibbon()
+        run(engine, ribbon, "How are you?")
+        assertEquals(3, engine.calls.size)
+        assertTrue(engine.calls.all { call -> call.messages.any { it.second == ReplyLanguage.ENGLISH } })
+        assertEquals("All good.", ribbon.closed?.first)
+    }
+
+    @Test fun englishInQuotesAndCodeDoesNotChangeRussianConversation() {
+        for (text in listOf("Что означает «How are you?»", "Объясни `fun main() = sayHello()`",
+            "Посмотри https://example.com/how/to/help", "Что за ошибка file not found?", "Объясни where the file is stored", "val a = build()", "Kotlin", "👍")) {
+            assertFalse(text, ReplyLanguage.english(text))
+            assertEquals(ConversationJournal.STUB, ReplyLanguage.stub(text))
+        }
+        assertTrue(ReplyLanguage.english("Hello!"))
+        assertTrue(ReplyLanguage.english("What does «хорошо» mean?"))
+        assertFalse(ReplyLanguage.english("Александр, спасибо!"))
+        assertTrue(words.check("A fresh idea.", emptySet()).isNotEmpty())
+        assertTrue(words.check("A fresh idea.", emptySet(), english = true).isEmpty())
+        assertTrue(words.check("coдe", emptySet(), english = true).isNotEmpty())
+        assertTrue(words.check("воспаминания", emptySet(), english = true).isNotEmpty())
+    }
+
 
     private val fencing = listOf("Я состою в клубе исторического фехтования.")
 

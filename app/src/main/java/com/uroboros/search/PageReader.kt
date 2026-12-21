@@ -1,5 +1,6 @@
 package com.uroboros.search
 
+import com.uroboros.llm.ReplyLanguage
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -17,6 +18,14 @@ internal class PageReader(
     private val semantics: () -> WebSemantics? = { null },
     private val infer: suspend (String, String) -> String?,
 ) {
+    // Язык ответа выбирает вопрос человека. Ни страница, ни текст кода
+    // не могут переключить его через своё содержимое.
+    private fun language(instruction: String, query: String): String =
+        if (ReplyLanguage.english(query)) ReplyLanguage.ENGLISH + " " +
+            instruction.replace("Ответь по-русски", "Ответь по-английски")
+                .replace("«Сведений нет»", "«No evidence»")
+        else instruction
+
     suspend fun answerCode(query: String, excerpts: List<RepositoryExcerpt>): String? {
         if (excerpts.isEmpty()) return null
         val material = JSONArray()
@@ -27,7 +36,7 @@ internal class PageReader(
         val instruction = BASE + "Если сведений не хватает, прямо скажи об этом. " +
             SOURCE_COMMENT + " Ссылайся также на номера строк. " +
             "Если показанных фрагментов мало, укажи, каких сведений не хватает для ответа."
-        return infer(instruction, request(query, "фрагменты исходников", material))?.let(::cleanAnswer)
+        return infer(language(instruction, query), request(query, "фрагменты исходников", material))?.let(::cleanAnswer)
     }
 
     suspend fun alternative(query: String): String? {
@@ -49,14 +58,14 @@ internal class PageReader(
             // и экранирования. Так сохраняются и оговорки без слов вопроса.
             if (sections.size <= OUTLINE_LIMIT && sections.sumOf { it.body.length } <= BLOCK_CHARS) {
                 val full = request(query, "источники", readBatches(sections).single())
-                if (full.length <= BLOCK_CHARS) return articleAnswer(ANSWER, full, sections.map { it.source }.toSet())
+                if (full.length <= BLOCK_CHARS) return articleAnswer(language(ANSWER, query), full, sections.map { it.source }.toSet())
             }
             selectSections(query, sections, words) ?: return null
         }
         if (selected.isEmpty()) return null
         val batches = readBatches(selected)
         val sources = selected.map { it.source }.toSet()
-        if (batches.size == 1) return articleAnswer(ANSWER, request(query, "источники", batches.single()), sources)
+        if (batches.size == 1) return articleAnswer(language(ANSWER, query), request(query, "источники", batches.single()), sources)
 
         val notes = mutableListOf<String>()
         val supported = mutableSetOf<Int>()
@@ -80,7 +89,7 @@ internal class PageReader(
             }
         }
         if (evidence.all(::noEvidence)) return UNCONFIRMED_READING
-        return articleAnswer(SYNTHESIS, request(query, "заметки", JSONArray(evidence)), supported)
+        return articleAnswer(language(SYNTHESIS, query), request(query, "заметки", JSONArray(evidence)), supported)
     }
 
     suspend fun answerBrief(query: String, pages: List<Pair<Int, IndexedPage>>, words: SearchWords): String? {
@@ -93,7 +102,7 @@ internal class PageReader(
         }
         if (material.length() == 0) return null
         return articleAnswer(
-            ANSWER + " Дай краткую сводку по тем статьям, которые показаны. Пиши до четырёх коротких предложений.",
+            language(ANSWER, query) + " Дай краткую сводку по тем статьям, которые показаны. Пиши до четырёх коротких предложений.",
             request(query, "выдержки статей", material),
             (0 until material.length()).map { material.getJSONObject(it).getInt("source") }.toSet(),
         )
@@ -109,7 +118,8 @@ internal class PageReader(
     }
 
     private fun noEvidence(text: String): Boolean =
-        text.isBlank() || text.trim().trimEnd('.', '!').equals("Сведений нет", ignoreCase = true)
+        text.isBlank() || text.trim().trimEnd('.', '!').equals("No evidence", ignoreCase = true) ||
+            text.trim().trimEnd('.', '!').equals("Сведений нет", ignoreCase = true)
 
     private fun references(text: String): List<Int> = citation.findAll(text).flatMap { match ->
         match.groupValues[1].split(',').map { it.trim().toIntOrNull() ?: -1 }
@@ -134,16 +144,16 @@ internal class PageReader(
 
     // Только при конкуренции за место в обзоре. Из равномерной выборки
     // предлагаем до двух разделов, где та же мысль выражена другими словами.
-    private suspend fun byMeaning(query: String, sections: List<PageSection>): List<Int> {
+    private suspend fun byMeaning(query: String, sections: List<PageSection>, words: SearchWords): List<Int> {
         if (sections.size <= OUTLINE_LIMIT) return emptyList()
         val encoder = semantics() ?: return emptyList()
-        val vector = encoder.query(query) ?: return emptyList()
+        val vector = encoder.query(words.spectrum(query)) ?: return emptyList()
         val count = minOf(SAMPLE_LIMIT, sections.size)
         return (0 until count).mapNotNull { i ->
             currentCoroutineContext().ensureActive()
             val index = i * sections.lastIndex / (count - 1)
             val section = sections[index]
-            encoder.sectionScore(vector, section.body.take(500))?.let { index to it }
+            encoder.sectionScore(vector, words.spectrum(section.body.take(500)))?.let { index to it }
         }.sortedByDescending { it.second }.take(2).map { it.first }
     }
 
@@ -159,7 +169,7 @@ internal class PageReader(
         // Сначала по одному лучшему разделу от каждой страницы, затем остаток
         // по общему рейтингу. Порядок внутри статьи и номера источников сохраняются.
         val leaders = ranked.distinctBy { sections[it].source }
-        val semantic = byMeaning(query, sections)
+        val semantic = byMeaning(query, sections, words)
         val candidates = (leaders + semantic + ranked).distinct().take(OUTLINE_LIMIT)
         val mapped = candidates.sorted()
         val outline = JSONArray()

@@ -148,7 +148,10 @@ object ProcessObjects {
             withContext(Dispatchers.IO) { WordDamageHolder.load { app.assets.open(WordDamageHolder.ASSET) } }
             WordDamageHolder.damage?.let { detector ->
                 inferText(instruction, material)?.let { answer ->
-                    detector.checkedProse(answer, "$instruction\n$material\n${llmEngine.wallText.orEmpty()}")
+                    detector.checkedProse(
+                        answer, "$instruction\n$material\n${llmEngine.wallText.orEmpty()}",
+                        english = instruction.startsWith(com.uroboros.llm.ReplyLanguage.ENGLISH),
+                    )
                 }
             }
         }
