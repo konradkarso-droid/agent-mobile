@@ -88,7 +88,7 @@ def operators(source):
     found = {}
     text = source.replace("\r\n", "\n").replace("\r", "\n")
     for t in tokenize.generate_tokens(io.StringIO(text).readline):
-        if t.string in {"+", "-", "*", "//", "%", ">", "<", ">=", "<=", "==", "!=", "and", "or", "True", "False"}:
+        if t.string in {"+=", "-=", "+", "-", "*", "//", "%", ">", "<", ">=", "<=", "==", "!=", "and", "or", "True", "False"}:
             line, col = t.start
             found.setdefault(line, []).append((col, t.string))
     return text.split("\n"), found

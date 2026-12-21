@@ -35,7 +35,17 @@ def python_tree(source, name):
     return tree
 
 
-def parameters(fn):
+def int_list(t):
+    return (isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == "list"
+            and isinstance(t.slice, ast.Name) and t.slice.id == "int")
+
+
+def int_parameters(fn):
+    return {p.arg for p in fn.args.posonlyargs + fn.args.args
+            if isinstance(p.annotation, ast.Name) and p.annotation.id == "int"}
+
+
+def parameters(fn, arrays=False):
     a = fn.args
     if (fn.decorator_list or getattr(fn, "type_params", None) or a.defaults
             or a.kwonlyargs or a.vararg or a.kwarg):
@@ -44,6 +54,8 @@ def parameters(fn):
     for t in [p.annotation for p in args] + [fn.returns]:
         if fn.name == "__init__" and t is fn.returns and isinstance(t, ast.Constant) and t.value is None:
             continue
+        if arrays and t is not fn.returns and int_list(t):
+            continue
         if t is not None and not (isinstance(t, ast.Name) and t.id in {"str", "bool", "int"}):
             raise ValueError()
     return [p.arg for p in args]
@@ -51,10 +63,10 @@ def parameters(fn):
 
 def class_shape(cls):
     # В теле класса нет исполняемых инструкций. Конструктор может только
-    # сохранить аргументы в поля. Остальные методы поля лишь читают.
+    # сохранить аргументы в поля. Запись в числовые поля проверяется отдельно.
     if cls.bases or cls.keywords or cls.decorator_list or getattr(cls, "type_params", None):
         raise ValueError()
-    fields, methods = set(), set()
+    fields, methods, numbers = set(), set(), set()
     for fn in cls.body:
         if not isinstance(fn, ast.FunctionDef) or fn.name in methods:
             raise ValueError()
@@ -72,15 +84,60 @@ def class_shape(cls):
                         or not isinstance(stmt.value, ast.Name) or stmt.value.id not in args[1:]):
                     raise ValueError()
                 fields.add(target.attr)
+                if stmt.value.id in int_parameters(fn):
+                    numbers.add(target.attr)
         elif fn.name.startswith("__"):
             raise ValueError()
     if methods & fields:
         raise ValueError()
-    return methods - {"__init__"}, fields
+    return methods - {"__init__"}, fields, numbers
+
+
+def checked_inputs(fn, compiled):
+    # Аннотация Python сама по себе не гарантирует целочисленный аргумент.
+    params = fn.args.posonlyargs + fn.args.args
+    numeric = int_parameters(fn)
+    arrays = {p.arg for p in params if int_list(p.annotation)}
+    if not numeric and not arrays:
+        return compiled
+
+    def checked(*args):
+        for p, arg in zip(params, args):
+            if p.arg in numeric and type(arg) is not int:
+                raise ValueError()
+            if p.arg in arrays and (type(arg) is not list or len(arg) > 64
+                                    or any(type(v) is not int for v in arg)):
+                raise ValueError()
+        return compiled(*args)
+    return checked
+
+
+def loop_action(loop, arrays, receivers, args):
+    # Один проход по входу с одним вызовом метода на элемент.
+    if (not isinstance(loop.iter, ast.Name) or loop.iter.id not in arrays or loop.orelse
+            or not isinstance(loop.target, ast.Name) or loop.target.id in receivers
+            or loop.target.id in args or len(loop.body) != 1 or not isinstance(loop.body[0], ast.Expr)):
+        raise ValueError()
+    call = loop.body[0].value
+    if (not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute)
+            or not isinstance(call.func.value, ast.Name) or call.func.value.id not in receivers
+            or len(call.args) != 1 or not isinstance(call.args[0], ast.Name)
+            or call.args[0].id != loop.target.id or call.keywords):
+        raise ValueError()
+    return loop.body[0]
 
 
 def validate_body(fn, owner, classes, symbols):
-    args = parameters(fn)
+    args = parameters(fn, arrays=owner is None)
+    if owner and len(fn.body) == 1 and isinstance(fn.body[0], ast.AugAssign):
+        step = fn.body[0]
+        field = step.target
+        if (not isinstance(step.op, (ast.Add, ast.Sub)) or not isinstance(field, ast.Attribute)
+                or not isinstance(field.value, ast.Name) or field.value.id != "self"
+                or field.attr not in classes[owner][2] or not isinstance(step.value, ast.Name)
+                or step.value.id not in int_parameters(fn)):
+            raise ValueError()
+        return
     receivers = {"self": owner} if owner else {}
     for stmt in fn.body:
         if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
@@ -91,11 +148,22 @@ def validate_body(fn, owner, classes, symbols):
               ast.UnaryOp, ast.Not, ast.USub, ast.BinOp, ast.Add, ast.Sub, ast.Mult,
               ast.FloorDiv, ast.Mod, ast.BoolOp, ast.And, ast.Or, ast.Compare, ast.Eq,
               ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.JoinedStr)
+    arrays = {p.arg for p in fn.args.posonlyargs + fn.args.args if int_list(p.annotation)}
+    loops = [stmt for stmt in fn.body if isinstance(stmt, ast.For)]
+    if len(loops) > 1:
+        raise ValueError()
+    permitted = set()
+    for loop in loops:
+        permitted.update((loop, loop_action(loop, arrays, receivers, args)))
     calls = set()
     seen = set(args)
     for stmt in fn.body:
         for node in ast.walk(stmt):
+            if node in permitted:
+                continue
             if isinstance(node, ast.Name):
+                if node.id in arrays and (not loops or node is not loops[0].iter):
+                    raise ValueError()
                 if node.id.startswith("__"):
                     raise ValueError()
                 if isinstance(node.ctx, ast.Store):
@@ -136,7 +204,7 @@ def python_project(program, tests):
         if module in modules or not all(p.isidentifier() for p in path[:-3].split("/")):
             raise ValueError()
         scope = {"__builtins__": {"__build_class__": __build_class__}, "__name__": module,
-                 "str": str, "bool": bool, "int": int}
+                 "str": str, "bool": bool, "int": int, "list": list}
         tree = ast.parse(text)
         modules[module] = scope, tree
         body = []
@@ -165,6 +233,13 @@ def python_project(program, tests):
                 validate_body(item, None, classes, symbols)
     for scope, tree in modules.values():
         exec(compile(tree, "part.py", "exec"), scope)
+        for item in tree.body:
+            value = scope[item.name]
+            if isinstance(item, ast.ClassDef):
+                for fn in item.body:
+                    setattr(value, fn.name, checked_inputs(fn, vars(value)[fn.name]))
+            else:
+                scope[item.name] = checked_inputs(item, value)
     for scope, module, name in links:
         if module not in modules or symbols.get(name) is not modules[module][0] or name in scope:
             raise ValueError()
@@ -173,6 +248,10 @@ def python_project(program, tests):
 
 
 def encode(value):
+    if type(value) is list:
+        if len(value) > 64 or any(type(n) is not int or not -(2**31) <= n < 2**31 for n in value):
+            raise ValueError()
+        return "a" + ",".join(map(str, value))
     if type(value) is int:
         return "i" + str(value)
     if type(value) is bool:

@@ -461,3 +461,84 @@ class ClassRepairTest(unittest.TestCase):
             fn = ast.parse("def check(self): " + line).body[0]
             with self.assertRaises(ValueError):
                 mixed_worker.validate_body(fn, "Rule", {"Rule": ({"check"}, {"value"})}, {"Rule"})
+
+
+class StatefulTest(unittest.TestCase):
+    def test_dictionary_distinguishes_integer_rules(self):
+        import integer_ops as ops
+        for op in ops.OPERATIONS:
+            self.assertEqual(ops.lookup("python", op.python), ops.lookup("kotlin", op.kotlin))
+            self.assertEqual(ops.compare(op, 12, 3)["status"], "same")
+            self.assertEqual(ops.compare(op, *op.witness)["status"], "different")
+        self.assertIsNone(ops.lookup("python", "/"))
+        self.assertEqual(ops.compare(ops.ADD, 2147483647, 1),
+                         dict(status="different", python=2147483648, kotlin=-2147483648))
+        self.assertEqual(ops.compare(ops.DIV, -3, 2), dict(status="different", python=-2, kotlin=-1))
+        self.assertEqual(ops.compare(ops.MOD, -3, 2), dict(status="different", python=1, kotlin=-1))
+        self.assertEqual(ops.compare(ops.DIV, 4, 0), dict(status="undefined"))
+        with self.assertRaises(ValueError):
+            ops.compare(ops.ADD, True, 1)
+
+    def test_lists_are_bounded_and_typed(self):
+        import repair_project as repair
+        for x in ([], [0, -2, 4], list(range(64))):
+            self.assertTrue(repair.valid_input(x))
+            self.assertEqual(mixed_worker.encode(x), "a" + ",".join(map(str, x)))
+        for x in ([True], [[1]], ["1"], [2147483648], list(range(65))):
+            self.assertFalse(repair.valid_input(x))
+            with self.assertRaises(ValueError):
+                mixed_worker.encode(x)
+
+    def test_only_bounded_loop_and_own_numeric_field(self):
+        import ast
+        sample = project.HERE / "ledger/python"
+        cls = ast.parse((sample / "account.py").read_text()).body[0]
+        shapes = {"Account": mixed_worker.class_shape(cls)}
+        update = cls.body[1]
+        mixed_worker.validate_body(update, "Account", shapes, set(shapes))
+        for bad in ("self.balance *= delta", "self.other += delta", "other.balance -= delta",
+                    "self.balance = 1", "self.balance += self.balance"):
+            fn = ast.parse(f"def apply(self, delta: int): {bad}").body[0]
+            with self.assertRaises(ValueError):
+                mixed_worker.validate_body(fn, "Account", shapes, set(shapes))
+        src = (sample / "report.py").read_text()
+        mixed_worker.validate_body(ast.parse(src).body[-1], None, shapes, set(shapes))
+        for fragment in ("while True:", "for delta in opening:", "for delta in changes + changes:",
+                         "for delta in changes:\n        for delta in changes:"):
+            modified = src.replace("for delta in changes:", fragment).replace(
+                "        for delta in changes:\n        account", "        for delta in changes:\n            account")
+            with self.assertRaises(ValueError):
+                mixed_worker.validate_body(ast.parse(modified).body[-1], None, shapes, set(shapes))
+
+    def test_negative_example_expires_only_on_relevant_change(self):
+        from repair_project import Rejections
+        funcs = {"a": ("a.kt", {}), "b": ("b.kt", {}), "c": ("c.kt", {})}
+        memory = Rejections(funcs, [{"a": 0, "b": 1}, {"c": 0}])
+        sources = {"a.kt": b"first", "b.kt": b"dependency", "c.kt": b"elsewhere"}
+        key = ("b.kt", 2, 5, "-")
+        memory.remember(key, sources, {0})
+        self.assertTrue(memory.blocked(key, {**sources, "c.kt": b"changed"}))
+        self.assertFalse(memory.blocked(key, {**sources, "a.kt": b"changed"}))
+        self.assertFalse(memory.blocked(key, {**sources, "b.kt": b"changed"}))
+        self.assertFalse(memory.blocked((*key[:-1], "*"), sources))
+        self.assertEqual(memory.skipped, 1)
+
+    def test_repair_does_not_retry_disproved_changes_after_independent_fix(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            (src / "a.py").write_text("def a(n): return n + 2")
+            (src / "b.py").write_text("def b(n): return n - 1")
+            args = src / "project.json", root / "tests.json", root / "control.json"
+            args[0].write_text('{"project":"test","languages":["python"],"files":["a.py","b.py"]}')
+            args[1].write_text('[["a",[0],2],["a",[1],4],["a",[2],5],["b",[7],8]]')
+            args[2].write_text('[["b",[10],11]]')
+            plan = repair_project.repair(*args)
+            values = [[2,3,4,6], [-2,-1,0,6], [0,2,4,6], [2,3,4,8]]
+            with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=values) as calls:
+                result = repair_project.repair(*args, stand=root, confirm=plan["plan"], out=root)
+            self.assertEqual(result, dict(status="no_progress", trials=3, skipped=2))
+            self.assertEqual(calls.call_count, 4)
+            self.assertFalse((root / "result.zip").exists())

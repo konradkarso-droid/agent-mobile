@@ -11,6 +11,7 @@ import re
 import subprocess
 import zipfile
 
+import integer_ops
 import mixed
 import project
 import run_order
@@ -28,6 +29,11 @@ OPTIONS = {
 def scalar(x):
     return (type(x) is bool or type(x) is int and -(2**31) <= x < 2**31
             or type(x) is str and len(x) <= 1024 and len(x.encode()) <= 4096)
+
+
+def valid_input(value):
+    return scalar(value) or (type(value) is list and len(value) <= 64
+                             and all(map(integer_ops.int32, value)))
 
 
 def read(manifest, tests, controls):
@@ -48,13 +54,13 @@ def read(manifest, tests, controls):
                 raise ValueError("Нужны функция, аргументы и ожидаемый ответ")
             fn, args, expected = case
             if (not isinstance(fn, str) or not re.fullmatch(r"[a-zA-Z_]\w{0,95}", fn, re.ASCII)
-                    or type(args) is not list or len(args) > 16 or not all(map(scalar, args + [expected]))):
+                    or type(args) is not list or len(args) > 16 or not all(map(valid_input, args)) or not scalar(expected)):
                 raise ValueError("Некорректный пример")
             key = json.dumps(case[:2])
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = hashlib.sha256(json.dumps(["F33-v2", revision, public, control]).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(["F33-v3", revision, public, control]).encode()).hexdigest()
     return name, files, sources, revision, public, control, digest
 
 
@@ -160,9 +166,41 @@ def candidates(functions, paths, failed, used):
             key = path, site["line"], site["column"]
             if key in used:
                 continue
+            language = "python" if path.endswith(".py") else "kotlin"
+            operation = integer_ops.lookup(language, site["op"])
+            if operation in integer_ops.UPDATE_ALTERNATIVES:
+                other = integer_ops.UPDATE_ALTERNATIVES[operation]
+                yield key, dict(path=path, function=name, line=key[1], column=key[2],
+                                old=site["op"], new=getattr(other, language), operation=other.key)
+                continue
             for new in OPTIONS[site["op"]]:
                 yield key, dict(path=path, function=name, line=key[1], column=key[2],
                                 old=site["op"], new=new)
+
+
+class Rejections:
+    """Отказы только этого заказа. Повтор исключает конкретный открытый пример,
+    на котором правка сломала работавшую ветку. Ошибки среды сюда не попадают.
+    """
+
+    def __init__(self, functions, routes):
+        self.paths = [{functions[name][0] for name in route} for route in routes]
+        self.records = {}
+        self.skipped = 0
+
+    def remember(self, attempt, sources, regressions):
+        for i in sorted(regressions):
+            if attempt[0] in self.paths[i]:
+                # Снимки неизменяемы. Храним ссылки на байты файлов, общие с основной копией.
+                self.records[attempt] = {path: sources[path] for path in self.paths[i]}
+                break
+
+    def blocked(self, attempt, sources):
+        previous = self.records.get(attempt)
+        if previous and all(sources[path] == data for path, data in previous.items()):
+            self.skipped += 1
+            return True
+        return False
 
 
 def edited(original, changes):
@@ -202,7 +240,16 @@ def archive(name, files, original, sources, public, report):
             f'Подробно проверил {report["focus"]["functions"]} функций '
             f'в {report["focus"]["files"]} файлах.',
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
+    if report["skipped"]:
+        note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
     for c in report["changes"]:
+        if "operation" in c:
+            op = integer_ops.lookup(report["language"], c["new"])
+            note.append("Операция — " + op.meaning + ".")
+            a, b = op.witness
+            pair = integer_ops.compare(op, a, b)
+            note.append(f'Пример различия языков для Int при {a} {c["new"]} {b} — '
+                        f'Kotlin даст {pair["kotlin"]}, Python даст {pair["python"]}.')
         note.append("Путь по коду — " + " → ".join(c["chain"]) + ".")
         note.append(f'{c["path"]}, строка {c["line"]}, {c["function"]} — {c["old"]} → {c["new"]}. '
                     'Теперь проходят примеры № ' + ", ".join(map(str, c["fixed"])) + ".")
@@ -261,6 +308,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     def numbers(indices):
         return [i+1 for i in sorted(indices)]
 
+    rejected = Rejections(functions, routes)
     try:
         guard()
         boundary = mixed.checked_boundary(stand)
@@ -276,11 +324,16 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         report["focus"] = focus(language, original, functions, routes, failed)
         while failed:
             for key, candidate in candidates(functions, routes, failed, used):
+                attempt = (*key, candidate["new"])
+                if rejected.blocked(attempt, current):
+                    continue
                 if report["trials"] >= TRIALS:
                     raise Stop("limit")
                 report["trials"] += 1
                 proposal = edited(original, changes + [candidate])
                 remaining = check(proposal, public, trial=True)
+                if remaining is not None and remaining - failed:
+                    rejected.remember(attempt, current, remaining - failed)
                 # Нельзя обменять одну старую ошибку на новую, даже при росте балла.
                 if remaining is not None and remaining < failed:
                     used.add(key)
@@ -300,7 +353,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         # Закрытый набор не участвует в подборе. После отказа не ищем другой вариант.
         if check(current, control):
             raise Stop("control_failed")
-        report.update(status="verified", changes=changes, result=project.describe(name, files, current)[1])
+        report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
         data = archive(name, files, original, current, public, report)
         guard()
         fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -312,7 +365,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             os.close(fd)
         return report
     except Stop as stop:
-        return dict(status=str(stop), trials=report["trials"])
+        return dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
     except FileExistsError:
         return dict(status="exists")
     except subprocess.TimeoutExpired:
