@@ -364,6 +364,15 @@ internal object ReplyLanguage {
         "(?is)\u0060\u0060\u0060.*?(?:\u0060\u0060\u0060|$)|\u0060[^\u0060]*\u0060|«[^»]*»|“[^”]*”|\"[^\"\\n]*\"|" +
             "(?m:^[ \\t]*>[^\\n]*)|(?:https?://|www\\.|@)\\S+|[\\w.-]+@[\\w.-]+"
     )
+    // Обращение с запятой может быть на другом языке. Строка с сигнатурой
+    // функции и телом, как и выделенный фрагмент кода, не является речью.
+    private val address = Regex(
+        """^\s*[А-ЯЁ][а-яё]+\s*,\s*|,\s*[А-ЯЁ][а-яё]+[!.?…]*\s*$"""
+    )
+    private val signature = Regex(
+        """(?m)^[ \t]*(?:[\w.<>]+[ \t]+){1,6}\w+\([^()\n]*\)[ \t]*(?:[:={]|->)[^\n]*"""
+    )
+    private val russianFrame = setOf("объясни", "расскажи", "почему", "зачем", "что", "как", "переведи", "значит")
     private val token = Regex("[\\p{L}\\p{N}_]+")
     private val cues = setOf(
         "i", "you", "we", "he", "she", "they", "it", "your", "my", "me", "is", "are", "was",
@@ -377,8 +386,10 @@ internal object ReplyLanguage {
         var latin = 0
         var russian = 0
         var cue = false
-        val prose = ignored.replace(text.take(4096), " ")
-        val russianFrame = setOf("объясни", "расскажи", "почему", "зачем", "что", "как", "переведи", "значит")
+        val content = ignored.replace(text.take(4096), " ")
+        val spoken = signature.replace(content, " ")
+        if (token.find(spoken)?.value.orEmpty().lowercase() in russianFrame) return false
+        val prose = address.replace(spoken, " ")
         for (m in token.findAll(prose)) {
             val w = m.value.lowercase()
             if (w in russianFrame && latin == 0) return false
@@ -395,7 +406,7 @@ internal object ReplyLanguage {
 
     /** Проверяем и при недоступном трафарете. Короткие числа, URL и код нейтральны. */
     fun wrongLanguage(answer: String): Boolean {
-        val prose = ignored.replace(answer.take(4096), " ")
+        val prose = address.replace(ignored.replace(answer.take(4096), " "), " ")
         val russian = prose.count { it in 'А'..'я' || it == 'ё' || it == 'Ё' }
         return russian >= 2 && russian > prose.count { it in 'A'..'Z' || it in 'a'..'z' }
     }

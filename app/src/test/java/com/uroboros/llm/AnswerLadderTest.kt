@@ -91,6 +91,17 @@ class AnswerLadderTest {
     private val call = "<tool_call>\n{\"name\": \"look_at_instruments\", \"arguments\": {}}\n</tool_call>"
 
     // --- Чужое «я» ---
+    @Test fun addressAndFunctionSignatureAreNotTheSpeakersLanguage() {
+        assertTrue(ReplyLanguage.english("Hi, Александр!"))
+        assertTrue(ReplyLanguage.english("Мария, hello!"))
+        assertFalse(ReplyLanguage.wrongLanguage("Hi, Александр!"))
+        assertFalse(ReplyLanguage.english("Саша, посмотри пример"))
+        assertFalse(ReplyLanguage.english("Объясни, how are you"))
+        assertFalse(ReplyLanguage.english("def foo(a): return a"))
+        assertFalse(ReplyLanguage.english("def foo(a): return a\nОбъясни"))
+        assertTrue(ReplyLanguage.english("What does this do?\ndef foo(a): return a"))
+    }
+
     @Test fun englishTurnKeepsNewWordsAndOnlyUsesCurrentSpeaker() {
         val engine = FakeEngine(Reply("My battery is doing well today."))
         val ribbon = FakeRibbon(current = "Hi, how are you?")
