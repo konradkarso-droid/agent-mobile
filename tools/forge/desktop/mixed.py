@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 import interface_check
+import mixed_repair
 import project
 import stand
 
@@ -113,7 +114,64 @@ def score(examples, answers, cut):
     return dict(status="passed" if passed else "mismatch", **result)
 
 
-def check(root, manifest, contract, controls):
+def observe(boundary, spec, sources, examples):
+    inputs = [row for row, _ in examples]
+    answers = {}
+    for language in interface_check.LANGUAGES:
+        observed = execute(boundary, language, spec[language], sources, inputs, spec["output"])
+        if isinstance(observed, dict):
+            return observed
+        answers[language] = observed
+    return answers
+
+
+def attempt(boundary, snapshot, examples):
+    name, files, sources, spec = snapshot
+    visible = spec["examples"]
+    answers = observe(boundary, spec, sources, visible)
+    if "status" in answers:
+        return answers
+    before = score(visible, answers, len(visible))["open"]
+    wrong = mixed_repair.locate(visible, answers)
+    if not wrong:
+        # Нет открытой ошибки. Контроль может отклонить результат, но не запускает подбор.
+        hidden = observe(boundary, spec, sources, examples[len(visible):])
+        if "status" in hidden:
+            return hidden
+        for lang in answers:
+            answers[lang].extend(hidden[lang])
+        result = score(examples, answers, len(visible))
+        return dict(result, reason="unchanged" if result["status"] == "passed" else "control_only")
+    if len(wrong) != 1:
+        return dict(status="stopped", reason="both_failed", before=before)
+
+    language, witness = next(iter(wrong.items()))
+    target = spec[language]
+    path = target["path"]
+    info = dict(language=language, witness=witness + 1, before=before)
+    replacement = mixed_repair.propose(language, target["name"], sources[path], visible)
+    if replacement is None:
+        return dict(status="stopped", reason="no_unique_edit", **info)
+    updated = {**sources, path: replacement}
+    # Исходный контракт и контроль остаются привязаны к исходной редакции.
+    # Проверяем форму нового снимка с теми же требованиями и фиксируем его отдельно.
+    _, revision = project.describe(name, files, updated)
+    inspected = project.inspect_snapshot(name, files, updated, dict(spec, revision=revision))
+    if inspected["status"] != "declarations_match":
+        return dict(status="stopped", reason="new_declaration", **info)
+
+    # Сначала тот же различающий вход. Оба исполнителя запускаются заново.
+    ordered = [visible[witness], *examples[:witness], *examples[witness + 1:]]
+    checked = observe(boundary, spec, updated, ordered)
+    if "status" in checked:
+        return dict(checked, stage="recheck")
+    result = score(ordered, checked, len(visible))
+    if result["status"] != "passed":
+        return dict(result, reason="recheck_failed", **info)
+    return dict(result, **info, repair=dict(path=path, revision=revision, source=replacement.decode()))
+
+
+def check(root, manifest, contract, controls, *, repair=False):
     snapshot = project.read_snapshot(manifest, contract)
     inspection = project.inspect_snapshot(*snapshot)
     if inspection["status"] != "declarations_match":
@@ -121,22 +179,19 @@ def check(root, manifest, contract, controls):
     digest = inspection["contract"]["sha256"]
     control = read_controls(controls)
     examples = cases(snapshot, digest, control)
-    inputs = [row for row, _ in examples]
     app = root.resolve() / ".stand/Sandbox/prostranstvo/app"
     boundary = stand.module(app / "model_sandbox.py", stand.BOUNDARY_SHA)
     if stand.fingerprint(boundary.SEAL) != stand.SEAL_SHA or boundary.check() is not None:
         return dict(status="blocked")
     _, _, sources, spec = snapshot
-    answers = {}
-    for language in interface_check.LANGUAGES:
-        observed = execute(boundary, language, spec[language], sources, inputs, spec["output"])
-        if isinstance(observed, dict):
-            return observed
-        answers[language] = observed
+    if repair:
+        result = attempt(boundary, snapshot, examples)
+    else:
+        answers = observe(boundary, spec, sources, examples)
+        result = answers if "status" in answers else score(examples, answers, len(spec["examples"]))
     if snapshot != project.read_snapshot(manifest, contract) or control != read_controls(controls):
         return dict(status="stale")
-    return dict(revision=inspection["revision"], contract=digest,
-                **score(examples, answers, len(spec["examples"])))
+    return dict(revision=inspection["revision"], contract=digest, **result)
 
 
 def main():
@@ -145,9 +200,10 @@ def main():
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--contract", required=True)
     parser.add_argument("--controls", type=Path, required=True)
+    parser.add_argument("--repair", action="store_true", help="Предложить одну проверенную правку без записи в проект")
     args = parser.parse_args()
     try:
-        report = check(args.stand, args.manifest, args.contract, args.controls)
+        report = check(args.stand, args.manifest, args.contract, args.controls, repair=args.repair)
     except subprocess.TimeoutExpired:
         report = dict(status="timeout")
     except (ValueError, OSError, RuntimeError):

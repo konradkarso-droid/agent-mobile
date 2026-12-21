@@ -188,11 +188,16 @@ def inspect_project(manifest, contract=None):
     return inspect_snapshot(*read_snapshot(manifest, contract))
 
 
-def inspect_snapshot(project, files, snapshot, spec):
+def describe(project, files, snapshot):
     # В редакцию входят данные, доступные обоим анализаторам, без абсолютных путей.
     entries = [dict(path=p, language=lang, sha256=hashlib.sha256(snapshot[p]).hexdigest())
                for p, lang in files.items()]
     revision = hashlib.sha256(json.dumps([project, entries], sort_keys=True).encode()).hexdigest()
+    return entries, revision
+
+
+def inspect_snapshot(project, files, snapshot, spec):
+    entries, revision = describe(project, files, snapshot)
     languages = sorted(set(files.values()))
     if spec is not None and spec["revision"] != revision:
         return dict(project=project, status="stale", revision=revision,

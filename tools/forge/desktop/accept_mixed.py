@@ -39,6 +39,59 @@ class BehaviorTest(unittest.TestCase):
         self.controls.write_text(json.dumps(dict(contract=sha, examples=hidden or json.loads(
             self.controls.read_bytes())["examples"])))
 
+    def repair(self, expected):
+        before = project.read_snapshot(self.manifest, "contract.json")
+        result = mixed.check(Path(os.environ["FORGE_STAND"]), self.manifest, "contract.json",
+                             self.controls, repair=True)
+        self.assertEqual(before, project.read_snapshot(self.manifest, "contract.json"))
+        print(self._testMethodName, {k: v for k, v in result.items() if k != "repair"}, flush=True)
+        self.assertEqual(expected, result["status"])
+        if expected != "passed":
+            self.assertNotIn("repair", result)
+            return result
+        patch = result["repair"]
+        name, files, sources, spec = before
+        self.assertEqual(patch["path"], spec[result["language"]]["path"])
+        updated = {**sources, patch["path"]: patch["source"].encode()}
+        self.assertEqual(project.describe(name, files, updated)[1], patch["revision"])
+        self.assertNotEqual(patch["revision"], result["revision"])
+        return result
+
+    def test_fix_python(self):
+        self.change(py='def greet(name: str) -> str:\n    return "?" if name == "" else f"Привет, {name}!"')
+        result = self.repair("passed")
+        self.assertEqual(result["language"], "python")
+        self.assertEqual(result["witness"], 2)
+        self.assertEqual(result["before"]["python"], 1)
+        self.assertEqual(result["control"]["python"], 2)
+
+    def test_fix_kotlin(self):
+        self.change(kt='fun greet(name: String): String = name')
+        result = self.repair("passed")
+        self.assertEqual(result["language"], "kotlin")
+        self.assertEqual(result["control"]["kotlin"], 2)
+
+    def test_fix_boolean(self):
+        self.change("def greet(x: bool) -> bool:\n    return x",
+                    "fun greet(x: Boolean): Boolean = !x",
+                    dict(inputs=["boolean"], output="boolean", examples=[[[True], False]]), [[[False], True]])
+        result = self.repair("passed")
+        self.assertIn("return not x", result["repair"]["source"])
+
+    def test_failed_control_blocks_output(self):
+        # Открытые пары совместимы с простым шаблоном, но у задачи есть особый случай.
+        self.change(py="def greet(name: str) -> str:\n    return name",
+                    kt='fun greet(name: String): String = if (name == "X") "?" else "Привет, $name!"',
+                    hidden=[[["X"], "?"]])
+        result = self.repair("mismatch")
+        self.assertEqual(result["reason"], "recheck_failed")
+        self.assertEqual(result["open"]["python"], 2)
+        self.assertEqual(result["control"]["python"], 0)
+
+    def test_no_repair_from_controls(self):
+        self.change(py='def greet(name: str) -> str:\n    return "?" if name == "Ёж 🦔" else f"Привет, {name}!"')
+        self.assertEqual(self.repair("mismatch")["reason"], "control_only")
+
     def test_example(self):
         result = self.verify("passed")
         for group in ("open", "control"):
@@ -63,6 +116,10 @@ class BehaviorTest(unittest.TestCase):
         result = self.verify("mismatch")
         self.assertEqual(result["open"]["python"], 2)
         self.assertEqual(result["control"], dict(kotlin=2, python=1, total=2, different=1, both_wrong=0))
+
+    def test_interpolation_call(self):
+        self.change(kt='fun greet(name: String): String = "${name.uppercase()}"')
+        self.assertEqual(self.verify("unsupported")["language"], "kotlin")
 
     def test_kotlin_call(self):
         self.change(kt='fun greet(name: String): String = name.uppercase()')
