@@ -47,13 +47,31 @@ internal object ChatTaskPlan {
     /** Новое задание предлагает диалог. Текст реплики не управляет заказами из APK. */
     fun forgeBuildRequest(text: String): Boolean {
         val phrase = TextFold.fold(text.trim())
-        if (!forgeTopic.containsMatchIn(phrase) || ForgeOrder.mentionsOrder(phrase) ||
+        if (phrase.length > 1600 || ForgeOrder.mentionsOrder(phrase) ||
             quoted.matchesAt(phrase, 0) || SearchIntent.hasLink(phrase) || phrase.endsWith('?')) return false
         val words = tokens.findAll(phrase).map { it.value }.toList()
-        if (words.none { it in setOf("код", "функцию", "функции", "класс", "программу", "метод", "алгоритм") })
+        if (words.none { it in setOf("код", "функцию", "функции", "функция", "класс", "программу", "метод", "алгоритм") })
             return false
         if (words.any { it in setOf("обзор", "сводку", "рассказ", "инструкцию") }) return false
-        val action = words.indexOfFirst { it in setOf("напиши", "создай", "построй", "сделай", "реализуй", "собери") }
+        val explicit = forgeTopic.containsMatchIn(phrase)
+        // Без обращения к Кузнице предмет просьбы должен быть явным.
+        // «Напиши код» может относиться и к двери, «опиши функцию» — к обсуждению.
+        if (!explicit && (quoted.containsMatchIn(phrase) || '?' in phrase ||
+                words.none { it in setOf("функцию", "функции", "функция", "метод", "программу") } ||
+                words.any { it in setOf("про", "объясни", "расскажи", "опиши", "зачем", "почему", "пример") }))
+            return false
+        val direct = words.dropWhile { it in SentenceKind.LEAD_INS }
+        val subject = direct.indexOfFirst { it in setOf("функцию", "функция") }
+        if (subject in 1 until direct.lastIndex) {
+            val lead = direct.take(subject)
+            val want = lead.any { it in setOf("хочу", "нужна", "хотелось", "хотел", "хотела") } ||
+                ("бы" in lead && "мне" in lead)
+            if (want && lead.all { it in setOf("мне", "бы", "хочу", "нужна", "хотелось", "хотел", "хотела",
+                    "я", "чтобы", "такая", "такую", "простая", "простую", "небольшая", "небольшую") })
+                return true
+        }
+        val action = words.indexOfFirst { it in setOf("напиши", "создай", "построй", "сделай", "реализуй", "собери") ||
+            (it == "запили" && SentenceKind.of(phrase).isSureRequest) }
         val index = if (action >= 0) action else {
             val meaning = SemanticFeatures.available() ?: return false
             val goals = meaning.words(listOf("написать", "создать", "построить", "реализовать"))
@@ -61,11 +79,18 @@ internal object ChatTaskPlan {
                 ?: return false
             words.indexOf(verb.surface)
         }
-        return index >= 0 && words.take(index).all { it in setOf("в", "для", "пожалуйста", "кузница", "кузнице", "кузницу", "кузницы") }
+        if (index < 0 || !words.take(index).all { it in SentenceKind.LEAD_INS ||
+                it in setOf("в", "для", "кузница", "кузнице", "кузницу", "кузницы") }) return false
+        if (explicit) return true
+        val after = words.drop(index + 1).dropWhile { it in setOf("мне", "пожалуйста", "небольшую", "простую", "kotlin") }
+        return after.size > 1 && (after.first() == "функцию" ||
+            (after.first() in setOf("метод", "программу") &&
+                after.any { it in setOf("которая", "который", "kotlin", "число", "строку") }))
     }
 
-    fun forgeRequest(text: String): Boolean {
-        if (forgeBuildRequest(text)) return true
+    fun forgeRequest(text: String): Boolean = forgeBuildRequest(text) || forgeRunRequest(text)
+
+    fun forgeRunRequest(text: String): Boolean {
         val phrase = TextFold.fold(text.trim())
         if (ForgeOrder.requested(phrase) != null) return false
         if (!forgeTopic.containsMatchIn(phrase) && !ForgeOrder.mentionsOrder(phrase)) return false

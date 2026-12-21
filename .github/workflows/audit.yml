@@ -134,7 +134,7 @@ jobs:
         "will/ActionTrajectory.kt":"L1","will/tasks/TaskTrajectory.kt":"L3",
         "will/BytecodeShrinkEscalator.kt":"L3","will/EnergyBudget.kt":"L3","will/PendingQuerySource.kt":"L3","will/QueryUrgencyClassifier.kt":"L3",
         "will/TermuxKotlinCompiler.kt":"L2","will/TermuxResultService.kt":"L4","will/ToteEngine.kt":"L3",
-        "will/tasks/ChatTaskPlan.kt":"L3","will/tasks/ChatTasks.kt":"L3","will/tasks/ForgeTask.kt":"L3","will/tasks/ChatTasksWiring.kt":"L4","will/tasks/KotlinCodingTask.kt":"L3","will/tasks/TaskReview.kt":"L3",
+        "will/tasks/ChatTaskPlan.kt":"L3","will/tasks/ChatTasks.kt":"L3","will/tasks/ForgeDialogue.kt":"L3","will/tasks/ForgeTask.kt":"L3","will/tasks/ChatTasksWiring.kt":"L4","will/tasks/KotlinCodingTask.kt":"L3","will/tasks/TaskReview.kt":"L3",
 
     steps:
       - name: Checkout (голова PR)
