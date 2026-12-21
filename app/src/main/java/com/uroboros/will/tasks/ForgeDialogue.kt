@@ -4,6 +4,9 @@ import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.FirstDraft
+import com.uroboros.will.forge.ForgeCore
+import com.uroboros.will.forge.IntSearch
+import com.uroboros.will.forge.IntExamples
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.TaskExamples
 
@@ -16,7 +19,7 @@ import com.uroboros.will.forge.TaskExamples
 internal class ForgeDialogue {
     data class Reply(val message: String, val task: String? = null, val selected: String? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
-                             val example: String? = null)
+                             val example: String? = null, val inquiry: Inquiry? = null)
 
     private var draft: Draft? = null
     val active get() = draft != null
@@ -45,8 +48,66 @@ internal class ForgeDialogue {
         return Reply(question)
     }
 
+    private data class Inquiry(val rows: List<IntExamples.Case>, val input: Int,
+                               val control: Boolean, val question: String)
+
+    private fun inquire(goal: String, rows: List<IntExamples.Case>): Reply {
+        clear()
+        if (rows.size > 11 || rows.distinctBy { it.input }.size != rows.size)
+            return Reply("Нужны разные входы и место для отдельной проверки. Дай до 11 пар.")
+        fun ask(input: Int, reason: String, control: Boolean = false): Reply {
+            val text = "$reason Что должно получиться для числа $input?"
+            draft = Draft(goal, null, inquiry = Inquiry(rows, input, control, text))
+            return Reply(text)
+        }
+        if (rows.size < 2) return ask(if (rows.any { it.input == 0 }) 3 else 0,
+            "Подберу правило по целым числам. Можно сразу дать несколько пар, например 1 → 5, 3 → 9.")
+        val result = IntSearch.find(rows)
+        if (result.chain != null) {
+            val input = (-7..5).first { x -> rows.none { it.input == x } }
+            return ask(input, "Нашёл один вариант среди проверенных. Оставлю ещё один ответ для отдельной проверки.", true)
+        }
+        val input = result.meeting.question
+        if (input != null && rows.size < 11)
+            return ask(input, "Подходят разные правила. На следующем числе они дают разные ответы.")
+        return Reply(when (result.decision) {
+            ForgeCore.Decision.BUDGET -> "Достигнут предел поиска на телефоне."
+            ForgeCore.Decision.EXHAUSTED -> "Ни одно из доступных правил не подошло."
+            else -> "Осталось несколько вариантов."
+        } + " Опиши действия словами. Сборку не запускал.")
+    }
+
+    private fun answerInquiry(goal: String, pending: Inquiry, phrase: String, folded: String): Reply? {
+        val n = number(folded)?.toIntOrNull()
+        if (pending.control && n != null) {
+            clear()
+            val shown = pending.rows.joinToString(", ") { "${it.input} → ${it.expected}" }
+            val task = "$goal\nПримеры: $shown\nКонтроль: ${pending.input} → $n"
+            if (!ForgeRepair.validTask(task)) return Reply("Задача с примерами слишком длинная.")
+            return Reply("Сверю отдельный пример после компиляции. Перед сборкой проверь порядок действий.", task)
+        }
+        if (!pending.control) {
+            val extra = if (n != null) listOf(IntExamples.Case(pending.input, n)) else IntExamples.rows(phrase)
+            if (extra != null) return inquire(goal, pending.rows + extra)
+        }
+        clear()
+        return null
+    }
+
     private fun goal(text: String, selected: String?): Reply {
         if (!ForgeRepair.validTask(text)) return Reply("Слишком длинная задача. Опиши её короче.")
+        if (selected == null) {
+            val label = text.substringBefore(':').trim()
+            if (IntSearch.requested(label) && !TaskExamples.marked(text)) {
+                if (':' !in text) return inquire(label, emptyList())
+                val rows = IntExamples.rows(text.substringAfter(':'))
+                    ?: return Reply("Не разобрал пары. Укажи вход и результат для каждого числа.")
+                return inquire(label, rows)
+            }
+            val spec = TaskExamples.parse(text)
+            if (spec is IntExamples.Spec && spec.controlCount == 0 && IntSearch.requested(spec.goal))
+                return inquire(spec.goal, spec.examples)
+        }
         // Готовую ручную постановку по-прежнему проверит ForgeAdmission.
         if (TaskExamples.marked(text)) {
             clear()
@@ -79,7 +140,8 @@ internal class ForgeDialogue {
             return Reply("Оставил задачу. Сборку не запускал.")
         }
         if (folded in setOf("да", "нет", "ага", "ладно")) return if (folded == "нет") askGoal(previous.selected)
-            else if (previous.goal.isEmpty()) askGoal(previous.selected) else ask(previous)
+            else if (previous.goal.isEmpty()) askGoal(previous.selected)
+            else previous.inquiry?.let { Reply(it.question) } ?: ask(previous)
         if (words.firstOrNull() in setOf("нет", "лучше", "вместо", "точнее", "поправка") ||
             folded.startsWith("я имел в виду") || folded.startsWith("я имела в виду")) {
             val correction = phrase.substringAfter(',').trim()
@@ -89,6 +151,7 @@ internal class ForgeDialogue {
         if (forms.any { it in setOf("поправить", "заново", "изменить", "переиначить") } && words.size <= 4)
             return askGoal(previous.selected)
         if (previous.goal.isEmpty()) return goal(phrase, previous.selected)
+        previous.inquiry?.let { return answerInquiry(previous.goal, it, phrase, folded) }
         if (previous.numbers == null) {
             val type = kind(phrase)
             if (type != null) return ask(previous.copy(numbers = type))

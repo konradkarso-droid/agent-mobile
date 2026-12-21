@@ -40,8 +40,11 @@ internal object ForgeAdmission {
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
         val designMd get() = intake.designMd
         val spec by lazy { task?.let(TaskExamples::parse) }
-        val localFirst by lazy { intake.orderId == TASK_ORDER && spec?.let(FirstDraft::create) != null }
-        val localSteps get() = if (localFirst) spec?.goal?.let(IntChain::parse)?.description else null
+        val localFirst by lazy {
+            intake.orderId == TASK_ORDER && spec?.let { FirstDraft.create(it, search) } != null
+        }
+        val search by lazy { if (intake.orderId == TASK_ORDER) IntSearch.from(spec) else null }
+        val localSteps get() = if (localFirst) (search?.chain ?: spec?.goal?.let(IntChain::parse))?.description else null
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }
@@ -109,7 +112,15 @@ internal object ForgeAdmission {
         val missing = ForgeIntake.missing(record, ForgeIntake.Stage.DRAFT, plan = plan)
         require(missing.isEmpty()) { missing.joinToString("\n") }
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
-        if (id == TASK_ORDER) return Input(record, map, files, "", material, source, plan, stages.pending, task = task)
+        if (id == TASK_ORDER) {
+            val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task)
+            if (spec is IntExamples.Spec && IntSearch.requested(spec.goal)) {
+                require(input.localFirst) {
+                    "По этим примерам пока нельзя выбрать одно правило. Уточните задачу в чате и оставьте отдельный контроль."
+                }
+            }
+            return input
+        }
         val draft = if (selected != null) {
             require('\u0000' !in selected) { "Ожидается текст Kotlin" }
             selected

@@ -182,6 +182,63 @@ internal object ForgeCore {
         val witnesses: List<Witness<I, A>>,
     )
 
+    data class Meeting<I, A>(
+        val trial: Trial<I, A>, val forward: Int, val backward: Int, val fromInput: Boolean,
+        val question: I?,
+    )
+
+    /**
+     * Две половины программы задаются номерами. Меньшая сторона первой строит
+     * индекс, встречная читает только совпавшие ключи. Ключ — необходимое условие.
+     * Пара всегда проходит полную сверку. Единица бюджета — построение половины,
+     * сверка пары или прогноз одного ответа на различающем входе.
+     */
+    fun <K, I : Any, A : Any> meet(
+        starts: Int, ends: Int, profile: Profile, budget: Int = profile.budget,
+        forward: (Int) -> K, backward: (Int) -> K, accepts: (Int, Int) -> Boolean,
+        inputs: Sequence<I>, predict: (Int, Int, I) -> A,
+    ): Meeting<I, A> {
+        require(starts in 0..profile.budget && ends in 0..profile.budget && budget in 0..profile.budget)
+        val fromInput = starts <= ends
+        val index = HashMap<K, MutableList<Int>>()
+        val pairs = mutableListOf<List<Int>>()
+        var left = 0
+        var right = 0
+        var nodes = 0
+        var rejected = 0
+        fun collect(): Boolean {
+            if (starts == 0 || ends == 0) return true
+            for (building in listOf(true, false)) {
+                val front = building == fromInput
+                for (i in 0 until (if (front) starts else ends)) {
+                    if (nodes >= budget) return false
+                    nodes++
+                    val key = if (front) { left++; forward(i) } else { right++; backward(i) }
+                    if (building) {
+                        index.getOrPut(key) { mutableListOf() }.add(i)
+                        continue
+                    }
+                    val hits = index[key].orEmpty()
+                    rejected += (if (front) ends else starts) - hits.size
+                    for (j in hits) {
+                        if (nodes >= budget) return false
+                        nodes++
+                        val a = if (front) i else j
+                        val b = if (front) j else i
+                        if (accepts(a, b)) pairs.add(listOf(a, b)) else rejected++
+                    }
+                }
+            }
+            return true
+        }
+        val complete = collect()
+        var question: I? = null
+        val trial = resolve(Pool(pairs, nodes, rejected, !complete), budget, inputs,
+            { picks, x -> predict(picks[0], picks[1], x) },
+            { x -> question = x; null }, stopOnUnknown = true)
+        return Meeting(trial, left, right, fromInput, question)
+    }
+
     /**
      * Проверяющая сторона получает только варианты, прошедшие первичный отсев.
      * Один узел, один прогноз одного варианта и один запрос к правилу стоят по
@@ -194,6 +251,13 @@ internal object ForgeCore {
         predict: (List<Int>, I) -> A, required: (I) -> A?,
     ): Trial<I, A> {
         val pool = enumerate(widths, profile, budget, Int.MAX_VALUE, possible)
+        return resolve(pool, budget, inputs, predict, required, stopOnUnknown = false)
+    }
+
+    private fun <I, A : Any> resolve(
+        pool: Pool, budget: Int, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
+        required: (I) -> A?, stopOnUnknown: Boolean,
+    ): Trial<I, A> {
         var left = pool.options
         val witnesses = mutableListOf<Witness<I, A>>()
         var probes = 0
@@ -210,6 +274,10 @@ internal object ForgeCore {
             val answers = left.map { predict(it, input) }
             evaluations += answers.size
             if (answers.all { it == answers.first() }) continue
+            if (stopOnUnknown) {
+                required(input)
+                return finish(false)
+            }
             if (pool.nodes + evaluations >= budget) return finish(true)
             evaluations++
             val target = required(input) ?: continue

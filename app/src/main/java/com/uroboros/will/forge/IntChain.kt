@@ -86,6 +86,16 @@ internal class IntChain private constructor(private val steps: List<Step>) {
             }
         }
 
+        fun compose(factor: Int, shift: Int, clamp: Boolean): IntChain {
+            val steps = mutableListOf<Step>()
+            if (factor != 1) steps += Step(Op.MULTIPLY, factor)
+            if (shift > 0) steps += Step(Op.ADD, shift)
+            if (shift < 0) steps += Step(Op.SUBTRACT, -shift)
+            if (clamp) steps += Step(Op.CLAMP, 0, 100)
+            if (steps.isEmpty()) steps += Step(Op.MULTIPLY, 1)
+            return IntChain(steps)
+        }
+
         fun parse(goal: String): IntChain? {
             val text = goal.trim().lowercase().replace('−', '-').replace(spaces, " ")
                 .removeSuffix(".").removeSuffix("!")
