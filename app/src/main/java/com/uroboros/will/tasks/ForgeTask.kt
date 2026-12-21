@@ -71,8 +71,8 @@ internal class ForgeTask(
                 val checked = report?.takeIf { it.compiled && it.draftTested && it.stop == null &&
                     it.exampleCount > 0 && it.exampleMatches == it.exampleCount &&
                     it.controlCount > 0 && it.controlMatches == it.controlCount }
-                val counts = checked?.let { "Совпали примеры ${it.exampleMatches}/${it.exampleCount} " +
-                    "и отдельные проверки ${it.controlMatches}/${it.controlCount}. " }.orEmpty()
+                val counts = checked?.let { "Результат совпал с примерами (${it.exampleMatches}/${it.exampleCount}) " +
+                    "и отдельной проверкой (${it.controlMatches}/${it.controlCount}). " }.orEmpty()
                 "Код собран. ${counts}Код не запускал. Результат в архиве Кузницы."
             }
         }
