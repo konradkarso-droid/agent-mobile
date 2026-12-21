@@ -7,6 +7,7 @@ import com.uroboros.safety.SafetyZone
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.forge.ForgeWiring
 import com.uroboros.will.forge.FragmentBook
+import com.uroboros.will.forge.ForgeArchive
 import com.uroboros.will.forge.CodePrototype
 import com.uroboros.llm.LiveReadOrder
 import com.uroboros.llm.LayerRead
@@ -195,11 +196,13 @@ object ProcessObjects {
             }
         }
         val fragments = FragmentBook()
+        val questions = ForgeArchive.ProbeHistory()
         processScope.launch(Dispatchers.IO) {
             combine(watchdog.zone, watchdog.power) { _, _ -> canStudy() }.first { it }
             val revision = runCatching { app.assets.open("forge-orders/revision").bufferedReader().use { it.readText().trim() } }
                 .getOrNull() ?: return@launch
             fragments.refresh(app.filesDir, revision, ::canStudy)
+            questions.refresh(app.filesDir, ::canStudy)
         }
         val forge = ForgeTask(processScope, watchdog, safeToWork = {
             !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&
@@ -211,8 +214,11 @@ object ProcessObjects {
             app.assets.open("project.graph.gz").use(com.uroboros.project.GraphSnapshot::read).also {
                 check(canStudy()) { "Допуск отозван при чтении графа" }
             }
-        }, fragments = { fragments.entries }) { request, cooled, observe ->
+        }, fragments = { fragments.entries }, probeOrder = { questions.order }) { request, cooled, observe ->
             val result = forgeWiring.runArchived(app.filesDir, request, cooled, observe)
+            if (request.question?.hit != null && result.stop == null && canStudy()) {
+                withContext(Dispatchers.IO) { questions.refresh(app.filesDir, ::canStudy) }
+            }
             if (request.localFirst && request.stages == null && result.stop == null && canStudy()) {
                 withContext(Dispatchers.IO) {
                     request.intake.orderSha?.let { fragments.refresh(app.filesDir, it, ::canStudy) }

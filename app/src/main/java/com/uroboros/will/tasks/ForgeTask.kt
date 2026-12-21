@@ -11,6 +11,8 @@ import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.ForgeFragment
+import com.uroboros.will.forge.ProbeOrder
+import com.uroboros.will.forge.StagePlan
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -40,6 +42,7 @@ internal class ForgeTask(
     private val asset: (String) -> String,
     private val graph: (() -> com.uroboros.project.ProjectGraph)? = null,
     private val fragments: () -> List<ForgeFragment> = { emptyList() },
+    private val probeOrder: () -> ProbeOrder? = { null },
     private val runForge: suspend (ForgeAdmission.Input, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
 ) {
     enum class Phase { IDLE, RUNNING, FINISHED, STOPPED }
@@ -79,8 +82,8 @@ internal class ForgeTask(
     @Volatile private var job: Job? = null
 
     /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
-    fun prepare(id: String, selected: String? = null, task: String? = null) =
-        ForgeAdmission.read(id, selected, task, graph, asset, fragments())
+    fun prepare(id: String, selected: String? = null, task: String? = null, question: StagePlan.Question? = null) =
+        ForgeAdmission.read(id, selected, task, graph, asset, fragments(), probeOrder(), question)
 
     private fun refuse(reason: String): Boolean {
         mutableObservation.value = Observation(phase = Phase.STOPPED, reason = reason,
@@ -93,7 +96,8 @@ internal class ForgeTask(
     @Synchronized fun start(confirmed: ForgeAdmission.Input, reread: String? = null, task: String? = null): Boolean {
         if (job?.isCompleted == false) return false
         val request = try {
-            prepare(confirmed.intake.orderId, reread, task)
+            ForgeAdmission.read(confirmed.intake.orderId, reread, task, graph, asset, fragments(),
+                confirmed.probeOrder, confirmed.question)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

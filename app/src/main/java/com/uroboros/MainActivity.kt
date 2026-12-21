@@ -4360,11 +4360,7 @@ class MainActivity : AppCompatActivity() {
             }
             val input = try {
                 withContext(Dispatchers.IO) {
-                    val request = forge.prepare(id, readSelected(), task)
-                    if (question != null) require(question.matches(request.initialDraft, request.stageRepair?.plan)) {
-                        "Пока ждал ответа, изменился файл или план. Выберите файл заново."
-                    }
-                    request
+                    forge.prepare(id, readSelected(), task, question)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -4408,6 +4404,11 @@ class MainActivity : AppCompatActivity() {
                     val patch = input.stageRepair
                     if (patch != null) {
                         appendLine("План — ${patch.plan.description}.")
+                        if (question != null) {
+                            val order = if (question.reordered) "с учётом опыта" else "в обычном порядке"
+                            appendLine("Проверил входов ${question.spent / 2} $order.")
+                            if (question.hit != null) appendLine("После успешной проверки учту номер полезной пробы.")
+                        }
                         appendLine(if (patch.helper == null) "Обе части совпали. Проверю файл без правок."
                             else "На примере №${patch.example} расходится ${patch.helper}. Изменю только её выражение в копии.")
                         appendLine("Без модели. Проверю обе части и итог, затем отдельный контроль.")
