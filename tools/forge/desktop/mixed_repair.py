@@ -35,6 +35,13 @@ def locate(examples, answers):
 @dataclass(frozen=True)
 class Question:
     inputs: tuple[str, ...]
+    empty_case: bool = False
+
+    def report(self, output):
+        result = dict(inputs=list(self.inputs), output=output)
+        if self.empty_case:
+            result["focus"] = "empty_input"
+        return result
 
 
 # Общие выражения для Kotlin и Python. В шаблон подставляются только имена параметров.
@@ -49,13 +56,55 @@ _RULES = {
 }
 
 
-def pair(examples):
+# Отдельная гипотеза для каждого порядка аргументов. Обе записи условия
+# распознаются, для новой правки используется только первая.
+_EMPTY = {
+    "python": ('{0} if {0} != "" else {1}', '{1} if {0} == "" else {0}'),
+    "kotlin": ('if ({0} != "") {0} else {1}', 'if ({0} == "") {1} else {0}'),
+}
+
+
+def _empty_rules(language, variant=0):
+    pattern = _EMPTY[language][variant]
+    return ((pattern, lambda a, b: a or b),
+            (pattern.format("{1}", "{0}"), lambda a, b: b or a))
+
+
+def _empty_rule(language, match):
+    if match is None or match["t"] not in ("str", "String") or "other" not in match.groupdict():
+        return None
+    for variant in range(len(_EMPTY[language])):
+        for pattern, rule in _empty_rules(language, variant):
+            if match["body"] == pattern.format(match["arg"], match["other"]):
+                return rule
+    return None
+
+
+def consider_empty(spec, sources):
+    """В подбор передаётся только факт развилки, без приоритета аргументов."""
+    if spec["inputs"] != ["text", "text"] or spec["output"] != "text":
+        return False
+    for language in ("kotlin", "python"):
+        target = spec[language]
+        match = _expression(language, target["name"], sources[target["path"]], spec["examples"])
+        if _empty_rule(language, match) is not None:
+            return True
+    return False
+
+
+def pair(examples, *, check_empty=False, language="python"):
     kind = type(examples[0][1])
     if any(len(row) != 2 or any(type(v) is not str for v in row) or type(answer) is not kind
            for row, answer in examples):
         return None
     options = [(pattern, rule) for pattern, rule in _RULES.get(kind, ())
                if all(rule(*row) == answer for row, answer in examples)]
+    # При отсутствии признака обычный выбор не обрастает лишними вопросами.
+    # Открытые пары могут сами исключить оба простых варианта.
+    simple = len(options)
+    if kind is str and (check_empty or not options):
+        options.extend((pattern, rule) for pattern, rule in _empty_rules(language)
+                       if all(rule(*row) == answer for row, answer in examples))
     if len(options) == 1:
         return options[0][0]
     if not options or len(examples) >= 16:
@@ -67,7 +116,7 @@ def pair(examples):
         answers = [rule(*row) for _, rule in options]
         removed = len(options) - max(answers.count(v) for v in set(answers))
         if removed > best:
-            best, question = removed, Question(row)
+            best, question = removed, Question(row, empty_case=kind is str and simple == 1 and "" in row)
     return question
 
 
@@ -139,10 +188,10 @@ def _expression(language, name, source, examples):
     return match
 
 
-def question(spec):
-    """Какого примера не хватает самим требованиям, независимо от исходников."""
+def question(spec, *, check_empty=False):
+    """Какого примера не хватает для выбора между рассматриваемыми правилами."""
     if spec["inputs"] == ["text", "text"]:
-        choice = pair(spec["examples"])
+        choice = pair(spec["examples"], check_empty=check_empty)
     elif spec["inputs"] == ["text"] and spec["output"] == "text":
         choice = frame(spec["examples"])
     else:
@@ -165,6 +214,9 @@ def _agrees(language, match, examples):
             return all(expected == literal[1] for _, expected in examples)
 
     if len(examples[0][0]) == 2:
+        fallback = _empty_rule(language, match)
+        if fallback is not None:
+            return all(fallback(*row) == expected for row, expected in examples)
         for pattern, rule in _RULES[kind]:
             if body == pattern.format(arg, match["other"]):
                 return all(rule(*row) == expected for row, expected in examples)
@@ -186,7 +238,7 @@ def _agrees(language, match, examples):
 
 def early_question(spec, sources):
     """Только открытые пары. Право задать вопрос не даёт права выдать исправление."""
-    candidate = question(spec)
+    candidate = question(spec, check_empty=consider_empty(spec, sources))
     if candidate is None:
         return None
     examples = spec["examples"]
@@ -203,13 +255,13 @@ def early_question(spec, sources):
     return candidate if sum(agreements) == 1 else None
 
 
-def propose(language, name, source, examples):
+def propose(language, name, source, examples, *, check_empty=False):
     match = _expression(language, name, source, examples)
     if match is None:
         return None
     arg = match["arg"]
     if len(examples[0][0]) == 2:
-        pattern = pair(examples)
+        pattern = pair(examples, check_empty=check_empty, language=language)
         if pattern is None or isinstance(pattern, Question):
             return pattern
         expression = pattern.format(arg, match["other"])

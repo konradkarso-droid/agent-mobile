@@ -109,16 +109,16 @@ class BehaviorTest(unittest.TestCase):
 
     def test_decide_on_unseen_tasks(self):
         # Одинаковое начало. В отложенной проверке пустой первый аргумент отличает
-        # выбор первого от выбора первого непустого. Правила ремонта этого не знают.
+        # выбор первого от выбора первого непустого. У вопроса другой вход.
         visible = [[["К", "К"], "К"]]
-        ask_anyway = early = observed = tried = rejected = 0
+        ask_anyway = early = observed = extra = tried = rejected = 0
         for label, py, kt, expected, route, outcome in (
             ("correct", "l", "l", "", None, "unchanged"),
             ("hidden", "l", "r", "", None, "control_only"),
             ("both", '"?"', '"!"', "", None, "both_failed"),
             ("simple", "l", '"?"', "", "source", "passed"),
             ("conditional", 'l if l != "" else ""', '"?"', "", "observed", "passed"),
-            ("fallback", 'l if l != "" else r', '"?"', "Ю", "observed", "recheck_failed"),
+            ("fallback", 'l if l != "" else r', '"?"', "Ю", "source", "passed"),
         ):
             with self.subTest(case=label):
                 self.change("def greet(l: str, r: str) -> str:\n    return " + py,
@@ -144,16 +144,55 @@ class BehaviorTest(unittest.TestCase):
                 early += route == "source"
                 observed += route == "observed"
                 self.assertEqual(result["question"]["inputs"], ["x", "y"])
-                self.change(spec_changes=dict(examples=visible + [[["x", "y"], "x"]]))
-                checked = self.repair("passed" if outcome == "passed" else "mismatch")
+                clarified = visible + [[["x", "y"], "x"]]
+                self.change(spec_changes=dict(examples=clarified))
+                if label == "fallback":
+                    with patch.object(mixed, "execute", wraps=mixed.execute) as calls:
+                        more = self.repair("stopped")
+                        calls.assert_not_called()
+                    self.assertEqual(more["basis"], "source")
+                    self.assertEqual(more["question"], dict(inputs=["", "x"], output="text", focus="empty_input"))
+                    extra += 1
+                    self.change(spec_changes=dict(examples=clarified + [[["", "x"], "x"]]))
+                checked = self.repair(outcome)
                 tried += 1
-                if outcome == "recheck_failed":
-                    self.assertEqual(checked["reason"], outcome)
-                    self.assertEqual(checked["open"]["kotlin"], 2)
-                    self.assertEqual(checked["control"]["kotlin"], 0)
-                    rejected += 1
+                rejected += checked["status"] != "passed"
+                self.assertEqual(checked["control"]["kotlin"], 1)
+                if label == "fallback":
+                    self.assertIn('if (l != "") l else r', checked["repair"]["source"])
         print(f"holdout contract={ask_anyway} early={early} observed={observed} "
-              f"tried={tried} rejected={rejected}", flush=True)
+              f"extra={extra} tried={tried} rejected={rejected}", flush=True)
+
+    def test_reverse_empty_choice_and_contradiction(self):
+        # Второй аргумент в приоритете. В реализации Kotlin проверяется обратное условие.
+        visible = [[["К", "Л"], "Л"]]
+        self.change('def greet(first: str, second: str) -> str:\n    return "?"',
+                    'fun greet(a: String, b: String): String = if (b == "") a else b',
+                    dict(inputs=["text", "text"], output="text", examples=visible),
+                    [[["Ю", ""], "Ю"], [[" ", " "], " "]])
+        with patch.object(mixed, "execute", wraps=mixed.execute) as calls:
+            question = self.repair("stopped")["question"]
+            self.assertEqual(question, dict(inputs=["x", ""], output="text", focus="empty_input"))
+            calls.assert_not_called()
+        self.change(spec_changes=dict(examples=visible + [[question["inputs"], "x"]]))
+        result = self.repair("passed")
+        self.assertIn('return second if second != "" else first', result["repair"]["source"])
+        self.assertEqual(result["control"]["python"], 2)
+        # Тот же исходник при другом задании ошибается. Ответ владельца имеет приоритет.
+        self.change(spec_changes=dict(examples=visible + [[question["inputs"], ""]]),
+                    hidden=[[["Ю", ""], ""]])
+        self.assertEqual(self.repair("stopped")["reason"], "both_failed")
+
+    def test_unseen_default_still_needs_control(self):
+        # Непустая константа вместо другого аргумента вне поддерживаемой формы.
+        self.change('def greet(l: str, r: str) -> str:\n    return l if l != "" else "нет"',
+                    'fun greet(l: String, r: String): String = "?"',
+                    dict(inputs=["text", "text"], output="text", examples=[[["К", "Л"], "К"]]),
+                    [[["", "Ю"], "нет"]])
+        result = self.repair("mismatch")
+        self.assertEqual(result["reason"], "recheck_failed")
+        self.assertEqual(result["open"]["kotlin"], 1)
+        self.assertEqual(result["control"]["kotlin"], 0)
 
     def test_fix_python(self):
         self.change(py='def greet(name: str) -> str:\n    return "?" if name == "" else f"Привет, {name}!"')
