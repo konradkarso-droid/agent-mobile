@@ -16,23 +16,9 @@ internal object IntSearch {
 
     private val ends = (-5..5).flatMap { listOf(End(it, false), End(it, true)) }
     private val probes = listOf(-10, 101, 0, 1, -1, 10, 50, -100, 100, -2, 2, 20)
-    private val words = setOf("в", "кузнице", "кузница", "пожалуйста", "напиши", "создай", "сделай",
-        "собери", "построй", "мне", "бы", "хочу", "нужна", "функция", "функцию", "для", "целых", "чисел",
-        "числа", "числовую", "kotlin", "по", "этим", "таким", "моим", "вот", "примерам", "парам",
-        "подбери", "правило", "найди", "закономерность")
-    private val spaces = Regex("""[\s,.!]+""")
-
-    fun requested(goal: String): Boolean {
-        val tokens = goal.lowercase().trim(' ', '.', '!', ',').split(spaces)
-        return tokens.all { it in words } &&
-            tokens.any { it in setOf("примерам", "парам", "закономерность", "правило") }
-    }
-
     data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?) {
         val decision get() = meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
-        fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
-            "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}"
     }
 
     fun find(rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget): Result {
@@ -61,7 +47,4 @@ internal object IntSearch {
         } else null
         return Result(meeting, chain)
     }
-
-    fun from(spec: TaskExamples?): Result? = if (spec is IntExamples.Spec && spec.count >= 2 &&
-        requested(spec.goal)) find(spec.examples) else null
 }

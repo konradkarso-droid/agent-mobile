@@ -5,7 +5,8 @@ import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.FirstDraft
 import com.uroboros.will.forge.ForgeCore
-import com.uroboros.will.forge.IntSearch
+import com.uroboros.will.forge.ExampleSearch
+import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.TaskExamples
@@ -48,28 +49,50 @@ internal class ForgeDialogue {
         return Reply(question)
     }
 
-    private data class Inquiry(val rows: List<IntExamples.Case>, val input: Int,
-                               val control: Boolean, val question: String)
+    private data class Inquiry(val shown: String, val input: String, val control: Boolean, val question: String)
 
-    private fun inquire(goal: String, rows: List<IntExamples.Case>): Reply {
+    private fun inquire(goal: String, shown: String): Reply {
         clear()
-        if (rows.size > 11 || rows.distinctBy { it.input }.size != rows.size)
-            return Reply("Нужны разные входы и место для отдельной проверки. Дай до 11 пар.")
-        fun ask(input: Int, reason: String, control: Boolean = false): Reply {
-            val text = "$reason Что должно получиться для числа $input?"
-            draft = Draft(goal, null, inquiry = Inquiry(rows, input, control, text))
+        val spec = if (shown.isEmpty()) null else {
+            val task = "$goal\nПримеры: $shown"
+            val parsed = if (ForgeRepair.validTask(task)) TaskExamples.parse(task) else null
+            if (parsed == null || parsed.controlCount != 0 || parsed.count > 11)
+                return Reply("Нужны разные входы одного типа и место для отдельной проверки. Дай до 11 пар.")
+            parsed
+        }
+        val strings = spec is StringExamples.Spec || (spec == null && !ExampleSearch.requested(goal, false))
+        if (!ExampleSearch.requested(goal, strings)) return Reply("Тип примеров не совпадает с задачей.")
+        fun ask(input: String, reason: String, control: Boolean = false): Reply {
+            val query = if (strings) "Что должно получиться из $input? Ответь в кавычках, сохрани пробелы."
+                else "Что должно получиться для числа $input?"
+            val text = "$reason $query"
+            draft = Draft(goal, null, inquiry = Inquiry(shown, input, control, text))
             return Reply(text)
         }
-        if (rows.size < 2) return ask(if (rows.any { it.input == 0 }) 3 else 0,
-            "Подберу правило по целым числам. Можно сразу дать несколько пар, например 1 → 5, 3 → 9.")
-        val result = IntSearch.find(rows)
-        if (result.chain != null) {
-            val input = (-7..5).first { x -> rows.none { it.input == x } }
+        if (spec == null || spec.count < 2) {
+            val input = when {
+                strings -> if ((spec as? StringExamples.Spec)?.examples?.firstOrNull()?.input == " Ёж и ёж ")
+                    "« ДОМ »" else "« Ёж и ёж »"
+                else -> if ((spec as? IntExamples.Spec)?.examples?.firstOrNull()?.input == 0) "3" else "0"
+            }
+            val hint = when {
+                strings -> "Можно прислать пары строк, например « Кот » → «кот»."
+                spec != null || !ExampleSearch.requested(goal, true) -> "Можно прислать пары чисел, например 1 → 5, 3 → 9."
+                else -> "Пришли две пары чисел или строк в кавычках. Для чисел можно начать с одного ответа."
+            }
+            return ask(input, hint)
+        }
+        val result = requireNotNull(ExampleSearch.from(spec))
+        if (result.program != null) {
+            val input = when (spec) {
+                is IntExamples.Spec -> (-7..5).first { x -> spec.examples.none { it.input == x } }.toString()
+                is StringExamples.Spec -> (1..12).map { if (it == 1) " ЛЁН и мёд " else " ЛЁН и мёд $it " }
+                    .first { x -> spec.examples.none { it.input == x } }.let { "«$it»" }
+            }
             return ask(input, "Нашёл один вариант среди проверенных. Оставлю ещё один ответ для отдельной проверки.", true)
         }
-        val input = result.meeting.question
-        if (input != null && rows.size < 11)
-            return ask(input, "Подходят разные правила. На следующем числе они дают разные ответы.")
+        if (result.question != null && spec.count < 11)
+            return ask(result.question, "Подходят разные правила. На следующем примере они дают разные ответы.")
         return Reply(when (result.decision) {
             ForgeCore.Decision.BUDGET -> "Достигнут предел поиска на телефоне."
             ForgeCore.Decision.EXHAUSTED -> "Ни одно из доступных правил не подошло."
@@ -78,35 +101,32 @@ internal class ForgeDialogue {
     }
 
     private fun answerInquiry(goal: String, pending: Inquiry, phrase: String, folded: String): Reply? {
-        val n = number(folded)?.toIntOrNull()
-        if (pending.control && n != null) {
-            clear()
-            val shown = pending.rows.joinToString(", ") { "${it.input} → ${it.expected}" }
-            val task = "$goal\nПримеры: $shown\nКонтроль: ${pending.input} → $n"
-            if (!ForgeRepair.validTask(task)) return Reply("Задача с примерами слишком длинная.")
-            return Reply("Сверю отдельный пример после компиляции. Перед сборкой проверь порядок действий.", task)
+        val pairs = !pending.control && (StringExamples.rows(phrase) != null || IntExamples.rows(phrase) != null)
+        val extra = if (pairs) phrase.removeSuffix(".").trimEnd() else {
+            val answer = if (pending.input.startsWith('«')) stringAnswer(phrase) else number(folded)
+            if (answer == null) {
+                clear()
+                return null
+            }
+            "${pending.input} → $answer"
         }
-        if (!pending.control) {
-            val extra = if (n != null) listOf(IntExamples.Case(pending.input, n)) else IntExamples.rows(phrase)
-            if (extra != null) return inquire(goal, pending.rows + extra)
-        }
+        if (!pending.control) return inquire(goal, listOf(pending.shown, extra).filter { it.isNotEmpty() }.joinToString(", "))
         clear()
-        return null
+        val task = "$goal\nПримеры: ${pending.shown}\nКонтроль: $extra"
+        if (!ForgeRepair.validTask(task) || TaskExamples.parse(task)?.controlCount != 1)
+            return Reply("Не удалось записать отдельный пример. Проверь длину и формат ответа.")
+        return Reply("Сверю отдельный пример после компиляции. Перед сборкой проверь порядок действий.", task)
     }
 
     private fun goal(text: String, selected: String?): Reply {
         if (!ForgeRepair.validTask(text)) return Reply("Слишком длинная задача. Опиши её короче.")
         if (selected == null) {
             val label = text.substringBefore(':').trim()
-            if (IntSearch.requested(label) && !TaskExamples.marked(text)) {
-                if (':' !in text) return inquire(label, emptyList())
-                val rows = IntExamples.rows(text.substringAfter(':'))
-                    ?: return Reply("Не разобрал пары. Укажи вход и результат для каждого числа.")
-                return inquire(label, rows)
-            }
+            if (ExampleSearch.requested(label) && !TaskExamples.marked(text))
+                return inquire(label, text.substringAfter(':', "").trim().removeSuffix(".").trimEnd())
             val spec = TaskExamples.parse(text)
-            if (spec is IntExamples.Spec && spec.controlCount == 0 && IntSearch.requested(spec.goal))
-                return inquire(spec.goal, spec.examples)
+            if (spec != null && spec.controlCount == 0 && ExampleSearch.requested(spec.goal))
+                return inquire(spec.goal, text.substringAfter(':', "").trim().removeSuffix(".").trimEnd())
         }
         // Готовую ручную постановку по-прежнему проверит ForgeAdmission.
         if (TaskExamples.marked(text)) {
@@ -132,6 +152,9 @@ internal class ForgeDialogue {
         if (build) return goal(phrase, previous?.takeIf { it.goal.isEmpty() }?.selected)
         if (previous == null) return null
         val folded = TextFold.fold(phrase).trimEnd('.', '!')
+        // Слова в кавычках принадлежат примеру, даже если внутри «отмена».
+        if (previous.inquiry != null && (phrase.startsWith('«') || phrase.startsWith('"')))
+            return answerInquiry(previous.goal, previous.inquiry, phrase, folded)
         val words = Regex("""\p{L}+""").findAll(folded).map { it.value }.toList()
         val forms = words.flatMap { listOf(it) + LemmaHolder.loaded?.lemmas(it).orEmpty() }.toSet()
         if (words.any { it in setOf("отмена", "отмени", "передумал", "передумала", "стоп", "отбой") } ||
@@ -186,7 +209,7 @@ internal class ForgeDialogue {
             value.startsWith('«') && value.endsWith('»') -> value.drop(1).dropLast(1)
             value.length >= 2 && value.startsWith('"') && value.endsWith('"') -> value.drop(1).dropLast(1)
             value.equals("пустая строка", true) -> ""
-            value.isNotEmpty() && value.all(Char::isLetter) -> value
+            value.isNotEmpty() && value.all { it.isLetterOrDigit() || it == '_' } -> value
             else -> return null
         }
         if (inner.length > 80 || inner.any { it in "«»\\\r\n" }) return null

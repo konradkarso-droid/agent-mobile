@@ -290,6 +290,8 @@ will/forge/FileRepair.kt
 will/forge/FirstDraft.kt
 will/forge/IntChain.kt
 will/forge/IntSearch.kt
+will/forge/ExampleSearch.kt
+will/forge/StringSearch.kt
 will/forge/TaskExamples.kt
 will/forge/ShortlistStudy.kt
 will/tasks/ForgeDialogue.kt
