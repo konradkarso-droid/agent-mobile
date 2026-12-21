@@ -91,18 +91,61 @@ def build(spec):
     return sources
 
 
-def package(spec, sources, result, mode):
+def repair_note(spec, original, sources, result, job):
+    """Только для выданной копии. В журнал и квитанцию исходные строки не идут."""
+    lang = result["language"]
+    path = spec[lang]["path"]
+    old = project.describe(spec["project"], FILES, original)[1]
+    if (job["mode"] != "repair" or result["revision"] != old or old != spec["revision"]
+            or result["repair"]["path"] != path or FILES[path] != lang
+            or [p for p in FILES if sources[p] != original[p]] != [path]):
+        raise ValueError("Нет однозначной правки исходной редакции")
+    witness = result["witness"]
+    before, after, control = result["before"], result["open"], result["control"]
+    total = len(spec["examples"])
+    if (type(witness) is not int or not 1 <= witness <= total or before["total"] != total
+            or not 0 <= before[lang] < total or after["total"] != total
+            or control["total"] != len(job["control"])
+            or any(scores[key] != scores["total"] for scores in (after, control) for key in FILES.values())):
+        raise ValueError("Нет подтверждения ошибки и повторной проверки")
+    # Редактор L01 меняет ровно одно выражение на одной строке.
+    initial = original[path].decode().split("\n")
+    final = sources[path].decode().split("\n")
+    changed = [i for i, pair in enumerate(zip(initial, final)) if pair[0] != pair[1]]
+    if len(initial) != len(final) or len(changed) != 1:
+        raise ValueError("Изменение вышло за предел одной строки")
+    i = changed[0]
+    source = next(p for p in job["files"] if p.endswith(Path(path).suffix))
+    note = [
+        "Ремонт копии. Оригинал сохранён без изменений.",
+        f"Исходный файл {source}, строка {i + 1}. В копии файл называется {path}.",
+        f"На примере №{witness} функция {job['function']} дала неверный результат.",
+        "После правки этот пример проверен первым. Обе реализации дали ожидаемый результат.",
+        f"Открытые примеры до правки {before[lang]}/{total}, после {after[lang]}/{total}.",
+        f"Отдельная проверка обеих реализаций пройдена на {control['total']} примерах.",
+        "Проверка относится только к перечисленным функциям и испытанным входам.",
+        "", "До правки", initial[i].rstrip("\r"), "", "После правки", final[i].rstrip("\r"),
+    ]
+    info = dict(file=path, line=i + 1, example=witness, passed_before=before[lang])
+    return info, "\n".join(note) + "\n"
+
+
+def package(spec, sources, result, job, original):
     """Выдаём ровно проверенные байты. В ZIP нет контрольных пар и черновиков."""
     final = dict(spec, revision=project.describe(spec["project"], FILES, sources)[1])
     if final["revision"] != result.get("repair", result)["revision"]:
         raise ValueError("Не та редакция результата")
-    receipt = dict(status="passed", mode=mode, revision=final["revision"],
+    receipt = dict(status="passed", mode=job["mode"], revision=final["revision"],
                    contract=interface_check.digest(final), open=result["open"], control=result["control"])
+    note = None
     if "repair" in result:
-        receipt.update(repaired=result["language"], original=result["revision"])
+        change, note = repair_note(spec, original, sources, result, job)
+        receipt.update(repaired=result["language"], original=result["revision"], change=change)
     manifest = dict(project=spec["project"], languages=list(interface_check.LANGUAGES), files=list(FILES))
     stream = io.BytesIO()
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        if note is not None:
+            archive.writestr("repair.txt", note.encode())
         for name, data in sources.items():
             archive.writestr(name, data)
         for name, value in (("project.json", manifest), ("contract.json", final), ("receipt.json", receipt)):
@@ -129,10 +172,11 @@ def evaluate(stand, job, sources, answers):
     result = mixed.check_snapshot(stand, (name, FILES, sources, spec), lambda: control, repair=repair)
     if result["status"] != "passed":
         return result, None
+    original = sources
     if "repair" in result:
         patch = result["repair"]
         sources = {**sources, patch["path"]: patch["source"].encode()}
-    return package(spec, sources, result, job["mode"])
+    return package(spec, sources, result, job, original)
 
 
 def publish(fd, filename, data):

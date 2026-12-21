@@ -166,6 +166,44 @@ class OrderTest(unittest.TestCase):
         self.save()
         self.assertEqual(self.submit()["status"], "rejected")
 
+    def test_repair_report_in_verified_copy_only(self):
+        import zipfile
+        shutil.copytree(project.HERE / "orders", self.root, dirs_exist_ok=True)
+        self.order = self.root / "repair.json"
+        files = [self.root / name for name in ("Pick.kt", "pick.py", "repair.json")]
+        old = [p.read_bytes() for p in files]
+        job, sources, _ = run_order.load(self.order)
+        answers = [[["", "x"], "x"]]
+        spec = run_order.contract(job, sources, answers)
+        updated = sources["Solution.kt"].replace(b'"?"', b'if (a != "") a else b')
+        new = {**sources, "Solution.kt": updated}
+        result = dict(status="passed", language="kotlin", revision=spec["revision"], witness=1,
+                      before=dict(total=2, kotlin=0, python=2),
+                      repair=dict(path="Solution.kt", source=updated.decode(),
+                                  revision=project.describe(job["project"], run_order.FILES, new)[1]),
+                      open=dict(total=2, kotlin=2, python=2), control=dict(total=2, kotlin=2, python=2))
+        question = dict(status="stopped", reason="needs_example", question={"inputs": ["", "x"], "output": "text"})
+        with patch("mixed.check_snapshot", side_effect=[question, dict(result, witness=9),
+                   dict(result, control=dict(total=2, kotlin=1, python=2)), result]):
+            self.assertEqual(self.submit(), question)
+            for _ in range(2):
+                self.assertEqual("rejected", self.submit(answers[0])["status"])
+                self.assertFalse((self.out / "result.zip").exists())
+            report = self.submit(answers[0])
+        self.assertEqual("passed", report["status"])
+        self.assertEqual(report["change"]["example"], 1)
+        self.assertNotIn("if (a", str(report))
+        with zipfile.ZipFile(self.out / "result.zip") as archive:
+            text = archive.read("repair.txt").decode()
+            self.assertIn("Pick.kt", text)
+            self.assertIn("0/2", text)
+            self.assertIn(updated.decode().strip(), text)
+            self.assertNotIn("Ю", text)
+            self.assertEqual(archive.read("solution.py"), sources["solution.py"])
+            self.assertEqual(archive.read("Solution.kt"), updated)
+        self.assertEqual(old, [p.read_bytes() for p in files])
+        self.assertEqual("closed", self.submit()["status"])
+
     def test_waiting_file_cannot_claim_success(self):
         self.submit()
         path = self.out / "question-1.json"
