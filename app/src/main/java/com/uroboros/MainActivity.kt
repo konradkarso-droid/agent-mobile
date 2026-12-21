@@ -184,6 +184,7 @@ import com.uroboros.will.tasks.KotlinCodingTask
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.tasks.ChatTaskPlan
 import com.uroboros.will.forge.ForgeAdmission
+import com.uroboros.will.forge.StagePlan
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeLayout
 import com.uroboros.will.forge.ForgeArchive
@@ -4298,7 +4299,7 @@ class MainActivity : AppCompatActivity() {
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
     private fun confirmForge(
         text: String, id: String? = ForgeOrder.selectedId(text), selected: Uri? = null, task: String? = null,
-        stagedFile: Boolean = false,
+        stagedFile: Boolean = false, question: StagePlan.Question? = null,
     ) {
         val forge = processObjects.forge
         lifecycleScope.launch {
@@ -4358,10 +4359,22 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             val input = try {
-                withContext(Dispatchers.IO) { forge.prepare(id, readSelected(), task) }
+                withContext(Dispatchers.IO) {
+                    val request = forge.prepare(id, readSelected(), task)
+                    if (question != null) require(question.matches(request.initialDraft, request.stageRepair?.plan)) {
+                        "Пока ждал ответа, изменился файл или план. Выберите файл заново."
+                    }
+                    request
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (repairing && e is StagePlan.Question && selected != null && task != null) {
+                    if (question == null && !blocked() && !forge.dialogue.active) {
+                        notifyUser(forge.dialogue.askStage(task, selected.toString(), e).message)
+                    } else notifyUser("Ремонт остановлен. Повторите выбор файла.")
+                    return@launch
+                }
                 if (repairing && e is IllegalArgumentException) {
                     notifyUser(e.message ?: "Проверьте исходник и задачу")
                     return@launch
@@ -6182,7 +6195,7 @@ class MainActivity : AppCompatActivity() {
                         reply.task?.let { task ->
                             val uri = reply.selected?.let { Uri.parse(it) }
                             val id = if (uri == null) ForgeAdmission.TASK_ORDER else ForgeAdmission.REPAIR_ORDER
-                            confirmForge(userText, id, uri, task)
+                            confirmForge(userText, id, uri, task, question = reply.question)
                         }
                         return@setOnClickListener
                     }

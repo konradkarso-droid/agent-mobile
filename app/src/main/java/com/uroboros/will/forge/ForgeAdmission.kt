@@ -47,7 +47,8 @@ internal object ForgeAdmission {
         val stageRepair by lazy {
             if (intake.orderId != REPAIR_ORDER) null else spec?.let {
                 if (FileRepair.read(initialDraft, it) != null) null
-                else StagePlan.from(it, search)?.repair(initialDraft, it)
+                else StagePlan.from(it, search)?.repair(initialDraft, it,
+                    probeBudget = ForgeCore.Profile.MOBILE.budget - (search?.spent ?: 0))
             }
         }
         val localFirst by lazy {
