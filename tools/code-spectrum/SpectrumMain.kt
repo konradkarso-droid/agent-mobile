@@ -229,7 +229,37 @@ private fun comparisonShape(fn: KtNamedFunction, predicate: Boolean): String {
 
 // Один процесс на снимок. Кузница передаёт содержимое выбранных файлов
 // без путей. Имена в Base64 не могут добавить строку отчёта.
-private fun inventory(analysis: KotlinAnalysis, choices: Boolean) {
+// Координаты в теле выбранной функции. Объявления вложенных функций
+// и тела лямбд не считаем безусловной частью пути внешней функции.
+private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean): String {
+    val result = mutableListOf<String>()
+    val body = fn.bodyExpression ?: return ""
+    body.accept(object : KtTreeVisitorVoid() {
+        override fun visitElement(element: com.intellij.psi.PsiElement) {
+            if (result.size > 64 || element is KtNamedFunction || element is KtClassOrObject ||
+                element is KtLambdaExpression) return
+            val tag = when (element) {
+                is KtCallExpression -> {
+                    val name = (element.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
+                    val qualified = (element.parent as? KtQualifiedExpression)?.selectorExpression == element
+                    if (name == null || name.length > 96) "dynamic"
+                    else (if (qualified) "member:" else "call:") + Base64.getEncoder().encodeToString(name.toByteArray())
+                }
+                is KtIfExpression, is KtWhenExpression -> "branch"
+                is KtThrowExpression -> "raise"
+                is KtReturnExpression -> "return"
+                is KtLoopExpression -> "loop"
+                else -> null
+            }
+            if (tag != null && (detail || ':' in tag || tag == "dynamic"))
+                result.add("${lines.at(element.textOffset)}:$tag")
+            super.visitElement(element)
+        }
+    })
+    return result.joinToString(";")
+}
+
+private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?) {
     val decoder = Base64.getDecoder()
     val encoder = Base64.getEncoder()
     var total = 0
@@ -253,7 +283,8 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean) {
                 "text,text,boolean" -> comparisonShape(fn, true)
                 else -> "-"
             }
-            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra")
+            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail")
+            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$sites")
         }
     }
 }
@@ -265,12 +296,13 @@ fun main(args: Array<String>) {
         }
     }
     val choices = args.contentEquals(arrayOf("--inventory", "--choices"))
-    if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices) {
+    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail") }
+    if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices || trace != null) {
         val disposable = Disposer.newDisposable()
         try {
             val env = KotlinCoreEnvironment.createForProduction(disposable, CompilerConfiguration(), EnvironmentConfigFiles.JVM_CONFIG_FILES)
             val analysis = KotlinAnalysis(KtPsiFactory(env.project, false))
-            if (args[0] == "--inventory") inventory(analysis, choices) else selfTest(analysis)
+            if (args[0] == "--inventory") inventory(analysis, choices, trace) else selfTest(analysis)
         } finally { Disposer.dispose(disposable) }
         return
     }

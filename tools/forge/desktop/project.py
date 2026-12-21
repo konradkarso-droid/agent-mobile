@@ -134,7 +134,7 @@ def comparison(tag):
     return op == "eq", int(left), None if right == "empty" else int(right)
 
 
-def parse_results(raw, paths, *, choices=False):
+def parse_results(raw, paths, *, choices=False, trace=None):
     # На каждый вход обязателен заголовок и ровно заявленное число функций.
     rows = iter(raw.decode("ascii").splitlines())
     result = {}
@@ -145,6 +145,7 @@ def parse_results(raw, paths, *, choices=False):
         functions = []
         for _ in range(count):
             fields = next(rows).split("\t")
+            sites = parse_sites(fields.pop()) if trace else None
             tag = fields.pop() if choices else "-"
             line, params, encoded, types = fields
             name = base64.b64decode(encoded, validate=True).decode()
@@ -155,6 +156,8 @@ def parse_results(raw, paths, *, choices=False):
                                           or not all(t in interface_check.TYPES for t in signature)):
                 raise ValueError("Повреждённая сигнатура")
             fn = dict(line=int(line), name=name, parameters=int(params), signature=signature)
+            if sites is not None:
+                fn["sites"] = sites
             if tag != "-":
                 if signature == ["text", "text", "boolean"]:
                     fn["comparison"] = comparison(tag)
@@ -171,18 +174,20 @@ def parse_results(raw, paths, *, choices=False):
     return result
 
 
-def inspect_language(language, files, *, choices=False):
+def inspect_language(language, files, *, choices=False, trace=None):
     try:
         cmd = LANGUAGES[language].command()
         if choices:
             cmd.append("--choices")
+        if trace:
+            cmd.append(trace)
         payload = b"".join(base64.b64encode(data) + b"\n" for data in files.values())
         with tempfile.TemporaryDirectory() as work:
             proc = subprocess.run(cmd, input=payload, capture_output=True, timeout=TIMEOUT,
                                   cwd=work, env={"KOTLIN_ANALYSIS_EXPECTED": "1.9.22"})
         if proc.returncode:
             raise ValueError("Анализатор завершился с ошибкой")
-        return parse_results(proc.stdout, files, choices=choices)
+        return parse_results(proc.stdout, files, choices=choices, trace=trace)
     except FileNotFoundError as e:
         status, reason = "tool_missing", str(e)
     except subprocess.TimeoutExpired:
@@ -267,18 +272,119 @@ def inspect_snapshot(project, files, snapshot, spec, *, choices=False):
     return result
 
 
+def parse_sites(raw):
+    sites = []
+    for row in raw.split(";") if raw else []:
+        number, kind, *label = row.split(":")
+        if not number.isdigit() or int(number) < 1 or len(sites) >= 65:
+            raise ValueError("Некорректная позиция")
+        site = dict(line=int(number), kind=kind)
+        if kind in ("member", "call") and len(label) == 1:
+            name = base64.b64decode(label[0], validate=True).decode()
+            if not name or len(name) > 96 or not name.isprintable():
+                raise ValueError("Некорректное имя вызова")
+            site["name"] = name
+        elif label or kind not in ("dynamic", "branch", "loop", "raise", "return"):
+            raise ValueError("Неизвестный тип позиции")
+        sites.append(site)
+    return sites
+
+
+def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None):
+    """Ветка вызовов либо уточнение по адресу на той же редакции. Без запуска."""
+    detail = path is not None
+    if detail != (line is not None) or (detail and not revision):
+        raise ValueError("Для уточнения нужны путь, строка и редакция")
+    snapshot = read_snapshot(manifest)
+    project, files, sources, _ = snapshot
+    current = describe(project, files, sources)[1]
+    if revision is not None and revision != current:
+        return dict(status="stale")
+    if detail and path not in files:
+        raise ValueError("Файл вне снимка")
+    result = dict(revision=current, executed=False, level="detail" if detail else "branch")
+    by_name = {}
+    incomplete = []
+    for lang in sorted(set(files.values())):
+        if language is not None and lang != language:
+            continue
+        group = {p: sources[p] for p in files if files[p] == lang and (not detail or p == path)}
+        if not group:
+            continue
+        rows = inspect_language(lang, group, trace="--detail" if detail else "--trace")
+        for p, row in rows.items():
+            if row["status"] != "parsed":
+                incomplete.append(dict(path=p, status=row["status"]))
+                continue
+            for fn in row["functions"]:
+                address = dict(language=lang, path=p, line=fn["line"], name=fn["name"])
+                by_name.setdefault((lang, fn["name"]), []).append((address, fn))
+    if snapshot != read_snapshot(manifest):
+        return dict(status="stale")
+    roots = [item for (_, name), group in by_name.items() if name == symbol for item in group
+             if not detail or item[0]["line"] == line]
+    result.update(incomplete=incomplete)
+    if len(roots) != 1:
+        return dict(result, status="ambiguous" if roots else "unknown",
+                    matches=[addr for addr, _ in roots[:12]], limited=len(roots) > 12)
+    root, fn = roots[0]
+    if detail:
+        return dict(result, status="located", function=root, parameters=fn["parameters"],
+                    signature=fn["signature"], sites=fn["sites"][:64], limited=len(fn["sites"]) > 64)
+
+    # Одноимённые функции разных языков не соединяем. Ребро по имени
+    # остаётся гипотезой даже при единственном совпадении в выборке.
+    queue = [(root, fn, 0)]
+    visited = set()
+    edges = []
+    limited = False
+    while queue:
+        node, fn, depth = queue.pop(0)
+        key = (node["path"], node["line"], node["name"])
+        if key in visited:
+            continue
+        visited.add(key)
+        if depth == 3 and fn["sites"]:
+            limited = True
+            continue
+        for site in fn["sites"]:
+            if len(edges) >= 32:
+                limited = True
+                break
+            matches = by_name.get((node["language"], site.get("name")), []) if site["kind"] == "call" else []
+            edge = dict(origin=node, site=site, resolution="ambiguous" if matches else "unknown")
+            if len(matches) == 1:
+                target, body = matches[0]
+                edge.update(resolution="possible", target=target)
+                queue.append((target, body, depth + 1))
+            edges.append(edge)
+    return dict(result, status="located", function=root, edges=edges, limited=limited)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, help="Описание проекта в JSON")
     parser.add_argument("--contract", help="Имя JSON с требованиями рядом с описанием проекта")
+    parser.add_argument("--branch", help="Имя функции для поиска ветки вызовов")
+    parser.add_argument("--language", choices=LANGUAGES)
+    parser.add_argument("--path")
+    parser.add_argument("--line", type=int)
+    parser.add_argument("--revision")
     args = parser.parse_args()
+    if args.branch and args.contract or not args.branch and any(
+            x is not None for x in (args.language, args.path, args.line, args.revision)):
+        parser.error("Ветка требует --branch и разбирается отдельно от --contract")
     try:
-        report = inspect_project(args.manifest, args.contract)
+        if args.branch:
+            report = zoom(args.manifest, args.branch, language=args.language,
+                          path=args.path, line=args.line, revision=args.revision)
+        else:
+            report = inspect_project(args.manifest, args.contract)
     except (OSError, ValueError, RecursionError) as e:
         print(json.dumps(dict(status="rejected", reason=str(e)), ensure_ascii=False))
         return 2
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    return 0 if report["status"] in ("parsed", "declarations_match") else 1
+    return 0 if report["status"] in ("parsed", "declarations_match", "located") else 1
 
 
 if __name__ == "__main__":
