@@ -530,4 +530,125 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         File(source.dir, "final.kt").appendText(" ")
         assertFalse(entry.canExport())
     }
+
+    private val unclear = "$longGoal\nПримеры: 3 → 70, 0 → 22.\nКонтроль: -7 → 22"
+
+    private fun questionFor(request: String, original: String, library: List<ForgeFragment> = emptyList()): StagePlan.Question {
+        val refusal = runCatching { input(request, library, original) }.exceptionOrNull()
+        assertTrue(refusal.toString(), refusal is StagePlan.Question)
+        return refusal as StagePlan.Question
+    }
+
+    @Test fun stageQuestionUsesTheFinalAnswerAndReturnsToTheSameFile() = runBlocking {
+        val plan = input(unclear).stages!!
+        val original = plan.code.replace("0, 10", "0, 8")
+        val question = questionFor(unclear, original)
+        assertEquals("101", question.input)
+        assertEquals("86", question.original)
+        assertEquals("102", question.proposed)
+        assertEquals(4, question.spent)
+        val chat = ForgeDialogue()
+        val message = chat.askStage(unclear, "chosen.kt", question)
+        assertNull(message.task)
+        assertTrue("101" in message.message && "102" !in message.message && "86" !in message.message)
+        assertTrue(ForgeArchive.history(folder.root).isEmpty())
+        val reply = chat.receive("Получится 102.", false)!!
+        assertFalse(chat.active)
+        assertEquals("chosen.kt", reply.selected)
+        assertEquals(unclear.replace("0 → 22.", "0 → 22, 101 → 102"), reply.task)
+        val approved = input(reply.task!!, code = original)
+        val current = approved.stageRepair!!.plan
+        assertTrue(reply.question!!.matches(original, current))
+        assertFalse(reply.question!!.matches(original + "\n", current))
+        assertFalse(reply.question!!.matches(original, input(unclear.replace("от 0 до 10", "от 0 до 9")).stages))
+        assertFalse(reply.question!!.matches(original, null))
+        assertEquals(3, approved.stageRepair!!.example)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(plan.code, result.draft)
+        assertEquals(3, result.exampleMatches)
+        assertEquals(1, result.controlMatches)
+        assertTrue(ForgeArchive.history(folder.root).single().exportZip().isNotEmpty())
+    }
+
+    @Test fun onlyAnAnswerSupportingThePlanCanContinueAndOnlyOnce() {
+        val original = input(unclear).stages!!.code.replace("0, 10", "0, 8")
+        val q = questionFor(unclear, original)
+        val chat = ForgeDialogue()
+        for (answer in listOf("86", "99", "отмена", "да", "Что нового?", "101 → 102, 9 → 100")) {
+            chat.askStage(unclear, "file", q)
+            val reply = chat.receive(answer, false)
+            assertNull(reply?.task)
+            if (answer == "86") assertTrue("исходная" in reply!!.message)
+            if (answer == "99") assertTrue("Ни один" in reply!!.message)
+            assertFalse(chat.active)
+            assertNull(chat.receive("102", false))
+        }
+        chat.askStage(unclear, "old.kt", q)
+        chat.clear()
+        assertNull(chat.receive("102", false))
+    }
+
+    @Test fun noQuestionForEquivalentProgramsMaskedDifferencesOrExhaustedSearch() {
+        val spec = TaskExamples.parse(unclear)!!
+        val plan = input(unclear).stages!!
+        val changed = plan.code.replace("0, 10", "0, 8")
+        for (budget in 0..3) {
+            val refusal = runCatching { plan.repair(changed, spec, budget) }.exceptionOrNull()
+            assertTrue(refusal is IllegalArgumentException && refusal !is StagePlan.Question)
+        }
+        val identical = plan.code.replace("n * 2", "n + n")
+        val maskedGoal = "Напиши функцию, которая удваивает число, прибавляет 3, умножает на 0, вычитает 1 и удваивает"
+        val masked = "$maskedGoal\nПримеры: 0 → -2, 1 → -2\nКонтроль: 3 → -2"
+        val code = input(masked).stages!!.code.replace("n * 2", "n.coerceIn(0, 1) * 2")
+        val full = unclear + (11..19).joinToString("") { ", $it → 102" }
+        for ((request, file) in listOf(unclear to identical, masked to code, full to changed)) {
+            val refusal = runCatching { input(request, code = file) }.exceptionOrNull()
+            assertTrue(refusal is IllegalArgumentException && refusal !is StagePlan.Question)
+        }
+    }
+
+    @Test fun controlsAreNeverProbedOrUsedToChooseTheRepair() = runBlocking {
+        val request = unclear.replace("-7 → 22", "101 → 102")
+        val plan = input(request).stages!!
+        val original = plan.code.replace("0, 10", "0, 8")
+        for (answer in listOf("102", "86")) {
+            val task = request.replace("101 → 102", "101 → $answer")
+            val q = questionFor(task, original)
+            assertEquals("10", q.input)
+            assertEquals("102", q.proposed)
+            val chat = ForgeDialogue()
+            chat.askStage(task, "file", q)
+            val revised = chat.receive("102", false)!!.task!!
+            assertTrue(revised.endsWith("Контроль: 101 → $answer"))
+            val result = wiring.runArchived(folder.root, input(revised, code = original), { true }) {}
+            assertEquals(plan.code, result.draft)
+            assertEquals(if (answer == "102") null else ForgeRun.Stop.SAMPLES, result.stop)
+        }
+        assertEquals(1, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
+    @Test fun stagedTextQuestionKeepsSpacesAndUsesTheRemainingBudget() = runBlocking {
+        seed(spaces)
+        seed(normalize)
+        val library = load()
+        val task = "$goal\nПримеры: $shown\nКонтроль: « -ЛЁН-и_мёд,А.Б- » → $answer"
+        val before = input(task, library)
+        val good = before.stages!!.code
+        val old = good.replace("text.trim()", "text.replace('ж', 'х').trim()")
+        val q = questionFor(task, old, library)
+        assertTrue(q.spent + before.search!!.spent <= ForgeCore.Profile.MOBILE.budget)
+        assertEquals("« -Ёж-ёж- »", q.input)
+        assertEquals("«ёж ёж»", q.proposed)
+        val chat = ForgeDialogue { library }
+        assertTrue(q.input in chat.askStage(task, "filter.kt", q).message)
+        val reply = chat.receive("«ёж ёж»", false)!!
+        val approved = input(reply.task!!, library, old)
+        assertEquals("finish", approved.stageRepair!!.helper)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(good, result.draft)
+        assertEquals(1, result.controlMatches)
+        assertTrue(ForgeArchive.history(folder.root).single { it.isFileRepair }.canExport())
+    }
 }

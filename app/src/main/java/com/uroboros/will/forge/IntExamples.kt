@@ -60,34 +60,34 @@ internal object IntExamples {
         return words
     }
 
-    /** Нормализуем лишь объявление и чтения единственного параметра. Имя
-     * функции, числа, знаки и имена вызываемых методов сохраняются. */
+    private fun Reader.valueOrNull() = try {
+        read()
+    } catch (_: IllegalArgumentException) {
+        null
+    } catch (_: ArithmeticException) {
+        null
+    }
+
+    /** Помечаем только объявление и чтения параметра. */
     fun pattern(code: String, input: Int): String? {
         val words = words(code) ?: return null
         val marked = words.toMutableList()
-        return try {
-            Reader(words, input) { marked[it] = "@" }.read()
-            marked.joinToString("\u0000")
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: ArithmeticException) {
-            null
-        }
+        Reader(words, input) { marked[it] = "@" }.valueOrNull() ?: return null
+        return marked.joinToString("\u0000")
+    }
+
+    fun operation(code: String): ((Int) -> Int?)? {
+        val words = words(code) ?: return null
+        return { input -> Reader(words, input).valueOrNull() }
     }
 
     fun check(code: String, cases: List<Case>): Check? {
         if (cases.size !in 1..12) return null
-        val words = words(code) ?: return null
-        return try {
-            Check(cases.size, cases.mapNotNull { sample ->
-                val value = Reader(words, sample.input).read()
-                if (value == sample.expected) null else Failure(sample, value)
-            })
-        } catch (_: IllegalArgumentException) {
-            null
-        } catch (_: ArithmeticException) {
-            null
-        }
+        val evaluate = operation(code) ?: return null
+        return Check(cases.size, cases.mapNotNull { sample ->
+            val value = evaluate(sample.input) ?: return null
+            if (value == sample.expected) null else Failure(sample, value)
+        })
     }
 
     private class Reader(

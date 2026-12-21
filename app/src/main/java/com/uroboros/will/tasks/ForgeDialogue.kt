@@ -11,6 +11,7 @@ import com.uroboros.will.forge.IntExamples
 import com.uroboros.will.forge.IntChain
 import com.uroboros.will.forge.ForgeFragment
 import com.uroboros.will.forge.ForgeRepair
+import com.uroboros.will.forge.StagePlan
 import com.uroboros.will.forge.TaskExamples
 
 /**
@@ -20,9 +21,11 @@ import com.uroboros.will.forge.TaskExamples
  * ухода с экрана, без записи ответов в очередь поручений или историю модели.
  */
 internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
-    data class Reply(val message: String, val task: String? = null, val selected: String? = null)
+    data class Reply(val message: String, val task: String? = null, val selected: String? = null,
+                     val question: StagePlan.Question? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
-                             val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false)
+                             val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
+                             val question: StagePlan.Question? = null)
 
     private var draft: Draft? = null
     val active get() = draft != null
@@ -35,6 +38,34 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         if (stagedFile) return Reply("Как должны работать обе части? Повтори исходную задачу или дай примеры. Проверю, можно ли исправить одну часть в копии.")
         return Reply(if (selected == null) "Что должна делать функция? Опиши своими словами."
             else "Что должна делать исправленная функция? Опиши своими словами или предложи подобрать правило по примерам. Работаю с копией.")
+    }
+
+    /** Вызывается после проверки выбранного файла. Новый открытый пример
+     * попадёт на подтверждение только при самостоятельном ответе владельца. */
+    fun askStage(task: String, selected: String, question: StagePlan.Question): Reply {
+        clear()
+        val spec = requireNotNull(TaskExamples.parse(task))
+        val next = spec.prompt.removeSuffix(".") + ", ${question.input} → ${question.proposed}" +
+            task.removePrefix(spec.prompt)
+        val augmented = if (ForgeRepair.validTask(next)) TaskExamples.parse(next) else null
+        if (augmented == null || augmented.count != spec.count + 1 || augmented.controlCount != spec.controlCount)
+            return Reply("Для ещё одного примера не хватило места. Ремонт не запускал.")
+        draft = Draft(next, selected, question = question)
+        val input = if (spec is StringExamples.Spec) "из ${question.input}? Ответь в кавычках, сохрани пробелы."
+            else "для числа ${question.input}?"
+        return Reply("На открытых примерах файл и план дают одинаковый результат. Что должно получиться $input")
+    }
+
+    private fun answerStage(previous: Draft, question: StagePlan.Question, phrase: String, folded: String): Reply? {
+        clear()
+        val answer = if (question.input.startsWith('«')) stringAnswer(phrase) else number(folded)
+        return when (answer) {
+            null -> null
+            question.original -> Reply("Такой ответ уже даёт исходная функция. Копию менять не буду.")
+            question.proposed -> Reply("Добавил ответ к открытым примерам. Перед ремонтом проверь правку.",
+                previous.goal, previous.selected, question)
+            else -> Reply("Ни один вариант не даёт такого ответа. Уточни задачу. Ремонт не запускал.")
+        }
     }
 
     private fun ask(next: Draft): Reply {
@@ -164,8 +195,10 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         if (previous == null) return null
         val folded = TextFold.fold(phrase).trimEnd('.', '!')
         // Слова в кавычках принадлежат примеру, даже если внутри «отмена».
-        if (previous.inquiry != null && (phrase.startsWith('«') || phrase.startsWith('"')))
-            return answerInquiry(previous, previous.inquiry, phrase, folded)
+        if (phrase.startsWith('«') || phrase.startsWith('"')) {
+            previous.question?.let { return answerStage(previous, it, phrase, folded) }
+            previous.inquiry?.let { return answerInquiry(previous, it, phrase, folded) }
+        }
         val words = Regex("""\p{L}+""").findAll(folded).map { it.value }.toList()
         val forms = words.flatMap { listOf(it) + LemmaHolder.loaded?.lemmas(it).orEmpty() }.toSet()
         if (words.any { it in setOf("отмена", "отмени", "передумал", "передумала", "стоп", "отбой") } ||
@@ -173,6 +206,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             clear()
             return Reply("Оставил задачу. Сборку не запускал.")
         }
+        previous.question?.let { return answerStage(previous, it, phrase, folded) }
         if (folded in setOf("да", "нет", "ага", "ладно")) return if (folded == "нет") askGoal(previous.selected, previous.stagedFile)
             else if (previous.goal.isEmpty()) askGoal(previous.selected, previous.stagedFile)
             else previous.inquiry?.let { Reply(it.question) } ?: ask(previous)

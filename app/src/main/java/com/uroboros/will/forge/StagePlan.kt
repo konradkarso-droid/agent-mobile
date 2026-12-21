@@ -53,9 +53,62 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
             if (candidate == fixed) plan.check(plan.code, spec, hidden) else null
     }
 
+    /** Отказ в допуске до уточнения. Вопрос живёт только в диалоге.
+     * Ответ относится к конкретному исходнику и тому же плану двух функций. */
+    class Question(
+        val input: String, val original: String, val proposed: String, val spent: Int,
+        private val sourceHash: String, private val planHash: String,
+    ) : IllegalArgumentException("Для ремонта нужен ещё один открытый пример.") {
+        fun matches(source: String, plan: StagePlan?) = plan != null &&
+            sourceHash == ForgeIntake.checklistRef(source) && planHash == ForgeIntake.checklistRef(plan.code)
+    }
+
+    // Два прогноза полного результата на вход. Расхождение в середине, которое
+    // скроет вторая функция, не позволяет владельцу выбрать по конечному ответу.
+    private fun distinguish(source: String, lines: List<String>, spec: TaskExamples, budget: Int): Question? {
+        require(budget in 0..ForgeCore.Profile.MOBILE.budget)
+        if (budget < 2 || spec.count + spec.controlCount >= 12) return null
+        val left = lines[2].removePrefix("private ")
+        val right = lines[4].removePrefix("private ")
+        fun <T : Any> find(inputs: Sequence<T>, old: (T) -> T?, new: (T) -> T,
+                           format: (T) -> String): Question? {
+            var spent = 0
+            for (x in inputs.distinct().take(budget / 2)) {
+                spent += 2
+                val before = old(x) ?: continue
+                val after = new(x)
+                if (before != after) return Question(format(x), format(before), format(after), spent,
+                    ForgeIntake.checklistRef(source), ForgeIntake.checklistRef(code))
+            }
+            return null
+        }
+        return when (spec) {
+            is IntExamples.Spec -> {
+                val prepare = IntExamples.operation(left) ?: return null
+                val finish = IntExamples.operation(right) ?: return null
+                val start = a.intOperation ?: return null
+                val end = b.intOperation ?: return null
+                val adjacent = spec.examples.asSequence().flatMap { sequenceOf(it.input - 1, it.input + 1) }
+                val inputs = (IntSearch.questions(spec.examples) + adjacent +
+                    sequenceOf(Int.MIN_VALUE, Int.MAX_VALUE)).filter { x ->
+                    spec.examples.none { it.input == x } && spec.controls.none { it.input == x }
+                }
+                find(inputs, { prepare(it)?.let(finish) }, { end(start(it)) }, { it.toString() })
+            }
+            is StringExamples.Spec -> {
+                val prepare = StringExamples.parse(left) ?: return null
+                val finish = StringExamples.parse(right) ?: return null
+                val start = a.textOperation ?: return null
+                val end = b.textOperation ?: return null
+                val inputs = StringSearch.questions(spec.examples).filter { x -> spec.controls.none { it.input == x } }
+                find(inputs, { finish(prepare(it)) }, { end(start(it)) }, { "«$it»" })
+            }
+        }
+    }
+
     /** Только точная форма F16 с одним изменённым выражением. Любое отличие
      * входа, подписей или второй части запрещает замену. Никаких ответов контроля. */
-    fun repair(source: String, spec: TaskExamples): Repair {
+    fun repair(source: String, spec: TaskExamples, probeBudget: Int = 0): Repair {
         require(spec.count >= 2 && spec.controlCount > 0 && spec.type == a.type && a.type == b.type) {
             "Для двух функций нужны минимум два открытых примера и отдельный контроль."
         }
@@ -78,9 +131,7 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
                 "Выражение в строке ${i + 1} не удалось проверить."
             }
             if (i == index) {
-                example = requireNotNull(result.firstIndex) {
-                    "Открытые примеры не показывают ошибку. Нужен различающий пример."
-                } + 1
+                example = result.firstIndex?.plus(1)
             } else require(result.matched == cases.count) { "Соседняя функция не прошла проверку." }
         }
         if (index != null) {
@@ -91,6 +142,10 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
         }
         require(spec.check(flat, false)?.matched == spec.count) { "Порядок действий расходится с примерами." }
         if (index == null) return Repair(this, source, null, null, null)
+        if (example == null) {
+            distinguish(source, lines, spec, probeBudget)?.let { throw it }
+            throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
+        }
         val helper = if (index == 2) "prepare" else "finish"
         val fixed = lines.toMutableList().apply { set(index, expected[index]) }.joinToString(newline) +
             source.substring(body.length)
