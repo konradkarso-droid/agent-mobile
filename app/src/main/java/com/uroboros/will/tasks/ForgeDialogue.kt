@@ -8,7 +8,7 @@ import com.uroboros.will.forge.ForgeCore
 import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.will.forge.IntExamples
-import com.uroboros.will.forge.IntFragment
+import com.uroboros.will.forge.ForgeFragment
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.TaskExamples
 
@@ -18,7 +18,7 @@ import com.uroboros.will.forge.TaskExamples
  * На телефоне проверяем одно целое число или одну строку. Диалог живёт до
  * ухода с экрана, без записи ответов в очередь поручений или историю модели.
  */
-internal class ForgeDialogue(private val fragments: () -> List<IntFragment> = { emptyList() }) {
+internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
     data class Reply(val message: String, val task: String? = null, val selected: String? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null)
@@ -88,8 +88,11 @@ internal class ForgeDialogue(private val fragments: () -> List<IntFragment> = { 
         if (result.program != null) {
             val input = when (spec) {
                 is IntExamples.Spec -> (-7..5).first { x -> spec.examples.none { it.input == x } }.toString()
-                is StringExamples.Spec -> (1..12).map { if (it == 1) " ЛЁН и мёд " else " ЛЁН и мёд $it " }
-                    .first { x -> spec.examples.none { it.input == x } }.let { "«$it»" }
+                is StringExamples.Spec -> {
+                    val probe = if (result.composition != null) " -ЛЁН-и_мёд,А.Б- " else " ЛЁН и мёд "
+                    (1..12).map { if (it == 1) probe else probe + it }
+                        .first { x -> spec.examples.none { it.input == x } }.let { "«$it»" }
+                }
             }
             val found = if (result.composition != null) "Подошла одна связка двух проверенных фрагментов."
                 else "Нашёл один вариант среди проверенных."

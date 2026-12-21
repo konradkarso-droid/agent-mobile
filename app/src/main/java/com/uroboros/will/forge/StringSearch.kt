@@ -45,6 +45,10 @@ internal object StringSearch {
     // Пробелы внутри и снаружи, буква ё и смешанный регистр различают все 24 варианта.
     private val probes = listOf(" Ёж и ёж ", " ЛЁН и мёд ", " Ёлка и лёд ", " Ёмкий объём ")
 
+    fun questions(rows: List<StringExamples.Case>) =
+        (listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж") + probes)
+            .asSequence().filter { x -> rows.none { it.input == x } }
+
     private fun program(a: Start, b: End): ExampleSearch.Program {
         val steps = mutableListOf<String>()
         val suffix = buildString {
@@ -58,7 +62,16 @@ internal object StringSearch {
             if (b.spaces) { append(".replace(' ', '_')"); steps += "заменить пробелы на подчёркивания" }
         }
         val description = steps.joinToString(" → ").ifEmpty { "оставить строку без изменений" }
-        return ExampleSearch.Program("text", "String", description) { it + suffix }
+        return ExampleSearch.Program("text", "String", description, { b.apply(a.apply(it)) }) { it + suffix }
+    }
+
+    fun basic(trim: Boolean, lower: Boolean, upper: Boolean): ExampleSearch.Program {
+        val mode = when {
+            lower -> Case.LOWER
+            upper -> Case.UPPER
+            else -> Case.SAME
+        }
+        return program(Start(trim, mode), End(false, false))
     }
 
     fun find(rows: List<StringExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget): ExampleSearch.Result {

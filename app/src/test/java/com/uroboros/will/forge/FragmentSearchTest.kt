@@ -31,7 +31,7 @@ class FragmentSearchTest {
         else -> File(root, "docs/orders/$name").readText()
     }
 
-    private fun input(text: String, parts: List<IntFragment> = emptyList(), code: String? = null) =
+    private fun input(text: String, parts: List<ForgeFragment> = emptyList(), code: String? = null) =
         ForgeAdmission.read(if (code == null) ForgeAdmission.TASK_ORDER else ForgeAdmission.REPAIR_ORDER,
             code, text, null, ::asset, parts)
 
@@ -175,7 +175,7 @@ class FragmentSearchTest {
         assertTrue(load().isEmpty())
         val result = wiring.runArchived(folder.root, input(goal), { true }) {}
         assertNull(result.stop)
-        assertEquals(result.draft, load().single().chain.code)
+        assertEquals(result.draft, load().single().program.code)
     }
 
     @Test fun equivalentOrdersNeedNoQuestionButClampsCannotUseThatShortcut() {
@@ -220,5 +220,87 @@ class FragmentSearchTest {
         assertEquals(144, trials)
         assertEquals(1, native)
         assertEquals(144, solved)
+    }
+
+    private val spaces = "Напиши функцию, которая заменяет дефисы на пробелы"
+    private val normalize = "Напиши функцию, которая убирает пробелы по краям и переводит текст в нижний регистр"
+    private val shown = "«-ДОМ-» → «дом», «СИНЕ-ЗЕЛЁНЫЙ» → «сине зелёный»"
+    private val answer = "«лён и_мёд,а.б»"
+
+    @Test fun stringAssemblyUsesOnlyItsOwnTypeAndKeepsTheOriginalFile() = runBlocking {
+        seed(spaces)
+        seed(first)
+        seed(second)
+        seed(normalize)
+        val library = load()
+        assertEquals(2, library.count { it is TextFragment })
+        assertEquals(2, library.count { it is IntFragment })
+        assertTrue(input(task, library).participants.all { it is IntFragment })
+        val chat = ForgeDialogue { library }
+        val question = chat.receive("$goal: $shown", true)!!
+        assertTrue(question.message, " -ЛЁН-и_мёд,А.Б- " in question.message)
+        val request = chat.receive(answer, false)!!.task!!
+        assertTrue(runCatching { input(request) }.isFailure)
+        val approved = input(request, library)
+        assertTrue(approved.participants.all { it is TextFragment })
+        assertTrue(approved.search!!.spent <= 43)
+        val r = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(r.stop)
+        assertEquals(1, r.controlMatches)
+        assertEquals(1, r.attempts)
+        assertTrue(r.draft.contains("text.replace('-', ' ').trim().lowercase()"))
+        val before = "// Из файла\r\nfun fix(s: String): String = s.trim()\r\n"
+        val fixed = wiring.runArchived(folder.root, input(request, library, before), { true }) {}
+        assertNull(fixed.stop)
+        assertEquals(2, fixed.attempts)
+        assertEquals(before.replace("s.trim()", "s.replace('-', ' ').trim().lowercase()"), fixed.draft)
+        val results = ForgeArchive.history(folder.root).filter { File(it.dir, "run.json").readText().contains("\"fragments\"") }
+        assertEquals(2, results.size)
+        assertTrue(results.all { it.canExport() && it.exportZip().isNotEmpty() })
+        assertEquals(library.map { it.run }, load().map { it.run })
+        val failed = wiring.runArchived(folder.root, input(request.replace(answer, "«нет»"), library), { true }) {}
+        assertEquals(r.draft, failed.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
+        assertFalse(ForgeArchive.history(folder.root).filter { File(it.dir, "forecast-1.json").isFile }.all { it.canExport() })
+    }
+
+    @Test fun punctuationComesOnlyFromKnownOperationsAndDoesNotMaskQualifiers() {
+        val symbols = mapOf("пробелы" to ' ', "дефисы" to '-', "подчеркивания" to '_', "точки" to '.', "запятые" to ',')
+        for ((name, from) in symbols) for ((other, to) in symbols) {
+            val text = "Замени $name на $other"
+            val preset = FirstDraft.preset(text)
+            if (from == to) {
+                assertNull(preset)
+                continue
+            }
+            val spec = TaskExamples.parse("$text\nПримеры: ${preset!!.shown}\nКонтроль: ${preset.held}") as StringExamples.Spec
+            val program = FirstDraft.textProgram(spec)!!
+            assertEquals(FirstDraft.create(spec), program.code)
+            assertEquals(1, spec.check(program.code, true)?.matched)
+            val sample = " ,Тест-_., "
+            assertEquals(sample.replace(from, to), StringExamples.parse(program.code)!!(sample))
+        }
+        for (text in listOf("$spaces только в начале", "Не замени дефисы на точки", "Замени буквы на точки",
+            "Замени дефисы на пробелы и удали файл", "Замени дефисы на «x»", "Замени точки на пробелы дважды")) {
+            assertNull(text, FirstDraft.preset(text))
+        }
+    }
+
+    @Test fun stringOrderIsResolvedByDifferentAnswersAndClosedRulesStayClosed() = runBlocking {
+        seed(spaces)
+        seed(normalize)
+        val pool = load()
+        val chat = ForgeDialogue { pool }
+        val q = chat.receive("$goal: «А-Б» → «а б», «В-Г» → «в г»", true)!!
+        assertTrue(q.message, " -Ёж-ёж- " in q.message)
+        assertTrue("отдельной" in chat.receive("«ёж ёж»", false)!!.message)
+        val request = chat.receive(answer, false)!!.task!!
+        val result = input(request, pool).search!!
+        assertTrue(result.program!!.code.contains(".replace('-', ' ').trim()"))
+        val simple = TaskExamples.parse("$goal\nПримеры: «1» → «1», «2» → «2»")
+        assertNull(ExampleSearch.from(simple, fragments = pool)!!.composition)
+        seed(first)
+        val mixed = FragmentBook.snapshot(load())
+        assertTrue(runCatching { FragmentBook.restore(folder.root, revision, mixed) }.isFailure)
     }
 }

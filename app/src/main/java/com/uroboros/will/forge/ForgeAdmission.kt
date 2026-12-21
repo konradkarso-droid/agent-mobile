@@ -35,7 +35,7 @@ internal object ForgeAdmission {
         val dependencies: List<Dependency> = emptyList(),
         val task: String? = null,
         val linked: LinkedChange.Plan? = null,
-        val fragments: List<IntFragment> = emptyList(),
+        val fragments: List<ForgeFragment> = emptyList(),
     ) {
         val compileDraft get() = linked?.files?.first()?.text ?: initialDraft
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
@@ -68,7 +68,7 @@ internal object ForgeAdmission {
         read(id, selected, task, null, asset)
 
     fun read(id: String, selected: String?, task: String?, graph: (() -> ProjectGraph)?, asset: (String) -> String,
-             fragments: List<IntFragment> = emptyList()): Input {
+             fragments: List<ForgeFragment> = emptyList()): Input {
         require((id == TASK_ORDER || id == REPAIR_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
         val spec = task?.let {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
@@ -84,8 +84,8 @@ internal object ForgeAdmission {
         require(check.missing.isEmpty()) { check.missing.joinToString("\n") }
         require((id == LinkedChange.ORDER) == (check.rename != null)) { "Переименование требует отдельного заказа" }
         val record = check.record
-        val available = if (spec is IntExamples.Spec && ExampleSearch.requested(spec.goal, false, id == REPAIR_ORDER))
-            fragments.filter { it.revision == record.orderSha }.take(FragmentSearch.LIMIT) else emptyList()
+        val available = if (spec != null && ExampleSearch.requested(spec.goal, spec is StringExamples.Spec, id == REPAIR_ORDER))
+            fragments.filter { it.revision == record.orderSha && it.type == spec.type }.take(FragmentSearch.LIMIT) else emptyList()
         val stages = ForgeGates.stages(record.designMd)
         require(stages.refused.isEmpty()) { stages.refused.joinToString("\n") }
 

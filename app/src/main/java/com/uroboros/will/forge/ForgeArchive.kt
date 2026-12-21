@@ -285,7 +285,7 @@ internal class ForgeArchive private constructor(val dir: File) {
 
     val isFileRepair get() = dir.parentFile?.name == ForgeAdmission.REPAIR_ORDER
 
-    private fun fragments(meta: JSONObject): List<IntFragment> {
+    private fun fragments(meta: JSONObject): List<ForgeFragment> {
         if (!meta.has("fragments")) return emptyList()
         val files = requireNotNull(dir.parentFile?.parentFile?.parentFile)
         return FragmentBook.restore(files, meta.getString("revision"), meta.getJSONArray("fragments"))
@@ -299,7 +299,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.getString("finalHash") != ForgeIntake.checklistRef(code)) return false
         val task = File(dir, "task.txt").readText()
         if (meta.getString("taskHash") != ForgeIntake.checklistRef(task)) return false
-        val spec = TaskExamples.parse(task) as? IntExamples.Spec ?: return false
+        val spec = TaskExamples.parse(task) ?: return false
         val search = ExampleSearch.from(spec, fragments = fragments(meta)) ?: return false
         return search.composition != null && FirstDraft.create(spec, search) == code &&
             row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&

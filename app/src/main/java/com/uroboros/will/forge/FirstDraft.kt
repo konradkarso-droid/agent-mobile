@@ -20,7 +20,7 @@ internal object FirstDraft {
         return sample.code.takeIf { spec.check(it, hidden = false)?.matched == spec.count }
     }
 
-    data class Preset(val shown: String, val held: String, val code: String)
+    data class Preset(val shown: String, val held: String, val code: String, val text: ExampleSearch.Program? = null)
 
     private val framing = setOf("мне", "такую", "такая", "хочу", "нужна", "напиши", "создай", "сделай",
         "функция", "функцию", "которая", "чтобы", "в", "на", "по", "у", "из", "для",
@@ -38,9 +38,35 @@ internal object FirstDraft {
      * готовый вариант. В код попадают только операции из этого списка. */
     fun preset(goal: String): Preset? = IntChain.parse(goal)?.examples() ?: basic(goal)
 
+    private val separators = mapOf("пробелы" to ' ', "дефисы" to '-', "подчеркивания" to '_',
+        "точки" to '.', "запятые" to ',')
+    private val replace = setOf("замени", "заменяет", "заменить", "меняет", "поменяй", "заменяла")
+
+    // В Kotlin допускаются только символы из словаря. Произвольные литералы
+    // из постановки, отрицания и дополнительные условия не разбираем.
+    private fun substitution(goal: String): Preset? {
+        val words = token.findAll(goal).map { it.value }.toList().dropWhile { it in framing }
+        if (words.size != 4 || words[0] !in replace || words[2] != "на" || '-' in goal) return null
+        val from = separators[words[1]] ?: return null
+        val to = separators[words[3]] ?: return null
+        if (from == to) return null
+        val program = ExampleSearch.Program("text", "String", "заменить ${words[1]} на ${words[3]}",
+            { it.replace(from, to) }) { "$it.replace('$from', '$to')" }
+        fun pair(x: String) = "«$x» → «${x.replace(from, to)}»"
+        return Preset(pair("А${from}Б") + ", " + pair("Дом"), pair("${from}Ёж$from"), program.code, program)
+    }
+
+    /** Восстанавливаем действие из локального правила, без разбора сохранённого исходника. */
+    fun textProgram(spec: StringExamples.Spec): ExampleSearch.Program? {
+        if (ExampleSearch.requested(spec.goal, true)) return StringSearch.find(spec.examples).program
+        val preset = basic(spec.goal) ?: return null
+        return preset.text.takeIf { spec.prompt == "${spec.goal}\nПримеры: ${preset.shown}" }
+    }
+
     private fun basic(goal: String): Preset? {
         val folded = goal.lowercase().replace('ё', 'е')
         if (folded.any { !it.isLetter() && it !in " ,.!-" }) return null
+        substitution(folded)?.let { return it }
         val words = token.findAll(folded).map { it.value }.filterNot { it in framing }.toList()
         if (words.count { it in doubling } == 1 &&
             words.all { it in doubling || it in setOf("число", "числа", "целое", "целого") }) {
@@ -57,13 +83,14 @@ internal object FirstDraft {
         if (change) allowed.addAll(convert + setOf("нижний", "верхний", "регистр"))
         if (cut && change) allowed.add("и")
         if (words.any { it !in allowed }) return null
-        val head = "fun transform(text: String): String = text"
+        val program = StringSearch.basic(cut, lower, upper)
+        fun text(shown: String, held: String) = Preset(shown, held, program.code, program)
         return when {
-            cut && lower -> Preset("« Ёж » → «ёж», «А Б» → «а б»", "« ЛЁН » → «лён»", "$head.trim().lowercase()")
-            cut && upper -> Preset("« Ёж » → «ЁЖ», «а б» → «А Б»", "« лён » → «ЛЁН»", "$head.trim().uppercase()")
-            cut -> Preset("« Ёж » → «Ёж», «а б» → «а б»", "« ЛЁН » → «ЛЁН»", "$head.trim()")
-            lower -> Preset("« Ёж » → « ёж »", "«ЛЁН» → «лён»", "$head.lowercase()")
-            else -> Preset("« Ёж » → « ЁЖ »", "«лён» → «ЛЁН»", "$head.uppercase()")
+            cut && lower -> text("« Ёж » → «ёж», «А Б» → «а б»", "« ЛЁН » → «лён»")
+            cut && upper -> text("« Ёж » → «ЁЖ», «а б» → «А Б»", "« лён » → «ЛЁН»")
+            cut -> text("« Ёж » → «Ёж», «а б» → «а б»", "« ЛЁН » → «ЛЁН»")
+            lower -> text("« Ёж » → « ёж »", "«ЛЁН» → «лён»")
+            else -> text("« Ёж » → « ЁЖ »", "«лён» → «ЛЁН»")
         }
     }
 }
