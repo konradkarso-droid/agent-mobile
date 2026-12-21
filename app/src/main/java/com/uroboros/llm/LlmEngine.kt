@@ -6,6 +6,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.dark.gguf_lib.GGMLEngine
 import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.safety.DeviceSafetyWatchdog
+import com.uroboros.safety.HomeEvents
 import com.uroboros.safety.SafetyZone
 import com.uroboros.memory.RecordChunks
 import com.uroboros.memory.nav.Razvilka
@@ -344,10 +345,13 @@ class LlmEngine(
      * Чего не умеет: причина одна, а совпасть их может две (опасная зона и
      * истёкший потолок разом). Записывается та, что проверена раньше.
      */
-    private fun recordGenerationEnd(reason: GenerationEnd) {
+    private fun recordGenerationEnd(reason: GenerationEnd, sample: Long = 0L) {
         val first = generationEnd.compareAndSet(GenerationEnd.RUNNING, reason)
         if (first && (reason == GenerationEnd.WATCHDOG_CRITICAL || reason == GenerationEnd.WATCHDOG_TIMEOUT)) {
-            runCatching { onWatchdogCut?.invoke(reason == GenerationEnd.WATCHDOG_CRITICAL) }
+            runCatching {
+                val cut = HomeEvents.snapshot(sample, watchdog.power.value)
+                onWatchdogCut?.invoke(reason == GenerationEnd.WATCHDOG_CRITICAL, cut)
+            }
         }
     }
 
@@ -358,7 +362,7 @@ class LlmEngine(
      * Сбой записи прогону не мешает.
      */
     @Volatile
-    var onWatchdogCut: ((byHeat: Boolean) -> Unit)? = null
+    var onWatchdogCut: ((byHeat: Boolean, cut: HomeEvents.Cut) -> Unit)? = null
 
     /**
      * Сколько событий барьер пропустил наружу за последний прогон.
@@ -2191,8 +2195,8 @@ class LlmEngine(
      * пользователя. Многоходовость понадобится журналу разговора; здесь она
      * появилась раньше срока, потому что дисковый кэш живёт только в ней.
      */
-    fun generateFlow(prompt: String, maxTokens: Int = 512): Flow<GenerationEvent> =
-        guardedFlow(singleUserMessage(prompt), maxTokens, conversation = false)
+    fun generateFlow(prompt: String, maxTokens: Int = 512, work: HomeEvents.Work? = null): Flow<GenerationEvent> =
+        guardedFlow(singleUserMessage(prompt), maxTokens, conversation = false, work = work)
 
     /**
      * Тот же прогон, но запросом идёт вся лента разговора, а не одна
@@ -2230,9 +2234,11 @@ class LlmEngine(
          * границе (`gguf_lib.cpp`, «СНИМОК ЛЕНТЫ»). null — не снимать.
          */
         stableMessages: Int? = null,
+        work: HomeEvents.Work = HomeEvents.Work.SCREEN,
     ): Flow<GenerationEvent> = guardedFlow(
         conversationMessages(messages),
         maxTokens,
+        work = work,
         dryAgainst = dryAgainst,
         recall = recall,
         liveRead = liveRead,
@@ -2287,7 +2293,7 @@ class LlmEngine(
         require(messages.firstOrNull()?.first != "system") { "ход чата не несёт своего системного первым: стену ставит движок" }
         return guardedFlow(
             conversationMessages(messages), maxTokens, conversation = false, talk = true,
-            dryAgainst = dryAgainst, stableMessages = stableMessages, chat = chat,
+            dryAgainst = dryAgainst, stableMessages = stableMessages, chat = chat, work = HomeEvents.Work.TELEGRAM,
         )
     }
 
@@ -2303,6 +2309,7 @@ class LlmEngine(
     private fun guardedFlow(
         messagesJson: String,
         maxTokens: Int,
+        work: HomeEvents.Work?,
         /** Запрос — лента экрана: от этого флага зависят точка разговора и ожидающая стена ([stateIsConversation]). */
         conversation: Boolean,
         /**
@@ -2432,9 +2439,11 @@ class LlmEngine(
                 barrierClockTicks.incrementAndGet()
                 val tickAtMs = System.currentTimeMillis()
                 noteBarrierCheck(tickAtMs)
-                val reason = barrierStopReason(watchdog.zone.value)
+                // Даже часовой ждущего запроса видит того, кто уже получил движок.
+                val sample = engine.computeSample()
+                val reason = barrierStopReason(watchdog.zone.value, sample ushr 8)
                 if (reason != null) {
-                    recordGenerationEnd(reason)
+                    recordGenerationEnd(reason, sample)
                     barrierStopAtMs.compareAndSet(0L, tickAtMs)
                     barrierClockStops.incrementAndGet()
                     // Повторяется на каждом тике, как и в событийной ветке:
@@ -2449,7 +2458,7 @@ class LlmEngine(
         // бы модель «занятой» навсегда — агент никогда бы не уснул.
         activity.begin()
         try {
-            engine.generateMultiTurnFlow(messagesJson, maxTokens).collect { event ->
+            engine.generateMultiTurnFlow(messagesJson, maxTokens, work?.code ?: 0).collect { event ->
                 // Отрезок без проверки считается ПЕРВЫМ делом и на КАЖДОМ
                 // событии, включая те, что ветка обрыва ниже отбросит:
                 // проверка на них всё равно состоялась.
@@ -2458,10 +2467,11 @@ class LlmEngine(
                 noteBarrierCheck(System.currentTimeMillis())
 
                 val zone = watchdog.zone.value
-                val stopReason = barrierStopReason(zone)
+                val sample = engine.computeSample()
+                val stopReason = barrierStopReason(zone, sample ushr 8)
 
                 if (stopReason != null) {
-                    recordGenerationEnd(stopReason)
+                    recordGenerationEnd(stopReason, sample)
                     // Момент ставится один раз, первым срабатыванием: ветка
                     // повторяется на каждом следующем событии, и без этого
                     // условия отсчёт начинался бы заново с последнего.

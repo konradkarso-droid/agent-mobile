@@ -20,8 +20,8 @@ class HomeEventStore(context: Context) {
         HomeEvents.withZone(load(), zone, power, at)?.let(::save)
     }
 
-    fun onCut(byHeat: Boolean, at: Long) = synchronized(LOCK) {
-        save(HomeEvents.withCut(load(), byHeat, at))
+    fun onCut(byHeat: Boolean, at: Long, cut: HomeEvents.Cut? = null) = synchronized(LOCK) {
+        save(HomeEvents.withCut(load(), byHeat, at, cut))
     }
 
     /** До какого времени события рассказаны (HomeEvents, «РАССКАЗ»); null — ни разу. */

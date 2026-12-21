@@ -465,7 +465,9 @@ static struct {
     // держит нынешняя работа, 0 — никакая; сколько последняя работа ждала
     // замка, -1 — работы ещё не было. Атомарные: потолок сторожа и прибор
     // читают их без gen_mutex (nativeComputeHeldMs, nativeLastHoldWaitMs).
-    std::atomic<int64_t> hold_since_ms{0};
+    // Замок может сменить владельца между двумя чтениями. Начало и код
+    // работы публикуем одним числом, младший байт отведён для кода.
+    std::atomic<int64_t> hold_stamp{0};
     std::atomic<int64_t> hold_wait_ms{-1};
 
     int                      n_past = 0;
@@ -566,16 +568,16 @@ static int64_t boottime_ms() {
 
 struct GenHold {
     std::unique_lock<std::mutex> lock;
-    GenHold() {
+    explicit GenHold(int work = 0) {
         const int64_t asked = boottime_ms();
         lock = std::unique_lock<std::mutex>(g_state.gen_mutex);
         const int64_t got = boottime_ms();
         g_state.hold_wait_ms.store(got - asked);
-        g_state.hold_since_ms.store(got);
+        g_state.hold_stamp.store((got << 8) | (work & 255));
     }
     // Отметка снимается раньше, чем замок отпускается (поле lock разрушается
     // после тела деструктора): следующая работа ставит свою, а не видит чужую.
-    ~GenHold() { g_state.hold_since_ms.store(0); }
+    ~GenHold() { g_state.hold_stamp.store(0); }
     GenHold(const GenHold &) = delete;
     GenHold & operator=(const GenHold &) = delete;
 };
@@ -2854,9 +2856,9 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGetFirstStepReport(JNIEnv * env, job
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGenerateStreamMultiTurn(
-        JNIEnv * env, jobject, jstring jmessagesJson, jint maxTokens, jobject callback) {
+        JNIEnv * env, jobject, jstring jmessagesJson, jint maxTokens, jobject callback, jint work) {
 
-    GenHold hold;
+    GenHold hold(work);
     g_state.last_first_step = "до первого шага не дошло";
     // Задание живого отвода забирается первым делом: генерация может кончиться
     // раньше обсчёта, а оставленное задание взвелось бы на чужой запрос.
@@ -3846,7 +3848,7 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeReadLayerMean(
     bool stopped = false;
     const auto stop = [&]() {
         if (stopped) return true;
-        const jlong elapsed = boottime_ms() - g_state.hold_since_ms.load();
+        const jlong elapsed = boottime_ms() - (g_state.hold_stamp.load() >> 8);
         stopped = env->CallBooleanMethod(guard, check, elapsed) || env->ExceptionCheck();
         return stopped;
     };
@@ -4302,14 +4304,23 @@ Java_com_dark_gguf_1lib_GGUFNativeLib_nativeGetGenerationThreads(JNIEnv *, jobje
     return (jint)g_state.gen_threads_applied.load();
 }
 
-// Сколько мс замок держит нынешняя работа модели (GenHold); 0 — модель не
-// работает. Без gen_mutex: его держит та самая работа, о которой вопрос.
+// Время работы GenHold в мс и код из младшего байта. Ноль при простое.
+// Без gen_mutex: его держит та самая работа, о которой вопрос.
+static int64_t compute_sample() {
+    const int64_t stamp = g_state.hold_stamp.load();
+    if (stamp == 0) return 0;
+    const int64_t held = boottime_ms() - (stamp >> 8);
+    return ((held > 0 ? held : 0) << 8) | (stamp & 255);
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_dark_gguf_1lib_GGUFNativeLib_nativeComputeHeldMs(JNIEnv *, jobject) {
-    const int64_t since = g_state.hold_since_ms.load();
-    if (since == 0) return 0;
-    const int64_t held = boottime_ms() - since;
-    return (jlong)(held > 0 ? held : 0);
+    return compute_sample() >> 8;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_dark_gguf_1lib_GGUFNativeLib_nativeComputeSample(JNIEnv *, jobject) {
+    return compute_sample();
 }
 
 // Сколько мс последняя работа модели ждала замка (GenHold); -1 — работы ещё

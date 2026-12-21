@@ -6,6 +6,7 @@ import com.uroboros.llm.LlmEngine
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
+import com.uroboros.safety.HomeEvents.Work
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -85,7 +86,7 @@ object MirrorStep {
         currentCoroutineContext().ensureActive()
         whyNot()?.let { return Mirror.silentOutcome(it) }
         val answer = try {
-            EngineJudgeLlm(engine, ANSWER_TOKENS).answer(Mirror.SYSTEM, request.text)
+            EngineJudgeLlm(engine, ANSWER_TOKENS, Work.MIRROR).answer(Mirror.SYSTEM, request.text)
         } catch (broken: JudgeGenerationException) {
             return failed("модель не ответила: ${broken.message ?: "без пояснения"}")
         }

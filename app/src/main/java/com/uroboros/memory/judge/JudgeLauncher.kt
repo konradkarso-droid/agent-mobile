@@ -7,6 +7,7 @@ import com.uroboros.llm.LlmEngine
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.StickerDao
+import com.uroboros.safety.HomeEvents.Work
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -166,7 +167,7 @@ class JudgeLauncher(
      * (эталон, счёт прочитанного) и отпечаток, зависящий от модели.
      */
     private suspend fun run(modelIdentity: String): JudgeRun = JudgeRun(
-        engine::withDeterministicSampling, stickers, verdicts, EngineJudgeLlm(engine), timeouts,
+        engine::withDeterministicSampling, stickers, verdicts, EngineJudgeLlm(engine, work = Work.JUDGE), timeouts,
         DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean),
         ownerKey = ownerKey,
     )
