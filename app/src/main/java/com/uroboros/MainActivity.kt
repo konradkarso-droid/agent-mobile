@@ -4060,6 +4060,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ownerSearch(text: String) = SearchCommand.fromOwnerWords(
+        text, journal.recentWebQuery, refreshOffered = SearchIntent.recent(journal.refreshOfferedAt),
+    )
+
     private fun submitWebSearch(command: SearchCommand, question: String) {
         val progress = when (command) {
             is SearchCommand.Find -> "Ищу в интернете…"
@@ -4081,7 +4085,8 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             processObjects.search.fromApp(command, ownerPresent) { reply ->
-                feed.finishWebTurn(turn, reply.chatText, reply.sourceUrls)
+                val offeredAt = if (reply.offersRefresh) System.nanoTime() else null
+                feed.finishWebTurn(turn, reply.chatText, reply.sourceUrls, offeredAt)
             }
         }
     }
@@ -5529,7 +5534,7 @@ class MainActivity : AppCompatActivity() {
         binding.buttonSend.isEnabled = (processObjects.forge.dialogue.active && phrase.isNotBlank()) ||
             documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
             processObjects.tasks.accepts(phrase) ||
-            SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
+            ownerSearch(phrase) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null)) ||
             (promiseQuestion != null && DeskInitiative.resolution(phrase) != null)
     }
@@ -6378,7 +6383,7 @@ class MainActivity : AppCompatActivity() {
                 backToConversation()
                 return@setOnClickListener
             }
-            val searchCommand = if (document == null) SearchCommand.fromOwnerWords(userText, journal.recentWebQuery) else null
+            val searchCommand = if (document == null) ownerSearch(userText) else null
             searchCommand?.let { command ->
                 submitWebSearch(command, userText)
                 if (command !is SearchCommand.Find || command.query.length <= MAX_QUERY_LENGTH) {

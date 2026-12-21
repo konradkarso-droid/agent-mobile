@@ -215,6 +215,7 @@ class ConversationJournal {
         val sourceUrls: List<String> = emptyList(),
         val searchQuery: String? = null,
         val taskId: String? = null,
+        val refreshOfferedAt: Long? = null,
     ) : ScreenTurn
 
     data class DocumentReply(
@@ -232,8 +233,10 @@ class ConversationJournal {
     private val _screenTurns = MutableStateFlow<List<ScreenTurn>>(emptyList())
     val screenTurns = _screenTurns.asStateFlow()
     val pendingWeb: Web? get() = _screenTurns.value.filterIsInstance<Web>().lastOrNull { it.answer == null }
-    val recentWebQuery: String? get() = (_screenTurns.value.lastOrNull() as? Web)
-        ?.takeIf { it.afterTurn == turns.size && it.answer != null }?.searchQuery
+    private val recentWeb: Web? get() = (_screenTurns.value.lastOrNull() as? Web)
+        ?.takeIf { it.afterTurn == turns.size && it.answer != null }
+    val recentWebQuery: String? get() = recentWeb?.searchQuery
+    val refreshOfferedAt: Long? get() = recentWeb?.refreshOfferedAt
 
 
     /**
@@ -333,9 +336,9 @@ class ConversationJournal {
         return turn
     }
 
-    fun finishWebTurn(turn: Web, answer: String, sourceUrls: List<String>) {
+    fun finishWebTurn(turn: Web, answer: String, sourceUrls: List<String>, refreshOfferedAt: Long? = null) {
         _screenTurns.value = _screenTurns.value.map {
-            if (it === turn) turn.copy(answer = answer, sourceUrls = sourceUrls) else it
+            if (it === turn) turn.copy(answer = answer, sourceUrls = sourceUrls, refreshOfferedAt = refreshOfferedAt) else it
         }
     }
 

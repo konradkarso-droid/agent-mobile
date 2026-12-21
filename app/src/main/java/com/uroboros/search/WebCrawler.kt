@@ -165,7 +165,7 @@ internal data class CrawlReport(
 
 private const val DAY = 24 * 60 * 60_000L
 private const val RETRY = 5 * 60_000L
-private const val CRAWL_ATTEMPTS = 16
+internal const val CRAWL_ATTEMPTS = 16
 private const val FEED_CHECK_INTERVAL = 6 * 60 * 60_000L
 private const val FEED_TARGET_LIMIT = 6
 private const val NEWS_FEED_MAX_AGE = 20 * 60_000L

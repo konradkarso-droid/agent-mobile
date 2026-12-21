@@ -359,8 +359,8 @@ object ChatLink {
         val command = SearchCommand.parse(ownerRaw, me.username)
             ?: if (!taskWords && isSearchOwner(app, m)) {
                 val prior = lastWebReply?.topicFor(me.id, m.chatId, m.messageId, m.replyToMessageId, System.nanoTime())
-                if (prior != null) loadCuriosityLexicon(app)
-                SearchCommand.fromOwnerWords(ownerRaw, prior)
+                if (prior?.query != null) loadCuriosityLexicon(app)
+                SearchCommand.fromOwnerWords(ownerRaw, prior?.query, refreshOffered = prior != null && prior.query == null)
             } else null
         if (command != null && repositoryUrl == null) {
             searchCommand(app, m, me, command)
@@ -528,8 +528,11 @@ object ChatLink {
                     )
                     sent.failure?.let { GateLink.note("Веб-поиск: ответ не отправлен — $it") }
                     val replyId = sent.messageId
-                    if (sent.failure == null && replyId != null && command is SearchCommand.Find) {
-                        lastWebReply = SearchIntent.RecentReply(bot.id, m.chatId, replyId, command.query, System.nanoTime())
+                    if (sent.failure == null && replyId != null) {
+                        val query = (command as? SearchCommand.Find)?.query
+                        lastWebReply = if (query != null || reply.offersRefresh) {
+                            SearchIntent.RecentReply(bot.id, m.chatId, replyId, query, System.nanoTime())
+                        } else null
                     }
                 }
             } catch (cancelled: CancellationException) {
