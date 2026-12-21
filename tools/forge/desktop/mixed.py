@@ -150,6 +150,10 @@ def attempt(boundary, snapshot, examples):
     path = target["path"]
     info = dict(language=language, witness=witness + 1, before=before)
     replacement = mixed_repair.propose(language, target["name"], sources[path], visible)
+    if isinstance(replacement, mixed_repair.Question):
+        # Только открытый вход. До уточнения не исполняем ни один из вариантов.
+        return dict(status="stopped", reason="needs_example",
+                    question=dict(inputs=[replacement.value], output=spec["output"]), **info)
     if replacement is None:
         return dict(status="stopped", reason="no_unique_edit", **info)
     updated = {**sources, path: replacement}

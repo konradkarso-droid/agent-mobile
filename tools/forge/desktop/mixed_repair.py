@@ -1,5 +1,6 @@
 """Одна замена выражения по открытым примерам. Нет чтения проекта, контроля и вызовов модели."""
 
+from dataclasses import dataclass
 import json
 import re
 
@@ -25,6 +26,11 @@ def locate(examples, answers):
     return wrong
 
 
+@dataclass(frozen=True)
+class Question:
+    value: str
+
+
 def frame(examples):
     # В ответе для самого длинного входа проверяем все вхождения, в том числе перекрывающиеся.
     if len(examples) < 2:
@@ -39,7 +45,13 @@ def frame(examples):
         left, right = answer[:pos], answer[pos + len(anchor):]
         if all(left + value + right == expected for (value,), expected in examples):
             if result is not None:
-                return None
+                # При двух разных позициях вставки более ранняя позиция даёт
+                # первый знак аргумента, а у поздней там ещё исходный текст.
+                # Меняем первый знак. Это различает сразу все допустимые позиции.
+                # Оставляем место для новой пары в контракте из 16 примеров.
+                if len(examples) >= 16:
+                    return None
+                return Question("y" if anchor.startswith("x") else "x")
             result = left, right
     return result
 
@@ -84,8 +96,8 @@ def propose(language, name, source, examples):
         if type(examples[0][1]) is not str:
             return None
         parts = frame(examples)
-        if parts is None:
-            return None
+        if parts is None or isinstance(parts, Question):
+            return parts
         expression = template(language, arg, *parts)
     start, end = match.span("body")
     updated = (code[:start] + expression + code[end:]).encode()
