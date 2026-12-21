@@ -127,6 +127,13 @@ def empty_priority(tag):
     return int(arg) if nonempty == arg and yes != no else None
 
 
+def comparison(tag):
+    op, left, right = tag.split(":")
+    if op not in ("eq", "ne") or (left, right) not in (("0", "1"), ("0", "empty"), ("1", "empty")):
+        raise ValueError("Повреждённое описание сравнения")
+    return op == "eq", int(left), None if right == "empty" else int(right)
+
+
 def parse_results(raw, paths, *, choices=False):
     # На каждый вход обязателен заголовок и ровно заявленное число функций.
     rows = iter(raw.decode("ascii").splitlines())
@@ -149,11 +156,14 @@ def parse_results(raw, paths, *, choices=False):
                 raise ValueError("Повреждённая сигнатура")
             fn = dict(line=int(line), name=name, parameters=int(params), signature=signature)
             if tag != "-":
-                if signature != ["text", "text", "text"]:
+                if signature == ["text", "text", "boolean"]:
+                    fn["comparison"] = comparison(tag)
+                elif signature == ["text", "text", "text"]:
+                    priority = empty_priority(tag)
+                    if priority is not None:
+                        fn["priority"] = priority
+                else:
                     raise ValueError("Условие не соответствует типам функции")
-                priority = empty_priority(tag)
-                if priority is not None:
-                    fn["priority"] = priority
             functions.append(fn)
         result[path] = dict(status="syntax_error" if errors else "parsed", functions=functions)
     if next(rows, None) is not None:
@@ -247,9 +257,13 @@ def inspect_snapshot(project, files, snapshot, spec, *, choices=False):
         for fn in entry.get("functions", []):
             del fn["signature"]
             priority = fn.pop("priority", None)
-            if (priority is not None and result["status"] == "declarations_match"
-                    and entry["path"] == spec[lang]["path"] and fn["name"] == spec[lang]["name"]):
-                result.setdefault("priorities", {})[lang] = priority
+            predicate = fn.pop("comparison", None)
+            if (result["status"] == "declarations_match" and entry["path"] == spec[lang]["path"]
+                    and fn["name"] == spec[lang]["name"]):
+                if priority is not None:
+                    result.setdefault("priorities", {})[lang] = priority
+                if predicate is not None:
+                    result.setdefault("comparisons", {})[lang] = predicate
     return result
 
 

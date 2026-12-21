@@ -201,7 +201,7 @@ def attempt(boundary, snapshot, examples, check_empty=False):
 def check(root, manifest, contract, controls, *, repair=False):
     snapshot = project.read_snapshot(manifest, contract)
     spec = snapshot[-1]
-    choices = repair and spec["inputs"] == ["text", "text"] and spec["output"] == "text"
+    choices = repair and spec["inputs"] == ["text", "text"]
     inspection = project.inspect_snapshot(*snapshot, choices=choices)
     if inspection["status"] != "declarations_match":
         return dict(status="precondition", reason=inspection["status"])
@@ -215,7 +215,7 @@ def check(root, manifest, contract, controls, *, repair=False):
     sources = snapshot[2]
     if repair:
         priorities = inspection.get("priorities", {})
-        early = mixed_repair.early_question(spec, sources, priorities)
+        early = mixed_repair.early_question(spec, sources, priorities, inspection.get("comparisons"))
         if early is not None:
             result = dict(status="stopped", reason="needs_example", basis="source",
                           question=early.report(spec["output"]))

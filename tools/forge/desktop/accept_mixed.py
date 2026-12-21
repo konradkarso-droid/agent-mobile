@@ -183,6 +183,41 @@ class BehaviorTest(unittest.TestCase):
                     hidden=[[["Ю", ""], ""]])
         self.assertEqual(self.repair("stopped")["reason"], "both_failed")
 
+    def test_measure_predicate_spelling(self):
+        # Отличие между прогонами только в доступности подсказки из дерева.
+        inspect = project.inspect_snapshot
+
+        def without_comparison(*args, **kwargs):
+            result = inspect(*args, **kwargs)
+            result.pop("comparisons", None)
+            return result
+
+        for language, py, kt in (
+            ("python", "False", "!((b)!=(a))"),
+            ("kotlin", "not ((b)!=(a))", "false"),
+        ):
+            reports = []
+            for enabled in (False, True):
+                visible = [[["К", "К"], True]]
+                self.change("def greet(a: str, b: str) -> bool:\n    return " + py,
+                            "fun greet(a: String, b: String): Boolean = " + kt,
+                            dict(inputs=["text", "text"], output="boolean", examples=visible),
+                            [[["", "Й"], False], [["", ""], True]])
+                with patch.object(project, "inspect_snapshot", side_effect=inspect if enabled else without_comparison), \
+                        patch.object(mixed, "execute", wraps=mixed.execute) as calls:
+                    question = self.repair("stopped")
+                    self.assertEqual(question["basis"], "source" if enabled else "observed")
+                    self.assertEqual(question["question"], dict(inputs=["x", "y"], output="boolean"))
+                    self.assertEqual(calls.call_count, 0 if enabled else 2)
+                    self.change(spec_changes=dict(examples=visible + [[["x", "y"], False]]))
+                    reports.append(self.repair("passed"))
+                kotlin = sum(c.args[1] == "kotlin" for c in calls.call_args_list)
+                self.assertEqual((calls.call_count, kotlin), (4, 2) if enabled else (6, 3))
+                self.assertEqual(reports[-1]["language"], language)
+                print(f"comparison repair={language} tree={enabled} launches={calls.call_count} kotlin={kotlin}",
+                      flush=True)
+            self.assertEqual(reports[0], reports[1])
+
     def test_equivalent_conditions_use_one_early_question(self):
         # В обоих случаях проверяем одно правило, меняются язык и запись условия.
         for lang, py, kt in (
