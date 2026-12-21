@@ -9,6 +9,72 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class GateBotApiTest {
+    private val me = GateBotApi.Me(42, "Alex_bot")
+    private val file = GateBotApi.Doc("id", 100, "test.docx")
+    private val direct = GateBotApi.Message(7, true, 7, "ivan", null, false, 1, file, chatType = "private")
+    private val group = direct.copy(chatId = -12, privateChat = false, chatType = "supergroup")
+    private fun allowed(m: GateBotApi.Message, owner: Long? = 7L) =
+        GateBotApi.attachmentRefusal(m, me, owner) == null
+
+    @Test fun onlyOwnerCanSendPrivateAttachmentsIncludingSmallPackets() {
+        for (m in listOf(direct, direct.copy(doc = file.copy(name = null)), direct.copy(doc = null, voice = file),
+            direct.copy(doc = null, audio = file))) {
+            assertTrue(allowed(m))
+            assertFalse(allowed(m, null))
+            assertFalse(allowed(m.copy(replyToFromId = me.id, replyToMessageId = 8), 8))
+            assertFalse(allowed(m.copy(fromId = 8)))
+            assertFalse(allowed(m.copy(chatId = 8)))
+            assertFalse(allowed(m.copy(fromIsBot = true)))
+        }
+    }
+
+    @Test fun groupNeedsCurrentReplyEvenForOwnerAndNotTopicRoot() {
+        for (m in listOf(group, group.copy(chatType = "group", doc = null, voice = file),
+            group.copy(doc = null, audio = file))) {
+            assertFalse(allowed(m))
+            assertFalse(allowed(m.copy(text = "Саша, посмотри @Alex_bot")))
+            val reply = m.copy(fromId = 9, replyToFromId = me.id, replyToMessageId = 3)
+            assertTrue(allowed(reply))
+            assertFalse(allowed(reply.copy(replyToFromId = 9)))
+            assertFalse(allowed(reply.copy(replyToTopicRoot = true)))
+            assertFalse(allowed(reply.copy(topicMessage = true, threadId = 3)))
+            assertFalse(allowed(reply.copy(edited = true)))
+            assertFalse(allowed(reply.copy(forwarded = true)))
+            assertFalse(allowed(reply.copy(senderChatId = -12)))
+            assertFalse(allowed(reply.copy(chatType = "channel")))
+            assertFalse(allowed(reply.copy(fromId = null)))
+        }
+    }
+
+    @Test fun parsedCaptionMustMentionThisAccountWithValidOffsets() {
+        val raw = """[{"update_id":1,"message":{"chat":{"id":-1,"type":"group"},"from":{"id":9},
+            "caption":"📎 @ALEX_BOT посмотри","caption_entities":[{"type":"mention","offset":3,"length":9}],
+            "document":{"file_id":"x","file_name":"a.txt"}}}]"""
+        val m = GateBotApi.updates(TgJson.parse(raw)).single().message!!
+        assertTrue(allowed(m))
+        assertFalse(allowed(m.copy(text = "📎 @ALEK_BOT посмотри")))
+        assertFalse(allowed(m.copy(entities = listOf(GateBotApi.Entity("mention", 3, Int.MAX_VALUE)))))
+        assertFalse(allowed(m.copy(entities = listOf(GateBotApi.Entity("mention", -1, 9)))))
+        val linked = m.copy(text = "Саша", entities = listOf(GateBotApi.Entity("text_mention", 0, 4, me.id)))
+        assertTrue(allowed(linked))
+        assertFalse(allowed(linked.copy(entities = listOf(GateBotApi.Entity("text_mention", 0, 4, 9)))))
+    }
+
+
+    @Test fun firstBotContactDoesNotDependOnFilenameOrOrdinaryChatPermission() {
+        val packet = direct.copy(fromIsBot = true, doc = file.copy(name = "unknown.bin"))
+        assertTrue(GateBotApi.needsFile(packet))
+        assertFalse(allowed(packet))
+        assertTrue(GateBotApi.needsFile(packet.copy(doc = file.copy(name = null, size = null))))
+        assertTrue(GateBotApi.needsFile(packet.copy(doc = file.copy(size = 12288))))
+        assertFalse(GateBotApi.needsFile(packet.copy(doc = file.copy(size = 12289))))
+        assertFalse(GateBotApi.needsFile(packet.copy(doc = file.copy(size = 1820084))))
+        assertFalse(GateBotApi.needsFile(packet.copy(forwarded = true)))
+        assertFalse(GateBotApi.needsFile(packet.copy(chatId = 8)))
+        assertFalse(GateBotApi.needsFile(group.copy(fromIsBot = true)))
+        assertFalse(GateBotApi.needsFile(direct.copy(doc = file.copy(name = "kartochka.txt"))))
+        assertTrue(GateTelegram.incoming(packet.toTg("обычный текст".toByteArray())) is GateTelegram.Incoming.NotGate)
+    }
 
     private val token = "123456789:AAH-abcdefghijklmnopqrstuvwxyz_0123"
 
