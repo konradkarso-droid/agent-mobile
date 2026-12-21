@@ -113,7 +113,7 @@ def template(language, arg, left, right):
     return '"' + literal(left) + "${" + arg + "}" + literal(right) + '"'
 
 
-def propose(language, name, source, examples):
+def _expression(language, name, source, examples):
     if not examples or len(examples) > 16:
         return None
     arity = len(examples[0][0])
@@ -132,15 +132,88 @@ def propose(language, name, source, examples):
     if any(len(row) != arity or type(answer) is not kind for row, answer in examples):
         return None
     if arity == 2:
-        if arg == match["other"]:
+        if arg == match["other"] or any(type(v) is not str for row, _ in examples for v in row):
             return None
+    elif any(type(row[0]) is not kind for row, _ in examples):
+        return None
+    return match
+
+
+def question(spec):
+    """Какого примера не хватает самим требованиям, независимо от исходников."""
+    if spec["inputs"] == ["text", "text"]:
+        choice = pair(spec["examples"])
+    elif spec["inputs"] == ["text"] and spec["output"] == "text":
+        choice = frame(spec["examples"])
+    else:
+        return None
+    return choice if isinstance(choice, Question) else None
+
+
+def _agrees(language, match, examples):
+    """Сверка с закрытым набором форм. Неизвестная форма требует обычного запуска."""
+    body, arg = match["body"], match["arg"]
+    kind = type(examples[0][1])
+    if kind is bool:
+        for value in (True, False):
+            if body == (str(value) if language == "python" else str(value).lower()):
+                return all(expected == value for _, expected in examples)
+    else:
+        # Только буквальная строка без экранирования и интерполяции.
+        literal = re.fullmatch(r'"([^"\\$]*)"', body)
+        if literal:
+            return all(expected == literal[1] for _, expected in examples)
+
+    if len(examples[0][0]) == 2:
+        for pattern, rule in _RULES[kind]:
+            if body == pattern.format(arg, match["other"]):
+                return all(rule(*row) == expected for row, expected in examples)
+        return None
+
+    if body == arg:
+        return all(value == expected for (value,), expected in examples)
+    # Не интерпретируем выражения. Допускаем одну вставку имени между простыми строками.
+    if language == "python":
+        insertion = re.fullmatch(r'f"([^"\\{}]*)\{' + arg + r'\}([^"\\{}]*)"', body)
+    else:
+        # Без скобок допускаем только вставку в конце, чтобы не захватить часть имени.
+        insertion = (re.fullmatch(r'"([^"\\$]*)\$\{' + arg + r'\}([^"\\$]*)"', body)
+                     or re.fullmatch(r'"([^"\\$]*)\$' + arg + r'()"', body))
+    if insertion:
+        return all(insertion[1] + value + insertion[2] == expected for (value,), expected in examples)
+    return None
+
+
+def early_question(spec, sources):
+    """Только открытые пары. Право задать вопрос не даёт права выдать исправление."""
+    candidate = question(spec)
+    if candidate is None:
+        return None
+    examples = spec["examples"]
+    agreements = []
+    for language in ("kotlin", "python"):
+        target = spec[language]
+        match = _expression(language, target["name"], sources[target["path"]], examples)
+        if match is None:
+            return None
+        agrees = _agrees(language, match, examples)
+        if agrees is None:
+            return None
+        agreements.append(agrees)
+    return candidate if sum(agreements) == 1 else None
+
+
+def propose(language, name, source, examples):
+    match = _expression(language, name, source, examples)
+    if match is None:
+        return None
+    arg = match["arg"]
+    if len(examples[0][0]) == 2:
         pattern = pair(examples)
         if pattern is None or isinstance(pattern, Question):
             return pattern
         expression = pattern.format(arg, match["other"])
-    elif any(type(row[0]) is not kind for row, _ in examples):
-        return None
-    elif kind is bool:
+    elif type(examples[0][1]) is bool:
         invert = {value != expected for (value,), expected in examples}
         if len(invert) != 1:
             return None
@@ -150,6 +223,7 @@ def propose(language, name, source, examples):
         if parts is None or isinstance(parts, Question):
             return parts
         expression = template(language, arg, *parts)
+    code = match.string
     start, end = match.span("body")
     updated = (code[:start] + expression + code[end:]).encode()
     return updated if updated != source and len(updated) <= 8192 else None

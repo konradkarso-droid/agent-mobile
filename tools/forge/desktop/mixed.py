@@ -56,15 +56,10 @@ def clarify(manifest, contract):
         return dict(status="stale")
     visible = spec["examples"]
     limits(spec, sources, visible)
-    if spec["inputs"] == ["text", "text"]:
-        choice = mixed_repair.pair(visible)
-    elif spec["inputs"] == ["text"] and spec["output"] == "text":
-        choice = mixed_repair.frame(visible)
-    else:
-        choice = None
+    choice = mixed_repair.question(spec)
     if snapshot != project.read_snapshot(manifest, contract):
         return dict(status="stale")
-    if isinstance(choice, mixed_repair.Question):
+    if choice is not None:
         return dict(status="needs_example", revision=revision,
                     question=dict(inputs=list(choice.inputs), output=spec["output"]))
     return dict(status="no_question", revision=revision)
@@ -180,7 +175,7 @@ def attempt(boundary, snapshot, examples):
     if isinstance(replacement, mixed_repair.Question):
         # Только открытый вход. До уточнения не исполняем ни один из вариантов.
         return dict(status="stopped", reason="needs_example",
-                    question=dict(inputs=list(replacement.inputs), output=spec["output"]), **info)
+                    basis="observed", question=dict(inputs=list(replacement.inputs), output=spec["output"]), **info)
     if replacement is None:
         return dict(status="stopped", reason="no_unique_edit", **info)
     updated = {**sources, path: replacement}
@@ -216,7 +211,12 @@ def check(root, manifest, contract, controls, *, repair=False):
         return dict(status="blocked")
     _, _, sources, spec = snapshot
     if repair:
-        result = attempt(boundary, snapshot, examples)
+        early = mixed_repair.early_question(spec, sources)
+        if early is not None:
+            result = dict(status="stopped", reason="needs_example", basis="source",
+                          question=dict(inputs=list(early.inputs), output=spec["output"]))
+        else:
+            result = attempt(boundary, snapshot, examples)
     else:
         answers = observe(boundary, spec, sources, examples)
         result = answers if "status" in answers else score(examples, answers, len(spec["examples"]))
