@@ -200,7 +200,7 @@ internal object ForgeAdmission {
             require(files.isEmpty() && ForgeRun.LocalOrder.from(id) == null && id != Counterexamples.ORDER) {
                 "Сборка комплекта доступна только для штатных исходников"
             }
-            require(paths.size <= 2 && paths.distinct() == paths && source !in paths && paths.all(path::matches)) {
+            require(paths.size < KotlinModule.MAX_FILES && paths.distinct() == paths && source !in paths && paths.all(path::matches)) {
                 "Неверный список зависимостей"
             }
             require((paths + source).all { "\"$it\":\"L1\"" in pairs }) {
@@ -209,8 +209,11 @@ internal object ForgeAdmission {
         }
         val dependencies = paths.map { name ->
             val text = asset("$id.dep." + name.replace('/', '.'))
-            require(text.isNotBlank() && PromptBudget.fits(text, 8192)) { "Пустая зависимость или больше 8 КиБ: $name" }
+            require(text.isNotBlank() && PromptBudget.fits(text, KotlinModule.PART_BYTES)) { "Пустая зависимость или больше 8 КиБ: $name" }
             Dependency(name, text)
+        }
+        if (dependencies.isNotEmpty()) {
+            require(KotlinModule.fitsBundle(draft, dependencies.map { it.text })) { KotlinModule.SIZE_MESSAGE }
         }
         val linked = check.rename?.let { rename ->
             require(dependencies.isNotEmpty()) { "Укажите зависимости для совместной правки" }

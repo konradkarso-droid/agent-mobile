@@ -282,8 +282,11 @@ internal class StagePlan private constructor(
             return entry.startsWith("fun transform(") && "= finish(" in entry && "prepare(" in entry
         }
 
-        fun module(goal: String): StagePlan? {
-            val parts = IntChain.split(goal) ?: IntChain.parse(goal)?.individual() ?: return null
+        fun module(goal: String, minimumParts: Int = 2): StagePlan? {
+            val groups = IntChain.split(goal) ?: IntChain.parse(goal)?.individual() ?: return null
+            // Если попросили больше файлов, разделяем группы по готовым шагам.
+            // Пустые файлы и фиктивные операции для заполнения не создаём.
+            val parts = if (groups.size < minimumParts) groups.flatMap { it.individual() } else groups
             return StagePlan(parts.map { it.program() }, explicitSteps = true)
         }
 

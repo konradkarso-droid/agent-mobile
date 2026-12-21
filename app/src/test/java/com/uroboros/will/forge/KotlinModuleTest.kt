@@ -44,6 +44,68 @@ class KotlinModuleTest {
         assertTrue(runCatching { entry.exportZip() }.isFailure)
     }
 
+    @Test fun separateByteLimitsForDraftAndCompilation() {
+        val maximum = List(15) { "class Part$it" }
+        assertTrue(KotlinModule.fitsBundle("x", maximum))
+        assertFalse(KotlinModule.fitsBundle("x", maximum + "class Extra"))
+        assertFalse(KotlinModule.fitsBundle("я".repeat(3001), maximum))
+        assertFalse(KotlinModule.fitsBundle("x", listOf("я".repeat(4097))))
+        val parts = List(7) { "я".repeat(4096) } + "x".repeat(2192)
+        assertTrue(KotlinModule.fitsBundle("x".repeat(6000), parts))
+        assertFalse(KotlinModule.fitsBundle("x".repeat(6000), parts + "y"))
+        assertFalse(KotlinModule.fitsBundle("x", listOf(" ")))
+    }
+
+    @Test fun widerModuleCompilesTogetherAndEveryPartIsCheckedOnExport() = runBlocking {
+        val request = goal.replace("Kotlin,", "Kotlin в пяти файлах,")
+        val approved = input(task(request))
+        val module = requireNotNull(approved.module)
+        assertEquals(5, module.files.size)
+        val report = compiler().runArchived(folder.root, approved, { true }) {}
+        assertNull(report.stop)
+        assertEquals(1, report.attempts)
+        assertEquals(1, report.controlMatches)
+        assertEquals(module.files.map { it.second }, calls.single())
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        val archived = mutableMapOf<String, String>()
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            while (true) {
+                val path = zip.nextEntry?.name ?: break
+                if (path.endsWith(".kt")) archived[path.substringAfterLast('/')] = zip.readBytes().decodeToString()
+            }
+        }
+        assertEquals(module.files.toMap(), archived)
+        File(entry.dir, "module-3.kt").appendText(" ")
+        closed(entry)
+    }
+
+    @Test fun sixteenFilesFromConversationInOneAttempt() = runBlocking {
+        val first = "Собери модуль Kotlin в 16 файлах, который удваивает число"
+        val step = ", прибавляет 1"
+        assertNull(KotlinModule.from(first + step.repeat(13)))
+        val request = first + step.repeat(14)
+        val approved = input(task(request))
+        val report = compiler().runArchived(folder.root, approved, { true }) {}
+        assertNull(report.stop)
+        assertEquals(16, calls.single().size)
+        assertEquals(1, report.controlMatches)
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        assertTrue(File(entry.dir, "module-14.kt").delete())
+        closed(entry)
+    }
+
+    @Test fun automaticLayoutRetainsPreviousCompactForm() {
+        val request = "Собери модуль Kotlin, который удваивает число" + ", прибавляет 1".repeat(20)
+        val current = requireNotNull(KotlinModule.from(request))
+        val old = requireNotNull(KotlinModule.from(request, compact = true))
+        assertTrue(current.files.size > 3)
+        assertEquals(3, old.files.size)
+        assertEquals(old.code, current.code)
+        assertNull(KotlinModule.from(goal.replace("Kotlin,", "Kotlin в 17 файлах,")))
+    }
+
     @Test fun conversationToOneCompilationAndExactZip() = runBlocking {
         assertTrue(ChatTaskPlan.forgeBuildRequest(goal))
         assertTrue(ChatTaskPlan.forgeBuildRequest("$goal Примеры: 3 → 14, 0 → 2. Контроль: -7 → -26"))

@@ -14,6 +14,7 @@ import com.uroboros.util.DataSieve
 import com.uroboros.util.EnvironmentNoise
 import com.uroboros.will.forge.ExpenseApk
 import com.uroboros.will.forge.ExpenseProject
+import com.uroboros.will.forge.KotlinModule
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
@@ -44,7 +45,9 @@ class TermuxKotlinCompiler(private val context: Context) {
     suspend fun compile(fragment: String): CompileResult = compileTogether(fragment, emptyList())
 
     internal suspend fun compileTogether(fragment: String, dependencies: List<String>): CompileResult {
-        require(dependencies.size <= 2 && dependencies.all { it.isNotBlank() && it.toByteArray().size <= 8192 })
+        require(dependencies.isEmpty() || KotlinModule.fitsBundle(fragment, dependencies)) {
+            KotlinModule.SIZE_MESSAGE
+        }
         // Дыра №3 (аудит 2026-08-21): проход теперь через GatedAction, а не напрямую
         // через ActionGate — сам вердикт тот же, но каждая проверка (ALLOW и DENY)
         // попадает в action_evidence. Раньше след не писался нигде.
