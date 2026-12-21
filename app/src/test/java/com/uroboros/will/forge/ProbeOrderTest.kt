@@ -71,9 +71,19 @@ class ProbeOrderTest {
         val file = File(entry.dir, "report.json")
         val row = JSONObject(file.readText())
         val hit = row.getJSONObject("probe")
-        assertEquals(setOf("scope", "winner", "missed", "run"), hit.keys().asSequence().toSet())
-        assertEquals(q.hit!!.scope, hit.getString("scope"))
+        assertEquals(setOf("scope", "fragment", "winner", "missed", "run"), hit.keys().asSequence().toSet())
+        assertEquals(q.hit!!.scope.plan, hit.getString("scope"))
+        assertEquals(q.hit!!.scope.fragment, hit.getString("fragment"))
         assertEquals(1, hit.getInt("winner"))
+        val other = plusTask(11)
+        val old = plan(plusTask(8)).code
+        assertTrue(probe(other, history(), old).transferred)
+        val legacy = JSONObject(row.toString())
+        legacy.getJSONObject("probe").remove("fragment")
+        file.writeText(legacy.toString())
+        assertFalse(probe(other, history(), old).reordered)
+        assertTrue(probe(task(11), history()).reordered)
+        file.writeText(row.toString())
         ZipInputStream(entry.exportZip().inputStream()).use { zip ->
             assertEquals("report.json", zip.nextEntry.name)
             assertFalse(JSONObject(zip.readBytes().decodeToString()).has("probe"))
@@ -115,8 +125,8 @@ class ProbeOrderTest {
         val failure = runCatching { plan(task(12)).repair(source, TaskExamples.parse(task(12))!!, 2, order, revision) }
         assertTrue(failure.isFailure && failure.exceptionOrNull() !is StagePlan.Question)
         val standard = IntSearch.questions(emptyList()).toList()
-        assertNull(order.preferred(ProbeOrder.scope(revision, 4, plan(task(12)).code, source.lines()[4]), standard, standard))
-        assertNull(order.preferred(ProbeOrder.scope(revision, 2, plan(task(12)).code.replace(" * ", " + "), source.lines()[2]), standard, standard))
+        assertNull(order.preferred(CodePrototype.probeKey(revision, 4, plan(task(12)).code, source.lines()[4]), standard, standard))
+        assertNull(order.preferred(CodePrototype.probeKey(revision, 2, plan(task(12)).code.replace(" * ", " + "), source.lines()[2]), standard, standard))
         assertNull(order.preferred(first.hit!!.scope, standard, listOf(-10, 0)))
     }
 
@@ -151,6 +161,13 @@ class ProbeOrderTest {
         val warm = ProbeOrder(listOf(cold.hit!!))
         assertEquals(2, ask(warm).spent)
         assertFalse(probe(task(10), warm).reordered)
+        val upper = StagePlan(StringSearch.basic(true, false, false), StringSearch.basic(false, false, true))
+        val upperRows = TaskExamples.parse("Текст. Примеры: «Кот» → «КОТ», «МИР» → «МИР». Контроль: «Ёж» → «ЁЖ»")!!
+        val moved = assertThrows(StagePlan.Question::class.java) {
+            upper.repair(old.replace("lowercase()", "uppercase()"), upperRows, 8, warm, revision)
+        }
+        assertTrue(moved.transferred)
+        assertEquals(2, moved.spent)
 
         // После исключения контрольных входов различает сосед числа 4.
         // Он вычислен из задачи, поэтому не должен попасть в память.
@@ -200,5 +217,89 @@ class ProbeOrderTest {
             assertEquals(960, count)
             assertTrue(warm < cold)
         }
+    }
+
+    private fun plusTask(bound: Int, control: String = "-7 → 26") =
+        task(bound, control).replace("вычитает 1", "прибавляет 1")
+            .replace("3 → 70", "3 → 74").replace("0 → 22", "0 → 26")
+
+    @Test fun fragmentCannotOverrideLocalEvidenceOrSeeHiddenInputs() {
+        val prior = probe(task(10)).hit!!
+        val next = plusTask(11)
+        val old = plan(plusTask(8)).code
+        val order = ProbeOrder(listOf(prior))
+        val moved = probe(next, order, old)
+        assertTrue(moved.transferred)
+        assertEquals("114", moved.proposed)
+        assertEquals(2, moved.spent)
+        val current = moved.hit!!
+        assertNotEquals(prior.scope.plan, current.scope.plan)
+        assertEquals(prior.scope.fragment, current.scope.fragment)
+        val local = current.copy(winner = 0)
+        assertFalse(probe(next, ProbeOrder(listOf(prior, prior, local)), old).reordered)
+        assertFalse(probe(next, ProbeOrder(listOf(prior, prior.copy(winner = 5))), old).reordered)
+        assertFalse(probe(next, ProbeOrder(listOf(prior, prior.copy(winner = 0, missed = 1))), old).reordered)
+        assertFalse(probe(next, order, old, rev = "b".repeat(40)).reordered)
+        assertFalse(probe(next, order, plan(next).code.replace("(0, 11)", "(-1, 11)")).reordered)
+        val protected = probe(plusTask(11, "101 → 114"), order, old)
+        assertFalse(protected.transferred)
+        assertEquals("10", protected.input)
+        assertEquals(protected.input, probe(plusTask(11, "101 → 0"), order, old).input)
+        assertFalse(probe(plusTask(11).replace("удваивает число", "умножает число на -2")
+            .replace("3 → 74", "3 → 26"), order, old.replace("n * 2", "n * -2")).reordered)
+        val fail = assertThrows(IllegalArgumentException::class.java) {
+            plan(next).repair(old, TaskExamples.parse(next)!!, 2, order, revision)
+        }
+        assertFalse(fail is StagePlan.Question)
+        assertNull(CodePrototype.probeKey(revision, 4, plan(next).code, plan(task(10)).code.lines()[4]).fragment)
+    }
+
+    @Test fun maskingBySecondFunctionPreventsQuestionEvenWithTransfer() {
+        val prior = probe(task(10)).hit!!
+        val mask = StagePlan(IntChain.compose(2, 0, true).program(), IntChain.compose(1, 0, true).program())
+        val old = mask.code.replaceFirst("0, 100", "0, 120")
+        val key = CodePrototype.probeKey(revision, 2, mask.code, old.lines()[2])
+        assertEquals(prior.scope.fragment, key.fragment)
+        val spec = TaskExamples.parse("Числа. Примеры: 3 → 6, 0 → 0. Контроль: -7 → 0")!!
+        val failure = assertThrows(IllegalArgumentException::class.java) {
+            mask.repair(old, spec, 43, ProbeOrder(listOf(prior)), revision)
+        }
+        assertFalse(failure is StagePlan.Question)
+        assertTrue(failure.message.orEmpty().contains("не подтвердил"))
+    }
+
+    @Test fun compareWholePlanAndFragmentOnNewEndings() {
+        var before = 0
+        var after = 0
+        var moved = 0
+        for (bound in 7..22) for (other in 7..22) {
+            if (other == bound) continue
+            val training = probe(task(bound), code = plan(task(other)).code).hit!!
+            val whole = ProbeOrder(listOf(training.copy(scope = training.scope.copy(fragment = null))))
+            val transfer = ProbeOrder(listOf(training))
+            for (held in listOf(-7, 101, 10, 50)) {
+                fun goal(x: Int) = (x * 2).coerceIn(0, bound) * 8 + 26
+                val request = plusTask(bound, "$held → ${goal(held)}")
+                val old = plan(plusTask(other)).code
+                val base = probe(request, whole, old)
+                val learned = probe(request, transfer, old)
+                val x = learned.input.toInt()
+                assertFalse(x in listOf(0, 3, held))
+                assertEquals(goal(x), learned.proposed.toInt())
+                assertNotEquals(learned.original, learned.proposed)
+                val revised = request.replace("0 → 26.", "0 → 26, $x → ${goal(x)}.")
+                val spec = TaskExamples.parse(revised)!!
+                val patch = plan(request).repair(old, spec)
+                assertEquals(plan(request).code, patch.fixed)
+                assertEquals(1, patch.check(patch.fixed, spec, true)?.matched)
+                if (learned.transferred) moved++
+                assertTrue(learned.spent <= base.spent)
+                before += base.spent
+                after += learned.spent
+            }
+        }
+        println("F20 trials=960 moved=$moved whole=$before fragment=$after")
+        assertEquals(720, moved)
+        assertTrue(after < before)
     }
 }

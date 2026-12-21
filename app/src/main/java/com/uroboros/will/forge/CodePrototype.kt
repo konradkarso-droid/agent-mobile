@@ -24,6 +24,38 @@ internal object CodePrototype {
     data class Example(val run: String, val pattern: Pattern, val compiled: Boolean)
     data class Match(val previous: Example, val cosine: Double, val sameShape: Boolean, val sameLexical: Boolean)
 
+    /** Для разобранной пары чистых функций достаточно формы операций и
+     * позиции изменённой константы. Вектор модели и нативный разбор не нужны.
+     * Только prepare получает внешний вход без преобразования. Для finish
+     * перенос по одной функции потерял бы зависимость от первой части. */
+    data class ProbeKey(val plan: String, val fragment: String? = null)
+
+    private val literals = Regex("""'[^']'|-?[0-9]+""")
+    fun probeKey(revision: String, line: Int, plan: String, current: String): ProbeKey {
+        val expected = plan.lines()[line]
+        val same = literals.replace(current, "#") == literals.replace(expected, "#")
+        val slot = if (same) {
+            literals.findAll(expected).zip(literals.findAll(current)).withIndex()
+                .singleOrNull { it.value.first.value != it.value.second.value }?.index
+        } else null
+        val whole = ForgeIntake.checklistRef("probes-1/$revision/$line/$slot/" + literals.replace(plan, "#"))
+        val textEdit = !same && expected.startsWith("private fun prepare(text: String)")
+        if (line != 2 || (slot == null && !textEdit)) return ProbeKey(whole)
+
+        // Сохраняем знак множителя. Он может поменять местами концы диапазона.
+        // Для строк сохраняем порядок и имена операций с обеих сторон правки.
+        fun shape(expression: String) = literals.replace(expression) {
+            when (it.value.first()) {
+                '-' -> "-#"
+                '\'' -> "'#'"
+                else -> "#"
+            }
+        }
+        val fragment = ForgeIntake.checklistRef("prepare-1/$revision/$slot/" +
+            shape(current) + "\n" + shape(expected))
+        return ProbeKey(whole, fragment)
+    }
+
     fun quantize(mean: FloatArray): ByteArray? {
         if (mean.size !in 1..MAX_WIDTH || mean.any { !it.isFinite() }) return null
         val peak = mean.maxOf { abs(it) }
