@@ -4413,8 +4413,13 @@ class MainActivity : AppCompatActivity() {
                             appendLine("Проверил входов ${question.spent / 2} $order.")
                             if (question.hit != null) appendLine("После успешной проверки учту номер полезной пробы.")
                         }
-                        appendLine(if (patch.helper == null) "Обе части совпали. Проверю файл без правок."
-                            else "На примере №${patch.example} расходится ${patch.helper}. Изменю только её выражение в копии.")
+                        if (patch.changes.isEmpty()) appendLine("Обе части совпали. Проверю файл без правок.")
+                        else {
+                            appendLine(patch.diagnosis())
+                            appendLine(if (patch.changes.size == 2) "Заменю оба выражения в одной копии."
+                                else "Заменю одно выражение в копии.")
+                            appendLine(patch.diff)
+                        }
                         appendLine("Без модели. Проверю обе части и итог, затем отдельный контроль.")
                     } else if (input.searchRepair) {
                         if (input.participants.isNotEmpty()) input.search?.program?.let {
@@ -4426,7 +4431,7 @@ class MainActivity : AppCompatActivity() {
                         appendLine("При необходимости локальная модель получит функцию, открытую задачу и диагностику. Один запрос.")
                         if (!llmEngine.isLoaded) appendLine("Модель не загружена. Доступны проверка и локальная замена букв.")
                     }
-                    appendLine("Изменить можно только выражение после =. Оригинал останется на месте.")
+                    appendLine("Правки только после знака =. Оригинал останется на месте.")
                     appendLine("Примеры: ${input.exampleCount}. Скрытый контроль: ${input.controlCount}.")
                     appendLine("Задача, код и диагностика сохранятся в архиве Кузницы.")
                     appendLine(task)

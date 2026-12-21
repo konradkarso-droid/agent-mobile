@@ -95,8 +95,11 @@ internal class ForgeArchive private constructor(val dir: File) {
                         if (input.stages != null) put("stages", 2)
                         if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
-                            if (input.stageRepair != null) put("stageRepair", true)
-                            else if (input.searchRepair) put("searchRepair", true)
+                            val patch = input.stageRepair
+                            if (patch != null) {
+                                put("stageRepair", true)
+                                if (patch.changes.size == 2) put("jointRepair", true)
+                            } else if (input.searchRepair) put("searchRepair", true)
                             put("originalHash", ForgeIntake.checklistRef(input.initialDraft))
                             put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         }
@@ -384,6 +387,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             val search = ExampleSearch.from(spec, repair = true, fragments = fragments(meta))
             if ((search?.composition != null) != meta.has("fragments")) return null
             val patch = StagePlan.from(spec, search)?.repair(original, spec) ?: return null
+            if (meta.optBoolean("jointRepair") != (patch.changes.size == 2)) return null
             if (patch.check(code, spec, false)?.matched != spec.count ||
                 patch.check(code, spec, true)?.matched != spec.controlCount) return null
             return patch.diff
@@ -513,7 +517,10 @@ internal class ForgeArchive private constructor(val dir: File) {
         if (linked != null) receipt.put("linked", meta.getJSONObject("linked"))
         if (change != null) {
             receipt.put("originalHash", meta.getString("originalHash"))
-            if (meta.optBoolean("stageRepair")) receipt.put("stageRepair", true)
+            if (meta.optBoolean("stageRepair")) {
+                receipt.put("stageRepair", true)
+                if (meta.optBoolean("jointRepair")) receipt.put("jointRepair", true)
+            }
             if (meta.optBoolean("searchRepair")) receipt.put("searchComparisons", row.getInt("searchComparisons"))
         }
         for (key in listOf("schema", "orderId", "revision", "runId", "source", "origin", "checklist", "pending"))

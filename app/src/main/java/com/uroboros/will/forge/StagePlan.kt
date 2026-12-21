@@ -2,7 +2,10 @@ package com.uroboros.will.forge
 
 /** Один фиксированный вход и две чистые функции. Только действия из разбора
  * задачи или единственной пары встречного поиска. Произвольный Kotlin не читаем. */
-internal class StagePlan(private val a: ExampleSearch.Program, private val b: ExampleSearch.Program) {
+internal class StagePlan(
+    private val a: ExampleSearch.Program, private val b: ExampleSearch.Program,
+    private val explicitSteps: Boolean = false,
+) {
     val description = "1) ${a.description}. 2) ${b.description}"
     private val signature = "fun transform(${a.parameter}: ${a.type}): ${a.type} = "
     private val first = a.code.replaceFirst("fun transform(", "fun prepare(")
@@ -47,8 +50,15 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
         }
     }
 
-    class Repair(val plan: StagePlan, val fixed: String, val helper: String?, val example: Int?,
-                 val diff: String?) {
+    data class Change(val helper: String, val example: Int, val diff: String)
+
+    class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val compensated: Int? = null) {
+        val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
+        fun diagnosis() = buildString {
+            for (change in changes) append("Расхождение в ${change.helper} на примере №${change.example}. ")
+            compensated?.let { append("На примере №$it ошибки компенсируют друг друга. ") }
+        }
+
         fun check(candidate: String, spec: TaskExamples, hidden: Boolean): TaskExamples.Result? =
             if (candidate == fixed) plan.check(plan.code, spec, hidden) else null
     }
@@ -63,9 +73,10 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
     ) : IllegalArgumentException("Для ремонта нужен ещё один открытый пример.") {
         fun confirmed(request: ForgeAdmission.Input): Boolean {
             val repair = request.stageRepair ?: return false
-            if (repair.example != request.exampleCount || !matches(request.initialDraft, repair.plan)) return false
+            val change = repair.changes.singleOrNull() ?: return false
+            if (change.example != request.exampleCount || !matches(request.initialDraft, repair.plan)) return false
             val revision = request.intake.orderSha ?: return false
-            val line = if (repair.helper == "prepare") 2 else 4
+            val line = if (change.helper == "prepare") 2 else 4
             if (hit != null && hit.scope != CodePrototype.probeKey(revision, line, repair.plan.code,
                     request.initialDraft.lines()[line])) return false
             return when (val spec = request.spec) {
@@ -135,8 +146,47 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
         }
     }
 
-    /** Только точная форма F16 с одним изменённым выражением. Любое отличие
-     * входа, подписей или второй части запрещает замену. Никаких ответов контроля. */
+    /** На правильном промежуточном входе вторая функция уже проверена отдельно.
+     * Теперь сверяем исходную цепочку и вариант с заменой только второй части.
+     * Если шаги выведены из примеров, выбор внутреннего представления свободен.
+     * В этом случае каждая одиночная правка должна оставлять ошибку на выходе. */
+    private fun jointCheck(lines: List<String>, spec: TaskExamples): Int? {
+        val left = lines[2].removePrefix("private ")
+        val right = lines[4].removePrefix("private ")
+        fun <T : Any> inspect(rows: List<Pair<T, T>>, oldA: (T) -> T?, oldB: (T) -> T?,
+                              newA: (T) -> T, newB: (T) -> T): Int? {
+            var originalFailed = false
+            var secondOnlyFailed = false
+            var compensated: Int? = null
+            for ((i, row) in rows.withIndex()) {
+                val (x, expected) = row
+                val middle = requireNotNull(oldA(x))
+                val actual = requireNotNull(oldB(middle)) {
+                    "Исходную цепочку нельзя проверить на примере №${i + 1}."
+                }
+                if (actual != expected) originalFailed = true
+                val withSecond = newB(middle)
+                if (withSecond != expected) secondOnlyFailed = true
+                if (actual == expected && withSecond != expected && oldB(newA(x)) != expected && compensated == null)
+                    compensated = i + 1
+            }
+            require(explicitSteps || (originalFailed && secondOnlyFailed)) {
+                "Примеры не подтверждают необходимость обеих правок. Уточните порядок действий или добавьте пример."
+            }
+            return compensated
+        }
+        return when (spec) {
+            is IntExamples.Spec -> inspect(spec.examples.map { it.input to it.expected },
+                requireNotNull(IntExamples.operation(left)), requireNotNull(IntExamples.operation(right)),
+                requireNotNull(a.intOperation), requireNotNull(b.intOperation))
+            is StringExamples.Spec -> inspect(spec.examples.map { it.input to it.expected },
+                requireNotNull(StringExamples.parse(left)), requireNotNull(StringExamples.parse(right)),
+                requireNotNull(a.textOperation), requireNotNull(b.textOperation))
+        }
+    }
+
+    /** Только форма F16. Для каждой замены нужен отдельный открытый контрпример.
+     * Контроль остаётся закрытым до проверки собранной копии. */
     fun repair(source: String, spec: TaskExamples, probeBudget: Int = 0,
                order: ProbeOrder = ProbeOrder(), revision: String? = null): Repair {
         require(spec.count >= 2 && spec.controlCount > 0 && spec.type == a.type && a.type == b.type) {
@@ -149,10 +199,9 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
         require(lines.size == 5 && lines[0] == expected[0] && lines[1].isEmpty() && lines[3].isEmpty() &&
             lines.none { '\r' in it || '\n' in it }) { "Изменена форма файла или порядок вызовов Кузницы." }
         val changed = listOf(2, 4).filter { lines[it] != expected[it] }
-        require(changed.size <= 1) { "Обе функции отличаются от плана. Не могу ограничиться одной правкой." }
         val (left, right) = requireNotNull(examples(spec, false))
-        val index = changed.singleOrNull()
-        var example: Int? = null
+        val changes = mutableListOf<Change>()
+        val fixed = lines.toMutableList()
         for (i in listOf(2, 4)) {
             val prefix = expected[i].substringBefore(" = ") + " = "
             require(lines[i].startsWith(prefix)) { "Изменена сигнатура функции." }
@@ -160,28 +209,34 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
             val result = requireNotNull(cases.check(lines[i].removePrefix("private "), false)) {
                 "Выражение в строке ${i + 1} не удалось проверить."
             }
-            if (i == index) {
-                example = result.firstIndex?.plus(1)
-            } else require(result.matched == cases.count) { "Соседняя функция не прошла проверку." }
-        }
-        if (index != null) {
-            val cases = if (index == 2) left else right
-            require(cases.check(if (index == 2) first else second, false)?.matched == cases.count) {
+            if (i !in changed) {
+                require(result.matched == cases.count) { "Соседняя функция не прошла проверку." }
+                continue
+            }
+            require(cases.check(if (i == 2) first else second, false)?.matched == cases.count) {
                 "Замена не прошла проверку своей части."
             }
+            val helper = if (i == 2) "prepare" else "finish"
+            val example = result.firstIndex?.plus(1)
+            if (example == null) {
+                require(changed.size == 1) {
+                    "Для $helper нет отдельного примера ошибки. Оставлю обе функции без изменений."
+                }
+                continue
+            }
+            changes += Change(helper, example, "Функция $helper, строка ${i + 1}\n- ${lines[i]}\n+ ${expected[i]}")
+            fixed[i] = expected[i]
         }
         require(spec.check(flat, false)?.matched == spec.count) { "Порядок действий расходится с примерами." }
-        if (index == null) return Repair(this, source, null, null, null)
-        if (example == null) {
+        if (changed.isEmpty()) return Repair(this, source, emptyList())
+        if (changes.isEmpty()) {
+            val index = changed.single()
             val scope = revision?.let { CodePrototype.probeKey(it, index, code, lines[index]) }
             distinguish(source, lines, spec, probeBudget, order, scope)?.let { throw it }
             throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
         }
-        val helper = if (index == 2) "prepare" else "finish"
-        val fixed = lines.toMutableList().apply { set(index, expected[index]) }.joinToString(newline) +
-            source.substring(body.length)
-        val diff = "Функция $helper, строка ${index + 1}\n- ${lines[index]}\n+ ${expected[index]}"
-        return Repair(this, fixed, helper, example, diff)
+        val compensated = if (changes.size == 2) jointCheck(lines, spec) else null
+        return Repair(this, fixed.joinToString(newline) + source.substring(body.length), changes, compensated)
     }
 
     companion object {
@@ -189,7 +244,7 @@ internal class StagePlan(private val a: ExampleSearch.Program, private val b: Ex
             if (search != null) return search.stages
             if (spec !is IntExamples.Spec) return null
             val (a, b) = IntChain.split(spec.goal) ?: return null
-            return StagePlan(a.program(), b.program())
+            return StagePlan(a.program(), b.program(), explicitSteps = true)
         }
     }
 }
