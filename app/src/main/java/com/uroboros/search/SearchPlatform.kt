@@ -151,7 +151,7 @@ internal class SearchPlatform(
             val found = lookupWithSemantics(query, null, null, ::available, build = false)
             val match = found.indexed.firstOrNull { it.missingWords.isEmpty() || it.semanticSpan != null }
                 ?: return@withContext null
-            val quote = match.semanticSpan?.text(match.page.text) ?: bestExcerpt(match.page, found.words)
+            val quote = match.semanticSpan?.text(match.page.text) ?: bestExcerpt(match.page, found.words, 480)
             if (!available() || quote.isBlank()) null else
                 "В локальном индексе есть материал по вопросу «${query.take(160)}». " +
                     "Проверь, отвечает ли выдержка на вопрос. Источник: ${match.page.url}\n" +

@@ -8,8 +8,9 @@ import org.json.JSONObject
 internal data class PageSection(val source: Int, val title: String, val body: String)
 
 private const val BLOCK_CHARS = 4_200
+private const val OUTLINE_LIMIT = 24
 
-/** Два прохода: по карте разделов, затем по полному тексту выбранных частей. */
+/** Короткие материалы читаем сразу. Для длинных сначала выбираем разделы по карте. */
 internal class PageReader(private val infer: suspend (String, String) -> String?) {
     suspend fun answerCode(query: String, excerpts: List<RepositoryExcerpt>): String? {
         if (excerpts.isEmpty()) return null
@@ -36,7 +37,14 @@ internal class PageReader(private val infer: suspend (String, String) -> String?
     suspend fun answer(query: String, pages: List<IndexedPage>, words: SearchWords = SearchWords(query)): String? {
         if (pages.isEmpty()) return null
         val sections = pages.flatMapIndexed { index, page -> sections(index + 1, page) }
+        if (sections.isEmpty()) return null
         val selected = if (asksForWholePage(query)) sections.filter { it.source == 1 } else {
+            // Экономим вызов выбора только для короткого запроса с учётом заголовков
+            // и экранирования. Так сохраняются и оговорки без слов вопроса.
+            if (sections.size <= OUTLINE_LIMIT && sections.sumOf { it.body.length } <= BLOCK_CHARS) {
+                val full = request(query, "источники", readBatches(sections).single())
+                if (full.length <= BLOCK_CHARS) return infer(ANSWER, full)?.let(::cleanAnswer)
+            }
             selectSections(query, sections, words) ?: return null
         }
         if (selected.isEmpty()) return null
@@ -63,7 +71,7 @@ internal class PageReader(private val infer: suspend (String, String) -> String?
     suspend fun answerBrief(query: String, pages: List<Pair<Int, IndexedPage>>, words: SearchWords): String? {
         val material = JSONArray()
         for ((number, page) in pages) {
-            val excerpt = bestExcerpt(page, words).take(500).trimEnd { it.isHighSurrogate() }
+            val excerpt = bestExcerpt(page, words, 500)
             if (excerpt.isNotBlank()) {
                 material.put(JSONObject().put("source", number).put("title", page.title.take(140)).put("text", excerpt))
             }
@@ -85,7 +93,7 @@ internal class PageReader(private val infer: suspend (String, String) -> String?
             .thenByDescending { it.bodyWords }.thenBy { it.index }).map { it.index }
 
         // Сначала учитываем совпадения по всей статье. Модель получает обзор первых 24 разделов по совпадениям.
-        val mapped = ranked.take(24).sorted()
+        val mapped = ranked.take(OUTLINE_LIMIT).sorted()
         val outline = JSONArray()
         for (index in mapped) {
             val section = sections[index]
@@ -99,13 +107,14 @@ internal class PageReader(private val infer: suspend (String, String) -> String?
 
     private fun preview(body: String, words: SearchWords): String {
         val lines = body.lineSequence().filter { it.isNotBlank() }.toList()
+        if (lines.size == 1) return words.excerpt(lines.single(), 155)
         val best = lines.maxByOrNull { words.matchingGroups(it).size } ?: return ""
         val first = lines.first()
         val last = lines.last()
         val parts = when (best) {
-            first -> listOf(first.take(90), last.takeLast(65))
-            last -> listOf(first.take(65), last.take(90))
-            else -> listOf(first.take(36), best.take(84), last.takeLast(36))
+            first -> listOf(words.excerpt(first, 90), last.takeLast(65))
+            last -> listOf(first.take(65), words.excerpt(last, 90))
+            else -> listOf(first.take(36), words.excerpt(best, 84), last.takeLast(36))
         }
         return parts.distinct().joinToString(" … ")
     }
@@ -195,9 +204,11 @@ internal fun parseSectionChoice(choice: String, allowed: List<Int>): List<Int> {
 private val wholePageRequest = Regex("""всю (?:страниц[уы]|статью)|(?:прочитай|разбери) (?:е[её] )?(?:целиком|полностью)""", RegexOption.IGNORE_CASE)
 internal fun asksForWholePage(query: String): Boolean = wholePageRequest.containsMatchIn(query)
 
-internal fun bestExcerpt(page: IndexedPage, words: SearchWords): String =
+internal fun bestExcerpt(page: IndexedPage, words: SearchWords, limit: Int = 260): String =
     page.text.lineSequence().filter { it.isNotBlank() && !it.startsWith("# ") }
-        .maxByOrNull { words.matchingGroups(it).size } ?: page.text.lineSequence().firstOrNull().orEmpty().removePrefix("# ")
+        .map { words.excerpt(it, limit) }
+        .maxByOrNull { words.matchingGroups(it).size }
+        ?: words.excerpt(page.text.lineSequence().firstOrNull().orEmpty().removePrefix("# "), limit)
 
 private fun cleanAnswer(value: String): String? = value
     .replace(Regex("""(?i)\b(?:https?://|www\.)\S+"""), "")

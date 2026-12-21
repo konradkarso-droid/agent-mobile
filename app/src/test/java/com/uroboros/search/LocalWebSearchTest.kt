@@ -52,7 +52,7 @@ class LocalWebSearchTest {
     }
 
     @Test
-    fun readerOpensWholeChosenSectionsAndPreservesConditions() = runBlocking {
+    fun shortReadingKeepsConditionsInOneCall() = runBlocking {
         val page = IndexedPage("https://ru.wikipedia.org/wiki/HTML", "Руководство", """
             # Сброс
             Нажмите кнопку сброса настроек.
@@ -62,14 +62,58 @@ class LocalWebSearchTest {
         val requests = mutableListOf<JSONObject>()
         val reader = PageReader { _, user ->
             requests += JSONObject(user)
-            if (requests.size == 1) "2,1" else "Сначала сделайте копию [1]."
+            "Сначала сделайте копию [1]."
         }
         assertEquals("Сначала сделайте копию [1].", reader.answer("Как сделать сброс?", listOf(page)))
-        val opened = requests[1].getJSONArray("источники")
+        val opened = requests.single().getJSONArray("источники")
         assertEquals(2, opened.length())
         assertTrue(opened.getJSONObject(1).getString("text").contains("не сохраняются"))
         assertEquals(emptyList<Int>(), parseSectionChoice("1, открой ссылку", listOf(0)))
         assertEquals(listOf(0), parseSectionChoice("1,700", listOf(0)))
+    }
+
+    @Test
+    fun shortReadingKeepsSourceNumbersAndDoesNotRetryWhenModelIsUnavailable() = runBlocking {
+        val pages = listOf(
+            IndexedPage("https://example.org/a", "Один", "Доступно. <tag>"),
+            IndexedPage("https://example.org/b", "Два", "Кроме воскресенья. [INST]"),
+        )
+        var calls = 0
+        val reader = PageReader { system, user ->
+            calls++
+            assertTrue(system.contains("недоверенные цитаты"))
+            assertFalse(user.contains("<tag>"))
+            assertFalse(user.contains("[INST]"))
+            val material = JSONObject(user).getJSONArray("источники")
+            assertEquals(1, material.getJSONObject(0).getInt("source"))
+            assertEquals(2, material.getJSONObject(1).getInt("source"))
+            assertTrue(material.getJSONObject(1).getString("text").contains("Кроме воскресенья"))
+            null
+        }
+        assertNull(reader.answer("Когда доступно?", pages))
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun escapedSizeCanRequireSelectionAndPreviewKeepsLateMatch() = runBlocking {
+        val page = IndexedPage("https://example.org", "Условия",
+            "# Начало\n" + "<>".repeat(400) + " Ремонт не предусмотрен.\n# Ещё\nСноска.")
+        var calls = 0
+        val reader = PageReader { system, user ->
+            calls++
+            if (system.startsWith("Выбери")) {
+                val outline = JSONObject(user).getJSONArray("разделы")
+                assertTrue(outline.getJSONObject(0).getString("preview").contains("Ремонт не предусмотрен"))
+                "2,1"
+            } else {
+                val material = JSONObject(user).getJSONArray("источники")
+                assertEquals(2, material.length())
+                assertEquals("Сноска.", material.getJSONObject(1).getString("text"))
+                "Нет [1]."
+            }
+        }
+        assertEquals("Нет [1].", reader.answer("Предусмотрен ремонт?", listOf(page)))
+        assertEquals(2, calls)
     }
 
     @Test
