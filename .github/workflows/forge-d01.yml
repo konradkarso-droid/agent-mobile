@@ -1,0 +1,103 @@
+name: D01 · Кузница в Bubblewrap
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/forge-d01.yml
+      - tools/forge/accept_d01.py
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      FORGE_STAND: ${{ github.workspace }}/stand
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: checks
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: a8750ebef03aaaa1b5e4452f9c97ca1e01d92230
+          path: d01
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          repository: konradkarso-droid/local-agent-stand
+          ref: b51455f7cdf877b0f891e9f5e5933295362b2b0a
+          path: stand
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Сборка Bubblewrap без привилегий для запуска
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          test "$(id -u)" -ne 0
+          uname -smr
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcap-dev meson ninja-build openjdk-17-jdk-headless
+          # stand.py запускает JVM с PATH=/usr/bin:/bin, без JAVA_HOME.
+          jdk=/usr/lib/jvm/java-17-openjdk-amd64
+          sudo update-alternatives --set java "$jdk/bin/java"
+          echo "JAVA_HOME=$jdk" >> "$GITHUB_ENV"
+          echo "$jdk/bin" >> "$GITHUB_PATH"
+          curl -fsSL --retry 2 --max-time 60 --proto '=https' -o bwrap.tar.xz https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz
+          echo "0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d  bwrap.tar.xz" | sha256sum -c -
+          tar -xf bwrap.tar.xz
+          meson setup bb-build bubblewrap-0.13.1 -Dtests=false -Dman=disabled -Dbash_completion=disabled -Dzsh_completion=disabled
+          ninja -C bb-build bwrap
+          echo "$RUNNER_TEMP/bb-build" >> "$GITHUB_PATH"
+      - name: Подготовка чистого стенда без модели
+        run: |
+          set -euo pipefail
+          test "$(command -v bwrap)" = "$RUNNER_TEMP/bb-build/bwrap"
+          bwrap --version
+          python3 --version
+          PATH=/usr/bin:/bin java -version 2>&1 | tee "$RUNNER_TEMP/java-version"
+          grep -F 'version "17.' "$RUNNER_TEMP/java-version"
+          git -C d01 rev-parse HEAD
+          git -C stand rev-parse HEAD
+          python3 -B stand/start.py --prepare
+          git -C stand/.stand/Sandbox rev-parse HEAD
+          sha256sum stand/journal.py stand/.stand/Sandbox/prostranstvo/app/{model_sandbox,seal}.py
+      - name: Штатная проверка изоляции
+        run: |
+          if ! python3 -B stand/start.py --check-host; then
+            echo '::error::BLOCKED — проверка среды не прошла. Исполнение остановлено.'
+            exit 1
+          fi
+      - name: Сборка закреплённой версии D01
+        working-directory: d01
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 --max-time 120 --proto '=https' -o kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v1.9.22/kotlin-compiler-1.9.22.zip
+          echo "88b39213506532c816ff56348c07bbeefe0c8d18943bffbad11063cf97cac3e6  kotlin.zip" | sha256sum -c -
+          unzip -q kotlin.zip
+          export PATH="$RUNNER_TEMP/kotlinc/bin:$PATH"
+          cd "$GITHUB_WORKSPACE/d01"
+          kotlinc -version
+          bash tools/forge/desktop/build.sh | tee "$RUNNER_TEMP/forge-build.log"
+          grep -Fx 'FORGE1 MATCH 175 dadccbbxxd' "$RUNNER_TEMP/forge-build.log"
+      - name: Все 11 тестов без пропусков
+        working-directory: d01/tools/forge/desktop
+        run: |
+          python3 -B - <<'PY'
+          import unittest
+          suite = unittest.defaultTestLoader.loadTestsFromName("test_stand")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if result.testsRun != 11 or result.skipped or not result.wasSuccessful():
+              raise SystemExit(1)
+          PY
+      - name: Четыре вызова настоящего исполнителя и сверка журнала
+        working-directory: d01
+        run: python3 -B ../checks/tools/forge/accept_d01.py
