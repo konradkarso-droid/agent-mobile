@@ -16,6 +16,19 @@ class GateBotApiTest {
     private fun allowed(m: GateBotApi.Message, owner: Long? = 7L) =
         GateBotApi.attachmentRefusal(m, me, owner) == null
 
+    @Test fun mentionInsideCodeDoesNotAddressTheBot() {
+        val header = "Кто вызывает Box.value?"
+        val text = "$header\n// @Alex_bot"
+        val body = group.copy(text = text, entities = listOf(GateBotApi.Entity("mention", text.indexOf('@'), 9)))
+        assertTrue(allowed(body))
+        assertFalse(allowed(GateBotApi.questionHeader(body, header)))
+        val addressed = body.copy(text = "@Alex_bot $text", entities = listOf(GateBotApi.Entity("mention", 0, 9)))
+        val question = GateBotApi.questionHeader(addressed, "@Alex_bot $header")
+        assertTrue(allowed(question))
+        assertNull(question.doc)
+        assertFalse(question.text!!.contains("//"))
+    }
+
     @Test fun onlyOwnerCanSendPrivateAttachmentsIncludingSmallPackets() {
         for (m in listOf(direct, direct.copy(doc = file.copy(name = null)), direct.copy(doc = null, voice = file),
             direct.copy(doc = null, audio = file))) {

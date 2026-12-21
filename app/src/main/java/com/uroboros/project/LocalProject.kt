@@ -84,6 +84,8 @@ internal class LocalProject(private val root: String, private val allowed: () ->
         return checkNotNull(snapshot) { "Снимок недоступен" }
     }
 
+    internal fun report(question: ProjectInquiry): String = question.render(graph()).also { guard() }
+
     fun summary(): String {
         val graph = graph()
         return graph.summary().replaceFirst(graph.project, graph.project.take(18)).also { guard() }

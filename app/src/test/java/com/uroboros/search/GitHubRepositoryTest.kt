@@ -187,4 +187,37 @@ class GitHubRepositoryTest {
         assertTrue(CrawlResource.REPOSITORY_JSON.accepts("application/json"))
         assertFalse(CrawlResource.PAGE.accepts("text/plain"))
     }
+
+    @Test fun externalRepositoryGraphIsGroupOnly() {
+        assertFalse(project.allowedFrom(LinkOrigin.OWNER_DIRECT))
+        assertFalse(project.allowedFrom(LinkOrigin.APP))
+        assertTrue(project.allowedFrom(LinkOrigin.GROUP))
+        assertTrue(GitHubProject("konradkarso-droid", "agent-mobile").allowedFrom(LinkOrigin.APP))
+    }
+
+    @Test fun groupGraphUsesOneCommitAndDoesNotReuseAnotherChatsSources() = runBlocking {
+        var downloads = 0
+        val reader = GitHubRepository { url, _, _ ->
+            when {
+                url.encodedPath.endsWith("/commits") -> response(ref())
+                url.encodedPath.contains("/git/trees/") -> response(listing(
+                    "src/Use.kt" to blob, "src/Box.kt" to tree, "script.sh" to commit))
+                else -> {
+                    assertTrue("/$commit/src/" in url.encodedPath)
+                    downloads++
+                    if (url.encodedPath.endsWith("Box.kt")) response("object Box { fun value() = 1 }")
+                    else response("// secret\nobject Use { fun call() = Box.value() }")
+                }
+            }
+        }
+        repeat(2) {
+            val (answer, link) = reader.inspectGroup(GitHubTarget.Project(project, null), "Кто вызывает Box.value?") { true }
+            assertEquals("${project.url}/tree/$commit", link)
+            assertTrue(answer, "Use.call (src/Use.kt:2)" in answer && "src/Box.kt:1" in answer)
+            assertFalse("secret" in answer)
+        }
+        assertEquals(4, downloads)
+        assertNull(reader.inspectGroup(GitHubTarget.Project(project, null), "") { false }.second)
+        assertEquals(4, downloads)
+    }
 }

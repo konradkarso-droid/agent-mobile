@@ -197,24 +197,37 @@ internal class SearchPlatform(
         repositoryScope: String = "app",
         consent: StandingConsent? = null,
         stillAllowed: () -> Boolean = { true },
+        groupProject: Boolean = false,
     ): SearchReply = withContext(Dispatchers.IO) {
         fun refused(why: String) = SearchReply("Ссылку не открываю: $why")
         if (blocked()) return@withContext refused("аварийный стоп или критическая зона — сеть закрыта")
         val url = LinkAdmission.admit(address)
             ?: return@withContext refused("адрес не годится — не https, с паролем, с портом или слишком длинный")
-        val repository = if (origin == LinkOrigin.GROUP) null
-            else GitHubTarget.parse(url, address.substringAfter('#', ""))
+        val repository = GitHubTarget.parse(url, address.substringAfter('#', ""))
+        if (groupProject && (origin != LinkOrigin.GROUP || repository == null || consent == null))
+            return@withContext refused("нет допуска к разбору проекта")
+        if (origin == LinkOrigin.GROUP && repository != null && !groupProject)
+            return@withContext refused("нужно прямое обращение в группе")
+        if (repository != null && !repository.project.allowedFrom(origin))
+            return@withContext refused("сторонний репозиторий по ссылке разбираю только в общем чате Telegram")
+        if (!stillAllowed()) return@withContext refused("право доступа изменилось")
         val verdict = GatedAction.evaluate(
             app,
             ActionRequest(
                 type = ActionType.NETWORK_CALL,
-                requestedBy = if (repository == null) origin.requestedBy else "repository-search/" + origin.name,
+                requestedBy = if (repository == null || origin == LinkOrigin.GROUP) origin.requestedBy else "repository-search/" + origin.name,
                 provenance = origin.provenance, crossesDeviceBoundary = true, isReversible = false,
             ),
             consent,
         )
         if (verdict.result != GateResult.ALLOW) return@withContext refused("ворота действий отказали — причина в журнале действий")
         if (repository != null) {
+            if (origin == LinkOrigin.GROUP) {
+                val (text, link) = withTimeoutOrNull(REPOSITORY_LIMIT_MS) {
+                    github.inspectGroup(repository, question, LemmaHolder.loaded) { stillAllowed() && !blocked() }
+                } ?: return@withContext refused("истекло время разбора проекта")
+                return@withContext SearchReply(text, sourceUrls = listOfNotNull(link))
+            }
             return@withContext readRepository(repository, question, repositoryScope) { stillAllowed() && !blocked() }
         }
         val opened = withTimeoutOrNull(OPEN_LIMIT_MS) { linkOpener.open(url) { stillAllowed() && !blocked() } }

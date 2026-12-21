@@ -210,6 +210,14 @@ object GateBotApi {
         return Entity(type, offset, length, TgJson.obj(e["user"])?.let { TgJson.long(it["id"]) }, TgJson.str(e["url"]))
     }
 
+    /** Адресат вопроса определяется только по заголовку, без упоминаний в примере. */
+    fun questionHeader(m: Message, header: String): Message {
+        require(m.text.orEmpty().startsWith(header))
+        return m.copy(doc = null, text = header, entities = m.entities.filter {
+            it.offset >= 0 && it.length > 0 && it.offset <= header.length - it.length
+        })
+    }
+
     /**
      * Допуск обычных документов и звука до getFile. Служебный путь [needsFile] отделён.
      * Для чтения вложения нужны координаты Telegram. Имя в разговоре,
