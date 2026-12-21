@@ -894,7 +894,11 @@ class LlmEngine(
      * модель заново, только если у ночи своя накладка: подключить другую к уже
      * загруженной модели движок не умеет (см. nativeSetAdapterFd).
      */
-    suspend fun loadModelFromUri(uri: Uri, role: AdapterFile.Role = AdapterFile.Role.DAY): Boolean = loading {
+    suspend fun loadModelFromUri(
+        uri: Uri,
+        role: AdapterFile.Role = AdapterFile.Role.DAY,
+        onLoading: suspend () -> Unit = {},
+    ): Boolean = loading {
         val adapter = orderAdapterFromFolder(role, uri)
         if (engine.isLoaded && loadedSource == uri.toString() && loadedAdapterKey == adapter.key) {
             // Заказ не пригодился: грузить нечего, а оставленный заказ ушёл бы
@@ -909,6 +913,14 @@ class LlmEngine(
         }
         val params = GGMLEngine.getRecommendedParams(context)
         applyThreadMode()
+        // Объявляем загрузку только после проверки уже загруженной пары и допуска.
+        // Если показ отменён, разовый заказ накладки не должен остаться следующей загрузке.
+        try {
+            onLoading()
+        } catch (e: Exception) {
+            engine.orderAdapter(context, null)
+            throw e
+        }
         val ok = engine.load(
             context = context,
             uri = uri,

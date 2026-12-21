@@ -224,8 +224,8 @@ class AgentService : Service() {
     /** Итог последнего захода шагов ночи словами; после комы его нет. */
     private var lastNightSteps: String? = null
 
-    /** До какого момента шаги ночи ждут после незагрузившейся модели, мс. */
-    private var stepsRestUntil = 0L
+    /** Одна неисправная модель не должна поочерёдно запускать суд и шаги ночи. */
+    private val nightRetry = NightSteps.Retry()
 
     /** Идущий прогон — заход шагов ночи; см. [startNightSteps]. */
     private var stepsRun = false
@@ -725,9 +725,9 @@ class AgentService : Service() {
                 powerKnown = watchdog.zoneObservation().powerLastAtMs != null,
                 charging = watchdog.power.value.charging,
                 watchdogRefusal = watchdog.longRunBlockReason(),
-                engineBusy = engine.activity.busy,
+                engineBusy = engine.activity.busy || objects.turns.busy.value,
                 quietMs = now - quietSince,
-                restLeftMs = restUntil - now,
+                restLeftMs = maxOf(restUntil - now, nightRetry.left(now)),
                 modelChosen = modelUri != null,
                 chatRefusal = chatRefusalAt(now),
             )
@@ -754,22 +754,12 @@ class AgentService : Service() {
             return
         }
 
-        if (!engine.isLoaded) {
-            showJudgeLine("Загружаю модель, чтобы судить.")
-            val uri = Uri.parse(modelUri)
-            if (!engine.loadModelFromUri(uri, AdapterFile.Role.NIGHT)) {
-                restUntil = System.currentTimeMillis() + SelfJudgeDecision.REST_AFTER_RUN_MS
-                showJudgeLine("Не сужу: модель не загрузилась, следующая попытка через полчаса.")
-                return
-            }
-        }
-        // Загрузка шла десятки секунд: за это время могли снять с зарядки или
-        // заговорить с агентом. Переспрашиваются условия, которые могли
-        // измениться, — остальное проверит служба при старте прогона.
-        if (!watchdog.power.value.charging || engine.activity.busy || job?.isActive == true ||
-            chatRefusalAt(System.currentTimeMillis())(SelfJudgeDecision.QUIET_MS) != null
+        // Пока читалась очередь, мог начаться разговор или другой прогон.
+        if (chatRefusalAt(System.currentTimeMillis())(SelfJudgeDecision.QUIET_MS) != null ||
+            working || job?.isActive == true || !watchdog.power.value.charging ||
+            engine.activity.busy || objects.turns.busy.value || watchdog.longRunBlockReason() != null
         ) {
-            showJudgeLine("Не сужу: пока грузилась модель, условия изменились.")
+            showJudgeLine("Не сужу: пока проверялась очередь, условия изменились.")
             return
         }
         startNight(modelUri, SelfJudgeDecision.RUN_BUDGET_MS, dreamFirst = false, self = true)
@@ -804,9 +794,9 @@ class AgentService : Service() {
                 emergencyStop = EmergencyStop.isActive(),
                 powerKnown = watchdog.zoneObservation().powerLastAtMs != null,
                 watchdogRefusal = watchdog.longRunBlockReason(),
-                engineBusy = engine.activity.busy,
+                engineBusy = engine.activity.busy || objects.turns.busy.value,
                 quietMs = now - quietSince,
-                restLeftMs = stepsRestUntil - now,
+                restLeftMs = nightRetry.left(now, night.nightAt),
                 modelChosen = modelUri != null,
                 chatRefusal = chatRefusalAt(now),
             )
@@ -816,23 +806,9 @@ class AgentService : Service() {
         }
         modelUri ?: return
 
-        if (!engine.isLoaded) {
-            showStepsLine(NightSteps.HEAD + "загружаю модель, чтобы доделать ночь ${clock(night.nightAt)}.")
-            val uri = Uri.parse(modelUri)
-            if (!engine.loadModelFromUri(uri, AdapterFile.Role.NIGHT)) {
-                stepsRestUntil = System.currentTimeMillis() + NightSteps.REST_AFTER_FAILED_LOAD_MS
-                showStepsLine(NightSteps.HEAD + "модель не загрузилась, следующая попытка через полчаса.")
-                return
-            }
-        }
-        // Загрузка шла десятки секунд: за это время могли заговорить с агентом
-        // или телефон мог нагреться и разрядиться.
-        if (engine.activity.busy || job?.isActive == true || watchdog.longRunBlockReason() != null ||
-            chatRefusalAt(System.currentTimeMillis())(SelfJudgeDecision.QUIET_MS) != null
-        ) {
-            showStepsLine(NightSteps.HEAD + "пока грузилась модель, условия изменились.")
-            return
-        }
+        // Загрузка принадлежит самому заходу. При отмене он же вернёт дневную роль.
+        if (working || job?.isActive == true || nightLock.isLocked || engine.activity.busy ||
+            objects.turns.busy.value || EmergencyStop.isActive() || watchdog.longRunBlockReason() != null) return
         startNightSteps(night.nightAt, missing)
     }
 
@@ -860,7 +836,8 @@ class AgentService : Service() {
             val startedAt = System.currentTimeMillis()
             _state.value = RunState.Running(startedAt, done = 0, lastProgressAt = null, self = true)
             working = true
-            currentText = "Доделываю ночь ${clock(nightAt)}: ${missing.words()}."
+            val progress = "Доделываю ночь ${clock(nightAt)}: ${missing.words()}."
+            currentText = progress
             updateNotificationText()
 
             val power = objects.watchdog.power.value
@@ -868,9 +845,12 @@ class AgentService : Service() {
             val why: () -> String? = {
                 whyModelCannotRun(applicationContext) ?: objects.watchdog.longRunBlockReason()
             }
-            acquireWakeLock(NightSteps.BUDGET_MS)
+            val session = NightSteps.ModelSession()
+            var restoreFailure: String? = null
             val report = try {
-                val outcomes = arrayListOf(loadForNight())
+                acquireWakeLock(NightSteps.BUDGET_MS)
+                val outcomes = arrayListOf(loadForNight(session, progress))
+                recheckAutomaticNight(judge = false)
                 if (missing.selfLine) {
                     outcomes += noteSelfLine(db, nightAt, SelfLineStep.run(db, objects.mediator, objects.llmEngine) { why() })
                 }
@@ -897,22 +877,37 @@ class AgentService : Service() {
                 withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
                 outcomes += FactAgingStep.run(db, objects.llmEngine, ChatPrefs.owner(applicationContext)?.key?.id, LemmaHolder.loaded) { why() }
                 // Куски записей — последними и на дневной загрузке (см.
-                // RecordChunkStep); finally ниже вернёт её ещё раз даром.
-                backToDay()
-                outcomes += RecordChunkStep.run(RecordChunkStore.get(applicationContext), objects.llmEngine, System.currentTimeMillis()) { why() }
+                // RecordChunkStep). Повторной подготовки в finally не будет.
+                restoreFailure = backToDay(session)
+                if (restoreFailure == null) outcomes += RecordChunkStep.run(RecordChunkStore.get(applicationContext), objects.llmEngine, System.currentTimeMillis()) { why() }
+                // Шаг мог остановиться до первой пробы. Его итог в базе остался пустым.
+                val last = db.dreamDao().lastNight()
+                if (last != null && last.nightAt == nightAt && NightSteps.missing(last).any) {
+                    nightRetry.unfinished(nightAt, System.currentTimeMillis())
+                }
                 stepsSummary = NightSteps.summary(outcomes)
                 outcomes.joinToString("\n\n")
             } catch (failed: NightLoadFailed) {
+                nightRetry.loadFailed(System.currentTimeMillis())
                 NIGHT_LOAD_FAILED
+            } catch (deferred: NightDeferred) {
+                deferred.reason
             } catch (cancelled: CancellationException) {
                 STOPPED_REPORT
+            } catch (error: Exception) {
+                nightRetry.unfinished(nightAt, System.currentTimeMillis())
+                "Сбой шагов ночи: ${error.javaClass.simpleName}."
             } finally {
-                backToDay()
-                releaseWakeLock()
+                try {
+                    restoreFailure = restoreFailure ?: backToDay(session)
+                } finally {
+                    releaseWakeLock()
+                }
             }
+            if (restoreFailure != null) nightRetry.loadFailed(System.currentTimeMillis())
             val after = objects.watchdog.power.value.let { if (it.percentKnown) it.percent else null }
             stepsSummary = NightSteps.battery(before, after, power.charging) + ": " +
-                (stepsSummary ?: "оборван, недостающее — при следующей тишине")
+                listOfNotNull(stepsSummary ?: report, restoreFailure).joinToString(" · ")
             end(report)
         }
     }
@@ -1080,7 +1075,9 @@ class AgentService : Service() {
                 null
             }
 
-            val refusal = whyCannotStart(applicationContext)
+            // Самостоятельный суд загружает выбранную модель внутри прогона.
+            val refusal = if (self) modelRefusal(applicationContext, requireLoaded = false)
+                else whyCannotStart(applicationContext)
             if (refusal != null) {
                 // Судья не стартовал — строки о себе тоже нет, по той же причине.
                 val selfLine = if (dreamFirst) {
@@ -1128,6 +1125,7 @@ class AgentService : Service() {
                 null
             }
 
+            val session = NightSteps.ModelSession()
             var restoreFailure: String? = null
             val report = try {
                 acquireWakeLock(budgetMs)
@@ -1138,8 +1136,9 @@ class AgentService : Service() {
                 // очереди решались бы правилами окончаний — не теми, что днём
                 // при сохранении, и ночной суд расходился бы с дневной проверкой.
                 withContext(Dispatchers.Default) {
-                    val nightLine = loadForNight()
+                    val nightLine = loadForNight(session, "Готовлю пары для разбора памяти")
                     withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
+                    if (self) recheckAutomaticNight(judge = true)
                     val judged = JudgeLauncher(applicationContext, objects.llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id }
                         .runAndReport(modelIdentity, budgetMs) { done ->
                             val now = System.currentTimeMillis()
@@ -1213,9 +1212,9 @@ class AgentService : Service() {
                         null
                     }
                     // Куски записей — последними и на дневной загрузке (см.
-                    // RecordChunkStep); finally ниже вернёт её ещё раз даром.
-                    val chunks = if (dreamFirst) {
-                        backToDay()
+                    // RecordChunkStep). Если возврат не удался, кусков на ночной роли не делаем.
+                    if (dreamFirst) restoreFailure = backToDay(session)
+                    val chunks = if (dreamFirst && restoreFailure == null) {
                         RecordChunkStep.run(RecordChunkStore.get(applicationContext), objects.llmEngine, System.currentTimeMillis()) {
                             whyModelCannotRun(applicationContext)
                         }
@@ -1224,7 +1223,11 @@ class AgentService : Service() {
                     }
                     listOfNotNull(nightLine, judged, selfLine, mirror, conclusions, dreamTopics, facts, aging, chunks).joinToString("\n\n")
                 }
+            } catch (deferred: NightDeferred) {
+                finishJudgeStatus(deferred.reason)
+                deferred.reason
             } catch (failed: NightLoadFailed) {
+                nightRetry.loadFailed(System.currentTimeMillis())
                 finishJudgeStatus(NIGHT_LOAD_FAILED)
                 NIGHT_LOAD_FAILED
             } catch (cancelled: CancellationException) {
@@ -1241,9 +1244,8 @@ class AgentService : Service() {
                 unplugWatch?.cancel()
                 stopCourtScreen()
                 try {
-                    backToDay()
-                } catch (error: Exception) {
-                    restoreFailure = "Сбой возврата к дневной модели: ${error.javaClass.simpleName}."
+                    restoreFailure = restoreFailure ?: backToDay(session)
+                    if (restoreFailure != null) nightRetry.loadFailed(System.currentTimeMillis())
                 } finally {
                     releaseWakeLock()
                 }
@@ -1259,45 +1261,60 @@ class AgentService : Service() {
         judgeStartedAt = null
     }
 
-    /**
-     * Перезагрузить модель для ночных шагов — с ночной накладкой, если она
-     * есть (см. AdapterFile.Role). Возвращает строку ночи для отчёта; не
-     * загрузилась — [NightLoadFailed], и ночные шаги не идут.
-     *
-     * Ссылка на модель — та же, по которой судит тело (ModelPrefs): экран
-     * пишет её при каждой удачной загрузке. Без своей ночной накладки
-     * перезагрузки нет — ключ загрузки тот же, что днём.
+    /** Оба автоматических пути проверяют изменившиеся условия до первого запроса.
+     * Питание обязательно только суду. За время подготовки могла начаться беседа.
      */
-    private suspend fun loadForNight(): String {
+    private suspend fun recheckAutomaticNight(judge: Boolean) {
         val objects = ProcessObjects.get(applicationContext)
-        val uri = ModelPrefs.lastModelUri(applicationContext)?.let(Uri::parse) ?: throw NightLoadFailed()
-        // Уведомление — на главном, точечным перескоком: прогон может идти
-        // в Default, а текст шторки — дело главного потока.
-        withContext(Dispatchers.Main) {
-            currentText = "Загружаю модель для ночи"
-            updateNotificationText()
+        val chat = chatRefusalAt(System.currentTimeMillis())(SelfJudgeDecision.QUIET_MS)
+        val engine = objects.llmEngine
+        val quietSince = maxOf(engine.activity.lastEndedAtMs ?: 0L, bodyStartedAt)
+        val reason = whyModelCannotRun(applicationContext) ?: objects.watchdog.longRunBlockReason() ?: chat ?: when {
+            judge && !objects.watchdog.power.value.charging -> "отключена зарядка"
+            engine.activity.busy || objects.turns.busy.value -> "идёт разговор"
+            System.currentTimeMillis() - quietSince < SelfJudgeDecision.QUIET_MS -> "недавно был разговор"
+            else -> null
         }
-        if (!objects.llmEngine.loadModelFromUri(uri, AdapterFile.Role.NIGHT)) throw NightLoadFailed()
-        return objects.llmEngine.getNightAdapterReport() ?: throw NightLoadFailed()
+        if (reason != null) throw NightDeferred("Откладываю разбор: $reason")
     }
 
-    /** Ночная загрузка не удалась — см. [loadForNight]. */
+    private class NightDeferred(val reason: String) : Exception()
     private class NightLoadFailed : Exception()
 
-    /**
-     * Вернуть дневную загрузку после ночных шагов — при любом исходе: шаги
-     * кончились, оборвались, уступили разговору. Без этого разговор после ночи
-     * шёл бы на ночной накладке, и на экране это было бы видно только по
-     * строке «Накладка:». Идёт до конца прогона, поэтому ход, ждущий конца
-     * прогона, получает уже дневную модель. Не прерывается: оборванная на
-     * середине загрузка оставила бы агента без модели.
-     *
-     * ЧЕГО НЕ УМЕЕТ. Если процесс умер посреди ночи, вернуть некому; после
-     * комы модель не загружена вовсе, и первая же загрузка идёт дневной.
-     */
-    private suspend fun backToDay() = withContext(NonCancellable + Dispatchers.Default) {
-        val uri = ModelPrefs.lastModelUri(applicationContext)?.let(Uri::parse) ?: return@withContext
-        ProcessObjects.get(applicationContext).llmEngine.loadModelFromUri(uri, AdapterFile.Role.DAY)
+    /** Ключ модели и накладки сверяет только движок под замком загрузки. */
+    private suspend fun loadForNight(session: NightSteps.ModelSession, ready: String): String {
+        val engine = ProcessObjects.get(applicationContext).llmEngine
+        val uri = ModelPrefs.lastModelUri(applicationContext)?.let(Uri::parse) ?: throw NightLoadFailed()
+        return try {
+            session.prepare(engine.isLoaded, ready, show = { text ->
+                withContext(Dispatchers.Main.immediate) {
+                    if (stopNote == null && text != currentText) {
+                        currentText = text
+                        updateNotificationText()
+                    }
+                }
+            }) { onLoading ->
+                if (engine.loadModelFromUri(uri, AdapterFile.Role.NIGHT, onLoading)) engine.getNightAdapterReport() else null
+            } ?: throw NightLoadFailed()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw NightLoadFailed()
+        }
+    }
+
+    /** До освобождения прогона возвращаем дневную роль, включая отмену посреди загрузки. */
+    private suspend fun backToDay(session: NightSteps.ModelSession): String? = withContext(NonCancellable) {
+        val engine = ProcessObjects.get(applicationContext).llmEngine
+        try {
+            val ok = session.restore(engine.isLoaded) {
+                val uri = ModelPrefs.lastModelUri(applicationContext)?.let(Uri::parse) ?: return@restore false
+                engine.loadModelFromUri(uri, AdapterFile.Role.DAY)
+            }
+            if (ok) null else "Дневная модель не загрузилась."
+        } catch (error: Exception) {
+            "Сбой возврата к дневной модели: ${error.javaClass.simpleName}."
+        }
     }
 
     /**
@@ -1650,11 +1667,13 @@ class AgentService : Service() {
          * Условия [whyCannotStart] без «разбор уже идёт» — для шага внутри
          * идущего разбора (строка о себе после судьи): разбор идёт наш.
          */
-        fun whyModelCannotRun(context: Context): String? {
+        fun whyModelCannotRun(context: Context): String? = modelRefusal(context, requireLoaded = true)
+
+        private fun modelRefusal(context: Context, requireLoaded: Boolean): String? {
             val objects = ProcessObjects.get(context)
             return when {
                 EmergencyStop.isActive() -> "Взведён аварийный стоп — снимите его в красной полосе вверху."
-                !objects.llmEngine.isLoaded -> "Сначала загрузите модель."
+                requireLoaded && !objects.llmEngine.isLoaded -> "Сначала загрузите модель."
                 objects.watchdog.zoneObservation().powerLastAtMs == null ->
                     "Сторож ещё не получил показаний батареи — без них разбор не начинается."
                 objects.watchdog.zone.value == SafetyZone.CRITICAL ->

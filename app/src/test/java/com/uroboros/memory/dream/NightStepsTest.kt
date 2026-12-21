@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 
 /**
  * Шаги ночи без кнопки (NightSteps). Главное — отказы: каждое условие по
@@ -65,7 +66,7 @@ class NightStepsTest {
         assertEquals("модель занята", NightSteps.refusal(ready.copy(engineBusy = true)))
         assertEquals("тихо 14 мин из 15", NightSteps.refusal(ready.copy(quietMs = 14L * 60_000)))
         assertEquals(
-            "модель не загрузилась, следующая попытка через 10 мин",
+            "пауза перед повтором, ещё 10 мин",
             NightSteps.refusal(ready.copy(restLeftMs = 9L * 60_000 + 1)),
         )
         assertEquals(
@@ -116,5 +117,63 @@ class NightStepsTest {
             NightSteps.summary(listOf("Строка о себе: не предлагаю\nподробно", "", "Выводы: сделано 1")),
         )
         assertEquals("шаги ничего не сказали", NightSteps.summary(emptyList()))
+    }
+
+    @Test fun liveModelShowsWorkWithoutAnnouncingAnotherLoad() = runBlocking {
+        val session = NightSteps.ModelSession()
+        val messages = mutableListOf<String>()
+        val report = session.prepare(true, "Зеркало", { messages += it }) { "Дневная накладка" }
+        assertEquals("Дневная накладка", report)
+        assertEquals(listOf("Зеркало"), messages)
+        var returns = 0
+        repeat(2) { assertTrue(session.restore(true) { returns++; true }) }
+        assertEquals(1, returns)
+    }
+
+    @Test fun coldNightReplacesLoadingWithWorkBeforeTheFirstStep() = runBlocking {
+        val session = NightSteps.ModelSession()
+        val messages = mutableListOf<String>()
+        session.prepare(false, "Выводы", { messages += it }) { loading ->
+            loading()
+            "Готово"
+        }
+        assertEquals(listOf("Загружаю модель для ночи", "Выводы"), messages)
+        assertFalse(session.restore(true) { false })
+        session.restore(true) { error("повтор возврата") }
+        Unit
+    }
+
+    @Test fun failedColdStartDoesNotReadTheSameFileForDay() = runBlocking {
+        val session = NightSteps.ModelSession()
+        assertNull(session.prepare(false, "Суд", { error("загрузка не начиналась") }) { null })
+        assertTrue(session.restore(false) { error("повторное чтение") })
+    }
+
+    @Test fun cancelledSwitchRestoresTheDayOnce() = runBlocking {
+        val session = NightSteps.ModelSession()
+        val failure = runCatching {
+            session.prepare(true, "Суд", {}) { throw kotlinx.coroutines.CancellationException("уступил") }
+        }
+        assertTrue(failure.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        var returns = 0
+        repeat(2) { session.restore(false) { returns++; true } }
+        assertEquals(1, returns)
+    }
+
+    @Test fun failedLoadDelaysBothPathsAndPartialWorkOnlyTheSameNight() {
+        val retry = NightSteps.Retry()
+        val start = 10L
+        val pause = NightSteps.REST_AFTER_FAILED_LOAD_MS
+        retry.loadFailed(start)
+        assertEquals(30 * 60_000L, pause)
+        assertEquals(pause, retry.left(start))
+        assertEquals(1L, retry.left(start + pause - 1, 21))
+        assertEquals(0L, retry.left(start + pause))
+        retry.unfinished(21, start + pause)
+        assertEquals(0L, retry.left(start + pause))
+        assertEquals(0L, retry.left(start + pause, 22))
+        assertEquals(pause, retry.left(start + pause, 21))
+        assertEquals(0L, retry.left(start + 2 * pause, 21))
+        assertEquals("пауза перед повтором, ещё 30 мин", NightSteps.refusal(ready.copy(restLeftMs = pause)))
     }
 }

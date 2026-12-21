@@ -63,6 +63,59 @@ object NightSteps {
 
     const val HEAD = "Шаги ночи: "
 
+    /** Один заход. Перед проверкой готовности может быть уже загружен день.
+     * Восстанавливаем его и при отмене переключения. После неудачного старта
+     * с пустым движком нечего восстанавливать вторым чтением того же файла.
+     */
+    class ModelSession {
+        private var attempted = false
+        private var returnPending = false
+        private var restored = false
+
+        suspend fun prepare(
+            wasLoaded: Boolean,
+            ready: String,
+            show: suspend (String) -> Unit,
+            load: suspend (onLoading: suspend () -> Unit) -> String?,
+        ): String? {
+            check(!attempted)
+            attempted = true
+            returnPending = wasLoaded
+            val report = load { show("Загружаю модель для ночи") } ?: return null
+            returnPending = true
+            show(ready)
+            return report
+        }
+
+        /** Вызывается перед разбором кусков и обязательно в finally, в том числе при отмене. */
+        suspend fun restore(isLoaded: Boolean, day: suspend () -> Boolean): Boolean {
+            if (!attempted || restored) return true
+            restored = true
+            if (!returnPending && !isLoaded) return true
+            return day()
+        }
+    }
+
+    /** Суд и шаги запрашивают одну и ту же модель. Отказавшую модель не пробуем
+     * соседним путём в ту же минуту. Задержка незаконченных шагов касается только этой ночи и живёт до перезапуска службы.
+     */
+    class Retry {
+        private var loadUntil = 0L
+        private var delayedNight: Long? = null
+        private var stepsUntil = 0L
+
+        fun loadFailed(now: Long) { loadUntil = now + REST_AFTER_FAILED_LOAD_MS }
+        fun unfinished(nightAt: Long, now: Long) {
+            delayedNight = nightAt
+            stepsUntil = now + REST_AFTER_FAILED_LOAD_MS
+        }
+
+        fun left(now: Long, nightAt: Long? = null): Long {
+            val until = if (nightAt != null && nightAt == delayedNight) maxOf(loadUntil, stepsUntil) else loadUntil
+            return (until - now).coerceAtLeast(0)
+        }
+    }
+
     /** Каких шагов у ночи нет. */
     data class Missing(
         val selfLine: Boolean,
@@ -121,7 +174,7 @@ object NightSteps {
         i.quietMs < SelfJudgeDecision.QUIET_MS ->
             "тихо ${minutes(i.quietMs)} мин из ${minutes(SelfJudgeDecision.QUIET_MS)}"
         i.chatRefusal(SelfJudgeDecision.QUIET_MS) != null -> i.chatRefusal(SelfJudgeDecision.QUIET_MS)
-        i.restLeftMs > 0 -> "модель не загрузилась, следующая попытка через ${minutes(i.restLeftMs) + 1} мин"
+        i.restLeftMs > 0 -> "пауза перед повтором, ещё ${minutes(i.restLeftMs - 1) + 1} мин"
         !i.modelChosen -> "модель ни разу не выбиралась — загружать нечего"
         else -> null
     }
