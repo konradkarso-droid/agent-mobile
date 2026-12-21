@@ -4356,10 +4356,6 @@ class MainActivity : AppCompatActivity() {
                 backToConversation()
                 return@launch
             }
-            if (!repairing && task != null && !llmEngine.isLoaded) {
-                notifyUser("Для создания кода загрузите локальную модель и повторите запрос.")
-                return@launch
-            }
             val input = try {
                 withContext(Dispatchers.IO) { forge.prepare(id, readSelected(), task) }
             } catch (e: CancellationException) {
@@ -4382,6 +4378,10 @@ class MainActivity : AppCompatActivity() {
                 notifyUser("Запуск Кузницы приостановлен. Проверьте допуск и повторите выбор.")
                 return@launch
             }
+            if (!repairing && task != null && !llmEngine.isLoaded && input.participants.isEmpty()) {
+                notifyUser("Для создания кода загрузите локальную модель и повторите запрос.")
+                return@launch
+            }
             val summary = buildString {
                 val label = if (selected == null && task == null) "Снимок" else "Правила из APK"
                 appendLine("$label ${input.intake.orderSha?.take(12)} · ${input.source}")
@@ -4392,6 +4392,9 @@ class MainActivity : AppCompatActivity() {
                 if (repairing) {
                     appendLine("Сначала проверю исходник. До двух компиляций в Termux. Код не исполняется.")
                     if (input.searchRepair) {
+                        if (input.participants.isNotEmpty()) input.search?.program?.let {
+                            appendLine("При расхождении предложу связку фрагментов — ${it.description}.")
+                        }
                         appendLine("При ошибке подберу выражение по открытым примерам без модели. Проверю контроль отдельно.")
                         if (input.spec?.type == "Int") appendLine("У очень больших чисел возможно переполнение Int.")
                     } else {
@@ -4410,15 +4413,22 @@ class MainActivity : AppCompatActivity() {
                         appendLine("Действия по порядку — $it.")
                         if (input.spec?.type == "Int") appendLine("У очень больших чисел возможна смена знака из-за переполнения Int.")
                     }
-                    appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
-                        else "Локальная модель создаст код. Возможен один ремонт.")
-                    appendLine("До двух компиляций в Termux.")
+                    if (input.participants.isNotEmpty()) {
+                        appendLine("Два проверенных фрагмента. Одна компиляция в Termux без модели. При ошибке остановлюсь.")
+                    } else {
+                        appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
+                            else "Локальная модель создаст код. Возможен один ремонт.")
+                        appendLine("До двух компиляций в Termux.")
+                    }
                     val type = input.spec?.type
                     if (input.exampleCount > 0) appendLine("Сверка выражения $type → $type, примеров ${input.exampleCount}. " +
-                        "Расхождение может вызвать ремонт. Неподдерживаемая форма остановит проверку.")
+                        "Неподдерживаемая форма остановит проверку.")
                     if (input.controlCount > 0) {
                         appendLine("Скрытых входов: ${input.controlCount}. Модель их не увидит.")
-                        if (type == "Int") appendLine("Кузница может запомнить и повторно проверить замену одного числа.")
+                        if (type == "Int" && input.participants.isEmpty()) {
+                            appendLine("Кузница может запомнить и повторно проверить замену одного числа.")
+                            if (input.localFirst) appendLine("Проверенная цепочка сможет участвовать в новых задачах этой сборки.")
+                        }
                     }
                     appendLine("Задача, код и диагностика сохранятся в архиве. Код не исполняется.")
                     appendLine()

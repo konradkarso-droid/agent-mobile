@@ -244,14 +244,17 @@ internal object ForgeCore {
      * Один узел, один прогноз одного варианта и один запрос к правилу стоят по
      * единице общего бюджета. Правило запрашиваем только при расхождении.
      * null означает отсутствие ответа. Уже исключённые варианты не возвращаются.
+     * Для вопроса в чате stopOnUnknown останавливает поиск на первом расхождении.
+     * В этом режиме required только сохраняет вопрос и не сообщает ответ.
      */
     fun <I, A : Any> distinguish(
         widths: List<Int>, profile: Profile, budget: Int = profile.budget,
         possible: (List<Int>) -> Boolean, inputs: Sequence<I>,
         predict: (List<Int>, I) -> A, required: (I) -> A?,
+        stopOnUnknown: Boolean = false,
     ): Trial<I, A> {
         val pool = enumerate(widths, profile, budget, Int.MAX_VALUE, possible)
-        return resolve(pool, budget, inputs, predict, required, stopOnUnknown = false)
+        return resolve(pool, budget, inputs, predict, required, stopOnUnknown)
     }
 
     private fun <I, A : Any> resolve(

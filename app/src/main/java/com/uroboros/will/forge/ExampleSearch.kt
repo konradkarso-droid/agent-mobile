@@ -31,14 +31,18 @@ internal object ExampleSearch {
         val meeting: ForgeCore.Meeting<*, *>, val program: Program?, val question: String?,
         /** Сравнения полных выходов после встречи. Отдельно от числа узлов поиска. */
         val comparisons: Int,
+        val composition: ForgeCore.Trial<Int, Int>? = null,
     ) {
-        val decision get() = meeting.trial.selection.decision
-        val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
+        val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
+        val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
+            (composition?.let { it.selection.nodes + it.evaluations } ?: 0)
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
-            "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}"
+            "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}" +
+            (composition?.let { " · из пар проверенных фрагментов подошло ${it.candidates}" } ?: "")
     }
 
-    fun from(spec: TaskExamples?, repair: Boolean = false, first: Int? = null): Result? {
+    fun from(spec: TaskExamples?, repair: Boolean = false, first: Int? = null,
+             fragments: List<IntFragment> = emptyList()): Result? {
         if (spec == null || spec.count < 2 || !requested(spec.goal, spec is StringExamples.Spec, repair)) return null
         // Ошибка исходника меняет только очередность. Остальные пары и лимит остаются прежними.
         return when (spec) {
@@ -49,8 +53,9 @@ internal object ExampleSearch {
             }
             is IntExamples.Spec -> {
                 val r = IntSearch.find(spec.examples, first = first)
-                Result(r.meeting, r.chain?.let { Program("n", "Int", it.description, it::expression) },
+                val base = Result(r.meeting, r.chain?.let { Program("n", "Int", it.description, it::expression) },
                     r.meeting.question?.toString(), r.comparisons)
+                FragmentSearch.extend(base, fragments, spec.examples, first)
             }
         }
     }

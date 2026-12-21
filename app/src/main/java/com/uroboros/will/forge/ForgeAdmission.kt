@@ -35,6 +35,7 @@ internal object ForgeAdmission {
         val dependencies: List<Dependency> = emptyList(),
         val task: String? = null,
         val linked: LinkedChange.Plan? = null,
+        val fragments: List<IntFragment> = emptyList(),
     ) {
         val compileDraft get() = linked?.files?.first()?.text ?: initialDraft
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
@@ -43,7 +44,11 @@ internal object ForgeAdmission {
         val localFirst by lazy {
             intake.orderId == TASK_ORDER && spec?.let { FirstDraft.create(it, search) } != null
         }
-        val search by lazy { if (intake.orderId == TASK_ORDER) ExampleSearch.from(spec) else null }
+        val search by lazy {
+            if (intake.orderId == TASK_ORDER || fragments.isNotEmpty())
+                ExampleSearch.from(spec, repair = searchRepair, fragments = fragments) else null
+        }
+        val participants get() = if (search?.composition != null) fragments else emptyList()
         val localSteps get() = if (localFirst) search?.program?.description ?: spec?.goal?.let(IntChain::parse)?.description else null
         val searchRepair get() = intake.orderId == REPAIR_ORDER &&
             spec?.let { ExampleSearch.requested(it.goal, repair = true) } == true
@@ -62,7 +67,8 @@ internal object ForgeAdmission {
     fun read(id: String, selected: String?, task: String?, asset: (String) -> String) =
         read(id, selected, task, null, asset)
 
-    fun read(id: String, selected: String?, task: String?, graph: (() -> ProjectGraph)?, asset: (String) -> String): Input {
+    fun read(id: String, selected: String?, task: String?, graph: (() -> ProjectGraph)?, asset: (String) -> String,
+             fragments: List<IntFragment> = emptyList()): Input {
         require((id == TASK_ORDER || id == REPAIR_ORDER) == (task != null)) { "Нужна отдельная постановка задачи Kotlin" }
         val spec = task?.let {
             require(ForgeRepair.validTask(task)) { "Нужна непустая задача до 1600 байт UTF-8" }
@@ -78,6 +84,8 @@ internal object ForgeAdmission {
         require(check.missing.isEmpty()) { check.missing.joinToString("\n") }
         require((id == LinkedChange.ORDER) == (check.rename != null)) { "Переименование требует отдельного заказа" }
         val record = check.record
+        val available = if (spec is IntExamples.Spec && ExampleSearch.requested(spec.goal, false, id == REPAIR_ORDER))
+            fragments.filter { it.revision == record.orderSha }.take(FragmentSearch.LIMIT) else emptyList()
         val stages = ForgeGates.stages(record.designMd)
         require(stages.refused.isEmpty()) { stages.refused.joinToString("\n") }
 
@@ -115,7 +123,7 @@ internal object ForgeAdmission {
         require(missing.isEmpty()) { missing.joinToString("\n") }
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
         if (id == TASK_ORDER) {
-            val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task)
+            val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task, fragments = available)
             if (spec != null && ExampleSearch.requested(spec.goal)) {
                 require(input.localFirst) {
                     "По этим примерам пока нельзя выбрать одно правило. Уточните задачу в чате и оставьте отдельный контроль."
@@ -133,7 +141,7 @@ internal object ForgeAdmission {
         require(draft.isNotBlank() && PromptBudget.fits(draft)) { "Пустой или слишком большой черновик" }
         if (id == REPAIR_ORDER) {
             require(FileRepair.read(draft, requireNotNull(spec)) != null) { FileRepair.FORM }
-            val input = Input(record, map, files, draft, material, source, plan, stages.pending, task = task)
+            val input = Input(record, map, files, draft, material, source, plan, stages.pending, task = task, fragments = available)
             if (input.searchRepair) {
                 require(ExampleSearch.validRepair(spec)) {
                     "Для подбора нужны две открытые пары и отдельный контроль того же типа, что и функция."

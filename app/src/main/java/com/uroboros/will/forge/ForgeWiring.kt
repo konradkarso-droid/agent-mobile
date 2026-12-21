@@ -53,7 +53,7 @@ class ForgeWiring internal constructor(
             it.isNotBlank() && input.intake.orderId == ShortlistStudy.ORDER
         }
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
-        val lesson = ExampleLesson.open(archive.dir, input)
+        val lesson = if (input.participants.isEmpty()) ExampleLesson.open(archive.dir, input) else null
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
@@ -61,6 +61,11 @@ class ForgeWiring internal constructor(
         val recording = ForgeWiring({ draft ->
             val n = withContext(Dispatchers.IO) {
                 val attempt = archive.before(draft)
+                if (attempt == 1 && input.localFirst && input.participants.isNotEmpty()) {
+                    val prior = RepairMirror(RepairMirror.Basis.FRAGMENTS, true, true)
+                    archive.forecast(draft, prior)
+                    prediction = prior
+                }
                 if (attempt == 2) {
                     val previous = capture?.let { archive.observe(input, draft, it) }
                     val prechecked = lesson?.prechecked(draft) == true
@@ -70,7 +75,8 @@ class ForgeWiring internal constructor(
                         input.intake.orderId == ForgeAdmission.REPAIR_ORDER || latest?.stringRepair == true -> true
                         else -> input.spec?.check(draft, hidden = false)?.matched == input.exampleCount
                     }
-                    val prior = RepairMirror.forecast(previous, passed, input.controlCount > 0, prechecked)
+                    val prior = if (input.participants.isNotEmpty()) RepairMirror(RepairMirror.Basis.FRAGMENTS, true, true)
+                        else RepairMirror.forecast(previous, passed, input.controlCount > 0, prechecked)
                     archive.forecast(draft, prior)
                     prediction = prior
                 }
@@ -118,6 +124,7 @@ class ForgeWiring internal constructor(
                     val local = if (system == ForgeRepair.FIX_EXAMPLE) lesson?.take() else null
                     local ?: infer(system, message)
                 },
+                fragments = input.participants,
                 fileRepair = input.intake.orderId == ForgeAdmission.REPAIR_ORDER,
                 compileOnly = input.dependencies.isNotEmpty() || (input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE &&
                     input.intake.orderId != ForgeAdmission.REPAIR_ORDER),
@@ -171,6 +178,7 @@ class ForgeWiring internal constructor(
         firstProbe: ShortlistProbe? = null,
         compileOnly: Boolean = false,
         fileRepair: Boolean = false,
+        fragments: List<IntFragment> = emptyList(),
         task: String? = null,
         author: (suspend (String, String) -> String?)? = null,
     ): ForgeRun.ForgeReport {
@@ -191,7 +199,7 @@ class ForgeWiring internal constructor(
                 }
             },
             beforeCompile = cooled,
-            task = task, author = author, fileRepair = fileRepair,
+            task = task, author = author, fileRepair = fileRepair, fragments = fragments,
             preferLocal = stagedOrder && task != null && !fileRepair,
             repair = if (compileOnly || task != null) null else repairExample@ { prompt ->
                 if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null

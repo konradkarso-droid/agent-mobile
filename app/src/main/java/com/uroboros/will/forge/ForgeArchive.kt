@@ -27,6 +27,14 @@ internal class ForgeArchive private constructor(val dir: File) {
 
         fun begin(files: File, input: ForgeAdmission.Input): ForgeArchive {
             val record = input.intake
+            val refs = input.participants.takeIf { it.isNotEmpty() }?.let(FragmentBook::snapshot)
+            if (refs != null) {
+                try {
+                    FragmentBook.restore(files, requireNotNull(record.orderSha), refs)
+                } catch (e: Exception) {
+                    throw IllegalArgumentException("Изменился архив фрагментов. Повторите подбор.", e)
+                }
+            }
             val order = File(files, ForgeLayout.dir(record.orderId))
             check(order.isDirectory || order.mkdirs()) { "Не удалось создать каталог заказа" }
             val run = File(order, "${System.currentTimeMillis()}-${UUID.randomUUID()}")
@@ -42,6 +50,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .put("checklist", record.checklistRef).put("plan", JSONArray(input.plan))
                     .put("pending", JSONArray(input.pending))
                     .apply {
+                        if (refs != null) put("fragments", refs)
                         if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
                             if (input.searchRepair) put("searchRepair", true)
@@ -117,32 +126,36 @@ internal class ForgeArchive private constructor(val dir: File) {
 
     /** Записывается до вызова компилятора. Ни входов, ни текста заказа, ни вектора. */
     fun forecast(draft: String, prediction: RepairMirror) {
-        check(count == 2 && !File(dir, "result-2.json").exists())
-        val data = JSONObject().put("run", dir.name).put("draft", ForgeIntake.checklistRef(draft))
+        check((count == 2 || count == 1 && prediction.basis == RepairMirror.Basis.FRAGMENTS) &&
+            !File(dir, "result-$count.json").exists())
+        val data = JSONObject().put("attempt", count).put("run", dir.name).put("draft", ForgeIntake.checklistRef(draft))
             .put("basis", prediction.basis.name).put("build", prediction.build ?: JSONObject.NULL)
             .put("control", prediction.control ?: JSONObject.NULL).toString()
-        write(FORECAST, data)
+        write("forecast-$count.json", data)
         forecastHash = ForgeIntake.checklistRef(data)
     }
 
     // Читаем именно записанное ожидание. Если в отчёте остался первый
     // испытанный текст, его зелёные проверки нельзя присваивать второму.
     private fun review(row: JSONObject): RepairMirror.Review? = try {
-        val file = File(dir, FORECAST)
+        val attempt = row.optInt("forecastAttempt", 2)
+        require(attempt in 1..2)
+        val file = File(dir, "forecast-$attempt.json")
         require(file.length() in 1..1024)
         val data = file.readText()
         require(row.getString("forecastHash") == ForgeIntake.checklistRef(data))
         val prior = JSONObject(data)
-        val draft = File(dir, "draft-2.kt")
+        require(prior.optInt("attempt", 2) == attempt)
+        val draft = File(dir, "draft-$attempt.kt")
         require(prior.getString("run") == dir.name && draft.length() in 1..ForgeRun.MAX_DRAFT_BYTES.toLong())
         require(prior.getString("draft") == ForgeIntake.checklistRef(draft.readText()))
         fun expected(key: String) = if (prior.get(key) == JSONObject.NULL) null else prior.getBoolean(key)
         val mirror = RepairMirror(RepairMirror.Basis.valueOf(prior.getString("basis")),
             expected("build"), expected("control"))
-        val tested = row.getString("state") == "FINISHED" && row.optInt("lastTested") == 2
+        val tested = row.getString("state") == "FINISHED" && row.optInt("lastTested") == attempt
         val compiled = if (tested) {
             require(row.getString("finalHash") == prior.getString("draft"))
-            val result = outcome(2)
+            val result = outcome(attempt)
             require(result in setOf("SUCCEEDED", "FAILED") && result == row.getString("compilation"))
             require(row.getBoolean("compiled") == (result == "SUCCEEDED"))
             result == "SUCCEEDED"
@@ -219,7 +232,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             }
         }
         val summary = forecastHash?.let {
-            row.put("forecastHash", it)
+            row.put("forecastHash", it).put("forecastAttempt", count)
             val checked = review(row)
             row.put("buildForecast", checked?.build?.verdict ?: "INVALID")
             row.put("controlForecast", checked?.control?.verdict ?: "INVALID")
@@ -272,6 +285,27 @@ internal class ForgeArchive private constructor(val dir: File) {
 
     val isFileRepair get() = dir.parentFile?.name == ForgeAdmission.REPAIR_ORDER
 
+    private fun fragments(meta: JSONObject): List<IntFragment> {
+        if (!meta.has("fragments")) return emptyList()
+        val files = requireNotNull(dir.parentFile?.parentFile?.parentFile)
+        return FragmentBook.restore(files, meta.getString("revision"), meta.getJSONArray("fragments"))
+    }
+
+    private fun verifiedComposition(meta: JSONObject, row: JSONObject, code: String): Boolean {
+        if (meta.getString("orderId") != ForgeAdmission.TASK_ORDER || meta.getString("origin") != "CORE" ||
+            row.getString("state") != "FINISHED" || !row.isNull("stop") || row.optInt("lastTested") != 1 ||
+            row.optInt("attempts") != 1 || row.optString("compilation") != "SUCCEEDED" ||
+            outcome(1) != "SUCCEEDED" || !row.optBoolean("compiled") || code != File(dir, "draft-1.kt").readText() ||
+            row.getString("finalHash") != ForgeIntake.checklistRef(code)) return false
+        val task = File(dir, "task.txt").readText()
+        if (meta.getString("taskHash") != ForgeIntake.checklistRef(task)) return false
+        val spec = TaskExamples.parse(task) as? IntExamples.Spec ?: return false
+        val search = ExampleSearch.from(spec, fragments = fragments(meta)) ?: return false
+        return search.composition != null && FirstDraft.create(spec, search) == code &&
+            row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
+            spec.check(code, true)?.matched == spec.controlCount
+    }
+
     // Частный файл выдаётся как исправленный только после успешной второй
     // компиляции. Сохранённое совпадение примеров перепроверяем на точном тексте.
     private fun verifiedChange(meta: JSONObject, row: JSONObject, code: String): String? {
@@ -297,7 +331,8 @@ internal class ForgeArchive private constructor(val dir: File) {
             val first = if (outcome(1) == "SUCCEEDED") {
                 spec.check(before.function, hidden = false)?.firstIndex ?: return null
             } else null
-            val replay = ExampleSearch.from(spec, repair = true, first = first) ?: return null
+            val replay = ExampleSearch.from(spec, repair = true, first = first, fragments = fragments(meta)) ?: return null
+            if ((replay.composition != null) != meta.has("fragments")) return null
             if (replay.comparisons != row.getInt("searchComparisons") ||
                 before.apply(replay.program ?: return null, spec) != code) return null
         } else if (row.optBoolean("stringRepair")) {
@@ -351,7 +386,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             appendLine()
         }
         if (!File(dir, "report.json").isFile) {
-            if (File(dir, FORECAST).isFile) appendLine("Зеркало ремонта · исход неизвестен")
+            if (File(dir, FORECAST).isFile || File(dir, "forecast-1.json").isFile) appendLine("Зеркало ремонта · исход неизвестен")
             appendLine("Нет итогового отчёта. Прогон не завершён или запись оборвалась.")
         } else {
             val row = json("report.json")
@@ -364,6 +399,8 @@ internal class ForgeArchive private constructor(val dir: File) {
                 for (i in 0 until samples.length()) appendLine("Проверка · " + samples.getString(i))
             }
         }
+        if (meta.has("fragments") && !isFileRepair && !canExport())
+            appendLine("Нет подтверждения результата или исходных фрагментов. Выдача закрыта.")
         if (isLinked) {
             if (canExport()) appendLine(File(dir, "changes.txt").readText())
             else appendLine("Нет подтверждённого комплекта для выдачи")
@@ -383,8 +420,12 @@ internal class ForgeArchive private constructor(val dir: File) {
         } catch (_: Exception) { false }
         if (isFileRepair) return changeOrNull() != null
         if (!File(dir, "report.json").isFile || !File(dir, "final.kt").isFile) return false
-        val row = json("report.json")
-        return row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
+        return try {
+            val row = json("report.json")
+            val meta = json("run.json")
+            if (meta.has("fragments")) verifiedComposition(meta, row, File(dir, "final.kt").readText())
+            else row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
+        } catch (_: Exception) { false }
     }
 
     /** Только явная выдача. Не экспортировать целиком каталог или локальный JSON:
@@ -441,6 +482,10 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             linked != null -> "CORE"
+            meta.has("fragments") && change == null -> {
+                check(verifiedComposition(meta, row, code)) { "Не подтверждены фрагменты или результат сборки" }
+                "CORE"
+            }
             n == 1 && meta.getString("origin") == "CORE" -> {
                 val task = File(dir, "task.txt").readText()
                 check(meta.getString("orderId") == ForgeAdmission.TASK_ORDER &&
@@ -464,6 +509,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         }
         if (isFileRepair || origin == ForgeIntake.Origin.LOCAL_FILE.name || meta.getString("orderId") == ForgeAdmission.TASK_ORDER)
             receipt.put("revisionScope", "ORDER_ONLY")
+        if (meta.has("fragments")) receipt.put("fragmentComposition", true)
         receipt.put("finalOrigin", origin)
         receipt.put("finalOutcome", outcome(n))
         val bytes = ByteArrayOutputStream()
