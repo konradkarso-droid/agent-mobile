@@ -383,3 +383,25 @@ class ProjectRepairTest(unittest.TestCase):
         with patch("mixed.checked_boundary", return_value=None), patch("mixed.invoke") as run:
             self.assertEqual(self.repair(*self.args, **self.options)["status"], "blocked")
             run.assert_not_called()
+
+    def test_only_failed_branches_need_detailed_locations(self):
+        manifest = self.args[0]
+        config = json.loads(manifest.read_text())
+        for i in range(25):
+            path = f"extra{i}.py"
+            config["files"].append(path)
+            (manifest.parent / path).write_text("".join(
+                f"def extra{i}_{j}(x): return x + {j}\n" for j in range(4)))
+        manifest.write_text(json.dumps(config))
+        with patch("project.inspect_language", wraps=project.inspect_language) as inspect:
+            plan = self.repair(*self.args)
+            self.options["confirm"] = plan["plan"]
+            self.assertEqual((plan["files"], plan["functions"]), (28, 104))
+            self.attempt([self.correct], "no_failure")
+            self.assertEqual([c.kwargs["trace"] for c in inspect.call_args_list], ["--trace", "--trace"])
+            values = [self.original, self.partial, self.correct, self.correct, [13, 0, 8]]
+            report, _ = self.attempt(values, "verified")
+            self.assertEqual(report["focus"], {"files": 3, "functions": 3})
+            deep = [c.args[1] for c in inspect.call_args_list if c.kwargs["trace"] == "--repair"]
+            self.assertEqual(len(deep), 1)
+            self.assertEqual(set(deep[0]), {"app.py", "amounts.py", "limits.py"})

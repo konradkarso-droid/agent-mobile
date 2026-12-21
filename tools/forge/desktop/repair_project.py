@@ -58,7 +58,7 @@ def read(manifest, tests, controls):
 
 
 def analyze(language, sources, tests):
-    report = project.inspect_language(language, sources, trace="--repair")
+    report = project.inspect_language(language, sources, trace="--trace")
     functions, graph = {}, {}
     for path, part in report.items():
         if part["status"] != "parsed":
@@ -101,6 +101,30 @@ def analyze(language, sources, tests):
                     distances[child] = max(distances.get(child, 0), distances[name] + 1)
         paths.append(distances)
     return functions, paths
+
+
+def focus(language, original, functions, routes, failed):
+    """Уточняем только ветки с расхождением. После принятой правки множество ошибок лишь сужается."""
+    targets = set().union(*(routes[i] for i in failed))
+    files = sorted({functions[name][0] for name in targets})
+    details = project.inspect_language(language, {p: original[p] for p in files}, trace="--repair")
+    found = set()
+    for path, part in details.items():
+        if part["status"] != "parsed":
+            raise Stop("incomplete")
+        for fn in part["functions"]:
+            name = fn["name"]
+            if name not in targets:
+                continue
+            previous = functions[name]
+            if (previous[0] != path or previous[1]["line"] != fn["line"] or len(fn["sites"]) > 64
+                    or previous[1]["sites"] != [s for s in fn["sites"] if s["kind"] != "edit"]):
+                raise Stop("incomplete")
+            functions[name] = path, fn
+            found.add(name)
+    if found != targets:
+        raise Stop("incomplete")
+    return dict(files=len(files), functions=len(targets))
 
 
 def witness(functions, route, name):
@@ -166,6 +190,9 @@ def archive(name, files, original, sources, public, report):
             diff.extend(difflib.unified_diff(original[path].decode().splitlines(True),
                                              sources[path].decode().splitlines(True), "a/"+path, "b/"+path))
     note = [f"Проект «{name}». Исправлена отдельная копия.",
+            f'В проекте {report["files"]} файлов и {report["functions"]} функций. '
+            f'Подробно проверил {report["focus"]["functions"]} функций '
+            f'в {report["focus"]["files"]} файлах.',
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     for c in report["changes"]:
         note.append("Путь по коду — " + " → ".join(c["chain"]) + ".")
@@ -237,6 +264,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         report["failed_before"] = numbers(failed)
         if not failed:
             raise Stop("no_failure")
+        guard()
+        report["focus"] = focus(language, original, functions, routes, failed)
         while failed:
             for key, candidate in candidates(functions, routes, failed, used):
                 if report["trials"] >= TRIALS:

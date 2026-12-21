@@ -467,12 +467,24 @@ class WholeProjectTest(unittest.TestCase):
             shutil.copytree(project.HERE / "expenses", root / "example")
             sample = root / "example"
             args = sample / language / "project.json", sample / "tests.json", sample / "controls.json"
+            if language == "python":
+                # Соседние модули должны попасть в копию, но не в подробный поиск правки.
+                config = json.loads(args[0].read_text())
+                for i in range(25):
+                    path = f"extra{i}.py"
+                    config["files"].append(path)
+                    (args[0].parent / path).write_text("".join(
+                        f"def extra{i}_{j}(x): return x + {j}\n" for j in range(4)))
+                args[0].write_text(json.dumps(config))
             original = {p: p.read_bytes() for p in sample.rglob("*") if p.is_file()}
             plan = repair_project.repair(*args)
             answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
                                            confirm=plan["plan"], out=root)
             self.assertEqual(answer["status"], "verified", answer)
             self.assertEqual(answer["failed_before"], [1, 2, 4, 5])
+            self.assertEqual(answer["focus"], {"files": 3, "functions": 3})
+            if language == "python":
+                self.assertEqual((answer["files"], answer["functions"]), (28, 104))
             self.assertEqual(answer["trials"], 2)
             self.assertEqual([c["chain"] for c in answer["changes"]],
                              [["payable", "subtotal"], ["payable", "qualifies"]])

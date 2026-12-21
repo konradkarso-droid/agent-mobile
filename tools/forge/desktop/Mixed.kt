@@ -106,7 +106,10 @@ private fun decode(s: String): Any = when (s) {
     "f" -> false
     else -> {
         if (s.startsWith("i")) s.substring(1).toInt()
-        else Base64.getDecoder().decode(s.removePrefix("s")).decodeToString(throwOnInvalidSequence = true)
+        else {
+            require(s.startsWith("s"))
+            Base64.getDecoder().decode(s.substring(1)).decodeToString(throwOnInvalidSequence = true)
+        }
     }
 }
 
