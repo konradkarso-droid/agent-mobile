@@ -191,8 +191,8 @@ class ProbeOrderTest {
                 val request = task(bound, "$held → ${goal(held)}")
                 val expected = plan(request)
                 if (bound == other) {
-                    assertNull(expected.repair(expected.code, TaskExamples.parse(request)!!, 43,
-                        ProbeOrder(history), revision).helper)
+                    assertTrue(expected.repair(expected.code, TaskExamples.parse(request)!!, 43,
+                        ProbeOrder(history), revision).changes.isEmpty())
                     continue
                 }
                 val lower = (mode == "mixed" && (bound + other) % 2 == 0) || (mode == "switch" && count >= 480)

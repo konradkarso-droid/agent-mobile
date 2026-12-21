@@ -35,7 +35,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     /** Ссылку передаёт только системный выбор файла. Реплика не может её назначить. */
     fun askGoal(selected: String? = null, stagedFile: Boolean = false): Reply {
         draft = Draft("", selected, stagedFile = stagedFile)
-        if (stagedFile) return Reply("Как должны работать обе части? Повтори исходную задачу или дай примеры. Проверю, можно ли исправить одну часть в копии.")
+        if (stagedFile) return Reply("Как должны работать обе части? Повтори исходную задачу или дай примеры. Проверю каждую часть отдельно и покажу правки для копии.")
         return Reply(if (selected == null) "Что должна делать функция? Опиши своими словами."
             else "Что должна делать исправленная функция? Опиши своими словами или предложи подобрать правило по примерам. Работаю с копией.")
     }

@@ -234,10 +234,11 @@ object ForgeRun {
             } else null
             if (stageRepair != null) {
                 if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка файла из двух функций не прошла")
-                if (report.attempts == 1 && stageRepair.helper != null) {
+                if (report.attempts == 1 && stageRepair.changes.isNotEmpty()) {
                     report = report.copy(samples = report.samples +
-                        "Расхождение в ${stageRepair.helper} на примере №${stageRepair.example}. " +
-                        "Замена проверена отдельно, соседняя функция сохранена.")
+                        stageRepair.diagnosis() + if (stageRepair.changes.size == 2)
+                            "Обе замены проверены отдельно. Соберу одну копию."
+                        else "Замена проверена отдельно, соседняя функция сохранена.")
                     onReport(report)
                     candidate = stageRepair.fixed
                     continue
