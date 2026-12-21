@@ -390,4 +390,144 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         chat.askGoal("file")
         assertNull(chat.receive(longGoal, true)!!.task)
     }
+
+    private fun repairRequest(): String {
+        val chat = ForgeDialogue()
+        chat.askGoal("selected.kt", stagedFile = true)
+        val ready = chat.receive(longGoal, false)!!
+        assertEquals("selected.kt", ready.selected)
+        return ready.task!!
+    }
+
+    @Test fun stageRepairKeepsTheOtherHelperAndLineEndingsAndReplaysBeforeExport() = runBlocking {
+        val request = repairRequest()
+        val correct = input(request).stages!!.code.replace("\n", "\r\n") + "\r\n"
+        val original = correct.replace("n * 2", "n * 3")
+        val approved = input(request, code = original)
+        assertEquals("prepare", approved.stageRepair!!.helper)
+        assertEquals(1, approved.stageRepair!!.example)
+        val sent = mutableListOf<String>()
+        val compiler = ForgeWiring({ code -> sent.add(code); ok }, { _, _ -> error("модель") })
+        val result = compiler.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(listOf(original, correct), sent)
+        assertEquals(4, result.exampleMatches)
+        assertEquals(1, result.controlMatches)
+        assertTrue(result.samples.any { "prepare" in it && "№1" in it })
+        assertTrue(load().isEmpty())
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            assertEquals("report.json", zip.nextEntry.name)
+            val receipt = JSONObject(zip.readBytes().decodeToString())
+            assertEquals("CORE", receipt.getString("finalOrigin"))
+            assertTrue(receipt.getBoolean("stageRepair"))
+            assertEquals("final.kt", zip.nextEntry.name)
+            assertEquals(correct, zip.readBytes().decodeToString())
+            assertEquals("changes.txt", zip.nextEntry.name)
+            val diff = zip.readBytes().decodeToString()
+            assertTrue("prepare" in diff && "finish" !in diff)
+        }
+        val forged = correct.replace("n + 3", "n + 4")
+        assertNotEquals(correct, forged)
+        File(entry.dir, "draft-2.kt").writeText(forged)
+        File(entry.dir, "final.kt").writeText(forged)
+        val row = File(entry.dir, "report.json")
+        row.writeText(JSONObject(row.readText()).put("finalHash", ForgeIntake.checklistRef(forged)).toString())
+        assertFalse(entry.canExport())
+        assertTrue(runCatching { entry.exportZip() }.isFailure)
+    }
+
+    @Test fun secondStageChangesOnlyOnOpenEvidenceAndHiddenFailureBlocksExport() = runBlocking {
+        val request = repairRequest()
+        val correct = input(request).stages!!.code
+        val original = correct.replace("n + 3", "n + 4")
+        val wrong = input(request.replace("-7 → 22", "-7 → 23"), code = original)
+        assertEquals("finish", wrong.stageRepair!!.helper)
+        val failed = wiring.runArchived(folder.root, wrong, { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
+        assertEquals(2, failed.attempts)
+        assertEquals(correct, failed.draft)
+        assertEquals(0, failed.controlMatches)
+        assertFalse(ForgeArchive.history(folder.root).single().canExport())
+        val success = wiring.runArchived(folder.root, input(request, code = original), { true }) {}
+        assertEquals(failed.draft, success.draft)
+        assertNull(success.stop)
+        assertEquals(1, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
+    @Test fun refusesTwoChangesUnsupportedBodiesAndEquivalentAlternatives() {
+        val request = repairRequest()
+        val correct = input(request).stages!!.code
+        for (invalid in listOf(
+            correct.replace("n * 2", "n * 3").replace("n + 3", "n + 4"),
+            correct.replace("n * 2", "n + n"),
+            correct.replace("n * 2", "n * 2) + error(1"),
+            correct.replace("n * 2", "n / 0"),
+            correct.replace("finish(prepare(n))", "prepare(finish(n))"),
+            correct.replace("fun prepare", "fun fake"),
+            correct + "\nfun extra() = 0",
+            correct.replaceFirst("\n", "\r\n")
+        )) assertTrue(invalid, runCatching { input(request, code = invalid) }.isFailure)
+    }
+
+    @Test fun catchesMaskedErrorAndDoesNotRewriteHealthyFile() = runBlocking {
+        val goal = "Напиши функцию, которая удваивает число, прибавляет 3, умножает на 0, вычитает 1 и удваивает"
+        val request = ForgeDialogue().receive(goal, true)!!.task!!
+        val correct = input(request).stages!!.code
+        val faulty = correct.replace("n * 2", "n * 3")
+        val fixed = wiring.runArchived(folder.root, input(request, code = faulty), { true }) {}
+        assertEquals(correct, fixed.draft)
+        assertNull(fixed.stop)
+        assertEquals(2, fixed.attempts)
+        val clean = wiring.runArchived(folder.root, input(request, code = correct), { true }) {}
+        assertNull(clean.stop)
+        assertEquals(1, clean.attempts)
+        assertEquals(1, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
+    @Test fun coolingOrCompilerFailureCannotReleaseAnUntestedChange() = runBlocking {
+        val request = repairRequest()
+        val original = input(request).stages!!.code.replace("n * 2", "n * 3")
+        val approved = input(request, code = original)
+        var calls = 0
+        val compiler = ForgeWiring({ calls++; ok }, { _, _ -> error("модель") })
+        val cold = compiler.runArchived(folder.root, approved, { calls == 0 }) {}
+        assertEquals(ForgeRun.Stop.COOLING, cold.stop)
+        assertEquals(original, cold.draft)
+        assertEquals(1, calls)
+        for (failure in 1..2) {
+            var n = 0
+            val broken = ForgeWiring({ if (++n == failure)
+                CompileResult.CompileFailure("", "e: X.kt:3:3 syntax error", 1) else ok }, { _, _ -> error("модель") })
+            val result = broken.runArchived(folder.root, approved, { true }) {}
+            assertNotNull(result.stop)
+            assertEquals(failure, result.attempts)
+        }
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
+    @Test fun stagedTextRepairRequiresTheOriginalLibraryAndKeepsTheFirstFunction() = runBlocking {
+        seed(spaces)
+        seed(normalize)
+        val library = load()
+        val chat = ForgeDialogue { library }
+        chat.askGoal("sample.kt", stagedFile = true)
+        chat.receive("$goal: $shown", true)
+        val request = chat.receive(answer, false)!!.task!!
+        val correct = input(request, library).stages!!.code
+        val original = correct.replace("trim().lowercase()", "trim().uppercase()")
+        assertTrue(runCatching { input(request, code = original) }.isFailure)
+        val approved = input(request, library, original)
+        assertEquals("finish", approved.stageRepair!!.helper)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(correct, result.draft)
+        assertEquals(1, result.controlMatches)
+        val entry = ForgeArchive.history(folder.root).single { it.isFileRepair }
+        assertTrue(entry.canExport() && entry.exportZip().isNotEmpty())
+        val source = ForgeArchive.open(folder.root, ForgeAdmission.TASK_ORDER, library[0].run)
+        File(source.dir, "final.kt").appendText(" ")
+        assertFalse(entry.canExport())
+    }
 }

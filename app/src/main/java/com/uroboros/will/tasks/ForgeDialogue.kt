@@ -22,7 +22,7 @@ import com.uroboros.will.forge.TaskExamples
 internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
     data class Reply(val message: String, val task: String? = null, val selected: String? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
-                             val example: String? = null, val inquiry: Inquiry? = null)
+                             val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false)
 
     private var draft: Draft? = null
     val active get() = draft != null
@@ -30,8 +30,9 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     fun clear() { draft = null }
 
     /** Ссылку передаёт только системный выбор файла. Реплика не может её назначить. */
-    fun askGoal(selected: String? = null): Reply {
-        draft = Draft("", selected)
+    fun askGoal(selected: String? = null, stagedFile: Boolean = false): Reply {
+        draft = Draft("", selected, stagedFile = stagedFile)
+        if (stagedFile) return Reply("Как должны работать обе части? Повтори исходную задачу или дай примеры. Проверю, можно ли исправить одну часть в копии.")
         return Reply(if (selected == null) "Что должна делать функция? Опиши своими словами."
             else "Что должна делать исправленная функция? Опиши своими словами или предложи подобрать правило по примерам. Работаю с копией.")
     }
@@ -143,7 +144,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             clear()
             return Reply("Проверю указанные примеры перед подтверждением.", text, selected)
         }
-        val sample = FirstDraft.preset(text) ?: if (!repair) IntChain.longExamples(text) else null
+        val sample = FirstDraft.preset(text) ?: if (!repair || draft?.stagedFile == true) IntChain.longExamples(text) else null
         if (sample != null) {
             val (shown, held) = sample
             val task = "$text\nПримеры: $shown\nКонтроль: $held"
@@ -172,19 +173,19 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             clear()
             return Reply("Оставил задачу. Сборку не запускал.")
         }
-        if (folded in setOf("да", "нет", "ага", "ладно")) return if (folded == "нет") askGoal(previous.selected)
-            else if (previous.goal.isEmpty()) askGoal(previous.selected)
+        if (folded in setOf("да", "нет", "ага", "ладно")) return if (folded == "нет") askGoal(previous.selected, previous.stagedFile)
+            else if (previous.goal.isEmpty()) askGoal(previous.selected, previous.stagedFile)
             else previous.inquiry?.let { Reply(it.question) } ?: ask(previous)
         if (words.firstOrNull() in setOf("нет", "лучше", "вместо", "точнее", "поправка") ||
             folded.startsWith("я имел в виду") || folded.startsWith("я имела в виду")) {
             val correction = phrase.substringAfter(',').trim()
             return if (correction.length > 3 && kind(correction) != null) goal(correction, previous.selected)
-                else askGoal(previous.selected)
+                else askGoal(previous.selected, previous.stagedFile)
         }
         if (previous.selected != null && ExampleSearch.requested(phrase.substringBefore(':'), repair = true))
             return goal(phrase, previous.selected)
         if (forms.any { it in setOf("поправить", "заново", "изменить", "переиначить") } && words.size <= 4)
-            return askGoal(previous.selected)
+            return askGoal(previous.selected, previous.stagedFile)
         if (previous.goal.isEmpty()) return goal(phrase, previous.selected)
         previous.inquiry?.let { return answerInquiry(previous, it, phrase, folded) }
         if (previous.numbers == null) {

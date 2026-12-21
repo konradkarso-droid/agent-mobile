@@ -4298,6 +4298,7 @@ class MainActivity : AppCompatActivity() {
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
     private fun confirmForge(
         text: String, id: String? = ForgeOrder.selectedId(text), selected: Uri? = null, task: String? = null,
+        stagedFile: Boolean = false,
     ) {
         val forge = processObjects.forge
         lifecycleScope.launch {
@@ -4350,7 +4351,7 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             if ((id == ForgeAdmission.TASK_ORDER || repairing) && task == null) {
-                val question = forge.dialogue.askGoal(selected?.toString())
+                val question = forge.dialogue.askGoal(selected?.toString(), stagedFile)
                 journal.showDocumentReply(if (repairing) "Кузница · ремонт копии" else "Кузница · новая задача",
                     question.message, null)
                 backToConversation()
@@ -4391,7 +4392,13 @@ class MainActivity : AppCompatActivity() {
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
                 if (repairing) {
                     appendLine("Сначала проверю исходник. До двух компиляций в Termux. Код не исполняется.")
-                    if (input.searchRepair) {
+                    val patch = input.stageRepair
+                    if (patch != null) {
+                        appendLine("План — ${patch.plan.description}.")
+                        appendLine(if (patch.helper == null) "Обе части совпали. Проверю файл без правок."
+                            else "На примере №${patch.example} расходится ${patch.helper}. Изменю только её выражение в копии.")
+                        appendLine("Без модели. Проверю обе части и итог, затем отдельный контроль.")
+                    } else if (input.searchRepair) {
                         if (input.participants.isNotEmpty()) input.search?.program?.let {
                             appendLine("При расхождении предложу связку фрагментов — ${it.description}.")
                         }
@@ -4487,7 +4494,8 @@ class MainActivity : AppCompatActivity() {
                 }
             if (id == ForgeAdmission.FILE_ORDER && selected != null) {
                 approval.setNeutralButton("Исправить копию") { _, _ ->
-                    confirmForge(text, ForgeAdmission.REPAIR_ORDER, selected)
+                    confirmForge(text, ForgeAdmission.REPAIR_ORDER, selected,
+                        stagedFile = input.initialDraft.lineSequence().first().contains("= finish(prepare("))
                 }
             }
             approval.show()
