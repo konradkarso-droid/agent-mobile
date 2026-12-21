@@ -83,6 +83,37 @@ def units(tree, source):
         yield " ".join(tokens)
 
 
+def locations(fn, detail):
+    """Имена вызовов и места решений. Не импортируем проект и не вычисляем аргументы."""
+    result = []
+    stack = list(reversed(fn.body))
+    while stack and len(result) <= 64:
+        node = stack.pop()
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue
+        tag = None
+        if isinstance(node, ast.Call):
+            tag = "dynamic"
+            if isinstance(node.func, (ast.Name, ast.Attribute)):
+                direct = isinstance(node.func, ast.Name)
+                name = node.func.id if direct else node.func.attr
+                if len(name) <= 96:
+                    tag = ("call:" if direct else "member:") + base64.b64encode(name.encode()).decode()
+        elif detail:
+            if isinstance(node, (ast.If, ast.IfExp, ast.Match)):
+                tag = "branch"
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+                tag = "loop"
+            elif isinstance(node, ast.Raise):
+                tag = "raise"
+            elif isinstance(node, ast.Return):
+                tag = "return"
+        if tag:
+            result.append(f"{node.lineno}:{tag}")
+        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+    return ";".join(result)
+
+
 def main():
     # Объявленный предел для разбора одного снимка в отдельном процессе.
     resource.setrlimit(resource.RLIMIT_AS, (256 << 20, 256 << 20))
@@ -113,6 +144,8 @@ def main():
             if sys.argv[1:] == ["--choices"]:
                 eligible = types in ("text,text,text", "text,text,boolean") and len(tree.body) == 1
                 fields.append(comparison_shape(fn, types == "text,text,boolean") if eligible else "-")
+            if sys.argv[1:] in (["--detail"], ["--trace"]):
+                fields.append(locations(fn, sys.argv[1] == "--detail"))
             print("\t".join(fields))
 
 

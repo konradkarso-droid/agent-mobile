@@ -101,6 +101,68 @@ class ProjectTest(unittest.TestCase):
                 data = self.read(files=["B.py"], languages=["python"])
                 self.assertEqual(data["files"][0]["status"], "failed")
 
+    def test_zoom_both_languages_then_only_one_file(self):
+        self.kt.write_text("""fun start(x: String): String {
+    fun nested() = hidden()
+    // fake()
+    return part(x)
+}
+fun part(x: String): String {
+    if (x == "") throw IllegalArgumentException()
+    return x
+}
+""")
+        self.py.write_text("""raise RuntimeError('not executed')
+def start(x: str) -> str:
+    def nested(): return hidden()
+    # fake()
+    return part(x)
+def part(x: str) -> str:
+    if x == "": raise ValueError()
+    return x
+""")
+        self.manifest.write_text(json.dumps(self.config))
+        self.assertEqual("ambiguous", project.zoom(self.manifest, "start")["status"])
+        for lang, path, line in (("kotlin", "A.kt", 4), ("python", "B.py", 5)):
+            report = project.zoom(self.manifest, "start", language=lang)
+            self.assertFalse(report["executed"])
+            edge = report["edges"][0]
+            self.assertEqual("possible", edge["resolution"])
+            self.assertEqual(line, edge["site"]["line"])
+            self.assertEqual(path, edge["target"]["path"])
+            self.assertEqual(6, edge["target"]["line"])
+            self.assertNotIn("hidden", str(report))
+            self.assertNotIn("fake", str(report))
+            with patch("project.inspect_language", wraps=project.inspect_language) as read:
+                detail = project.zoom(self.manifest, "part", path=path, line=6, revision=report["revision"])
+                self.assertEqual([path], list(read.call_args.args[1]))
+                self.assertEqual(1, read.call_count)
+            self.assertEqual(["text", "text"], detail["signature"])
+            marks = [(site["line"], site["kind"]) for site in detail["sites"]]
+            for mark in ((7, "branch"), (7, "raise"), (8, "return")):
+                self.assertIn(mark, marks)
+        self.py.write_text("def part(): pass")
+        with patch("project.inspect_language", side_effect=AssertionError):
+            self.assertEqual({"status": "stale"}, project.zoom(self.manifest, "part", path="A.kt",
+                                                             line=6, revision=report["revision"]))
+
+    def test_zoom_cycles_unknown_members_homonyms_and_limits(self):
+        self.py.write_text("def a(): b(); other.a(); dup()\ndef b(): a()\ndef dup(): pass\ndef dup(): pass")
+        self.manifest.write_text(json.dumps(dict(self.config, languages=["python"], files=["B.py"])))
+        data = project.zoom(self.manifest, "a")
+        self.assertEqual(["possible", "unknown", "ambiguous", "possible"],
+                         [edge["resolution"] for edge in data["edges"]])
+        self.assertFalse(data["limited"])
+        self.py.write_text("def a():\n" + "    b()\n" * 100)
+        data = project.zoom(self.manifest, "a")
+        self.assertTrue(data["limited"])
+        self.assertEqual(32, len(data["edges"]))
+        with self.assertRaises(ValueError):
+            project.zoom(self.manifest, "a", path="B.py", line=1)
+        for raw in ("-1:branch", "33:bogus", "10:call:@@", "1:raise:extra"):
+            with self.assertRaises(ValueError):
+                project.parse_sites(raw)
+
 
 if __name__ == "__main__":
     unittest.main()
