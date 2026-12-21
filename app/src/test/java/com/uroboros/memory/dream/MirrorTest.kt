@@ -226,3 +226,61 @@ class MirrorTest {
         assertTrue(Mirror.splitStems("").isEmpty())
     }
 }
+
+class MirrorLevelsTest {
+    private val dictionary get() = com.uroboros.memory.nav.TestVerbs.lemmas
+    private fun guess(text: String, night: Long = 1L, prior: String = "") = MirrorVariant(
+        nightAt = night, kind = "NEXT", text = text, fromTurn = 1, toTurn = 3,
+        excludedStems = Mirror.joinStems(RiskTrigger.significantStems(prior)),
+    )
+    private fun measure(text: String, reply: String, prior: String = "") =
+        requireNotNull(MirrorLevels.measure(listOf(guess(text, prior = prior)), reply, 10, dictionary, null))
+
+    @Test fun topicTypeAndSurfaceAreDistinct() {
+        val topicOnly = measure("Где рубанок?", "Мастер работает рубанком.")
+        assertEquals("1000-", topicOnly)
+        assertEquals("0100-", measure("Где рубанок?", "Где корзина?"))
+        assertEquals("1111-", measure("Где деревянный рубанок?", "Где деревянный рубанок?"))
+        assertEquals('-', measure("Где рубанок?", "Где рубанок? Мастер ушёл.")[1])
+    }
+
+    @Test fun relatedNounsUseExistingVectorsWithoutAWordHit() {
+        val semantic = com.uroboros.memory.nav.SemanticFeatures(
+            com.uroboros.memory.nav.TestVerbs.vectors, dictionary)
+        val rows = listOf(guess("Где клинок?"))
+        assertEquals("1100-", MirrorLevels.measure(rows, "Где шпага?", 10, dictionary, semantic))
+        assertEquals("0100-", MirrorLevels.measure(rows, "Где шпага?", 10, dictionary, null))
+        assertEquals('-', measure("Спасибо!", "Спасибо!")[2])
+    }
+
+    @Test fun repeatedContextIsNotANewWord() {
+        assertEquals("11-01", measure("Где рубанок?", "Где рубанок?", "Рубанок"))
+        assertEquals('-', measure("Где рубанок?", "Спасибо.")[0])
+    }
+
+    @Test fun onlyMostRecentUntouchedGroupMayVote() {
+        val early = guess("Где рубанок?")
+        val recent = guess("Где корзина?", 2)
+        val reply = early.text
+        fun sample(vararg rows: MirrorVariant) = MirrorLevels.measure(rows.toList(), reply, 3, dictionary, null)
+        assertEquals(sample(recent), sample(early, recent, recent))
+        assertEquals("0100-", sample(early, recent))
+        assertNull(sample(early, recent.copy(repliesSeen = 1)))
+        assertNull(sample(recent.copy(fulfilledAt = 3)))
+        assertNull(sample(recent.copy(nightAt = 5)))
+        assertNull(sample())
+        assertNull(MirrorLevels.measure(listOf(early), "…", 3, dictionary, null))
+    }
+
+    @Test fun boundedCountersDoNotStoreTheReplyOrCountUnknownAsFailure() {
+        val sample = measure("Где рубанок?", "Спасибо.")
+        val state = MirrorLevels.add("broken", sample)
+        assertEquals(sample, state)
+        assertTrue(MirrorLevels.report(state).contains("Близкая тема — нет данных"))
+        assertTrue(MirrorLevels.report(state).contains("Тип реплики — 0 из 1"))
+        var history = state
+        repeat(MirrorLevels.LIMIT) { history = MirrorLevels.add(history, "11110") }
+        assertEquals("11110".repeat(MirrorLevels.LIMIT), history)
+        assertTrue(MirrorLevels.report(history).contains("128 из 128"))
+    }
+}

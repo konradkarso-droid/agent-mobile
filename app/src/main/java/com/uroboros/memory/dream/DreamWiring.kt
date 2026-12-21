@@ -27,7 +27,18 @@ fun CuriosityAskMarker(context: Context): CuriosityAskMarker {
 }
 
 fun MirrorChecker(context: Context): MirrorChecker =
-    MirrorChecker(MemoryDatabase.getInstance(context).mirrorDao())
+    MirrorChecker(MemoryDatabase.getInstance(context).mirrorDao(), MirrorMeter(context)::record)
+
+/** Локальный счётчик. Ни текста реплик, ни их времени, ни идентификаторов. */
+internal class MirrorMeter(context: Context) {
+    private val prefs = context.getSharedPreferences("mirror_levels", Context.MODE_PRIVATE)
+    private fun history() = prefs.getString("first_v1", null).orEmpty()
+    fun report() = MirrorLevels.report(history())
+    fun record(sample: String) = synchronized(lock) {
+        prefs.edit().putString("first_v1", MirrorLevels.add(history(), sample)).apply()
+    }
+    private companion object { val lock = Any() }
+}
 
 fun UnpromptedLeaderGauge(context: Context): UnpromptedLeaderGauge {
     val db = MemoryDatabase.getInstance(context)
