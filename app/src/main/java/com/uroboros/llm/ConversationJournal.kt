@@ -191,6 +191,12 @@ class ConversationJournal {
     sealed interface ScreenTurn {
         val afterTurn: Int
         val question: String
+        val visible: Boolean get() = question.isNotEmpty() || this is DocumentReply || this is DeviceNotice
+    }
+
+    /** Строка прибора только на экране. Не является репликой ни одной стороны. */
+    data class DeviceNotice(override val afterTurn: Int, val text: String) : ScreenTurn {
+        override val question: String get() = ""
     }
 
     data class Hidden(
@@ -338,6 +344,21 @@ class ConversationJournal {
         }
     }
 
+    fun showDeviceNotice(text: String) {
+        _screenTurns.value += DeviceNotice(turns.size, text)
+    }
+
+    /** Живая служба уже добавила эту же строку. После потери процесса её нужно вернуть. */
+    fun restoreDeviceNotice(text: String) {
+        if (_screenTurns.value.none { it is DeviceNotice && it.text == text }) showDeviceNotice(text)
+    }
+
+    fun dropLastDeviceNotice(row: DeviceNotice) {
+        if (_screenTurns.value.lastOrNull() === row && row.afterTurn == turns.size) {
+            _screenTurns.value = _screenTurns.value.dropLast(1)
+        }
+    }
+
     fun showDocumentReply(question: String, answer: String, attachmentName: String?) {
         _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName)
     }
@@ -479,7 +500,7 @@ class ConversationJournal {
         document: String? = null,
     ): String {
         val blocks = ArrayList<String>(8)
-        if (turns.lastOrNull()?.records?.isEmpty() == true) blocks += ANSWER_WITHOUT_SUPPORT
+        if (turns.lastOrNull { !legacyNotice(it) }?.records?.isEmpty() == true) blocks += ANSWER_WITHOUT_SUPPORT
         // Заявки прошлого ответа без опоры в памяти (dream.SelfClaim.note) — рядом
         // с пометкой о записях: обе о прошлом ответе. Строка от первого лица,
         // поэтому под меткой системы. Сверку делает память, сюда — готовая строка,
@@ -648,14 +669,41 @@ class ConversationJournal {
         listOfNotNull(selfNote?.takeIf { it.isNotBlank() }, dreamNote?.takeIf { it.isNotBlank() })
             .takeIf { it.isNotEmpty() }?.joinToString("\n")
 
+    /**
+     * Старые ленты остаются на диске и экране как были. Из запроса убираем только
+     * старый служебный ход о доме либо блок перед настоящим вопросом. Цитаты
+     * в вопросе, вложения и остальные поводы заговорить первыми не трогаем.
+     */
+    private fun legacyNotice(turn: Turn): Boolean =
+        turn.question.isEmpty() && turn.userContent.startsWith("Пользователь молчит больше часа. $OLD_HOME_START") &&
+            turn.userContent.endsWith(OLD_HOME_END) && '\n' !in turn.userContent
+
+    private fun replayContent(turn: Turn): String? {
+        val content = turn.userContent
+        if (legacyNotice(turn)) return null
+        if (turn.question.isEmpty() || OLD_HOME_START !in content) return content
+        if (!content.endsWith("\n\n" + turn.question)) return content
+        val blocks = content.dropLast(turn.question.length + 2).split("\n\n")
+        for ((i, block) in blocks.withIndex()) {
+            if (block == ANSWER_WITHOUT_SUPPORT) continue
+            if (!block.startsWith("[$TO_AGENT_MARK: ") || !block.endsWith("]")) break
+            if (block.startsWith("[$TO_AGENT_MARK: $OLD_HOME_START") && block.endsWith("$OLD_HOME_END]") &&
+                '\n' !in block) {
+                return (blocks.filterIndexed { j, _ -> j != i } + turn.question).joinToString("\n\n")
+            }
+        }
+        return content
+    }
+
     /** Прошлые ходы ленты сообщениями — начало [messagesFor]; правила места — там. */
     private fun pastMessages(without: Set<Int>): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>(turns.size * 4)
         turns.forEachIndexed { index, turn ->
             if (index in without) return@forEachIndexed
+            val content = replayContent(turn) ?: return@forEachIndexed
             if (out.isNotEmpty() && !turn.selfNote.isNullOrBlank()) out += ROLE_SYSTEM to turn.selfNote
             if (out.isNotEmpty() && !turn.dreamNote.isNullOrBlank()) out += ROLE_SYSTEM to turn.dreamNote
-            out += ROLE_USER to turn.userContent
+            out += ROLE_USER to content
             out += ROLE_ASSISTANT to turn.agentContent
         }
         return out
@@ -688,6 +736,12 @@ class ConversationJournal {
     fun restore(saved: List<Turn>): Boolean {
         if (turns.isNotEmpty() || hidden().isNotEmpty()) return false
         turns += saved
+        // Служба могла показать событие ещё до загрузки модели и подъёма старой ленты.
+        if (saved.isNotEmpty() && _screenTurns.value.any { it is DeviceNotice }) {
+            _screenTurns.value = _screenTurns.value.map {
+                if (it is DeviceNotice) it.copy(afterTurn = saved.size) else it
+            }
+        }
         for (turn in saved) {
             for (use in turn.records) {
                 val known = placedRecords[use.text]
@@ -932,6 +986,9 @@ class ConversationJournal {
          * на устройстве.
          */
         const val TO_AGENT_MARK = "Мне от системы"
+
+        private const val OLD_HOME_START = "Пока пользователь этого не видел, со мной было: "
+        private const val OLD_HOME_END = " Расскажи пользователю об этом одной-двумя фразами, от себя."
 
         /** Строка [text], обёрнутая меткой [TO_AGENT_MARK]. */
         fun toAgent(text: String): String = "[$TO_AGENT_MARK: $text]"

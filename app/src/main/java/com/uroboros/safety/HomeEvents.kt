@@ -30,10 +30,10 @@ import java.util.Locale
  * перегреве, о котором владелец не узнал, нельзя промолчать — он повторится
  * вслепую, а ущерб железу не вернуть. Среди рассказов хода дом первый
  * (безопасность устройства выше всего, ARCHITECTURE.md §0). Факт собирает код:
- * модель свой нагрев не помнит. Слова решены владельцем: нагрев, утомление и
+ * модель свой нагрев не помнит. В приборе по выбору владельца: нагрев, утомление и
  * долгая работа без перерыва — «устал»; опасная зона и обрыв по ней —
  * «пришлось остановиться». Рассказывается худшее несказанное, остальные —
- * числом; рассказ закрывает все ([toldUpTo] в [HomeEventStore]). Идущий эпизод
+ * числом. Отдельная строка экрана закрывает только снимок. Идущий эпизод
  * не рассказывается: нынешние показания — дело строки «о себе сейчас»
  * (SelfState), а не рассказа о прошлом.
  *
@@ -155,45 +155,40 @@ object HomeEvents {
     /** Остановка ли это («пришлось остановиться»), а не усталость. */
     private fun stopped(e: Event): Boolean = severity(e) >= 4
 
-    /**
-     * Что рассказать: строка модели и о чём — для прибора.
-     */
-    data class Tell(val line: String, val what: String)
+    /** Готовая строка экрана. Отметка относится только к законченным событиям снимка. */
+    data class Tell(val line: String, val what: String, val since: Long?, val through: Long) {
+        /** Под замком хранилища. Другой путь мог уже показать этот снимок. */
+        fun publishIfCurrent(told: Long?, show: (String) -> Unit, mark: (Long) -> Unit): Boolean {
+            if (told != since) return false
+            show(line)
+            mark(through)
+            return true
+        }
+    }
 
-    /**
-     * Рассказ о доме или null — несказанного нет. Худшее несказанное (при
-     * равной тяжести — позднее) — фактом, остальные — числом.
-     *
-     * @param time время по-человечески — с экрана.
-     */
+    /** Худшее событие целиком, остальные числом. Время берётся с экрана. */
     fun tell(events: List<Event>, toldUpTo: Long?, time: (Long) -> String): Tell? {
         val untold = untold(events, toldUpTo)
         val worst = untold.maxWithOrNull(compareBy<Event> { severity(it) }.thenBy { doneAt(it) }) ?: return null
-        val fact = fact(worst, time)
-        val more = (untold.size - 1).takeIf { it > 0 }?.let { " Кроме этого, из нормы я выходил ещё раз: $it." } ?: ""
-        val line = "Пока пользователь этого не видел, со мной было: $fact$more " +
-            "Расскажи пользователю об этом одной-двумя фразами, от себя."
-        return Tell(line, if (stopped(worst)) "пришлось остановиться" else "устал")
+        val more = if (untold.size > 1) " Других событий за это время — ${untold.size - 1}." else ""
+        val what = if (stopped(worst)) "пришлось остановиться" else "устал"
+        return Tell("Телефон · ${fact(worst, time)}$more", what, toldUpTo, untold.maxOf(::doneAt))
     }
 
-    /** Событие от первого лица — факт для модели. */
+    /** Сторож знает причину обрыва модели, но не знает, над чем она работала. */
     private fun fact(e: Event, time: (Long) -> String): String {
-        val temp = e.maxTemp?.let { " до ${String.format(Locale.US, "%.1f", it)}°C" } ?: ""
-        val charge = e.minPercent?.let { ", заряд опускался до $it%" } ?: ""
-        return when {
-            e.kind == Kind.CUT && e.cutByHeat ->
-                "${time(e.at)} я был в опасной зоне, и сторож оборвал мою работу — пришлось остановиться."
-            e.kind == Kind.CUT ->
-                "${time(e.at)} я слишком долго работал без перерыва, и сторож оборвал работу — я устал."
-            e.zone == SafetyZone.CRITICAL ->
-                "с ${time(e.at)} по ${time(doneAt(e))} я был в опасной зоне$temp$charge — пришлось остановиться."
-            // Ход сбавляется только в утомлении (паузы в выдаче, SafetyZone);
-            // нагрев ничего не сбавляет, и сказать так значило бы соврать.
-            e.zone == SafetyZone.FATIGUE ->
-                "с ${time(e.at)} по ${time(doneAt(e))} я грелся$temp$charge — устал, сторож сбавлял мне ход."
-            else ->
-                "с ${time(e.at)} по ${time(doneAt(e))} я грелся$temp$charge — устал."
+        if (e.kind == Kind.CUT) {
+            val reason = if (e.cutByHeat) "из-за перехода в опасную зону" else "по лимиту непрерывной работы"
+            return "${time(e.at)}. Сторож остановил расчёт модели $reason."
         }
+        val state = when (e.zone) {
+            SafetyZone.CRITICAL -> "опасная зона, пришлось остановиться"
+            SafetyZone.FATIGUE -> "утомление, сторож замедлял выдачу"
+            else -> "нагрев"
+        }
+        val temp = e.maxTemp?.let { " Температура батареи доходила до ${String.format(Locale.US, "%.1f", it)}°C." } ?: ""
+        val charge = e.minPercent?.let { " Минимальный заряд — $it%." } ?: ""
+        return "С ${time(e.at)} по ${time(doneAt(e))} — $state.$temp$charge"
     }
 
     // ---- Прибор ----

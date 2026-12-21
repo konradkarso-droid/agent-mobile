@@ -47,7 +47,7 @@ class NightSource(
             reply = "",
         )?.let { return InitiativeSource.Offer.Silent("ночь — $it") }
         return InitiativeSource.Offer.Say(
-            line = InitiativeDecision.SILENCE_WORDS + " " + DreamTopic.FIRST_LINE,
+            line = DreamTopic.FIRST_LINE,
             what = "ночь «${topics.joinToString(", ")}»",
             onSent = { at ->
                 thought?.let { text -> gauge.read().toTell.firstOrNull { it.text == text } }

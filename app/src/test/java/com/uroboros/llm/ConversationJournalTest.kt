@@ -778,4 +778,67 @@ class ConversationJournalHiddenTest {
         assertTrue(journal.screenTurns.value.isEmpty())
         assertEquals(2, journal.history().size)
     }
+
+    private val oldHome = "Пока пользователь этого не видел, со мной было: вчера сторож оборвал работу. " +
+        "Расскажи пользователю об этом одной-двумя фразами, от себя."
+
+    @Test fun deviceEventIsOnlyOnScreenEvenIfServiceWasFirst() {
+        val journal = ConversationJournal()
+        val line = "Телефон · Сторож остановил расчёт модели по лимиту непрерывной работы."
+        journal.showDeviceNotice(line)
+        journal.restoreDeviceNotice(line)
+        val restarted = ConversationJournal()
+        restarted.restoreDeviceNotice(line)
+        assertEquals(journal.screenTurns.value, restarted.screenTurns.value)
+        assertTrue(journal.isEmpty)
+        assertEquals(0, journal.stableMessageCount())
+        val question = "Собираю проект"
+        assertTrue(journal.restore(listOf(ConversationJournal.Turn(question, "Понял", question))))
+        val row = journal.screenTurns.value.single() as ConversationJournal.DeviceNotice
+        assertTrue(row.visible)
+        assertEquals(1, row.afterTurn)
+        assertEquals(line, row.text)
+        val next = "Рабочий день. Параллельно строю кузницу."
+        assertEquals(listOf(question, "Понял", next), journal.messagesFor(next).map { it.second })
+        journal.dropLastDeviceNotice(row)
+        assertTrue(journal.screenTurns.value.isEmpty())
+        assertEquals(1, journal.turnCount)
+    }
+
+    @Test fun legacyHomeInitiativeAndItsFragmentAreNotReplayed() {
+        val journal = ConversationJournal()
+        val prompt = "Пользователь молчит больше часа. $oldHome"
+        val other = "Пользователь молчит больше часа. Предложи проверить обещание."
+        val turns = listOf(
+            ConversationJournal.Turn(prompt, "За две минуты я нагрелся и заряд", ""),
+            ConversationJournal.Turn(other, "Актуально?", ""),
+            ConversationJournal.Turn(prompt, "Вижу цитату", prompt)
+        )
+        assertTrue(journal.restore(turns))
+        assertEquals(4, journal.stableMessageCount())
+        assertEquals(listOf(other, "Актуально?", prompt, "Вижу цитату", "Ещё"),
+            journal.messagesFor("Ещё").map { it.second })
+        assertEquals(turns, journal.history())
+    }
+
+    @Test fun legacyHomeBlockIsRemovedWithoutChangingTheQuestionOrDocument() {
+        val journal = ConversationJournal()
+        val quote = ConversationJournal.toAgent(oldHome)
+        val question = "Объясни\n\n$quote"
+        val attachment = "Вложение\n\n$quote"
+        val content = journal.composeUserContent(question, curiosityAsk = oldHome, crossChannel = "вчера", document = attachment)
+        val clean = journal.composeUserContent(question, crossChannel = "вчера", document = attachment)
+        assertTrue(journal.restore(listOf(ConversationJournal.Turn(content, "Ответ", question))))
+        assertEquals(listOf(clean, "Ответ", "Ещё"), journal.messagesFor("Ещё").map { it.second })
+        assertEquals(content, journal.history().single().userContent)
+    }
+    @Test fun oldNoticeAloneLeavesNoUnsupportedAnswerNote() {
+        val journal = ConversationJournal()
+        val prompt = "Пользователь молчит больше часа. $oldHome"
+        assertTrue(journal.restore(listOf(ConversationJournal.Turn(prompt, "И заряд", ""))))
+        val content = journal.composeUserContent("Привет")
+        assertEquals("Привет", content)
+        assertEquals(0, journal.stableMessageCount())
+        assertEquals(listOf(content), journal.messagesFor(content).map { it.second })
+    }
 }

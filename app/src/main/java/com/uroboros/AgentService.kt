@@ -490,31 +490,35 @@ class AgentService : Service() {
             showInitiative(it.words, first.times)
             return first.checked()
         }
-        val modelUri = ModelPrefs.lastModelUri(applicationContext) ?: return Checked(InitiativeTally.Outcome.NO_MODEL)
         val objects = ProcessObjects.get(applicationContext)
-        val engine = objects.llmEngine
+        // Готовому сообщению телефона не нужны ни загрузка модели, ни её контекст.
+        val local = first.offer is InitiativeSource.Offer.Notice
+        if (!local) {
+            val modelUri = ModelPrefs.lastModelUri(applicationContext) ?: return Checked(InitiativeTally.Outcome.NO_MODEL)
+            val engine = objects.llmEngine
 
-        if (!engine.isLoaded) {
-            if (modelUri == initiativeFailedUri) {
-                showInitiative("модель не загрузилась — снова попробую после выбора модели или комы", first.times)
-                return Checked(InitiativeTally.Outcome.LOAD_FAILED)
+            if (!engine.isLoaded) {
+                if (modelUri == initiativeFailedUri) {
+                    showInitiative("модель не загрузилась — снова попробую после выбора модели или комы", first.times)
+                    return Checked(InitiativeTally.Outcome.LOAD_FAILED)
+                }
+                _initiativeLine.value = "Первым: загружаю модель, чтобы написать"
+                val uri = Uri.parse(modelUri)
+                if (!engine.loadModelFromUri(uri)) {
+                    initiativeFailedUri = modelUri
+                    showInitiative("модель не загрузилась", first.times)
+                    return Checked(InitiativeTally.Outcome.LOAD_FAILED)
+                }
             }
-            _initiativeLine.value = "Первым: загружаю модель, чтобы написать"
-            val uri = Uri.parse(modelUri)
-            if (!engine.loadModelFromUri(uri)) {
-                initiativeFailedUri = modelUri
-                showInitiative("модель не загрузилась", first.times)
-                return Checked(InitiativeTally.Outcome.LOAD_FAILED)
-            }
-        }
 
-        // Лента поднимается следом за моделью: без загруженной модели
-        // сохранённую ленту не с чем сверить (отпечаток загрузки).
-        if (objects.turns.journal.isEmpty) {
-            val resumed = objects.turns.resumeSaved()
-            if (resumed is ConversationTurns.Resume.Refused) {
-                showInitiative("разговор с диска не поднят: ${resumed.reason}", first.times)
-                return Checked(InitiativeTally.Outcome.TURN_FAILED)
+            // Лента поднимается следом за моделью: без загруженной модели
+            // сохранённую ленту не с чем сверить (отпечаток загрузки).
+            if (objects.turns.journal.isEmpty) {
+                val resumed = objects.turns.resumeSaved()
+                if (resumed is ConversationTurns.Resume.Refused) {
+                    showInitiative("разговор с диска не поднят: ${resumed.reason}", first.times)
+                    return Checked(InitiativeTally.Outcome.TURN_FAILED)
+                }
             }
         }
 
@@ -523,6 +527,17 @@ class AgentService : Service() {
             showInitiative(it.words, second.times)
             return second.checked()
         }
+        val notice = second.offer as? InitiativeSource.Offer.Notice
+        if (notice != null) {
+            val text = notice.publish(objects.turns.journal::showDeviceNotice) ?: return second.checked()
+            val at = System.currentTimeMillis()
+            conversationTimes.noteInitiative(at, notice.what)
+            deliveryNote = deliver(text, ActionProvenance.CODE)?.let { at to it }
+            showInitiative(null, runCatching { conversationTimes.read() }.getOrNull())
+            return Checked(InitiativeTally.Outcome.WROTE)
+        }
+        // Экран мог забрать событие между проверками. Другому источнику нужна полная подготовка.
+        if (local) return second.checked()
         val say = second.offer as? InitiativeSource.Offer.Say ?: return second.checked()
         return Checked(if (speak(say, objects)) InitiativeTally.Outcome.WROTE else InitiativeTally.Outcome.TURN_FAILED)
     }
@@ -588,7 +603,7 @@ class AgentService : Service() {
         // не уходит: обрывок, присланный на телефон, читался бы как целое.
         val delivery = if (ran.failure == null && ran.generationEnd == GenerationEnd.COMPLETED) {
             // Уходит то, что легло в ленту, а не первая попытка (Outcome.Ran.kept).
-            deliver(ran.kept ?: ran.answer)
+            deliver(ran.kept ?: ran.answer, ActionProvenance.MODEL_OUTPUT)
         } else {
             "уведомления нет: ${objects.llmEngine.getGenerationEndReport()} Сообщение в ленте"
         }
@@ -607,18 +622,18 @@ class AgentService : Service() {
      *
      * Поля запроса задаёт код, а не текст модели: сообщение локальное (граница
      * устройства не пересекается), показанное уведомление не отменить
-     * (необратимо), текст — вывод модели. Аварийный стоп ворота проверяют
+     * (необратимо), текст задан кодом или моделью. Аварийный стоп ворота проверяют
      * первыми.
      *
      * @return приписка для прибора, если уведомление не ушло; null — ушло.
      */
-    private suspend fun deliver(text: String): String? {
+    private suspend fun deliver(text: String, origin: ActionProvenance): String? {
         val verdict = GatedAction.evaluate(
             applicationContext,
             ActionRequest(
                 type = ActionType.SEND_MESSAGE,
                 requestedBy = "AgentService: пишет первым",
-                provenance = ActionProvenance.MODEL_OUTPUT,
+                provenance = origin,
                 crossesDeviceBoundary = false,
                 isReversible = false,
             ),

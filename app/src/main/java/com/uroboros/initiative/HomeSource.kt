@@ -1,7 +1,6 @@
 package com.uroboros.initiative
 
 import com.uroboros.safety.HomeEventStore
-import com.uroboros.safety.HomeEvents
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -12,19 +11,19 @@ import java.util.Locale
  * HomeEvents.tell, без своих порогов; первым по порядку источников —
  * безопасность устройства выше всего (ARCHITECTURE.md §0).
  *
- * События отмечаются рассказанными, когда строка ушла в движок.
+ * События отмечаются рассказанными, когда готовая строка попала в ленту экрана.
  */
-class HomeSource(private val store: HomeEventStore) : InitiativeSource {
+class HomeSource(
+    private val store: HomeEventStore,
+    private val screenShown: () -> Boolean,
+) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
-        val tell = HomeEvents.tell(store.read(), store.toldUpTo(), ::moment)
+        val tell = store.notice(::moment)
             ?: return InitiativeSource.Offer.Silent("дом — несказанного нет")
-        return InitiativeSource.Offer.Say(
-            line = InitiativeDecision.SILENCE_WORDS + " " + tell.line,
-            what = "дом: ${tell.what}",
-            onSent = { at -> store.markTold(at) },
-            onAppended = {},
-        )
+        return InitiativeSource.Offer.Notice("дом: ${tell.what}") { show ->
+            if (store.publish(tell, show, background = !screenShown())) tell.line else null
+        }
     }
 
     private fun moment(millis: Long): String = SimpleDateFormat("dd.MM HH:mm", Locale.US).format(Date(millis))

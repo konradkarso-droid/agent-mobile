@@ -126,31 +126,62 @@ class HomeEventsTest {
     fun `рассказ сразу и без порога — даже один нагрев — «устал»`() {
         val tell = HomeEvents.tell(listOf(warm), null, time)!!
         assertEquals("устал", tell.what)
-        assertTrue(tell.line, tell.line.contains("с t30 по t40 я грелся до 41.0°C — устал"))
-        assertTrue(tell.line, tell.line.endsWith("Расскажи пользователю об этом одной-двумя фразами, от себя."))
+        assertEquals("Телефон · С t30 по t40 — нагрев. Температура батареи доходила до 41.0°C.", tell.line)
     }
 
     @Test
-    fun `нагрев ход не сбавлял - так и не говорится, утомление - говорится`() {
-        assertTrue(!HomeEvents.tell(listOf(warm), null, time)!!.line.contains("сбавлял"))
+    fun `о замедлении говорится только при утомлении`() {
+        assertTrue("замедлял" !in HomeEvents.tell(listOf(warm), null, time)!!.line)
         val tired = HomeEvents.Event(HomeEvents.Kind.ZONE, 30, 40, SafetyZone.FATIGUE, 46.0, null)
-        assertTrue(HomeEvents.tell(listOf(tired), null, time)!!.line.contains("— устал, сторож сбавлял мне ход."))
+        assertTrue("сторож замедлял выдачу" in HomeEvents.tell(listOf(tired), null, time)!!.line)
     }
 
     @Test
-    fun `худшее — фактом, остальное — числом, опасная зона — «пришлось остановиться»`() {
+    fun `худшее — фактом, остальное — числом, заряд и температура целиком`() {
         val tell = HomeEvents.tell(listOf(crit, warm), null, time)!!
         assertEquals("пришлось остановиться", tell.what)
-        assertTrue(tell.line, tell.line.contains("в опасной зоне до 51.2°C, заряд опускался до 12% — пришлось остановиться"))
-        assertTrue(tell.line, tell.line.contains("из нормы я выходил ещё раз: 1."))
+        assertEquals("Телефон · С t10 по t20 — опасная зона, пришлось остановиться. " +
+            "Температура батареи доходила до 51.2°C. Минимальный заряд — 12%. Других событий за это время — 1.", tell.line)
+        assertEquals(40L, tell.through)
     }
 
     @Test
-    fun `обрыв по потолку работы — «устал», по жаре — остановка`() {
+    fun `сторож остановил расчёт модели — не приписывать ни человеку ни определённой задаче`() {
         val limit = HomeEvents.Event(HomeEvents.Kind.CUT, 5, cutByHeat = false)
-        val heat = HomeEvents.Event(HomeEvents.Kind.CUT, 6, cutByHeat = true)
-        assertEquals("устал", HomeEvents.tell(listOf(limit), null, time)!!.what)
-        assertEquals("пришлось остановиться", HomeEvents.tell(listOf(limit, heat), null, time)!!.what)
+        val critical = HomeEvents.Event(HomeEvents.Kind.CUT, 6, cutByHeat = true)
+        val first = HomeEvents.tell(listOf(limit), null, time)!!
+        assertEquals("устал", first.what)
+        assertEquals("Телефон · t5. Сторож остановил расчёт модели по лимиту непрерывной работы.", first.line)
+        val second = HomeEvents.tell(listOf(limit, critical), null, time)!!
+        assertEquals("пришлось остановиться", second.what)
+        assertEquals("Телефон · t6. Сторож остановил расчёт модели из-за перехода в опасную зону. " +
+            "Других событий за это время — 1.", second.line)
+    }
+
+    @Test
+    fun `экран и служба показывают снимок один раз и не поглощают событие во время ответа`() {
+        val first = HomeEvents.tell(listOf(crit), null, time)!!
+        val second = HomeEvents.tell(listOf(crit, warm), null, time)!!
+        var told: Long? = null
+        val rows = mutableListOf<String>()
+        fun publish(tell: HomeEvents.Tell) = tell.publishIfCurrent(told, { rows += it }) { told = it }
+        assertTrue(publish(first))
+        assertTrue(!publish(second))
+        assertEquals(20L, told)
+        val next = HomeEvents.tell(listOf(crit, warm), told, time)!!
+        assertTrue(publish(next))
+        assertEquals(40L, told)
+        assertEquals(listOf(first.line, next.line), rows)
+        assertNull(HomeEvents.tell(listOf(crit, warm), told, time))
+    }
+
+    @Test
+    fun `сбой добавления в ленту оставляет событие для следующего показа`() {
+        val first = HomeEvents.tell(listOf(warm), null, time)!!
+        var told: Long? = null
+        val failed = runCatching { first.publishIfCurrent(told, { error("экран") }) { told = it } }
+        assertTrue(failed.isFailure)
+        assertNull(told)
     }
 
     @Test

@@ -28,7 +28,7 @@ class SelfGapSource(private val turns: ConversationTurns, private val reader: Se
         }
         val words = runCatching { reader.cloudWords(archive) }.getOrDefault(emptyList())
         return InitiativeSource.Offer.Say(
-            line = InitiativeDecision.SILENCE_WORDS + " " + SelfGap.line(words),
+            line = SelfGap.line(words),
             what = "выбрать себе имя",
             onSent = {},
             onAppended = {},
