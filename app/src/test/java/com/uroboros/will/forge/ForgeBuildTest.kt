@@ -5,6 +5,7 @@ import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.will.CompileResult
 import com.uroboros.will.tasks.ChatTaskPlan
 import com.uroboros.will.tasks.ForgeTask
+import com.uroboros.will.tasks.ForgeDialogue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -148,5 +149,90 @@ class ForgeBuildTest {
         val accepted = trial(good, log = null)
         assertTrue(accepted.compiled)
         assertEquals(1, accepted.attempts)
+    }
+    @Test fun dialogueStartsInAgentChatOnlyForDirectCodingRequests() {
+        for (request in listOf("Напиши функцию, которая удваивает число",
+            "Пожалуйста, создай функцию перевода текста в нижний регистр",
+            "Запили функцию, которая убирает пробелы по краям",
+            "Мне нужна функция удвоения числа", "Сделай программу, которая удваивает число")) {
+            assertTrue(request, ChatTaskPlan.forgeBuildRequest(request))
+            assertTrue(ChatTaskPlan.needsForgeConfirmation(request))
+        }
+        for (request in listOf("Объясни функцию удвоения", "«Напиши функцию, которая удваивает число»",
+            "Не пиши функцию удвоения", "Напиши мне про функцию", "Сделай программу тренировок",
+            "Он попросил написать функцию", "Напиши код", "Что делает функция?", "Удвой число")) {
+            assertFalse(request, ChatTaskPlan.forgeBuildRequest(request))
+        }
+    }
+
+    @Test fun dialogueUsesExistingChecksAndHidesTheHoldout() = runBlocking {
+        val chat = ForgeDialogue()
+        val request = "Напиши функцию, которая удваивает число"
+        val first = chat.receive(request, ChatTaskPlan.forgeBuildRequest(request))!!
+        assertTrue(first.message.contains("3 → 6"))
+        assertNull(first.task)
+        assertNull(chat.receive("да", false)!!.task)
+        val ready = chat.receive("−14", false)!!
+        assertFalse(chat.active)
+        assertNull(chat.receive("−14", false))
+        val input = ForgeAdmission.read(id, null, ready.task, assets::getValue)
+        assertEquals(1, input.exampleCount)
+        assertEquals(1, input.controlCount)
+        val prompts = mutableListOf<String>()
+        suspend fun run(code: String) = ForgeRun.run(input.designMd, input.auditMapJson,
+            emptyList(), "", { null }, stagedOrder = true, task = ready.task,
+            author = { _, prompt -> prompts.add(prompt); code })
+        val wrong = run("fun f(n: Int) = 6")
+        assertEquals(ForgeRun.Stop.SAMPLES, wrong.stop)
+        assertEquals(1, prompts.size)
+        val passed = run(good)
+        assertEquals(1, passed.controlMatches)
+        assertNull(passed.stop)
+        assertTrue(prompts.all { "3 → 6" in it && "-14" !in it && "Контроль" !in it })
+        val observation = ForgeTask.Observation(phase = ForgeTask.Phase.FINISHED, report = passed)
+        assertTrue(observation.chatStatus().contains("отдельной проверкой"))
+        assertFalse(observation.chatStatus().contains("-14"))
+    }
+
+    @Test fun repairAndCorrectionKeepOnlyThePickedFile() {
+        val chat = ForgeDialogue()
+        chat.askGoal("content://chosen")
+        assertNull(chat.receive("Переведи текст в нижний регистр", false)!!.task)
+        assertNull(chat.receive("поправить", false)!!.task)
+        assertNull(chat.receive("Убери пробелы по краям строки", false)!!.task)
+        val ready = chat.receive("ЛЁН", false)!!
+        assertEquals("content://chosen", ready.selected)
+        val spec = TaskExamples.parse(ready.task!!)!!
+        assertTrue("нижний" !in spec.goal && "ЛЁН" !in spec.prompt)
+        for (hidden in listOf(false, true)) {
+            assertEquals(1, spec.check("fun f(s: String) = s.trim()", hidden)?.matched)
+        }
+    }
+
+    @Test fun dialogueAsksWhenMeaningIsUnclearAndStopsOnChangeOfSubject() {
+        val chat = ForgeDialogue()
+        assertTrue(chat.receive("Создай функцию пересчёта", true)!!.message.contains("числом или с текстом"))
+        assertNull(chat.receive("число", false)!!.task)
+        assertNull(chat.receive("5", false)!!.task)
+        val ready = chat.receive("-5", false)!!
+        assertTrue("3 → 5" in ready.task!! && "-7 → -5" in ready.task!!)
+        chat.receive("Напиши функцию, которая не удваивает число", true)
+        assertNull(chat.receive("6", false)!!.task)
+        assertNull(chat.receive("отмена", false)!!.task)
+        assertFalse(chat.active)
+        chat.receive("Напиши функцию удвоения числа", true)
+        assertNull(chat.receive("Как дела?", false))
+        assertFalse(chat.active)
+        chat.askGoal("content://chosen")
+        chat.clear()
+        assertNull(chat.receive("да", false))
+        assertNull(chat.receive("6", false))
+    }
+
+    @Test fun manualExamplesRemainUsable() {
+        val original = "В Кузнице напиши функцию удвоения. Примеры: 1 → 2. Контроль: 2 → 4"
+        val chat = ForgeDialogue()
+        assertEquals(original, chat.receive(original, ChatTaskPlan.forgeBuildRequest(original))!!.task)
+        assertFalse(chat.active)
     }
 }

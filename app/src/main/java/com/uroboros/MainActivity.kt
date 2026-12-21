@@ -3217,6 +3217,7 @@ class MainActivity : AppCompatActivity() {
      * Один путь закрытия для «Лента заполнена» и кнопки «Начать заново».
      */
     private fun closeConversation() {
+        processObjects.forge.dialogue.clear()
         journal.clear()
         processObjects.lastSentDocument = null
         expandedTurns.clear()
@@ -4292,9 +4293,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             fun notifyUser(message: String) {
-                val label = if (task != null) "Кузница · новая задача Kotlin" else text
-                if (selected == null) journal.showDocumentReply(label, message, null)
-                else Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                val label = when {
+                    task == null -> text
+                    selected != null -> "Кузница · ремонт копии"
+                    else -> "Кузница · новая задача Kotlin"
+                }
+                if (selected == null || task != null) {
+                    journal.showDocumentReply(label, message, null)
+                    backToConversation()
+                } else Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
             }
             if (blocked()) {
                 notifyUser("Кузница не запущена. Проверьте стоп, переезд и активный прогон.")
@@ -4325,16 +4332,10 @@ class MainActivity : AppCompatActivity() {
                 return@launch
             }
             if ((id == ForgeAdmission.TASK_ORDER || repairing) && task == null) {
-                val field = android.widget.EditText(this@MainActivity).apply {
-                    hint = if (repairing) "Что исправить? Нужна одна функция с явными типами через =. Укажите примеры: -1 → 0 или «Ёж» → «еж»."
-                        else "Что должна делать функция? Примеры: -1 → 0 или «Ёж» → «еж». В конце можно добавить контроль."
-                    minLines = 3
-                }
-                AlertDialog.Builder(this@MainActivity).setTitle(if (repairing) "Ремонт копии Kotlin" else "Новая задача Kotlin").setView(field)
-                    .setNegativeButton("Отмена", null)
-                    .setPositiveButton("Далее") { _, _ ->
-                        confirmForge(text, id, selected, field.text.toString().trim())
-                    }.show()
+                val question = forge.dialogue.askGoal(selected?.toString())
+                journal.showDocumentReply(if (repairing) "Кузница · ремонт копии" else "Кузница · новая задача",
+                    question.message, null)
+                backToConversation()
                 return@launch
             }
             if (!repairing && task != null && !llmEngine.isLoaded) {
@@ -4440,7 +4441,7 @@ class MainActivity : AppCompatActivity() {
                             lostAccess -> "Не удалось повторно прочитать файл. Выберите его заново."
                             else -> forge.observation.value.reason ?: "Другой прогон ещё не завершён."
                         }
-                        notifyUser(answer)
+                        if (!started || task == null) notifyUser(answer)
                     }
                 }
             if (id == ForgeAdmission.FILE_ORDER && selected != null) {
@@ -5130,7 +5131,9 @@ class MainActivity : AppCompatActivity() {
                 AlertDialog.Builder(this)
                     .setTitle("Убрать сообщение из ленты?")
                     .setPositiveButton("Убрать") { _, _ ->
-                        if (journal.dropLastDocumentReply(screenTurn) && screenTurn.attachmentName != null &&
+                        val removed = journal.dropLastDocumentReply(screenTurn)
+                        if (removed) processObjects.forge.dialogue.clear()
+                        if (removed && screenTurn.attachmentName != null &&
                             screenTurn.attachmentName == processObjects.lastSentDocument?.document?.name) {
                             processObjects.lastSentDocument = null
                         }
@@ -5376,7 +5379,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshSendWithoutModel() {
         if (llmEngine.isLoaded || turns.busy.value) return
         val phrase = binding.editTextInput.text.toString()
-        binding.buttonSend.isEnabled = documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
+        binding.buttonSend.isEnabled = (processObjects.forge.dialogue.active && phrase.isNotBlank()) ||
+            documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
             processObjects.tasks.accepts(phrase) ||
             SearchCommand.fromOwnerWords(phrase, journal.recentWebQuery) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null))
@@ -5489,6 +5493,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             processObjects.forge.observation.collect {
                 renderForge(it)
+                it.chatId?.let { id -> journal.showTask(id, "Кузница · задача Kotlin", it.chatStatus()) }
                 if (boardVisible && (it.phase != ForgeTask.Phase.RUNNING || boardReady)) refreshForgeBoard()
             }
         }
@@ -5586,6 +5591,7 @@ class MainActivity : AppCompatActivity() {
             // что-то ещё успело бы пройти через гейт.
             EmergencyStop.triggerManual("Остановлено вручную кнопкой на экране.")
             toteJob?.cancel()
+            processObjects.forge.dialogue.clear()
             processObjects.forge.stop()
             AgentService.stop(applicationContext)
             Toast.makeText(this, "Аварийный стоп взведён", Toast.LENGTH_SHORT).show()
@@ -6094,13 +6100,35 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Дождитесь завершения прогона, чтобы отправить документ", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (draft == null && document == null && !outputFile && ChatTaskPlan.forgeRequest(userText)) {
-                binding.editTextInput.text.clear()
-                backToConversation()
-                if (ChatTaskPlan.forgeBuildRequest(userText))
-                    confirmForge(userText, ForgeAdmission.TASK_ORDER, task = userText.trim())
-                else confirmForge(userText)
-                return@setOnClickListener
+            val dialogue = processObjects.forge.dialogue
+            val plain = draft == null && document == null && !outputFile
+            if (!plain || !presenceLock.isUnlocked || EmergencyStop.isActive() || isToteRunning) dialogue.clear()
+            if (plain) {
+                val build = ChatTaskPlan.forgeBuildRequest(userText)
+                if (dialogue.active || build) {
+                    if (!presenceLock.isUnlocked || EmergencyStop.isActive() || isToteRunning) {
+                        Toast.makeText(this, "Диалог Кузницы приостановлен. Проверьте допуск и текущий прогон.", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    val reply = dialogue.receive(userText, build)
+                    if (reply != null) {
+                        binding.editTextInput.text.clear()
+                        journal.showDocumentReply(userText, reply.message, null)
+                        backToConversation()
+                        reply.task?.let { task ->
+                            val uri = reply.selected?.let { Uri.parse(it) }
+                            val id = if (uri == null) ForgeAdmission.TASK_ORDER else ForgeAdmission.REPAIR_ORDER
+                            confirmForge(userText, id, uri, task)
+                        }
+                        return@setOnClickListener
+                    }
+                }
+                if (ChatTaskPlan.forgeRunRequest(userText)) {
+                    binding.editTextInput.text.clear()
+                    backToConversation()
+                    confirmForge(userText)
+                    return@setOnClickListener
+                }
             }
             val orderId = ForgeOrder.requested(userText)
             if (orderId != null && draft == null && document == null && !outputFile) {
@@ -7755,6 +7783,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (::processObjects.isInitialized) processObjects.forge.dialogue.clear()
         MemoryWatch.screenShown = false
         // Первой строкой, до выхода по пустой ленте: замок встаёт при любом
         // уходе с экрана, а не только когда есть что сохранять.

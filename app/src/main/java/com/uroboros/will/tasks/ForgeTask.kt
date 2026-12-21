@@ -50,8 +50,28 @@ internal class ForgeTask(
         val intakeMissing: List<String> = emptyList(),
         val pending: List<String> = emptyList(),
         val intakeWarnings: List<String> = emptyList(),
-    )
+        val chatId: String? = null,
+    ) {
+        // В ленту не копируем диагностику, исходник и ответы скрытых проверок.
+        fun chatStatus(): String = when (phase) {
+            Phase.IDLE -> "Сборка не началась."
+            Phase.RUNNING -> if (thermal == Thermal.WAITING) "Жду, пока телефон остынет."
+                else "Работаю над задачей в Кузнице."
+            Phase.STOPPED -> when {
+                thermal == Thermal.REFUSED -> "Остановился по условиям безопасности."
+                report?.stop == ForgeRun.Stop.SAMPLES -> "Проверка примеров не прошла. Подробности на экране Кузницы."
+                else -> "Остановился. Причина на экране Кузницы."
+            }
+            Phase.FINISHED -> {
+                val checked = report?.let { it.exampleCount > 0 && it.exampleMatches == it.exampleCount &&
+                    it.controlCount > 0 && it.controlMatches == it.controlCount } == true
+                "Код собран. " + (if (checked) "Выражение совпало с примерами и отдельной проверкой. " else "") +
+                    "Код не запускал. Результат в архиве Кузницы."
+            }
+        }
+    }
 
+    val dialogue = ForgeDialogue()
     private val mutableObservation = MutableStateFlow(Observation())
     val observation: StateFlow<Observation> = mutableObservation
     @Volatile private var job: Job? = null
@@ -79,6 +99,7 @@ internal class ForgeTask(
         }
         if (request != confirmed) return refuse("Снимок заказа изменился. Проверьте и подтвердите его заново.")
         return launchObservation(Observation(phase = Phase.RUNNING, pending = request.pending,
+            chatId = task?.let { "forge-" + java.util.UUID.randomUUID() },
             intakeWarnings = ForgeIntake.warnings(request.intake))) { publish ->
             suspend fun cooled(): Boolean {
                 awaitTaskComfort(watchdog, { job?.isActive == true }) {

@@ -15,6 +15,8 @@ internal sealed class TaskExamples(
         private val marker = Regex("""(?:^|\s)пример(?:ы)?\s*:""", RegexOption.IGNORE_CASE)
         private val control = Regex("""(?:^|\s)контроль\s*:""", RegexOption.IGNORE_CASE)
 
+        fun marked(task: String) = marker.containsMatchIn(task) || control.containsMatchIn(task)
+
         fun parse(task: String): TaskExamples? {
             val hidden = control.find(task)
             val prompt = if (hidden == null) task else task.substring(0, hidden.range.first).trimEnd()
