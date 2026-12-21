@@ -1,0 +1,98 @@
+package com.uroboros.will.forge
+
+/**
+ * Последовательность над одним Int. Читаем каждую часть целиком, в порядке
+ * упоминания. Условия, ссылки на исходное число во втором шаге и пропуски
+ * требуют уточнения. В Kotlin попадают только разобранные целые и операции.
+ * Лимит разбора — четыре шага и три цифры на число.
+ */
+internal class IntChain private constructor(private val steps: List<Step>) {
+    private enum class Op { ADD, SUBTRACT, MULTIPLY, CLAMP }
+
+    private data class Step(val op: Op, val n: Int, val high: Int = n) {
+        fun describe() = when (op) {
+            Op.ADD -> "прибавить $n"
+            Op.SUBTRACT -> "вычесть $n"
+            Op.MULTIPLY -> "умножить на $n"
+            Op.CLAMP -> "ограничить от $n до $high"
+        }
+
+        fun render(previous: String) = when (op) {
+            Op.ADD -> "($previous + $n)"
+            Op.SUBTRACT -> "($previous - $n)"
+            Op.MULTIPLY -> "($previous * $n)"
+            Op.CLAMP -> "$previous.coerceIn($n, $high)"
+        }
+
+        // Примеры считаем по шагам до записи Kotlin. Расставленные скобки и
+        // приоритет операций независимо проверяет существующий IntExamples.
+        fun apply(x: Int) = when (op) {
+            Op.ADD -> x + n
+            Op.SUBTRACT -> x - n
+            Op.MULTIPLY -> x * n
+            Op.CLAMP -> x.coerceIn(n, high)
+        }
+    }
+
+    val description get() = steps.joinToString(" → ") { it.describe() }
+    val code get() = "fun transform(n: Int): Int = " + steps.fold("n") { expr, step -> step.render(expr) }
+
+    fun examples(): FirstDraft.Preset {
+        fun example(x: Int) = "$x → " + steps.fold(x) { value, step -> step.apply(value) }
+        val inputs = if (steps.any { it.op == Op.CLAMP }) listOf(3, 0, -1000, 1000) else listOf(3, 0)
+        return FirstDraft.Preset(inputs.joinToString(", ", transform = ::example), example(-7), code)
+    }
+
+    companion object {
+        private val lead = setOf("в", "кузнице", "кузница", "мне", "бы", "такую", "такая", "я", "хочу",
+            "нужна", "напиши", "создай", "сделай", "функция", "функцию", "которая", "чтобы", "пожалуйста",
+            "простую", "простая", "сначала", "сперва", "kotlin")
+        private val separator = Regex("""(?:, ?| )(?:а затем |а потом |затем |потом |после этого |и затем |и потом |и )""")
+        private val spaces = Regex("""\s+""")
+        private val digits = Regex("""-?(?:0|[1-9][0-9]{0,2})""")
+        private val names = listOf("ноль", "один", "два", "три", "четыре", "пять", "шесть",
+            "семь", "восемь", "девять", "десять")
+        private fun number(s: String) = if (digits.matches(s)) s.toInt()
+            else names.indexOf(s).takeIf { it >= 0 }
+
+        private fun step(part: String, first: Boolean): Step? {
+            val verb = part.substringBefore(' ')
+            val rest = part.substringAfter(' ', "")
+            val subject = if (first) listOf("целое число", "число") else listOf("результат", "его")
+            val arg = subject.firstOrNull { rest.startsWith("$it ") }?.let { rest.removePrefix("$it ") } ?: rest
+            return when (verb) {
+                "удвой", "удвоить", "удваивает", "удваивала" -> {
+                    if (rest.isNotEmpty() && rest !in subject) return null
+                    Step(Op.MULTIPLY, 2)
+                }
+                "прибавь", "прибавить", "прибавляет", "прибавляла",
+                "добавь", "добавить", "добавляет", "добавляла" ->
+                    Step(Op.ADD, number(arg.removePrefix(if (first) "к числу " else "к результату ")) ?: return null)
+                "вычти", "вычесть", "вычитает", "вычитала" ->
+                    Step(Op.SUBTRACT, number(arg.removePrefix(if (first) "из числа " else "из результата ")) ?: return null)
+                "умножь", "умножить", "умножает", "умножала" -> {
+                    if (!arg.startsWith("на ")) return null
+                    Step(Op.MULTIPLY, number(arg.removePrefix("на ")) ?: return null)
+                }
+                "ограничь", "ограничить", "ограничивает", "ограничивала" -> {
+                    val range = arg.removePrefix("диапазоном ").removePrefix("в диапазоне ")
+                    if (!range.startsWith("от ") || " до " !in range) return null
+                    val low = number(range.substringAfter("от ").substringBefore(" до ")) ?: return null
+                    val high = number(range.substringAfter(" до ")) ?: return null
+                    if (low >= high) return null
+                    Step(Op.CLAMP, low, high)
+                }
+                else -> null
+            }
+        }
+
+        fun parse(goal: String): IntChain? {
+            val text = goal.trim().lowercase().replace('−', '-').replace(spaces, " ")
+                .removeSuffix(".").removeSuffix("!")
+            val start = text.split(' ').dropWhile { it.removeSuffix(",") in lead }.joinToString(" ")
+            val parts = separator.replace(start, ",").split(',', limit = 5)
+            if (parts.size !in 2..4) return null
+            return IntChain(parts.mapIndexed { i, part -> step(part.trim(), i == 0) ?: return null })
+        }
+    }
+}

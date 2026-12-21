@@ -309,6 +309,112 @@ class ForgeBuildTest {
         }
     }
 
+    @Test fun composedRequestKeepsOrderThroughConfirmationAndArchive() = runBlocking {
+        val requests = listOf(
+            "Напиши функцию, которая удваивает число и прибавляет 3" to "3 → 9, 0 → 3",
+            "Хочу, чтобы функция прибавляла к числу три, затем удваивала результат" to "3 → 12, 0 → 6",
+            "Нужна функция, которая сначала прибавляет к числу 5, потом умножает на 2 и ограничивает результат от 0 до 100" to
+                "3 → 16, 0 → 10, -1000 → 0, 1000 → 100",
+        )
+        for ((request, examples) in requests) {
+            val chat = ForgeDialogue()
+            val ready = chat.receive(request, ChatTaskPlan.forgeBuildRequest(request))
+            val task = requireNotNull(ready?.task) { request }
+            assertTrue(task, "Примеры: $examples\n" in task)
+            val prepared = ForgeAdmission.read(id, null, task, assets::getValue)
+            assertTrue(prepared.localFirst)
+            if (request == requests.last().first)
+                assertEquals("прибавить 5 → умножить на 2 → ограничить от 0 до 100", prepared.localSteps)
+            val wiring = ForgeWiring({ CompileResult.Success("") }, { _, _ -> error("лишний вызов модели") })
+            val dir = folder.newFolder()
+            val result = wiring.runArchived(dir, prepared, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.attempts)
+            assertEquals(prepared.exampleCount, result.exampleMatches)
+            assertEquals(1, result.controlMatches)
+            ZipInputStream(ForgeArchive.history(dir).single().exportZip().inputStream()).use {
+                assertEquals("report.json", it.nextEntry.name)
+                assertEquals("CORE", JSONObject(it.readBytes().decodeToString()).getString("finalOrigin"))
+            }
+        }
+    }
+
+    @Test fun composedCodeUsesOpenExamplesButNeverChoosesByHiddenAnswer() = runBlocking {
+        val goal = "Умножь число на 3, а затем вычти 2"
+        val open = "$goal\nПримеры: 4 → 10, 5 → 13"
+        val task = "$open\nКонтроль: 7 → 19"
+        val wrong = task.replace("19", "20")
+        fun code(text: String) = FirstDraft.create(requireNotNull(TaskExamples.parse(text)))
+        assertNotNull(code(task))
+        assertEquals(code(task), code(wrong))
+        assertNull(code(open))
+        assertNull(code(task.replace("13", "14")))
+        assertNull(code(task.replace(", 5 → 13", "")))
+        val input = ForgeAdmission.read(id, null, wrong, assets::getValue)
+        val wiring = ForgeWiring({ CompileResult.Success("") }, { _, _ -> error("контроль утёк в ремонт") })
+        val result = wiring.runArchived(folder.newFolder(), input, { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, result.stop)
+        assertEquals(2, result.exampleMatches)
+        assertEquals(0, result.controlMatches)
+    }
+
+    @Test fun chainRejectsMissingStepsExtraConditionsAndAmbiguousReferences() {
+        for (phrase in listOf(
+            "удвой число или прибавь 3", "удвой число, потом не прибавляй три",
+            "удвой число и прибавь три только для положительных", "удвой число и прибавь к исходному числу 3",
+            "удвой число и прибавь 1,5", "удвой число, прибавь 3 и", "удвой число и прибавь 1000",
+            "удвой число и прибавь 2; print(0)", "умножь число на 2 и ограничь от 10 до 1",
+            "удвой число и прибавь 1 и прибавь 2 и прибавь 3 и прибавь 4",
+            "удвой число и переведи текст в нижний регистр", "из 10 вычти число и удвой",
+        )) assertNull(phrase, FirstDraft.preset(phrase))
+        val chat = ForgeDialogue()
+        val reply = chat.receive("Напиши функцию, которая удваивает число и прибавляет 3 только по пятницам", true)
+        assertNull(reply?.task)
+        assertTrue(chat.active)
+    }
+
+    @Test fun chainHandlesSignsPrecedenceAndIntBounds() {
+        val plan = requireNotNull(IntChain.parse("Вычти из числа −3, умножь на -2, вычти 4 и ограничь от -10 до 10"))
+        val cases = listOf(-7 to 4, 0 to -10, -100 to 10, 100 to -10)
+        assertEquals(4, IntExamples.check(plan.code, cases.map { IntExamples.Case(it.first, it.second) })?.matched)
+        val first = requireNotNull(IntChain.parse("Ограничь число от 0 до 100 и удвой его"))
+        val last = requireNotNull(IntChain.parse("Удвой число и ограничь результат от 0 до 100"))
+        assertEquals(1, IntExamples.check(first.code, listOf(IntExamples.Case(150, 200)))?.matched)
+        assertEquals(1, IntExamples.check(last.code, listOf(IntExamples.Case(150, 100)))?.matched)
+        val wrap = requireNotNull(IntChain.parse("Прибавь к числу один и удвой"))
+        assertEquals(1, IntExamples.check(wrap.code, listOf(IntExamples.Case(Int.MAX_VALUE, 0)))?.matched)
+    }
+
+    @Test fun allOrdersOfFourSampleOperationsMatchSeparateCalculations() {
+        val actions = listOf("прибавляет 5", "вычитает 3", "умножает на -2", "ограничивает от -4 до 8")
+        val inputs = listOf(Int.MIN_VALUE, -1000, -8, -4, -1, 0, 1, 7, 8, 30, 1000, Int.MAX_VALUE)
+        var orders = listOf(emptyList<Int>())
+        var tested = 0
+        repeat(4) {
+            orders = orders.flatMap { prefix -> actions.indices.map { prefix + it } }
+            if (it == 0) return@repeat
+            for (order in orders) {
+                val goal = "Напиши функцию, которая " + order.joinToString(", затем ") { actions[it] }
+                val sample = requireNotNull(FirstDraft.preset(goal)) { goal }
+                val task = "$goal\nПримеры: ${sample.shown}\nКонтроль: ${sample.held}"
+                val code = requireNotNull(FirstDraft.create(requireNotNull(TaskExamples.parse(task)))) { goal }
+                val cases = inputs.map { x ->
+                    IntExamples.Case(x, order.fold(x) { n, i ->
+                        when (i) {
+                            0 -> n + 5
+                            1 -> n - 3
+                            2 -> -n * 2
+                            else -> minOf(8, maxOf(-4, n))
+                        }
+                    })
+                }
+                assertEquals(goal, inputs.size, IntExamples.check(code, cases)?.matched)
+                tested++
+            }
+        }
+        assertEquals(336, tested)
+    }
+
     @Test fun manualExamplesRemainUsable() {
         val original = "В Кузнице напиши функцию удвоения. Примеры: 1 → 2. Контроль: 2 → 4"
         val chat = ForgeDialogue()

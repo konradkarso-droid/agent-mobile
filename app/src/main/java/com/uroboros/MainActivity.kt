@@ -4400,6 +4400,7 @@ class MainActivity : AppCompatActivity() {
                     appendLine(ForgeIntake.checklistRef(input.initialDraft))
                     append(input.initialDraft)
                 } else if (task != null) {
+                    input.localSteps?.let { appendLine("Действия по порядку — $it. У очень больших чисел возможна смена знака из-за переполнения Int.") }
                     appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
                         else "Локальная модель создаст код. Возможен один ремонт.")
                     appendLine("До двух компиляций в Termux.")
