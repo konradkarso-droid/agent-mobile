@@ -5,6 +5,7 @@ import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ForgeOrder
+import com.uroboros.will.forge.KotlinModule
 import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.search.SearchCommand
@@ -59,6 +60,8 @@ internal object ChatTaskPlan {
                 return forgeBuildRequest(lead)
         }
         val words = tokens.findAll(phrase).map { it.value }.toList()
+        if ("модуль" in words && !quoted.containsMatchIn(phrase) && '?' !in phrase &&
+            KotlinModule.directRequest(phrase) && words.any { it in setOf("kotlin", "число", "файлах") }) return true
         if (words.none { it in setOf("код", "функцию", "функции", "функция", "класс", "программу", "метод", "алгоритм") })
             return false
         if (words.any { it in setOf("обзор", "сводку", "рассказ", "инструкцию") }) return false

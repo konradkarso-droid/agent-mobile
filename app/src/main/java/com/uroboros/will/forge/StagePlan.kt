@@ -4,7 +4,7 @@ package com.uroboros.will.forge
  * встречного поиска. Произвольный Kotlin не читаем. */
 internal class StagePlan private constructor(
     private val parts: List<ExampleSearch.Program>, private val explicitSteps: Boolean,
-) : FunctionPlan {
+) : FunctionParts {
     constructor(a: ExampleSearch.Program, b: ExampleSearch.Program) : this(listOf(a, b), false)
 
     override val count = parts.size
@@ -17,12 +17,11 @@ internal class StagePlan private constructor(
         }
     }
     private val positions = parts.indices.map { 2 * (it + 1) }
-    private val helpers = parts.mapIndexed { i, part ->
+    override val helpers = parts.mapIndexed { i, part ->
         part.code.replaceFirst("fun transform(", "fun ${names[i]}(")
     }
     private val signature = parts.first().code.substringBefore(" = ") + " = "
-    override val code = signature + names.fold(parts.first().parameter) { value, name -> "$name($value)" } +
-        helpers.joinToString("") { "\n\nprivate $it" }
+    override val entry = signature + names.fold(parts.first().parameter) { value, name -> "$name($value)" }
 
     /** При проверке границ вход очередной части задан планом. Даже если
      * последующий шаг обнулит результат, ошибку в середине пропустить нельзя. */
@@ -276,6 +275,11 @@ internal class StagePlan private constructor(
         fun looksStaged(source: String): Boolean {
             val entry = source.lineSequence().first()
             return entry.startsWith("fun transform(") && "= finish(" in entry && "prepare(" in entry
+        }
+
+        fun module(goal: String): StagePlan? {
+            val parts = IntChain.split(goal) ?: IntChain.parse(goal)?.individual() ?: return null
+            return StagePlan(parts.map { it.program() }, explicitSteps = true)
         }
 
         fun from(spec: TaskExamples, search: ExampleSearch.Result?): StagePlan? {

@@ -105,6 +105,7 @@ object ForgeRun {
         fileRepair: Boolean = false,
         preferLocal: Boolean = false,
         fragments: List<ForgeFragment> = emptyList(),
+        compileModule: (suspend (String, List<String>) -> String?)? = null,
     ): ForgeReport {
         require((task == null) == (author == null))
         require(!fileRepair || task != null)
@@ -165,6 +166,8 @@ object ForgeRun {
             }
             val search = if (preferLocal) ExampleSearch.from(spec, fragments = fragments) else null
             stages = if (preferLocal) FunctionPlan.from(spec, search) else null
+            if (KotlinModule.requested(spec.goal) && stages !is KotlinModule)
+                return finish(Stop.SAMPLES, KotlinModule.LIMIT)
             val local = when {
                 stages != null -> {
                     report = report.copy(attemptLimit = 1)
@@ -206,7 +209,11 @@ object ForgeRun {
             report = report.copy(attempts = report.attempts + 1, compilation = Compilation.RUNNING)
             onReport(report)
             val log = try {
-                compile(candidate)
+                val module = stages as? KotlinModule
+                if (module == null) compile(candidate) else {
+                    if (compileModule == null) throw CompilerRefusal("нужна совместная компиляция модуля")
+                    compileModule(candidate, module.dependencies)
+                }
             } catch (refusal: CompilerRefusal) {
                 report = report.copy(compilation = Compilation.REFUSED)
                 return finish(Stop.COMPILER, refusal.message ?: "компилятор отказал")

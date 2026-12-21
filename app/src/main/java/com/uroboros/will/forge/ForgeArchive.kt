@@ -19,6 +19,7 @@ import java.util.zip.ZipOutputStream
  */
 internal class ForgeArchive private constructor(val dir: File) {
     private var count = 0
+    private var moduleHash: String? = null
     private var forecastHash: String? = null
     private var pendingHit: ProbeOrder.Hit? = null
 
@@ -93,6 +94,10 @@ internal class ForgeArchive private constructor(val dir: File) {
                     .apply {
                         if (refs != null) put("fragments", refs)
                         input.stages?.let { put("stages", it.count) }
+                        input.module?.let { module ->
+                            for ((i, part) in module.dependencies.withIndex()) write("module-$i.kt", part)
+                            put("module", manifest(module))
+                        }
                         if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
                             val patch = input.stageRepair
@@ -153,7 +158,21 @@ internal class ForgeArchive private constructor(val dir: File) {
         check(temp.renameTo(dest)) { "Не удалось завершить запись $name" }
     }
 
-    fun before(draft: String): Int {
+    private fun manifest(module: KotlinModule) = JSONArray(module.files.map { (name, code) ->
+        JSONObject().put("path", name).put("hash", ForgeIntake.checklistRef(code))
+    })
+
+    // Порядок файлов совпадает с порядком аргументов kotlinc. Привязка
+    // к попытке исключает подстановку квитанции от другого прогона.
+    private fun fingerprint(module: KotlinModule) = ForgeIntake.checklistRef(
+        dir.name + module.files.joinToString { (name, code) -> name + "=" + ForgeIntake.checklistRef(code) }
+    )
+
+    fun before(draft: String, module: KotlinModule? = null): Int {
+        if (module != null) {
+            check(count == 0 && draft == module.code)
+            moduleHash = fingerprint(module)
+        }
         check(count < ForgeRepair.MAX_ATTEMPTS)
         val n = ++count
         write("draft-$n.kt", draft)
@@ -223,6 +242,7 @@ internal class ForgeArchive private constructor(val dir: File) {
     fun after(n: Int, result: CompileResult) {
         check(n == count && n > 0)
         val row = JSONObject().put("attempt", n)
+        moduleHash?.let { row.put("moduleHash", it) }
         fun record(kind: String, raw: String?, clipped: Boolean, exit: Int?) {
             if (raw != null) write("stderr-$n.log", raw)
             row.put("outcome", kind).put("hasStderr", raw != null)
@@ -245,6 +265,7 @@ internal class ForgeArchive private constructor(val dir: File) {
     fun finish(report: ForgeRun.ForgeReport?, state: String): String? {
         val row = JSONObject().put("state", state).put("attempts", count)
             .put("compiled", report?.compiled == true).put("behavior", JSONObject.NULL)
+        moduleHash?.let { row.put("moduleHash", it) }
         if (report != null) {
             row.put("stop", report.stop?.name ?: JSONObject.NULL).put("compilation", report.compilation.name)
                 .put("reason", report.stopReason).put("refused", JSONArray(report.refused))
@@ -342,26 +363,59 @@ internal class ForgeArchive private constructor(val dir: File) {
         return FragmentBook.restore(files, meta.getString("revision"), meta.getJSONArray("fragments"))
     }
 
-    private fun verifiedComposition(meta: JSONObject, row: JSONObject, code: String): Boolean {
+    private fun isModule(meta: JSONObject, row: JSONObject, code: String) =
+        meta.has("module") || row.has("moduleHash") || File(dir, "module-0.kt").exists() ||
+            (meta.optString("origin") == "CORE" && code.startsWith(KotlinModule.HEADER))
+
+    private fun moduleFiles(meta: JSONObject, row: JSONObject, code: String): List<Pair<String, String>> {
+        check(meta.getString("runId") == dir.name && !meta.has("dependencies") && !meta.has("fragments"))
+        val spec = requireNotNull(compositionSpec(meta, row, code))
+        val module = requireNotNull(FunctionPlan.from(spec, null) as? KotlinModule)
+        check(meta.getInt("stages") == module.count && module.code == code &&
+            module.matchesOpen(spec) && module.check(code, spec, true)?.matched == spec.controlCount)
+        val hash = fingerprint(module)
+        val result = json("result-1.json")
+        check(result.getInt("attempt") == 1 && result.getInt("exitCode") == 0 &&
+            result.getString("moduleHash") == hash && row.getString("moduleHash") == hash)
+        check(row.getInt("expressionCases") == spec.count && row.getInt("controlCases") == spec.controlCount)
+        val saved = meta.getJSONArray("module")
+        check(saved.length() == module.files.size)
+        val files = module.files.mapIndexed { i, (name, expected) ->
+            val part = if (i == 0) code else File(dir, "module-${i - 1}.kt").readText()
+            val item = saved.getJSONObject(i)
+            check(part == expected && item.getString("path") == name &&
+                item.getString("hash") == ForgeIntake.checklistRef(part))
+            name to part
+        }
+        check(dir.listFiles()?.count { it.name.startsWith("module-") && it.name.endsWith(".kt") } == files.size - 1)
+        return files
+    }
+
+    private fun compositionSpec(meta: JSONObject, row: JSONObject, code: String): TaskExamples? {
         if (meta.getString("orderId") != ForgeAdmission.TASK_ORDER || meta.getString("origin") != "CORE" ||
             row.getString("state") != "FINISHED" || !row.isNull("stop") || row.optInt("lastTested") != 1 ||
             row.optInt("attempts") != 1 || row.optString("compilation") != "SUCCEEDED" ||
             outcome(1) != "SUCCEEDED" || !row.optBoolean("compiled") || code != File(dir, "draft-1.kt").readText() ||
-            row.getString("finalHash") != ForgeIntake.checklistRef(code)) return false
+            row.getString("finalHash") != ForgeIntake.checklistRef(code)) return null
         val task = File(dir, "task.txt").readText()
-        if (meta.getString("taskHash") != ForgeIntake.checklistRef(task)) return false
-        val spec = TaskExamples.parse(task) ?: return false
+        if (meta.getString("taskHash") != ForgeIntake.checklistRef(task)) return null
+        val spec = TaskExamples.parse(task) ?: return null
+        return spec.takeIf { row.optInt("expressionMatches") == spec.count &&
+            row.optInt("controlMatches") == spec.controlCount }
+    }
+
+    private fun verifiedComposition(meta: JSONObject, row: JSONObject, code: String): Boolean {
+        val spec = compositionSpec(meta, row, code) ?: return false
         val search = ExampleSearch.from(spec, fragments = fragments(meta))
         if (meta.has("stages")) {
             val stages = FunctionPlan.from(spec, search) ?: return false
+            if (stages is KotlinModule) return false
             return meta.getInt("stages") == stages.count && meta.has("fragments") == (search?.composition != null) &&
                 stages.code == code && stages.matchesOpen(spec) &&
-                row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
                 stages.check(code, spec, true)?.matched == spec.controlCount
         }
         // Старые связки хранят одно выражение.
         return search?.composition != null && FirstDraft.create(spec, search) == code &&
-            row.optInt("expressionMatches") == spec.count && row.optInt("controlMatches") == spec.controlCount &&
             spec.check(code, true)?.matched == spec.controlCount
     }
 
@@ -443,6 +497,9 @@ internal class ForgeArchive private constructor(val dir: File) {
         if (meta.optString("origin") == ForgeIntake.Origin.LOCAL_FILE.name) {
             appendLine("Личный файл · ревизия относится к правилам заказа")
         }
+        meta.optJSONArray("module")?.let { files ->
+            appendLine("Модуль Kotlin · файлов ${files.length()} · одна общая сборка")
+        }
         meta.optJSONArray("dependencies")?.let { deps ->
             for (i in 0 until deps.length()) appendLine("dep-" + (i + 1) + " · " + deps.getJSONObject(i).getString("path"))
         }
@@ -493,9 +550,13 @@ internal class ForgeArchive private constructor(val dir: File) {
         return try {
             val row = json("report.json")
             val meta = json("run.json")
-            if (meta.has("fragments") || meta.has("stages")) verifiedComposition(meta, row, File(dir, "final.kt").readText())
+            val code = File(dir, "final.kt").readText()
+            if (isModule(meta, row, code)) {
+                moduleFiles(meta, row, code)
+                true
+            } else if (meta.has("fragments") || meta.has("stages")) verifiedComposition(meta, row, code)
             else if (meta.optString("origin") == "CORE" && meta.optString("orderId") == ForgeAdmission.TASK_ORDER &&
-                File(dir, "final.kt").readText().let { StagePlan.looksStaged(it) || it.startsWith("fun transform(n: Int): Int {\n    val v") }) false
+                (StagePlan.looksStaged(code) || code.startsWith("fun transform(n: Int): Int {\n    val v"))) false
             else row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
         } catch (_: Exception) { false }
     }
@@ -515,7 +576,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             "Копия не прошла проверку или архив повреждён"
         } else null
         val linked = if (isLinked) linkedFiles(meta, row, code) else null
+        val module = if (isModule(meta, row, code)) moduleFiles(meta, row, code) else null
         val receipt = JSONObject()
+        if (module != null) receipt.put("module", meta.getJSONArray("module"))
         if (linked != null) receipt.put("linked", meta.getJSONObject("linked"))
         if (change != null) {
             receipt.put("originalHash", meta.getString("originalHash"))
@@ -557,7 +620,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 check(n == 1 && local?.draft == code) { "Не подтверждено происхождение локальной правки" }
                 "CORE"
             }
-            linked != null -> "CORE"
+            linked != null || module != null -> "CORE"
             (meta.has("fragments") || meta.has("stages")) && change == null -> {
                 check(verifiedComposition(meta, row, code)) { "Не подтверждены фрагменты или результат сборки" }
                 "CORE"
@@ -592,7 +655,7 @@ internal class ForgeArchive private constructor(val dir: File) {
         val bytes = ByteArrayOutputStream()
         ZipOutputStream(bytes).use { zip ->
             val entries = mutableListOf("report.json" to receipt.toString())
-            if (linked != null) entries.addAll(linked) else entries.add("final.kt" to code)
+            entries.addAll(module ?: linked ?: listOf("final.kt" to code))
             if (change != null) entries.add("changes.txt" to change)
             for ((name, value) in entries) {
                 zip.putNextEntry(ZipEntry(name))

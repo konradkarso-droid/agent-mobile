@@ -46,6 +46,7 @@ internal object ForgeAdmission {
         val stages by lazy {
             if (intake.orderId == TASK_ORDER) spec?.let { FunctionPlan.from(it, search) } else null
         }
+        val module get() = stages as? KotlinModule
         val stageRepair by lazy {
             if (intake.orderId != REPAIR_ORDER) null else spec?.let {
                 if (FileRepair.read(initialDraft, it) != null) null
@@ -131,7 +132,7 @@ internal object ForgeAdmission {
         }
         if (id == TASK_ORDER) require(record.draftOrigin == ForgeIntake.Origin.MODEL &&
             source == "Generated.kt" && files.isEmpty() && check.dependencies.isEmpty()) {
-            "Построение допускает только отдельный Kotlin-файл"
+            "Для построения нужен изолированный заказ без внешних зависимостей"
         }
         val uncovered = ForgeGates.auditUncovered(map, if (local || task != null) emptyList() else files + source)
         require(uncovered.isEmpty()) { "Слой не объявлен: ${uncovered.joinToString()}" }
@@ -144,6 +145,8 @@ internal object ForgeAdmission {
         // До подтверждения нет исходника. Его создаёт первый ход внутри TOTE.
         if (id == TASK_ORDER) {
             val input = Input(record, map, files, "", material, source, plan, stages.pending, task = task, fragments = available)
+            if (spec != null && KotlinModule.requested(spec.goal))
+                require(input.module != null) { KotlinModule.LIMIT }
             if (spec != null && (ExampleSearch.requested(spec.goal) || input.stages != null)) {
                 require(input.localFirst) {
                     "По этим примерам пока нельзя выбрать одно правило. Уточните задачу в чате и оставьте отдельный контроль."
