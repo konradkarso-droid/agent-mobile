@@ -41,6 +41,7 @@ internal object ForgeAdmission {
         val designMd get() = intake.designMd
         val spec by lazy { task?.let(TaskExamples::parse) }
         val localFirst by lazy { intake.orderId == TASK_ORDER && spec?.let(FirstDraft::create) != null }
+        val localSteps get() = if (localFirst) spec?.goal?.let(IntChain::parse)?.description else null
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }

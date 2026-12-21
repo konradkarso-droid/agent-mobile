@@ -7,7 +7,11 @@ internal object FirstDraft {
      * читает прежняя проверка уже после компиляции. */
     fun create(spec: TaskExamples): String? {
         if (spec.controlCount == 0) return null
-        val sample = preset(spec.goal) ?: return null
+        if (spec is IntExamples.Spec && spec.count >= 2) {
+            val chain = IntChain.parse(spec.goal)
+            if (chain != null) return chain.code.takeIf { spec.check(it, hidden = false)?.matched == spec.count }
+        }
+        val sample = basic(spec.goal) ?: return null
         if (spec.prompt != "${spec.goal}\nПримеры: ${sample.shown}") return null
         return sample.code.takeIf { spec.check(it, hidden = false)?.matched == spec.count }
     }
@@ -28,7 +32,9 @@ internal object FirstDraft {
 
     /** Одни правила для диалога и черновика. Незнакомая оговорка исключает
      * готовый вариант. В код попадают только операции из этого списка. */
-    fun preset(goal: String): Preset? {
+    fun preset(goal: String): Preset? = IntChain.parse(goal)?.examples() ?: basic(goal)
+
+    private fun basic(goal: String): Preset? {
         val folded = goal.lowercase().replace('ё', 'е')
         if (folded.any { !it.isLetter() && it !in " ,.!-" }) return null
         val words = token.findAll(folded).map { it.value }.filterNot { it in framing }.toList()
