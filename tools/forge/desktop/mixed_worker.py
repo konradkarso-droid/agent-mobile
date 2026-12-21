@@ -35,57 +35,141 @@ def python_tree(source, name):
     return tree
 
 
-def python_project(program, tests):
-    """Связываем только явные импорты из снимка. Модули с диска не загружаем."""
-    modules, links, functions = {}, [], {}
+def parameters(fn):
+    a = fn.args
+    if (fn.decorator_list or getattr(fn, "type_params", None) or a.defaults
+            or a.kwonlyargs or a.vararg or a.kwarg):
+        raise ValueError()
+    args = a.posonlyargs + a.args
+    for t in [p.annotation for p in args] + [fn.returns]:
+        if fn.name == "__init__" and t is fn.returns and isinstance(t, ast.Constant) and t.value is None:
+            continue
+        if t is not None and not (isinstance(t, ast.Name) and t.id in {"str", "bool", "int"}):
+            raise ValueError()
+    return [p.arg for p in args]
+
+
+def class_shape(cls):
+    # В теле класса нет исполняемых инструкций. Конструктор может только
+    # сохранить аргументы в поля. Остальные методы поля лишь читают.
+    if cls.bases or cls.keywords or cls.decorator_list or getattr(cls, "type_params", None):
+        raise ValueError()
+    fields, methods = set(), set()
+    for fn in cls.body:
+        if not isinstance(fn, ast.FunctionDef) or fn.name in methods:
+            raise ValueError()
+        args = parameters(fn)
+        if not args or args[0] != "self":
+            raise ValueError()
+        methods.add(fn.name)
+        if fn.name == "__init__":
+            for stmt in fn.body:
+                if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+                    raise ValueError()
+                target = stmt.targets[0]
+                if (not isinstance(target, ast.Attribute) or not isinstance(target.value, ast.Name)
+                        or target.value.id != "self" or target.attr.startswith("__") or target.attr in fields
+                        or not isinstance(stmt.value, ast.Name) or stmt.value.id not in args[1:]):
+                    raise ValueError()
+                fields.add(target.attr)
+        elif fn.name.startswith("__"):
+            raise ValueError()
+    if methods & fields:
+        raise ValueError()
+    return methods - {"__init__"}, fields
+
+
+def validate_body(fn, owner, classes, symbols):
+    args = parameters(fn)
+    receivers = {"self": owner} if owner else {}
+    for stmt in fn.body:
+        if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, ast.Call) and isinstance(stmt.value.func, ast.Name)
+                and stmt.value.func.id in classes):
+            receivers[stmt.targets[0].id] = stmt.value.func.id
     syntax = (ast.Return, ast.Assign, ast.If, ast.IfExp, ast.Name, ast.Load, ast.Store,
               ast.UnaryOp, ast.Not, ast.USub, ast.BinOp, ast.Add, ast.Sub, ast.Mult,
               ast.FloorDiv, ast.Mod, ast.BoolOp, ast.And, ast.Or, ast.Compare, ast.Eq,
               ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE, ast.JoinedStr)
+    calls = set()
+    seen = set(args)
+    for stmt in fn.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, ast.Name):
+                if node.id.startswith("__"):
+                    raise ValueError()
+                if isinstance(node.ctx, ast.Store):
+                    if node.id in receivers and (node.id in seen or node.id == "self"):
+                        raise ValueError()
+                    seen.add(node.id)
+            if isinstance(node, syntax):
+                continue
+            if isinstance(node, ast.Constant) and type(node.value) in (str, bool, int):
+                continue
+            if isinstance(node, ast.FormattedValue) and node.conversion == -1 and node.format_spec is None:
+                continue
+            if isinstance(node, ast.Call) and not node.keywords:
+                if isinstance(node.func, ast.Name) and node.func.id in symbols:
+                    continue
+                if isinstance(node.func, ast.Attribute):
+                    value = node.func.value
+                    target = None
+                    if isinstance(value, ast.Name):
+                        target = receivers.get(value.id)
+                    elif isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+                        target = value.func.id
+                    if target in classes and node.func.attr in classes[target][0]:
+                        calls.add(node.func)
+                        continue
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                if node in calls or (owner and isinstance(node.value, ast.Name) and node.value.id == "self"
+                                     and node.attr in classes[owner][1]):
+                    continue
+            raise ValueError()
+
+
+def python_project(program, tests):
+    """Связываем только явные импорты из снимка. Модули с диска не загружаем."""
+    modules, links, symbols, classes = {}, [], {}, {}
     for path, text in program.items():
         module = path[:-3].replace("/", ".")
         if module in modules or not all(p.isidentifier() for p in path[:-3].split("/")):
             raise ValueError()
-        scope = {"__builtins__": {}, "str": str, "bool": bool, "int": int}
-        modules[module] = scope
+        scope = {"__builtins__": {"__build_class__": __build_class__}, "__name__": module,
+                 "str": str, "bool": bool, "int": int}
         tree = ast.parse(text)
+        modules[module] = scope, tree
         body = []
-        for fn in tree.body:
-            if isinstance(fn, ast.ImportFrom) and not fn.level and fn.module:
-                for alias in fn.names:
+        for item in tree.body:
+            if isinstance(item, ast.ImportFrom) and not item.level and item.module:
+                for alias in item.names:
                     if alias.asname or alias.name == "*":
                         raise ValueError()
-                    links.append((scope, fn.module, alias.name))
+                    links.append((scope, item.module, alias.name))
                 continue
-            if not isinstance(fn, ast.FunctionDef):
+            if (not isinstance(item, (ast.FunctionDef, ast.ClassDef)) or item.name.startswith("__")
+                    or item.name in scope or item.name in symbols):
                 raise ValueError()
-            a = fn.args
-            if (fn.name in scope or fn.name in functions or fn.decorator_list
-                    or getattr(fn, "type_params", None) or a.defaults or a.kwonlyargs or a.vararg or a.kwarg):
-                raise ValueError()
-            for t in [p.annotation for p in a.posonlyargs + a.args] + [fn.returns]:
-                if t is not None and not (isinstance(t, ast.Name) and t.id in {"str", "bool", "int"}):
-                    raise ValueError()
-            for stmt in fn.body:
-                for node in ast.walk(stmt):
-                    if isinstance(node, syntax):
-                        continue
-                    if isinstance(node, ast.Constant) and type(node.value) in (str, bool, int):
-                        continue
-                    if isinstance(node, ast.FormattedValue) and node.conversion == -1 and node.format_spec is None:
-                        continue
-                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
-                        continue
-                    raise ValueError()
-            functions[fn.name] = scope
-            body.append(fn)
+            if isinstance(item, ast.ClassDef):
+                classes[item.name] = class_shape(item)
+            symbols[item.name] = scope
+            body.append(item)
         tree.body = body
+    for scope, tree in modules.values():
+        for item in tree.body:
+            if isinstance(item, ast.ClassDef):
+                for fn in item.body:
+                    if fn.name != "__init__":
+                        validate_body(fn, item.name, classes, symbols)
+            else:
+                validate_body(item, None, classes, symbols)
+    for scope, tree in modules.values():
         exec(compile(tree, "part.py", "exec"), scope)
     for scope, module, name in links:
-        if module not in modules or functions.get(name) is not modules[module] or name in scope:
+        if module not in modules or symbols.get(name) is not modules[module][0] or name in scope:
             raise ValueError()
-        scope[name] = modules[module][name]
-    return [functions[name][name](*args) for name, args in tests]
+        scope[name] = modules[module][0][name]
+    return [symbols[name][name](*args) for name, args in tests]
 
 
 def encode(value):

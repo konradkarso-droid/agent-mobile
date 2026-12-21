@@ -1,0 +1,7 @@
+[
+  ["free_delivery", [100,100], true],
+  ["free_delivery", [99,100], false],
+  ["free_delivery", [101,100], true],
+  ["bonus", [100,100], false],
+  ["bonus", [101,100], true]
+]

@@ -16,7 +16,7 @@ import java.util.Base64
 
 // Этот обработчик работает только внутри уже изолированного процесса.
 // У прежней одиночной проверки нет разрешения вызывать другие функции.
-private fun allowed(e: KtExpression?, names: Set<String>, functions: Set<String>? = null): Boolean = when (e) {
+private fun allowed(e: KtExpression?, names: Set<String>, functions: Calls? = null): Boolean = when (e) {
     is KtNameReferenceExpression -> e.text in names
     is KtConstantExpression -> e.text in setOf("true", "false") || (functions != null && e.text.toIntOrNull() != null)
     is KtStringTemplateExpression -> e.entries.all {
@@ -28,9 +28,9 @@ private fun allowed(e: KtExpression?, names: Set<String>, functions: Set<String>
     is KtParenthesizedExpression -> allowed(e.expression, names, functions)
     is KtPrefixExpression -> (e.operationReference.text == "!" ||
         functions != null && e.operationReference.text == "-") && allowed(e.baseExpression, names, functions)
-    is KtCallExpression -> functions != null && e.calleeExpression is KtNameReferenceExpression &&
-        e.calleeExpression?.text in functions && e.typeArguments.isEmpty() && e.lambdaArguments.isEmpty() &&
-        e.valueArguments.all { !it.isNamed() && !it.isSpread && allowed(it.getArgumentExpression(), names, functions) }
+    is KtCallExpression -> functions != null && functions.direct(e.calleeExpression?.text) &&
+        functions.arguments(e, names)
+    is KtDotQualifiedExpression -> functions != null && functions.member(e, names)
     is KtBinaryExpression -> (e.operationReference.text in setOf("==", "!=") ||
         functions != null && e.operationReference.text in setOf("+", "-", "*", "/", "%", "<", ">", "<=", ">=", "&&", "||")) &&
         allowed(e.left, names, functions) && allowed(e.right, names, functions)
@@ -58,41 +58,104 @@ private fun admit(source: String, name: String): Boolean {
 }
 
 // Для проекта сначала собираем имена во всех файлах. Тела проверяем до компиляции.
+private val types = setOf("String", "Boolean", "Int")
+
+private class Calls(
+    val top: Set<String>,
+    val methods: Map<String, Set<String>>,
+    val owner: String?,
+    val fields: Set<String> = emptySet()
+) {
+    val receivers = mutableMapOf<String, String>()
+
+    fun direct(name: String?) = name in top || name in methods || name in methods[owner].orEmpty()
+
+    fun member(e: KtDotQualifiedExpression, locals: Set<String>): Boolean {
+        val target = when (val receiver = e.receiverExpression) {
+            is KtThisExpression -> owner
+            is KtNameReferenceExpression -> receivers[receiver.text]
+            is KtCallExpression -> {
+                if (!allowed(receiver, locals, this)) return false
+                receiver.calleeExpression?.text
+            }
+            else -> null
+        } ?: return false
+        if (e.receiverExpression is KtThisExpression && e.selectorExpression is KtNameReferenceExpression)
+            return e.selectorExpression?.text in fields
+        val call = e.selectorExpression as? KtCallExpression ?: return false
+        return call.calleeExpression?.text in methods[target].orEmpty() && arguments(call, locals)
+    }
+
+    fun arguments(call: KtCallExpression, locals: Set<String>): Boolean =
+        call.calleeExpression is KtNameReferenceExpression && call.typeArguments.isEmpty() &&
+            call.lambdaArguments.isEmpty() && call.valueArguments.all {
+                !it.isNamed() && !it.isSpread && allowed(it.getArgumentExpression(), locals, this)
+            }
+}
+
+private fun validParameter(p: KtParameter) =
+    p.modifierList == null && !p.hasDefaultValue() && p.typeReference?.text in types
+
+private fun validFunction(f: KtNamedFunction, fields: Set<String>, calls: Calls): Boolean {
+    if (f.modifierList != null || f.typeParameters.isNotEmpty() || f.receiverTypeReference != null ||
+        f.typeReference != null && f.typeReference?.text !in types ||
+        f.valueParameters.any { !validParameter(it) }) return false
+    val locals = f.valueParameters.mapNotNull { it.name }.toMutableSet()
+    locals.addAll(fields)
+    val block = f.bodyBlockExpression ?: return allowed(f.bodyExpression, locals, calls)
+    for (statement in block.statements.dropLast(1)) {
+        val v = statement as? KtProperty ?: return false
+        if (v.isVar || v.modifierList != null || v.hasDelegate() || v.accessors.isNotEmpty() ||
+            v.typeReference != null && v.typeReference?.text !in types ||
+            !allowed(v.initializer, locals, calls)) return false
+        val name = v.name ?: return false
+        val constructor = (v.initializer as? KtCallExpression)?.calleeExpression?.text
+        if (constructor != null && constructor in calls.methods) calls.receivers[name] = constructor
+        locals.add(name)
+    }
+    val last = block.statements.lastOrNull() as? KtReturnExpression ?: return false
+    return allowed(last.returnedExpression, locals, calls)
+}
+
 private fun admitProject(sources: List<File>): Boolean {
     val lifetime = Disposer.newDisposable()
     try {
         val env = KotlinCoreEnvironment.createForProduction(
             lifetime, CompilerConfiguration(), EnvironmentConfigFiles.JVM_CONFIG_FILES)
         val factory = KtPsiFactory(env.project, false)
-        val functions = sources.flatMap { source ->
+        val declarations = sources.flatMap { source ->
             val file = factory.createFile(source.name, source.readText())
             if (!file.packageFqName.isRoot || file.importDirectives.isNotEmpty() ||
                 file.annotationEntries.isNotEmpty() ||
                 PsiTreeUtil.findChildOfType(file, PsiErrorElement::class.java) != null) return false
-            file.declarations.map { it as? KtNamedFunction ?: return false }
+            file.declarations
         }
+        val functions = declarations.filterIsInstance<KtNamedFunction>()
+        val classes = declarations.filterIsInstance<KtClass>()
+        if (functions.size + classes.size != declarations.size) return false
         val names = functions.mapNotNull { it.name }.toSet()
-        val types = setOf("String", "Boolean", "Int")
+        val methods = mutableMapOf<String, Set<String>>()
         if (names.size != functions.size) return false
+        for (cls in classes) {
+            val name = cls.name ?: return false
+            // Только первичный конструктор с val. Блоки init и тела свойств не допускаются.
+            if (name in methods || name in names || cls.modifierList != null || cls.isInterface() ||
+                cls.superTypeListEntries.isNotEmpty() || cls.typeParameters.isNotEmpty() ||
+                cls.primaryConstructor?.modifierList != null ||
+                cls.primaryConstructorParameters.any { !it.hasValOrVar() || it.isMutable || !validParameter(it) })
+                return false
+            val members = cls.declarations.map { (it as? KtNamedFunction)?.name ?: return false }.toSet()
+            if (members.size != cls.declarations.size) return false
+            methods[name] = members
+        }
         for (f in functions) {
-            if (f.modifierList != null || f.typeParameters.isNotEmpty() || f.receiverTypeReference != null ||
-                f.typeReference != null && f.typeReference?.text !in types ||
-                f.valueParameters.any { it.modifierList != null || it.hasDefaultValue() ||
-                    it.typeReference?.text !in types }) return false
-            val locals = f.valueParameters.mapNotNull { it.name }.toMutableSet()
-            val block = f.bodyBlockExpression
-            if (block == null) {
-                if (!allowed(f.bodyExpression, locals, names)) return false
-            } else {
-                for (statement in block.statements.dropLast(1)) {
-                    val v = statement as? KtProperty ?: return false
-                    if (v.isVar || v.modifierList != null || v.hasDelegate() || v.accessors.isNotEmpty() ||
-                        v.typeReference != null && v.typeReference?.text !in types ||
-                        !allowed(v.initializer, locals, names)) return false
-                    locals.add(v.name ?: return false)
-                }
-                val last = block.statements.lastOrNull() as? KtReturnExpression ?: return false
-                if (!allowed(last.returnedExpression, locals, names)) return false
+            if (!validFunction(f, emptySet(), Calls(names, methods, null))) return false
+        }
+        for (cls in classes) {
+            val fields = cls.primaryConstructorParameters.mapNotNull { it.name }.toSet()
+            for (method in cls.declarations.filterIsInstance<KtNamedFunction>()) {
+                if (method.name in methods || !validFunction(method, fields, Calls(names, methods, cls.name, fields)))
+                    return false
             }
         }
         return true
