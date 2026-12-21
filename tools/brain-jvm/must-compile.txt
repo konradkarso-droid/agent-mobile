@@ -270,6 +270,7 @@ will/EnergyBudget.kt
 will/PendingQuerySource.kt
 will/QueryUrgencyClassifier.kt
 will/ToteEngine.kt
+will/forge/ApplicationPlan.kt
 will/forge/ChecklistGraph.kt
 will/forge/CodePrototype.kt
 will/forge/Counterexamples.kt
