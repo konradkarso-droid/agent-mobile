@@ -17,6 +17,7 @@ import com.uroboros.memory.dream.CuriosityFollowUp
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.MeaningHolder
+import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.move.MoveState
 import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.safety.SafetyZone
@@ -66,7 +67,14 @@ internal class SearchPlatform(
             val dict = app.assets.open("english_forms.txt").bufferedReader().useLines {
                 LemmaDictionary.readEnglish(it)
             }
-            app.assets.open("english_links.txt").bufferedReader().useLines { EnglishLinks(dict, it) }
+            app.assets.open("english_links.txt").bufferedReader().useLines { lines ->
+                EnglishLinks(dict, lines) {
+                    if (watchdog.zone.value == SafetyZone.COMFORT) {
+                        MeaningHolder.load { app.assets.open(MeaningHolder.ASSET) }
+                    }
+                    SemanticFeatures.available()
+                }
+            }
         } catch (_: java.io.IOException) { null }
         catch (_: RuntimeException) { null }
     }

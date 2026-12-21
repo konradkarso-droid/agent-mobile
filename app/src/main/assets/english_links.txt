@@ -210,8 +210,8 @@
 длина length
 высота height
 расстояние distance
-банк bank money,loan,credit,account,finance
-берег bank river,water,lake,stream
+банк bank
+берег bank
 берег shore
 озеро lake
 ручей stream
@@ -222,10 +222,18 @@
 батарейка battery
 зима winter
 лето summer
-весна spring winter,summer,season,flower
-пружина spring metal,steel,coil
+весна spring
+пружина spring
 сезон season
 цветок flower
 металл metal
 сталь steel
 катушка coil
+журавль crane
+кран crane
+осень autumn,fall
+апрель april
+механизм mechanism
+пляж beach
+океан ocean
+лодка boat

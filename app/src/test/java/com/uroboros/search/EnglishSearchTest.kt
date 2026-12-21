@@ -2,6 +2,7 @@ package com.uroboros.search
 
 import com.uroboros.llm.ReplyLanguage
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.nav.TestVerbs
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -15,7 +16,8 @@ class EnglishSearchTest {
         private fun asset(name: String) = listOf("src/main/assets", "app/src/main/assets")
             .map { File(it, name) }.first { it.isFile }
         private val forms by lazy { asset("english_forms.txt").useLines { LemmaDictionary.readEnglish(it) } }
-        private val links by lazy { asset("english_links.txt").useLines { EnglishLinks(forms, it) } }
+        private val features by lazy { SemanticFeatures(TestVerbs.vectors, TestVerbs.lemmas) }
+        private val links by lazy { asset("english_links.txt").useLines { EnglishLinks(forms, it) { features } } }
     }
 
     private fun words(query: String) = SearchWords(query, TestVerbs.lemmas, links)
@@ -57,6 +59,20 @@ class EnglishSearchTest {
         assertTrue("банк" !in links.spectrum("A river bank"))
         assertEquals("Zxqq", links.spectrum("Zxqq"))
         assertTrue("museum" !in SearchWords("музей", TestVerbs.lemmas).terms)
+    }
+
+    @Test fun differentTopicsUseTheSameSpectrumWithoutRulesForWordPairs() {
+        assertTrue("берег" in words("ocean bank").terms)
+        assertTrue("берег" in links.spectrum("A boat near the bank."))
+        assertTrue("журавль" in words("crane bird").terms)
+        assertTrue("весна" in words("spring april").terms)
+        assertTrue("пружина" in words("spring mechanism").terms)
+        assertFalse("весна" in words("spring mechanism april").terms)
+        assertTrue("bank" in words("депозит банка").terms)
+        assertFalse("bank" in words("крышка банки").terms)
+        val plain = asset("english_links.txt").useLines { EnglishLinks(forms, it) { null } }
+        assertFalse("банк" in SearchWords("bank loan", null, plain).terms)
+        assertTrue("музей" in SearchWords("museum", null, plain).terms)
     }
 
     @Test fun repositoryKeepsExactIdentifiersAndUsesConcepts() {
