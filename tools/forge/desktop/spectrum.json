@@ -1,0 +1,5 @@
+{
+  "project": "forge-desktop",
+  "languages": ["python"],
+  "files": ["project.py", "stand.py", "interface_check.py", "python_inventory.py", "verify_order.py"]
+}

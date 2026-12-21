@@ -53,7 +53,7 @@ class Language:
 LANGUAGES = {"kotlin": Language(".kt", kotlin_command), "python": Language(".py", python_command)}
 
 
-def read_file(root, path, limit):
+def read_file(root, path, limit, *, binary=False):
     # Каждый компонент открывается от уже проверенного каталога, без перехода по ссылке.
     fd = os.dup(root)
     try:
@@ -72,7 +72,8 @@ def read_file(root, path, limit):
             data = stream.read(limit + 1)
         if len(data) != info.st_size or os.fstat(fd).st_mtime_ns != info.st_mtime_ns:
             raise ValueError(f"{path} изменился при чтении")
-        data.decode("utf-8")
+        if not binary:
+            data.decode("utf-8")
         return data
     finally:
         os.close(fd)
@@ -159,7 +160,7 @@ def inspect_language(language, files):
     return {path: dict(status=status, reason=reason) for path in files}
 
 
-def inspect_project(manifest, contract=None):
+def read_snapshot(manifest, contract=None, language=None):
     root = os.open(manifest.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         project, files = selection(read_file(root, manifest.name, 32 * 1024))
@@ -169,6 +170,8 @@ def inspect_project(manifest, contract=None):
                 raise ValueError("Нужно имя контракта рядом с описанием проекта")
             spec = json.loads(read_file(root, contract, 32 * 1024).decode("utf-8-sig"), object_pairs_hook=unique)
             interface_check.validate(spec, project, files)
+        if language is not None:
+            files = {path: lang for path, lang in files.items() if lang == language}
         remaining = TOTAL_BYTES
         snapshot = {}
         for path in files:
@@ -178,6 +181,11 @@ def inspect_project(manifest, contract=None):
     finally:
         os.close(root)
 
+    return project, files, snapshot, spec
+
+
+def inspect_project(manifest, contract=None):
+    project, files, snapshot, spec = read_snapshot(manifest, contract)
     # В редакцию входят данные, доступные обоим анализаторам, без абсолютных путей.
     entries = [dict(path=p, language=lang, sha256=hashlib.sha256(snapshot[p]).hexdigest())
                for p, lang in files.items()]
