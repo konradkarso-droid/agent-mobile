@@ -779,6 +779,27 @@ class ConversationJournalHiddenTest {
         assertEquals(2, journal.history().size)
     }
 
+    @Test fun forgeProjectAndTaskStatusStayOutOfConversationHistory() {
+        val journal = journalWithTwoTurns()
+        val history = journal.history()
+        val next = "Как дела?"
+        val before = journal.messagesFor(next)
+        journal.showDocumentReply("Сделай приложение для учёта расходов", "Черновик проекта", null)
+        journal.showTask("apk:1", "Собрать APK · Расходы", "Собираю APK")
+        journal.showTask("apk:1", "Собрать APK · Расходы", "APK готов", updateOnly = true)
+        val rows = journal.screenTurns.value
+        assertEquals(2, rows.size)
+        assertEquals("Черновик проекта", (rows.first() as ConversationJournal.DocumentReply).answer)
+        val progress = rows.last() as ConversationJournal.Web
+        assertEquals("APK готов", progress.answer)
+        assertEquals(null, journal.pendingWeb)
+        journal.dropLastWeb(progress)
+        journal.showTask("apk:1", "Собрать APK · Расходы", "Поздний ответ", updateOnly = true)
+        assertEquals(1, journal.screenTurns.value.size)
+        assertEquals(history, journal.history())
+        assertEquals(before, journal.messagesFor(next))
+    }
+
     private val oldHome = "Пока пользователь этого не видел, со мной было: вчера сторож оборвал работу. " +
         "Расскажи пользователю об этом одной-двумя фразами, от себя."
 

@@ -26,6 +26,39 @@ class ExpenseProjectTest {
         return entries
     }
 
+    @Test fun conversationalTrialReachesTheSameOfflineProjectBeforeGeneralPlanning() {
+        val order = "Сделай мне приложение для учёта расходов на Android с диаграммой и возможностью работать без интернета."
+        val direct = requireNotNull(reply(order))
+        val expected = requireNotNull(direct.project).files(::read)
+        for (intro in listOf("Ну что, испытаем Кузницу.", "Привет! Давай попробуем нашу Кузницу?",
+            "Проверим Кузницу:", "Добрый день!", "Так, протестируем Кузницу!")) {
+            val text = "$intro $order"
+            assertFalse(com.uroboros.documents.ChatDocuments.requestsAppFile(text))
+            assertTrue(text, ChatTaskPlan.forgeBuildRequest(text))
+            val answer = requireNotNull(reply(text))
+            assertNull(answer.task)
+            assertNull(answer.selected)
+            assertEquals(direct.message, answer.message)
+            assertTrue(answer.message.contains("Отключить сеть"))
+            assertTrue(answer.message.contains("Termux"))
+            val project = requireNotNull(answer.project)
+            assertTrue(project.chart)
+            assertEquals(expected, project.files(::read))
+        }
+    }
+
+    @Test fun neverSkipAnArbitrarySentenceOrTurnDiscussionIntoAnOrder() {
+        for (intro in listOf("Не надо.", "Если согласишься.", "Друг попросил.", "Например.",
+            "Пока ничего не собирай.", "Привет! Не проверяй Кузницу.")) {
+            assertFalse(intro, ChatTaskPlan.forgeBuildRequest("$intro $request"))
+        }
+        for (line in listOf("«$request»", "Не делай приложение для расходов", "$request?",
+            "Объясни, как сделать приложение", "$request https://example.org", "Пример. $request",
+            "Если сможешь, сделай приложение", "$request " + "х".repeat(1600))) {
+            assertFalse(line, ChatTaskPlan.forgeBuildRequest("Ну что, испытаем Кузницу. $line"))
+        }
+    }
+
     @Test fun ordinaryChatProvidesSelfContainedSourcesOnly() {
         val answer = requireNotNull(reply("$request с диаграммой"))
         assertNull(answer.selected)

@@ -103,11 +103,20 @@ class ChatTasksTest {
         try {
             assertFalse(before.has("plan"))
             assertTrue(before.getJSONArray("intakeMissing").length() > 0)
-            assertTrue(accepted.contains("Постановка Кузницы: не записана"))
-            assertTrue(worker.appStatus.value!!.answer.contains("не блокирует план"))
+            assertEquals("Составляю короткий план…", accepted)
+            assertEquals(accepted, worker.appStatus.value!!.answer)
         } finally { proceed.complete(Unit) }
         until { state() == "done" }
         assertEquals("Итог", worker.appStatus.value?.answer)
+    }
+
+    @Test fun ordinaryPauseShowsOnlyTheActualReason() = runBlocking {
+        val worker = tasks(this) { "план не получился" }
+        worker.submit(request, "")
+        until { state() == "paused" }
+        assertEquals("Пауза. Не получился проверяемый короткий план. Выполнено пунктов: 0.",
+            worker.appStatus.value!!.answer)
+        assertTrue(JSONObject(requireNotNull(store.read("app"))).getJSONArray("intakeMissing").length() > 0)
     }
 
     @Test fun planMayHaveProseButMayNotContainTwoCompetingPlans() {

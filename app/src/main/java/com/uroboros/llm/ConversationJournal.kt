@@ -318,9 +318,10 @@ class ConversationJournal {
         return last
     }
 
-    fun showTask(id: String, question: String, status: String) {
+    fun showTask(id: String, question: String, status: String, updateOnly: Boolean = false) {
         val rows = _screenTurns.value
         val previous = rows.filterIsInstance<Web>().lastOrNull { it.taskId == id }
+        if (updateOnly && previous == null) return
         val row = Web(previous?.afterTurn ?: turns.size, question, "", answer = status, taskId = id)
         _screenTurns.value = if (previous == null) rows + row else rows.map { if (it === previous) row else it }
     }

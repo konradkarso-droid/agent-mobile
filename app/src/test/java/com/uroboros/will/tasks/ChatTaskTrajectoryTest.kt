@@ -148,7 +148,7 @@ class ChatTaskTrajectoryTest {
         assertFalse(messages.first().contains("прогноз до действий"))
         val status = agent.submit("Как задача?", "", tg.copy(messageId = 10))
         assertTrue(status.contains("Последняя точка 2: подтверждён · не было ставки"))
-        assertTrue(status.contains("Постановка Кузницы:"))
+        assertFalse(status.contains("Постановка Кузницы:"))
         assertFalse(status.contains("прогноз до действий"))
     }
 

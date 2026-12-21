@@ -4108,15 +4108,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun archiveAction(action: suspend () -> Unit) {
+    // Строка выбора владельца остаётся только в ленте. Поздний ответ Termux
+    // не должен вернуть её после очистки разговора или удаления результата.
+    private fun apkStatus(name: String, status: String, start: Boolean = false) {
+        journal.showTask("apk:$name", "Собрать APK · Расходы", status, updateOnly = !start)
+    }
+
+    private fun archiveAction(apkName: String? = null, action: suspend () -> Unit) {
         lifecycleScope.launch {
+            apkName?.let { apkStatus(it, "Проверяю условия сборки…", start = true) }
             try {
                 checkArchiveAccess()
                 action()
             } catch (e: CancellationException) {
+                apkName?.let { apkStatus(it, "Ожидание прервано. Проверьте «Загрузки».") }
                 throw e
             } catch (e: Exception) {
-                Toast.makeText(this@MainActivity, "Архив Кузницы: ${e.message ?: e.javaClass.simpleName}",
+                val reason = e.message ?: e.javaClass.simpleName
+                apkName?.let {
+                    val detail = if (e is IllegalStateException) reason.take(300) else "Проверьте Termux и доступ к «Загрузкам»."
+                    apkStatus(it, "Не удалось выдать APK. $detail")
+                }
+                Toast.makeText(this@MainActivity, "Архив Кузницы: $reason",
                     Toast.LENGTH_LONG).show()
             }
         }
@@ -4302,7 +4315,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun saveForgeFile(
         name: String, ownerOnly: Boolean = false, apk: Boolean = false, produce: suspend () -> ByteArray,
-    ) = archiveAction {
+    ) = archiveAction(apkName = if (apk) name else null) {
         suspend fun allowed() {
             checkArchiveAccess()
             if (ownerOnly) withContext(Dispatchers.Main.immediate) {
@@ -4312,6 +4325,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (apk) {
             allowed()
+            apkStatus(name, "Собираю APK в Termux. Оставьте агент открытым. Жду ответ до 225 секунд.")
             Toast.makeText(this, "Собираю APK в Termux. Это может занять несколько минут.", Toast.LENGTH_LONG).show()
         }
         val saved = withContext(Dispatchers.IO) {
@@ -4342,6 +4356,7 @@ class MainActivity : AppCompatActivity() {
                 throw e
             }
         }
+        if (apk) apkStatus(name, "APK готов. Откройте «Загрузки» и нажмите на файл $saved для установки.")
         Toast.makeText(this, "Сохранено в «Загрузки» · $saved", Toast.LENGTH_LONG).show()
     }
 
@@ -5242,7 +5257,7 @@ class MainActivity : AppCompatActivity() {
             }
             is ConversationJournal.Web -> {
                 AlertDialog.Builder(this)
-                    .setTitle("Убрать результат поиска из ленты?")
+                    .setTitle(if (screenTurn.taskId != null) "Убрать статус задачи из ленты?" else "Убрать результат поиска из ленты?")
                     .setPositiveButton("Убрать") { _, _ -> journal.dropLastWeb(screenTurn) }
                     .setNegativeButton("Отмена", null)
                     .show()

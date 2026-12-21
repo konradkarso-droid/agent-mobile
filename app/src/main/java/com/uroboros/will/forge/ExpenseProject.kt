@@ -14,7 +14,7 @@ internal class ExpenseProject private constructor(private val parts: List<String
     val chart = "chart" in parts
     val summary = "Готов вариант для Android на Kotlin. В нём ввод сумм, общий итог, " +
         "местное хранение и отмена последней записи" + (if (chart) ", а также диаграмма." else ".") +
-        " В ZIP будут исходники и проверочный пример. Установочного APK в нём нет."
+        " Можно собрать установочный APK в подготовленном Termux или сохранить ZIP с исходниками и проверочным примером."
 
     fun files(read: (String) -> String): Map<String, String> {
         fun source(name: String) = read("forge-expenses/$name").also {
