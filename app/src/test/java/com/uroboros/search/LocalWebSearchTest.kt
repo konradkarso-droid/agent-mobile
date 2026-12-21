@@ -1,5 +1,6 @@
 package com.uroboros.search
 
+import com.uroboros.memory.nav.TestVerbs
 import java.net.InetAddress
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -189,4 +190,145 @@ class LocalWebSearchTest {
         assertEquals("Итог [1]", reader.answer("прочитай всю статью", listOf(page)))
     }
 
+
+    @Test
+    fun visibleTextBetweenBlocksAndNestedListConditionsAreReadOnce() {
+        val html = """
+            <main><h1>Посещение музея</h1>
+            <div>Вход <strong>свободный</strong> после 16:00.</div>
+            <p>Порядок посещения выставочного зала.</p>
+            <ul><li>Исключение для детей<ul><li>Только с родителями.</li></ul></li></ul>
+            <div hidden>Скрытая строка</div><script>Не читать</script>
+            <table><tr><th>Среда</th><td>Выходной</td></tr></table></main>
+        """.trimIndent()
+        val address = requireNotNull(CrawlSources.address("https://ru.wikipedia.org/wiki/Музей"))
+        val text = requireNotNull(extractPage(address, html.toByteArray(), charset = "UTF-8").page).text
+        assertEquals(listOf("# Посещение музея", "Вход свободный после 16:00.",
+            "Порядок посещения выставочного зала.", "Исключение для детей",
+            "Только с родителями.", "Среда | Выходной"), text.lines())
+    }
+
+    @Test
+    fun secondSourceAndNearbyExceptionSurviveRepeatedMatchingHeadings() = runBlocking {
+        val body = (1..30).joinToString("\n") { "# Музей вход\nМузей предлагает вход по билетам. " + "описание ".repeat(20) }
+        val pages = listOf(
+            IndexedPage("https://example.org/a", "Гид", body),
+            IndexedPage("https://example.com/b", "Музей", "# Правила\nВход свободный.\n# Исключения\nКроме среды."),
+        )
+        var calls = 0
+        val reader = PageReader { _, input ->
+            calls++
+            val data = JSONObject(input)
+            val outline = data.optJSONArray("разделы")
+            if (outline != null) {
+                assertTrue(outline.length() <= 24)
+                val entry = (0 until outline.length()).map(outline::getJSONObject)
+                    .firstOrNull { it.getInt("source") == 2 && it.getString("title") == "Правила" }
+                requireNotNull(entry) { "Второй источник потерялся" }.getInt("id").toString()
+            } else {
+                val read = data.getJSONArray("источники")
+                assertEquals(2, read.length())
+                assertEquals(2, read.getJSONObject(1).getInt("source"))
+                assertEquals("Кроме среды.", read.getJSONObject(1).getString("text"))
+                "Вход свободный, кроме среды [2]."
+            }
+        }
+        assertEquals("Вход свободный, кроме среды [2].", reader.answer("Музей вход", pages))
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun madeUpSourceAndUnseenHeadlineCannotSupportAnAnswer() = runBlocking {
+        val page = IndexedPage("https://example.org", "Музей", "Открыт ежедневно.")
+        val reader = PageReader { _, _ -> "Билет стоит 500 рублей [2]." }
+        val question = "Сколько стоит билет?"
+        assertEquals("В прочитанных фрагментах не удалось подтвердить ответ.",
+            reader.answer(question, listOf(page)))
+        assertEquals("В прочитанных фрагментах не удалось подтвердить ответ.",
+            reader.answerBrief(question, listOf(3 to page), SearchWords(question)))
+    }
+
+    @Test
+    fun noFinalGuessWhenNoBatchContainsTheAnswer() = runBlocking {
+        val page = IndexedPage("https://example.org", "Книга", "Глава первая. ".repeat(410))
+        var calls = 0
+        val reader = PageReader { system, _ ->
+            calls++
+            if (system.startsWith("Выпиши")) "Сведений нет." else "Ошибка, лишний вызов [1]."
+        }
+        assertEquals("В прочитанных фрагментах не удалось подтвердить ответ.",
+            reader.answer("Прочитай всю статью. Какая цена?", listOf(page)))
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun russianSpectrumCanRecoverASectionWithDifferentWords() = runBlocking {
+        val fact = "Врач осмотрел зубы, поставил пломбу и назначил повторный приём."
+        val text = buildString {
+            repeat(28) {
+                appendLine("# Глава $it")
+                appendLine("Телескопы изучают галактики, туманности, звёзды и далёкие планеты.")
+            }
+            appendLine("# Приём")
+            appendLine(fact)
+        }
+        val page = IndexedPage("https://example.org/a", "Журнал", text)
+        val query = "Стоматолог лечит кариес"
+        assertTrue(SearchWords(query, TestVerbs.lemmas).matchingGroups(fact).isEmpty())
+        var calls = 0
+        val reader = PageReader(semantics = { WebSemantics(TestVerbs.vectors, TestVerbs.lemmas) }) { _, input ->
+            calls++
+            val overview = JSONObject(input).optJSONArray("разделы")
+            if (overview != null) {
+                assertTrue(overview.length() <= 24)
+                (0 until overview.length()).map(overview::getJSONObject).single {
+                    it.getString("preview").contains(fact)
+                }.getInt("id").toString()
+            } else {
+                assertTrue(input.contains(fact))
+                "Врач поставил пломбу [1]."
+            }
+        }
+        assertEquals("Врач поставил пломбу [1].", reader.answer(query, listOf(page)))
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun englishTermsLocateEnglishParagraphAndKeepFollowingCondition() = runBlocking {
+        val text = buildString {
+            repeat(25) { appendLine("# History $it\nHistorical background.") }
+            appendLine("# Admission\nFree entrance after 4 pm.")
+            appendLine("# Exceptions\nExcept on Fridays.")
+        }
+        val page = IndexedPage("https://example.org/e", "Museum", text)
+        val words = SearchWords("free entrance", TestVerbs.lemmas)
+        assertEquals("Free entrance after 4 pm.", bestExcerpt(page, words))
+        val reader = PageReader { _, input ->
+            val overview = JSONObject(input).optJSONArray("разделы")
+            if (overview != null) {
+                assertTrue(overview.toString().contains("Free entrance"))
+                "26"
+            } else {
+                assertTrue(input.contains("Except on Fridays"))
+                "После 16 часов, кроме пятницы [1]."
+            }
+        }
+        assertEquals("После 16 часов, кроме пятницы [1].", reader.answer("free entrance", listOf(page), words))
+    }
+
+    @Test
+    fun aSourceWithEmptyNotesCannotBeCitedInTheSummary() = runBlocking {
+        val pages = listOf(
+            IndexedPage("https://example.org/a", "Первая", "Новость. ".repeat(310)),
+            IndexedPage("https://example.org/b", "Вторая", "Сведения. ".repeat(310)),
+        )
+        val reader = PageReader { system, input ->
+            when {
+                system.startsWith("Выбери") -> "1,2"
+                system.startsWith("Выпиши") -> if (input.contains("Первая")) "Сведений нет" else "Есть [2]."
+                else -> "Есть [1]."
+            }
+        }
+        assertEquals(UNCONFIRMED_READING, reader.answer("Что известно?", pages))
+    }
 }

@@ -31,6 +31,14 @@ internal class WebSemantics(private val vectors: MeaningVectors, private val dic
 
     fun query(text: String): QuantizedWebVector? = spectrum(text)
 
+    // Заголовок уже участвует в отборе по словам. Здесь сравниваем сам
+    // фрагмент, чтобы общая рубрика не заглушила смысл абзаца.
+    fun sectionScore(query: QuantizedWebVector, body: String): Float? {
+        val section = spectrum(body) ?: return null
+        if (query.values.size != dim) return null
+        return query.cosine(section.values, section.inverseNorm).takeIf { it >= MIN_SIMILARITY }
+    }
+
     fun best(blob: ByteArray, query: QuantizedWebVector): WebSimilarity? {
         if (blob.size % recordSize != 0 || blob.size / recordSize > MAX_WEB_SPANS || query.values.size != dim) return null
         val bytes = ByteBuffer.wrap(blob)
