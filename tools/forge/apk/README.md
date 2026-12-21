@@ -19,7 +19,7 @@ pkg install kotlin aapt aapt2 d8 apksigner zip unzip coreutils curl
 ```bash
 cd "$HOME" &&
 curl -fsS https://raw.githubusercontent.com/konradkarso-droid/agent-mobile/forge-offline-apk/tools/forge/apk/prepare.sh -o forge-prepare.sh &&
-echo '42216c17185224b2590dfa182f572afe9362cb59acf79c377700e85ac9539ad8  forge-prepare.sh' | sha256sum -c -
+echo '513b3b45cfec37f8ef914bc6b91eaa01bffc5bf8fa2226d63da318a9c82b3ef6  forge-prepare.sh' | sha256sum -c -
 ```
 
 После слияния ветки в адресе можно заменить `forge-offline-apk` на `main`. Если вы уже получили файл вместе с репозиторием, его путь от корня проекта — `tools/forge/apk/prepare.sh`.
@@ -35,6 +35,8 @@ bash "$HOME/forge-prepare.sh" --fetch-platform
 ```bash
 bash "$HOME/forge-prepare.sh" "$ANDROID_HOME/platforms/android-34/android.jar"
 ```
+
+Сценарий показывает ход загрузки. Повторный запуск с `--fetch-platform` использует уже проверенную по SHA-256 копию android.jar. Если прежний сценарий уже сообщил «Подготовлено», обновлять его и повторять подготовку не нужно.
 
 Дождитесь сообщения «Подготовлено». Для обновлений нужен тот же ключ. До очистки данных Termux сохраните защищённую резервную копию папки `~/.local/share/uroboros-apk/expenses` целиком. В ней лежат ключ, пароль и отпечаток сертификата. Не отправляйте папку в чат и не публикуйте. Утрата ключа может помешать обновлению поверх установленной версии.
 
