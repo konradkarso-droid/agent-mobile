@@ -3,6 +3,7 @@ package com.uroboros.will.tasks
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.FirstDraft
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.TaskExamples
 
@@ -51,11 +52,7 @@ internal class ForgeDialogue {
             clear()
             return Reply("Проверю указанные примеры перед подтверждением.", text, selected)
         }
-        val folded = TextFold.fold(text)
-        val words = Regex("""\p{L}+""").findAll(folded).map { it.value }.toList()
-        // Образцы зафиксированы независимо от генератора. Любая непонятая
-        // оговорка оставляет выбор примеров за человеком.
-        val sample = preset(words, folded)
+        val sample = FirstDraft.preset(text)
         if (sample != null) {
             val (shown, held) = sample
             val task = "$text\nПримеры: $shown\nКонтроль: $held"
@@ -66,33 +63,6 @@ internal class ForgeDialogue {
         }
         return ask(Draft(text, selected, kind(text)))
     }
-
-    private fun preset(words: List<String>, folded: String): Pair<String, String>? {
-        if (folded.any { !it.isLetter() && it !in " ,.!-" }) return null
-        val content = words.filterNot { it in framing }
-        fun only(vararg stems: String) = content.isNotEmpty() &&
-            content.all { word -> stems.any { word.startsWith(it) } }
-        return when {
-            only("удво", "удваива", "числ", "целое") &&
-                content.any { it.startsWith("удво") || it.startsWith("удваива") } ->
-                "3 → 6, 0 → 0" to "-7 → -14"
-            only("пробел", "края", "строк", "текст", "убер", "убир", "удал", "обрез") &&
-                content.any { it.startsWith("пробел") } && "краям" in content &&
-                content.any { it.startsWith("убер") || it.startsWith("убир") || it.startsWith("удал") || it.startsWith("обрез") } ->
-                "« Ёж » → «Ёж», «а б» → «а б»" to "« ЛЁН » → «ЛЁН»"
-            only("перев", "прив", "строк", "текст", "нижн", "регистр") &&
-                content.any { it.startsWith("нижн") } && content.any { it.startsWith("регистр") } ->
-                "« Ёж » → « ёж »" to "«ЛЁН» → «лён»"
-            only("перев", "прив", "строк", "текст", "верхн", "регистр") &&
-                content.any { it.startsWith("верхн") } && content.any { it.startsWith("регистр") } ->
-                "« Ёж » → « ЁЖ »" to "«лён» → «ЛЁН»"
-            else -> null
-        }
-    }
-
-    private val framing = setOf("мне", "такую", "такая", "хочу", "нужна", "напиши", "создай", "сделай",
-        "функция", "функцию", "которая", "чтобы", "в", "на", "по", "у", "из", "для",
-        "кузница", "кузнице", "пожалуйста", "бы", "я", "хотел", "хотела", "хотелось", "простую", "простая")
 
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */
     fun receive(text: String, build: Boolean): Reply? {

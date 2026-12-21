@@ -37,10 +37,12 @@ internal class ForgeArchive private constructor(val dir: File) {
                 if (ForgeRun.LocalOrder.from(record.orderId) != null) write("template.kt", input.initialDraft)
                 write("run.json", JSONObject()
                     .put("schema", 1).put("orderId", record.orderId).put("revision", record.orderSha)
-                    .put("runId", run.name).put("source", input.source).put("origin", record.draftOrigin.name)
+                    .put("runId", run.name).put("source", input.source)
+                    .put("origin", if (input.localFirst) "CORE" else record.draftOrigin.name)
                     .put("checklist", record.checklistRef).put("plan", JSONArray(input.plan))
                     .put("pending", JSONArray(input.pending))
                     .apply {
+                        if (input.localFirst) put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         if (record.orderId == ForgeAdmission.REPAIR_ORDER) {
                             put("originalHash", ForgeIntake.checklistRef(input.initialDraft))
                             put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
@@ -425,6 +427,13 @@ internal class ForgeArchive private constructor(val dir: File) {
                 "CORE"
             }
             linked != null -> "CORE"
+            n == 1 && meta.getString("origin") == "CORE" -> {
+                val task = File(dir, "task.txt").readText()
+                check(meta.getString("orderId") == ForgeAdmission.TASK_ORDER &&
+                    ForgeIntake.checklistRef(task) == meta.getString("taskHash") &&
+                    TaskExamples.parse(task)?.let(FirstDraft::create) == code) { "Не подтверждено происхождение первого черновика" }
+                "CORE"
+            }
             n == 1 -> meta.getString("origin")
             change != null -> if (row.optBoolean("stringRepair")) "CORE" else "MODEL"
             row.optBoolean("stringRepair") -> {

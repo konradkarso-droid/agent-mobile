@@ -249,6 +249,66 @@ class ForgeBuildTest {
         assertFalse(chat.active)
     }
 
+    @Test fun clearTasksCompileLocallyAndKeepTheirOriginOnExport() = runBlocking {
+        for (request in listOf(
+            "Мне бы такую функцию, чтобы удваивала число",
+            "Хочу, чтобы функция убирала пробелы по краям",
+            "Напиши функцию перевода текста в нижний регистр",
+            "Нужна функция перевода текста в верхний регистр",
+            "Напиши функцию, которая убирает пробелы по краям и переводит текст в нижний регистр",
+            "Напиши функцию, которая переводит текст в верхний регистр и убирает пробелы по краям",
+        )) {
+            val chat = ForgeDialogue()
+            val ready = chat.receive(request, ChatTaskPlan.forgeBuildRequest(request))
+            val prepared = ForgeAdmission.read(id, null, requireNotNull(ready?.task) { request }, assets::getValue)
+            assertTrue(request, prepared.localFirst)
+            val compiled = mutableListOf<String>()
+            val wiring = ForgeWiring({ code ->
+                compiled.add(code)
+                CompileResult.Success("")
+            }, { _, _ -> error("лишний вызов модели") })
+            val dir = folder.newFolder()
+            val result = wiring.runArchived(dir, prepared, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.attempts)
+            assertEquals(compiled.single(), result.draft)
+            assertEquals(prepared.exampleCount, result.exampleMatches)
+            assertEquals(1, result.controlMatches)
+            assertTrue(result.samples.any { "без запроса модели" in it })
+            val archive = ForgeArchive.history(dir).single()
+            ZipInputStream(archive.exportZip().inputStream()).use {
+                assertEquals("report.json", it.nextEntry.name)
+                val receipt = JSONObject(it.readBytes().decodeToString())
+                assertEquals("CORE", receipt.getString("finalOrigin"))
+            }
+            File(archive.dir, "task.txt").appendText(" изменение")
+            assertThrows(IllegalStateException::class.java) { archive.exportZip() }
+        }
+    }
+
+    @Test fun hiddenAnswerNeverSelectsTheLocalCandidateAndCoolingStillStopsIt() = runBlocking {
+        val phrase = "Напиши функцию, которая удваивает число"
+        val task = requireNotNull(ForgeDialogue().receive(phrase, true)?.task)
+        val changed = task.replace("-14", "-15")
+        val prepared = ForgeAdmission.read(id, null, changed, assets::getValue)
+        assertEquals(FirstDraft.create(TaskExamples.parse(task)!!), FirstDraft.create(prepared.spec!!))
+        var calls = 0
+        val wiring = ForgeWiring({ calls++; CompileResult.Success("") }, { _, _ -> error("модель") })
+        val cold = wiring.runArchived(folder.newFolder(), prepared, { false }) {}
+        assertEquals(ForgeRun.Stop.COOLING, cold.stop)
+        assertEquals(0, calls)
+        val mismatch = wiring.runArchived(folder.newFolder(), prepared, { true }) {}
+        assertEquals(1, calls)
+        assertEquals(ForgeRun.Stop.SAMPLES, mismatch.stop)
+        assertEquals(0, mismatch.controlMatches)
+        assertNull(FirstDraft.create(TaskExamples.parse(task.replace("3 → 6", "3 → 7"))!!))
+        assertNull(FirstDraft.create(TaskExamples.parse(task.substringBefore("Контроль:"))!!))
+        for (other in listOf("не удваивает число", "удваивает число дважды", "удваивает только положительные числа",
+            "меняет нижний регистр на верхний", "убирает все пробелы по краям и внутри")) {
+            assertNull(other, FirstDraft.preset(other))
+        }
+    }
+
     @Test fun manualExamplesRemainUsable() {
         val original = "В Кузнице напиши функцию удвоения. Примеры: 1 → 2. Контроль: 2 → 4"
         val chat = ForgeDialogue()

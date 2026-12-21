@@ -102,6 +102,7 @@ object ForgeRun {
         task: String? = null,
         author: (suspend (String, String) -> String?)? = null,
         fileRepair: Boolean = false,
+        preferLocal: Boolean = false,
     ): ForgeReport {
         require((task == null) == (author == null))
         require(!fileRepair || task != null)
@@ -148,11 +149,15 @@ object ForgeRun {
                 else -> " Одна функция fun с одним параметром Int и результатом Int, тело через =, без импортов. " +
                     "Используй целую арифметику, minOf, maxOf или coerceIn. Реши общее правило."
             }
-            val first = ForgeRepair.code(author(instruction, spec.prompt))
+            val local = if (preferLocal) FirstDraft.create(spec) else null
+            val first = local ?: ForgeRepair.code(author(instruction, spec.prompt))
             if (first != null && !fitsDraft(first)) return finish(Stop.SIZE, "первый ответ больше $MAX_DRAFT_BYTES байт")
             ForgeRepair.taskRejection(first)?.let { return finish(Stop.GENERATION, it) }
             candidate = checkNotNull(first)
-            report = report.copy(draft = candidate, samples = listOf("Первый черновик получен от модели"))
+            report = report.copy(draft = candidate, samples = listOf(
+                if (local == null) "Первый черновик получен от модели"
+                else "Первый черновик собран локально без запроса модели"
+            ))
             onReport(report)
         }
         if (coreOrder != null) {

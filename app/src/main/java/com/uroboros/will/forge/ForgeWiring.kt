@@ -192,6 +192,7 @@ class ForgeWiring internal constructor(
             },
             beforeCompile = cooled,
             task = task, author = author, fileRepair = fileRepair,
+            preferLocal = stagedOrder && task != null && !fileRepair,
             repair = if (compileOnly || task != null) null else repairExample@ { prompt ->
                 if (!cooled() || !PromptBudget.fits(prompt) || !PromptBudget.fits(material)) null
                 else {
