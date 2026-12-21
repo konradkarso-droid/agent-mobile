@@ -42,6 +42,7 @@ import com.uroboros.llm.EchoCheck
 import com.uroboros.llm.ForeignSelf
 import com.uroboros.llm.GenerationEnd
 import com.uroboros.llm.Glance
+import com.uroboros.llm.BuildSelfDescription
 import com.uroboros.llm.GlanceDesk
 import com.uroboros.llm.Silence
 import com.uroboros.llm.WordDamageHolder
@@ -1132,8 +1133,15 @@ object ChatLink {
             }
         }
         val curiosityLine = gapAsk?.let(CuriosityAsk::gapLine) ?: promiseFollowUp?.let(CuriosityFollowUp::promiseLine)
+        val forgePlace = when {
+            job.place == Place.GROUP -> BuildSelfDescription.ForgePlace.GROUP
+            owner?.key == job.sender -> BuildSelfDescription.ForgePlace.OWNER
+            else -> BuildSelfDescription.ForgePlace.DIRECT
+        }
+        val forgeHint = BuildSelfDescription.forgeHint(question, forgePlace,
+            groupLinks = job.place == Place.GROUP && ChatPrefs.groupLinks(app) != null)
         val tailBlock = listOfNotNull(cross.first, tail?.let(ChatThread::tailText), insist, promisedText, claimNote,
-            curiosityLine).joinToString("\n")
+            curiosityLine, forgeHint).joinToString("\n")
         val recall = recallFor(app, job, window, question, owner, dictionary, chatName, now, claimChecker)
         // Описание ночи — первым в том же сообщении агента, что записи хода, как
         // на экране строка о ночи стоит перед записями (ConversationJournal.messagesFor).

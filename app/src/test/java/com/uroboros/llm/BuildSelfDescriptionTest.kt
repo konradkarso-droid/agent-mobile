@@ -17,6 +17,24 @@ import org.junit.Test
  * по ответам на устройстве.
  */
 class BuildSelfDescriptionTest {
+    @Test fun forgeFactsRespectChannelAndCurrentAccess() {
+        val fact = BuildSelfDescription.FORGE_LINE
+        assertTrue(fact in BuildSelfDescription.lines(0))
+        assertTrue(fact in BuildSelfDescription.lines(1, telegram = true))
+        val group = BuildSelfDescription.ForgePlace.GROUP
+        val question = "А что умеет Кузница с проектом на Python?"
+        fun hint(place: BuildSelfDescription.ForgePlace, links: Boolean = false) =
+            BuildSelfDescription.forgeHint(question, place, links)!!
+        assertTrue("не разрешено" in hint(group))
+        assertTrue("до четырёх" in hint(group, true))
+        assertTrue("не разрешено" in hint(group))
+        assertTrue("только в группе" in hint(BuildSelfDescription.ForgePlace.OWNER, true))
+        assertTrue("недоступен разбор" in hint(BuildSelfDescription.ForgePlace.DIRECT, true))
+        assertTrue("подписи" in hint(BuildSelfDescription.ForgePlace.APP))
+        assertTrue("пока недоступен" in hint(group, true))
+        assertNull(BuildSelfDescription.forgeHint("С добрым утром", group))
+    }
+
 
     @Test
     fun searchAndDeferredActionsAreDescribedInBothChannels() {

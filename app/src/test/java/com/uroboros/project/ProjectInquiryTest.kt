@@ -8,6 +8,11 @@ class ProjectInquiryTest {
     private val question = "Кто вызывает Box.value?"
 
     @Test fun onlyAnExplicitQuestionCanSelectCode() {
+        assertNull(ProjectInquiry.targets("НЕ показывай код Box.value"))
+        assertNull(ProjectInquiry.targets("Запусти код и покажи результат"))
+        assertNull(ProjectInquiry.targets("Исправь функцию value"))
+        assertEquals(emptyList<String>(), ProjectInquiry.targets("ПОКАЖИ КОД"))
+        assertEquals(listOf("readNext"), ProjectInquiry.targets("КТО ВЫЗЫВАЕТ readNext?"))
         assertNull(ProjectInquiry.inline("Привет\n// $question\n$source"))
         assertNull(ProjectInquiry.inline("Исправь код, покажи Box.value\n$source"))
         assertNull(ProjectInquiry.inline("Кто вызывает Box.value?\nне исходник"))

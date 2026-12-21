@@ -59,6 +59,7 @@ import com.uroboros.memory.nav.OwnCorrection
 import com.uroboros.llm.EchoCheck
 import com.uroboros.llm.BibleSoftWall
 import com.uroboros.llm.Glance
+import com.uroboros.llm.BuildSelfDescription
 import com.uroboros.llm.GlanceDesk
 import com.uroboros.llm.EvalCores
 import com.uroboros.llm.EngineLines
@@ -7206,7 +7207,10 @@ class MainActivity : AppCompatActivity() {
                 val documentBlock = document?.promptBlock(newAttachment = draft != null)
                 val userContent = journal.composeUserContent(
                     userText, disputeText,
-                    selfClaims = claimFound?.getOrNull()?.let { SelfClaim.note(it) },
+                    selfClaims = listOfNotNull(
+                        claimFound?.getOrNull()?.let { SelfClaim.note(it) },
+                        BuildSelfDescription.forgeHint(userText, BuildSelfDescription.ForgePlace.APP),
+                    ).joinToString("\n"),
                     crossChannel = crossChannel,
                     prochnost = prochnostNote,
                     recallAsk = RecallRequest.ASK_BACK.takeIf { recallPlan?.askBack == true },

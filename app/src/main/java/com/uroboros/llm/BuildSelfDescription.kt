@@ -132,6 +132,32 @@ object BuildSelfDescription {
         "На просьбы выполнения задачи отвечай списком шагов. " +
             "Начинай со слов «Выполню это так:» и нумеруй каждое действие."
 
+    const val FORGE_LINE =
+        "Моя Кузница разбирает код Kotlin и помогает с небольшими программами. План, сборка и проверка поведения — разные этапы."
+
+    enum class ForgePlace { APP, GROUP, OWNER, DIRECT }
+
+    private val codeTopic = Regex(
+        """(?<![\p{L}\d_])(?:кузниц|исходник|репозитори|песочниц|программир|проект|код(?![а-яё]{3})|""" +
+            """функци|гитхаб|github|kotlin|котлин|python|питон|apk|апк|баг(?:и|а|ов)?(?!\p{L}))"""
+    )
+
+    /** Состояние канала — только на этот ход. Не менять кэш стены при смене чата. */
+    fun forgeHint(question: String, place: ForgePlace, groupLinks: Boolean = false): String? {
+        if (!codeTopic.containsMatchIn(question.take(1024).lowercase())) return null
+        val access = when (place) {
+            ForgePlace.APP -> "В приложении можно написать вопрос и ниже код Kotlin или добавить KT через «+» после вопроса. Сторонний GitHub здесь не открывается."
+            ForgePlace.GROUP -> "В группе нужен ответ мне или @упоминание. Вопрос о Kotlin можно приложить к KT или TXT. " +
+                if (groupLinks) "По ссылке на публичный GitHub доступно до четырёх файлов Kotlin."
+                else "Открывать ссылки в группах сейчас не разрешено."
+            ForgePlace.OWNER -> "В личке владельца доступен вопрос с кодом Kotlin или файлом KT либо TXT. Сторонний GitHub по ссылке только в группе с разрешением."
+            ForgePlace.DIRECT -> "В этой личке недоступен разбор файлов, кода и сторонних ссылок."
+        }
+        val scope = if (place == ForgePlace.APP)
+            " APK требует отдельной сборки и проверки подписи. ZIP с исходниками не устанавливается." else ""
+        return access + scope + " Вызовы по именам предположительны. Стенд Kotlin и Python с песочницей с телефона пока недоступен."
+    }
+
     const val WEB_SEARCH_LINE =
         "Я умею искать по своему индексу открытых сайтов в приложении и Telegram. " +
             "Понимаю вопросы о свежих новостях и прошлых поисках, просьбы обновить индекс. " +
@@ -330,6 +356,7 @@ object BuildSelfDescription {
         if (voice) add(VOICE_LINE)
         add(ACTION_LINE)
         add(WEB_SEARCH_LINE)
+        add(FORGE_LINE)
         add(DEFERRED_ACTIONS_LINE)
         add(FIRST_LINE)
         add(SAVED_LINE)

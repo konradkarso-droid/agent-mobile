@@ -12,19 +12,22 @@ internal class ProjectInquiry private constructor(
         private val kotlin = Regex("""(?m)^[ \t]*(?:(?:private|public|internal|open|data|suspend|inline)[ \t]+){0,6}(?:package|import|class|object|fun|interface)\s+""")
         private val identifier = Regex("""[\p{L}_][\p{L}\d_]*(?:\.[\p{L}_][\p{L}\d_]*)*""")
         private val plainName = Regex("""[\p{L}\d_-]{1,80}\.(?:kt|txt)""", RegexOption.IGNORE_CASE)
-        private val subject = Regex("""(?i)функци|метод|класс|(?:^|\s)код(?:а|е)?\b|kotlin|котлин|проект""")
+        private val subject = Regex("""(?i)функци|метод|класс|(?:^|\s)код(?:а|е)?(?![\p{L}\d_])|kotlin|котлин|проект""")
         private val inspect = Regex("""(?i)разбер[иеё]|проанализир|покаж|исследу|как устроен|что дела|какие""")
-        private val edit = Regex("""(?i)\b(?:не|исправь|создай|запусти|запускай|скомпилируй|собери|измени|переделай|перепиши|добавь|удали)\b""")
+        private val edit = Regex("""(?<![\p{L}\d_])(?:не|исправь|создай|запусти|запускай|скомпилируй|собери|измени|переделай|перепиши|добавь|удали|поменяй|реализуй)(?![\p{L}\d_])""")
 
         // Имена ищем в вопросе. Код, комментарии и строки не задают действий.
         fun targets(header: String): List<String>? {
-            if (header.length !in 1..512 || '\n' in header || "://" in header || edit.containsMatchIn(header)) return null
+            if (header.length !in 1..512 || '\n' in header || "://" in header) return null
+            // Границы кириллицы задаём явно, регистр исходных имён сохраняем.
+            val words = header.lowercase()
+            if (edit.containsMatchIn(words)) return null
             val explicit = ProjectGraph.question(header.trimEnd('.'))?.filter { it in header }.orEmpty()
             if (explicit.isNotEmpty()) return explicit
-            val simple = Regex("""(?i)(?:вызывает|вызывают|вызывается|используется|делает|функци[яию]|метод)\s+`?([a-z_]\w{0,79})\b(?!\.)""")
+            val simple = Regex("""(?:вызывает|вызывают|вызывается|используется|делает|функци[яию]|метод)\s+`?([a-z_]\w{0,79})(?![\p{L}\d_.])""", RegexOption.IGNORE_CASE)
                 .find(header)?.groupValues?.get(1)
             if (simple != null) return listOf(simple)
-            if (!subject.containsMatchIn(header) || !inspect.containsMatchIn(header)) return null
+            if (!subject.containsMatchIn(words) || !inspect.containsMatchIn(words)) return null
             return emptyList()
         }
 
