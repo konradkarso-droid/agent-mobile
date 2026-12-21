@@ -286,6 +286,7 @@ will/forge/IntExamples.kt
 will/forge/LinkedChange.kt
 will/forge/StringExamples.kt
 will/forge/FileRepair.kt
+will/forge/FirstDraft.kt
 will/forge/TaskExamples.kt
 will/forge/ShortlistStudy.kt
 will/tasks/ForgeDialogue.kt

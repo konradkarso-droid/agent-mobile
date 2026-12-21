@@ -4400,7 +4400,9 @@ class MainActivity : AppCompatActivity() {
                     appendLine(ForgeIntake.checklistRef(input.initialDraft))
                     append(input.initialDraft)
                 } else if (task != null) {
-                    appendLine("Локальная модель создаст код. До двух компиляций в Termux и один общий ремонт.")
+                    appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
+                        else "Локальная модель создаст код. Возможен один ремонт.")
+                    appendLine("До двух компиляций в Termux.")
                     val type = input.spec?.type
                     if (input.exampleCount > 0) appendLine("Сверка выражения $type → $type, примеров ${input.exampleCount}. " +
                         "Расхождение может вызвать ремонт. Неподдерживаемая форма остановит проверку.")

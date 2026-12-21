@@ -40,6 +40,7 @@ internal object ForgeAdmission {
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
         val designMd get() = intake.designMd
         val spec by lazy { task?.let(TaskExamples::parse) }
+        val localFirst by lazy { intake.orderId == TASK_ORDER && spec?.let(FirstDraft::create) != null }
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }
