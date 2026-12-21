@@ -16,7 +16,20 @@ bash tools/forge/apk/prepare.sh
 cp "$tmp/.local/share/uroboros-apk/expenses/cert" "$tmp/first"
 bash tools/forge/apk/prepare.sh
 cmp "$tmp/first" "$tmp/.local/share/uroboros-apk/expenses/cert"
-java -jar "$tmp/probe.jar"
+# Проверку выполняет настоящий apksigner. Сборщику оставляем только PEM,
+# чтобы возврат к разбору заголовка Signer #1 был виден и в CI с SDK 34.
+mkdir "$tmp/probe-bin"
+cat >"$tmp/probe-bin/apksigner" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "$1" == verify ]]; then
+    "$real_signer" "$@" | sed -n '/^-----BEGIN CERTIFICATE-----$/,/^-----END CERTIFICATE-----$/p'
+else
+    exec "$real_signer" "$@"
+fi
+SH
+chmod +x "$tmp/probe-bin/apksigner"
+real_signer="$(command -v apksigner)" PATH="$tmp/probe-bin:$PATH" java -jar "$tmp/probe.jar"
 for name in diagram simple; do
     apksigner verify --verbose "$tmp/$name.apk"
     aapt2 dump xmltree "$tmp/$name.apk" --file AndroidManifest.xml | grep -F '="Расходы · Кузница"'
