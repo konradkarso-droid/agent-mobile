@@ -221,6 +221,53 @@ class ShapeTest(unittest.TestCase):
                 self.assertEqual(entry["status"], "parsed", (lang, body, entry))
                 self.assertEqual(entry["functions"][0].get("priority"), expected, (lang, body))
 
+    def test_six_comparisons(self):
+        headers = dict(python="def f(a: str, b: str) -> bool:\n    return ",
+                       kotlin="fun f(a: String, b: String): Boolean = ")
+        rows = [["x", "y"], ["", "x"], ["x", ""], ["x", "x"], ["", ""]]
+        for lang, header in headers.items():
+            cases = {}
+            empty = "''" if lang == "python" else '""'
+            for first, second, operands, answers in (
+                ("a", "b", (0, 1), "00011"),
+                ("a", empty, (0, None), "01001"),
+                ("b", empty, (1, None), "00101"),
+            ):
+                for left, right in ((first, second), (second, first)):
+                    for op in ("==", "!="):
+                        for invert in (True, False):
+                            expr = f"(({left}){op}({right}))"
+                            if invert:
+                                expr = ("not " if lang == "python" else "!") + expr
+                            cases[expr] = (((op == "==") != invert, *operands), answers)
+            self.assertEqual(len(cases), 24)
+            for expr in ('a == a', 'a == " "', 'check(a) == b', 'a != other', '"" == ""'):
+                cases[expr] = (None, None)
+            files = {str(i): (header + body).encode() for i, body in enumerate(cases)}
+            parsed = project.inspect_language(lang, files, choices=True)
+            for i, (body, (target, answers)) in enumerate(cases.items()):
+                fn = parsed[str(i)]["functions"][0]
+                self.assertEqual(fn.get("comparison"), target, (lang, body))
+                if target is None:
+                    continue
+                for row, same in zip(rows, answers):
+                    expected = (same == "1") == target[0]
+                    spec = dict(inputs=["text", "text"], output="boolean", examples=[[row, expected]],
+                                python=dict(path="python", name="f"), kotlin=dict(path="kotlin", name="f"))
+                    for agree in (True, False):
+                        value = str(expected == agree)
+                        sources = {k: (h + (value if k == "python" else value.lower())).encode()
+                                   for k, h in headers.items()}
+                        sources[lang] = files[str(i)]
+                        result = edit.early_question(spec, sources, comparisons={lang: target})
+                        self.assertEqual(result, None if agree else edit.question(spec))
+
+    def test_invalid_comparison_tags(self):
+        raw = b"0\t1\n1\t2\tZg==\ttext,text,boolean\t"
+        for tag in (b"eq:0:0", b"ne:2:empty", b"bad:0:1", b"eq:1:0:1", b"eq:0:other"):
+            with self.assertRaises(ValueError):
+                project.parse_results(raw + tag, ["f"], choices=True)
+
     def test_protocol_rejects_bad_choices(self):
         raw = b"0\t1\n1\t2\tZg==\ttext,text,text"
         for suffix in (b"", b"\tne:2:1:0", b"\teq:0:1", b"\tbad:1:0:1", b"\tne:1:1:0\t-"):

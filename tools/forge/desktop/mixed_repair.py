@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import operator
 import re
 
 # Как в FileRepair, все байты вне выражения принадлежат исходнику.
@@ -206,7 +207,7 @@ def _agrees(language, match, examples):
     return None
 
 
-def early_question(spec, sources, priorities=None):
+def early_question(spec, sources, priorities=None, comparisons=None):
     """Только открытые пары. Право задать вопрос не даёт права выдать исправление."""
     priorities = priorities or {}
     candidate = question(spec, check_empty=bool(priorities))
@@ -217,18 +218,23 @@ def early_question(spec, sources, priorities=None):
     for language in ("kotlin", "python"):
         target = spec[language]
         match = _expression(language, target["name"], sources[target["path"]], examples)
-        if language in priorities:
+        if comparisons and language in comparisons:
+            equal, left, right = comparisons[language]
+            compare = operator.eq if equal else operator.ne
+            agrees = all(compare(row[left], "" if right is None else row[right]) == expected
+                         for row, expected in examples)
+        elif language in priorities:
             rule = _empty_rules(language)[priorities[language]][1]
             agrees = all(rule(*row) == expected for row, expected in examples)
-            # Уточнение бесполезно, если неисправную функцию нельзя редактировать.
-            if not agrees and match is None:
-                return None
         else:
             if match is None:
                 return None
             agrees = _agrees(language, match, examples)
             if agrees is None:
                 return None
+        # Уточнение бесполезно, если неисправную функцию нельзя редактировать.
+        if not agrees and match is None:
+            return None
         agreements.append(agrees)
     return candidate if sum(agreements) == 1 else None
 

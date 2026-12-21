@@ -179,7 +179,7 @@ private fun signature(fn: KtNamedFunction): String {
     }.joinToString(",")
 }
 
-// Передаём только позиции параметров в сравнении с пустой строкой и двух ветвях.
+// Передаём только операцию, позиции параметров и признак пустой строки.
 // Разрешение имён и исполнение не нужны. Неизвестная форма не даёт подсказки.
 private fun unwrapped(node: KtExpression?): KtExpression? {
     var current = node
@@ -187,7 +187,7 @@ private fun unwrapped(node: KtExpression?): KtExpression? {
     return current
 }
 
-private fun emptyChoice(fn: KtNamedFunction): String {
+private fun comparisonShape(fn: KtNamedFunction, predicate: Boolean): String {
     val file = fn.parent as? KtFile ?: return "-"
     if (file.declarations.size != 1 || !file.packageFqName.isRoot ||
         file.importDirectives.isNotEmpty() || file.annotationEntries.isNotEmpty() ||
@@ -197,8 +197,9 @@ private fun emptyChoice(fn: KtNamedFunction): String {
     fun index(e: KtExpression?) =
         names.indexOf((unwrapped(e) as? KtNameReferenceExpression)?.getReferencedName() ?: "")
     fun empty(e: KtExpression?) = (unwrapped(e) as? KtStringTemplateExpression)?.entries?.isEmpty() == true
-    val choice = unwrapped(fn.bodyExpression) as? KtIfExpression ?: return "-"
-    val condition = unwrapped(choice.condition)
+    val body = unwrapped(fn.bodyExpression)
+    val choice = body as? KtIfExpression
+    val condition = if (predicate) body else unwrapped(choice?.condition)
     val inverted = condition is KtPrefixExpression && condition.operationReference.text == "!"
     val test = (if (inverted) unwrapped((condition as KtPrefixExpression).baseExpression)
                 else condition) as? KtBinaryExpression ?: return "-"
@@ -207,15 +208,23 @@ private fun emptyChoice(fn: KtNamedFunction): String {
         KtTokens.EXCLEQ -> false
         else -> return "-"
     }
+    val op = if (equality != inverted) "eq" else "ne"
     val arg = when {
         empty(test.left) -> index(test.right)
         empty(test.right) -> index(test.left)
-        else -> return "-"
+        else -> {
+            val a = index(test.left)
+            val b = index(test.right)
+            return if (predicate && a >= 0 && b >= 0 && a != b) "$op:0:1" else "-"
+        }
     }
+    if (arg < 0) return "-"
+    if (predicate) return "$op:$arg:empty"
+    if (choice == null) return "-"
     val yes = index(choice.then)
     val no = index(choice.`else`)
-    if (arg < 0 || yes < 0 || no < 0) return "-"
-    return (if (equality != inverted) "eq" else "ne") + ":$arg:$yes:$no"
+    if (yes < 0 || no < 0) return "-"
+    return "$op:$arg:$yes:$no"
 }
 
 // Один процесс на снимок. Кузница передаёт содержимое выбранных файлов
@@ -239,8 +248,11 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean) {
             val start = fn.funKeyword?.textOffset ?: fn.textOffset
             val name = encoder.encodeToString(requireNotNull(fn.name).toByteArray())
             val types = signature(fn)
-            val extra = if (!choices) "" else "\t" +
-                if (types == "text,text,text") emptyChoice(fn) else "-"
+            val extra = if (!choices) "" else "\t" + when (types) {
+                "text,text,text" -> comparisonShape(fn, false)
+                "text,text,boolean" -> comparisonShape(fn, true)
+                else -> "-"
+            }
             println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra")
         }
     }
