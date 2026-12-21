@@ -120,15 +120,27 @@ internal class IntChain private constructor(private val steps: List<Step>) {
 
         fun parse(goal: String) = read(goal, 2..4)?.let(::IntChain)
 
-        fun longExamples(goal: String) = read(goal, 5..8)?.let(::IntChain)?.examples()
+        // Объявленный предел на длину явной цепочки. Один шаг — одно
+        // распознанное действие. Лимиты на текст задачи и файла действуют отдельно.
+        val limit = ForgeCore.Profile.MOBILE.budget
+        fun tooLong(goal: String) = goal.length > limit && read(goal, (limit + 1)..goal.length) != null
+        fun longExamples(goal: String) = read(goal, 5..limit)?.let(::IntChain)?.examples()
 
-        fun split(goal: String): Pair<IntChain, IntChain>? {
-            val steps = read(goal, 5..8) ?: return null
-            // Сначала граница диапазона, иначе две близкие по длине части.
-            val cut = (2..4).filter { steps.size - it in 2..4 }.minWith(
-                compareBy<Int> { steps[it - 1].op != Op.CLAMP }
-                    .thenBy { kotlin.math.abs(steps.size - 2 * it) })
-            return IntChain(steps.take(cut)) to IntChain(steps.drop(cut))
+        fun split(goal: String): List<IntChain>? {
+            val steps = read(goal, 5..limit) ?: return null
+            val result = mutableListOf<IntChain>()
+            var start = 0
+            // Минимум частей по 2–4 действия. Сохраняем место для всех следующих
+            // частей. Приоритет у ограничения диапазона, затем у ровного деления.
+            for (remaining in (steps.size + 3) / 4 downTo 1) {
+                val left = steps.size - start
+                val length = (2..4).filter { left - it in 2 * (remaining - 1)..4 * (remaining - 1) }
+                    .minWith(compareBy<Int> { steps[start + it - 1].op != Op.CLAMP }
+                        .thenBy { kotlin.math.abs(left - remaining * it) })
+                result += IntChain(steps.subList(start, start + length))
+                start += length
+            }
+            return result
         }
 
         private fun read(goal: String, size: IntRange): List<Step>? {

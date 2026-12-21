@@ -93,6 +93,9 @@ internal object ForgeAdmission {
                 "Укажите до 12 разных входов одного типа. Примеры: -1 → 0 или строки в кавычках «Ёж» → «еж». Затем при желании добавьте контроль."
             }
         }
+        require(spec !is IntExamples.Spec || !IntChain.tooLong(spec.goal)) {
+            "Для одной цепочки допустимо до ${IntChain.limit} действий. Разделите задачу."
+        }
         val local = id == FILE_ORDER || id == REPAIR_ORDER
         require(local == (selected != null)) {
             if (local) "Выберите файл .kt через «+» в чате" else "Подмена исходника этого заказа запрещена"

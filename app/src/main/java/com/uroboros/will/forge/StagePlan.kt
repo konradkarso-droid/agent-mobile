@@ -1,51 +1,81 @@
 package com.uroboros.will.forge
 
-/** Один фиксированный вход и две чистые функции. Только действия из разбора
- * задачи или единственной пары встречного поиска. Произвольный Kotlin не читаем. */
-internal class StagePlan(
-    private val a: ExampleSearch.Program, private val b: ExampleSearch.Program,
-    private val explicitSteps: Boolean = false,
+/** Один фиксированный вход. Явная цепочка операций или единственная пара
+ * встречного поиска. Произвольный Kotlin не читаем. */
+internal class StagePlan private constructor(
+    private val parts: List<ExampleSearch.Program>, private val explicitSteps: Boolean,
 ) {
-    val description = "1) ${a.description}. 2) ${b.description}"
-    private val signature = "fun transform(${a.parameter}: ${a.type}): ${a.type} = "
-    private val first = a.code.replaceFirst("fun transform(", "fun prepare(")
-    private val second = b.code.replaceFirst("fun transform(", "fun finish(")
-    val code = signature + "finish(prepare(${a.parameter}))\n\nprivate $first\n\nprivate $second"
-    private val flat = signature + b.expression(a.expression(a.parameter))
+    constructor(a: ExampleSearch.Program, b: ExampleSearch.Program) : this(listOf(a, b), false)
+
+    val count = parts.size
+    val description = parts.mapIndexed { i, part -> "${i + 1}) ${part.description}" }.joinToString(". ")
+    private val names = parts.indices.map { i ->
+        when (i) {
+            0 -> "prepare"
+            parts.lastIndex -> "finish"
+            else -> "stage${i + 1}"
+        }
+    }
+    private val positions = parts.indices.map { 2 * (it + 1) }
+    private val helpers = parts.mapIndexed { i, part ->
+        part.code.replaceFirst("fun transform(", "fun ${names[i]}(")
+    }
+    private val signature = parts.first().code.substringBefore(" = ") + " = "
+    val code = signature + names.fold(parts.first().parameter) { value, name -> "$name($value)" } +
+        helpers.joinToString("") { "\n\nprivate $it" }
 
     fun matchesOpen(spec: TaskExamples) = spec.count >= 2 && spec.controlCount > 0 &&
         check(code, spec, false)?.matched == spec.count
 
-    /** Вторая операция может скрыть ошибку первой (например, ограничением
-     * диапазона). Сверяем каждое выражение со своим действием до сравнения
-     * всей цепочки с ответом пользователя. Код связки должен совпасть целиком. */
+    /** При проверке границ вход очередной части задан планом. Даже если
+     * последующий шаг обнулит результат, ошибку в середине пропустить нельзя. */
     fun check(source: String, spec: TaskExamples, hidden: Boolean): TaskExamples.Result? {
-        if (source != code || a.type != spec.type || b.type != spec.type) return null
-        val (left, right) = examples(spec, hidden) ?: return null
-        if (left.check(first, false)?.matched != left.count ||
-            right.check(second, false)?.matched != right.count) return null
-        return spec.check(flat, hidden)
+        if (source != code || parts.any { it.type != spec.type }) return null
+        val cases = examples(spec, hidden) ?: return null
+        for (i in parts.indices) {
+            if (cases[i].check(helpers[i], false)?.matched != cases[i].count) return null
+        }
+        return total(spec, hidden)
     }
 
-    // Вторая функция получает правильные промежуточные значения даже при
-    // ошибке в первой. Иначе один дефект мог бы выглядеть как два.
-    private fun examples(spec: TaskExamples, hidden: Boolean): Pair<TaskExamples, TaskExamples>? {
+    // Не разворачиваем длинную цепочку в глубокое выражение. Проверяем
+    // результат на фактическом выходе предыдущего разобранного выражения.
+    private fun total(spec: TaskExamples, hidden: Boolean): TaskExamples.Result? {
         return when (spec) {
             is IntExamples.Spec -> {
-                val start = a.intOperation ?: return null
-                val end = b.intOperation ?: return null
-                val rows = if (hidden) spec.controls else spec.examples
-                val via = rows.map { IntExamples.Case(it.input, start(it.input)) }
-                val out = via.map { IntExamples.Case(it.expected, end(it.expected)) }
-                IntExamples.Spec("", "", via, emptyList()) to IntExamples.Spec("", "", out, emptyList())
+                val operations = helpers.map { IntExamples.operation(it) ?: return null }
+                spec.check(hidden) { x -> applyAll(operations, x) }
+            }
+            is StringExamples.Spec -> spec.check(signature +
+                parts.fold(parts.first().parameter) { value, part -> part.expression(value) }, hidden)
+        }
+    }
+
+    private fun <T : Any> applyAll(operations: List<(T) -> T?>, input: T): T? {
+        var value = input
+        for (op in operations) value = op(value) ?: return null
+        return value
+    }
+
+    private fun examples(spec: TaskExamples, hidden: Boolean): List<TaskExamples>? {
+        return when (spec) {
+            is IntExamples.Spec -> {
+                var inputs = (if (hidden) spec.controls else spec.examples).map { it.input }
+                parts.map { part ->
+                    val op = part.intOperation ?: return null
+                    val rows = inputs.map { IntExamples.Case(it, op(it)) }
+                    inputs = rows.map { it.expected }
+                    IntExamples.Spec("", "", rows, emptyList())
+                }
             }
             is StringExamples.Spec -> {
-                val start = a.textOperation ?: return null
-                val end = b.textOperation ?: return null
-                val rows = if (hidden) spec.controls else spec.examples
-                val via = rows.map { StringExamples.Case(it.input, start(it.input)) }
-                val out = via.map { StringExamples.Case(it.expected, end(it.expected)) }
-                StringExamples.Spec("", "", via, emptyList()) to StringExamples.Spec("", "", out, emptyList())
+                var inputs = (if (hidden) spec.controls else spec.examples).map { it.input }
+                parts.map { part ->
+                    val op = part.textOperation ?: return null
+                    val rows = inputs.map { StringExamples.Case(it, op(it)) }
+                    inputs = rows.map { it.expected }
+                    StringExamples.Spec("", "", rows, emptyList())
+                }
             }
         }
     }
@@ -64,7 +94,7 @@ internal class StagePlan(
     }
 
     /** Отказ в допуске до уточнения. Вопрос живёт только в диалоге.
-     * Ответ относится к конкретному исходнику и тому же плану двух функций. */
+     * Ответ относится к конкретному исходнику и тому же плану. */
     class Question(
         val input: String, val original: String, val proposed: String, val spent: Int,
         private val sourceHash: String, private val planHash: String,
@@ -76,7 +106,7 @@ internal class StagePlan(
             val change = repair.changes.singleOrNull() ?: return false
             if (change.example != request.exampleCount || !matches(request.initialDraft, repair.plan)) return false
             val revision = request.intake.orderSha ?: return false
-            val line = if (change.helper == "prepare") 2 else 4
+            val line = repair.plan.positions[repair.plan.names.indexOf(change.helper)]
             if (hit != null && hit.scope != CodePrototype.probeKey(revision, line, repair.plan.code,
                     request.initialDraft.lines()[line])) return false
             return when (val spec = request.spec) {
@@ -100,8 +130,7 @@ internal class StagePlan(
                             order: ProbeOrder, scope: CodePrototype.ProbeKey?): Question? {
         require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         if (budget < 2 || spec.count + spec.controlCount >= 12) return null
-        val left = lines[2].removePrefix("private ")
-        val right = lines[4].removePrefix("private ")
+        val old = positions.map { lines[it].removePrefix("private ") }
         fun <T : Any> find(inputs: Sequence<T>, standard: List<T>, old: (T) -> T?, new: (T) -> T,
                            format: (T) -> String): Question? {
             val eligible = inputs.distinct().take(budget / 2).toList()
@@ -124,88 +153,93 @@ internal class StagePlan(
         }
         return when (spec) {
             is IntExamples.Spec -> {
-                val prepare = IntExamples.operation(left) ?: return null
-                val finish = IntExamples.operation(right) ?: return null
-                val start = a.intOperation ?: return null
-                val end = b.intOperation ?: return null
+                val before = old.map { IntExamples.operation(it) ?: return null }
+                val after = parts.map { it.intOperation ?: return null }
                 val adjacent = spec.examples.asSequence().flatMap { sequenceOf(it.input - 1, it.input + 1) }
                 val inputs = (IntSearch.questions(spec.examples) + adjacent +
                     sequenceOf(Int.MIN_VALUE, Int.MAX_VALUE)).filter { x ->
                     spec.examples.none { it.input == x } && spec.controls.none { it.input == x }
                 }
-                find(inputs, IntSearch.questions(emptyList()).toList(), { prepare(it)?.let(finish) }, { end(start(it)) }, { it.toString() })
+                find(inputs, IntSearch.questions(emptyList()).toList(), { applyAll(before, it) },
+                    { x -> after.fold(x) { n, op -> op(n) } }, { it.toString() })
             }
             is StringExamples.Spec -> {
-                val prepare = StringExamples.parse(left) ?: return null
-                val finish = StringExamples.parse(right) ?: return null
-                val start = a.textOperation ?: return null
-                val end = b.textOperation ?: return null
+                val before = old.map { StringExamples.parse(it) ?: return null }
+                val after = parts.map { it.textOperation ?: return null }
                 val inputs = StringSearch.questions(spec.examples).filter { x -> spec.controls.none { it.input == x } }
-                find(inputs, StringSearch.questions(emptyList()).toList(), { finish(prepare(it)) }, { end(start(it)) }, { "«$it»" })
+                find(inputs, StringSearch.questions(emptyList()).toList(), { applyAll(before, it) },
+                    { x -> after.fold(x) { text, op -> op(text) } }, { "«$it»" })
             }
         }
     }
 
-    /** На правильном промежуточном входе вторая функция уже проверена отдельно.
-     * Теперь сверяем исходную цепочку и вариант с заменой только второй части.
-     * Если шаги выведены из примеров, выбор внутреннего представления свободен.
-     * В этом случае каждая одиночная правка должна оставлять ошибку на выходе. */
-    private fun jointCheck(lines: List<String>, spec: TaskExamples): Int? {
-        val left = lines[2].removePrefix("private ")
-        val right = lines[4].removePrefix("private ")
-        fun <T : Any> inspect(rows: List<Pair<T, T>>, oldA: (T) -> T?, oldB: (T) -> T?,
-                              newA: (T) -> T, newB: (T) -> T): Int? {
+    /** Сравниваем исходную цепочку и обе одиночные замены. Если порядок
+     * действий выведен только из примеров, иной способ разбиения допустим,
+     * пока итог не опровергнут хотя бы на одном открытом входе. */
+    private fun jointCheck(lines: List<String>, changed: List<Int>, spec: TaskExamples): Int? {
+        val old = positions.map { lines[it].removePrefix("private ") }
+        fun <T : Any> inspect(rows: List<Pair<T, T>>, original: List<(T) -> T?>,
+                              planned: List<(T) -> T>): Int? {
+            fun replace(line: Int) = original.toMutableList().apply {
+                val index = positions.indexOf(line)
+                this[index] = planned[index]
+            }
+            val first = replace(changed.first())
+            val second = replace(changed.last())
             var originalFailed = false
-            var secondOnlyFailed = false
+            var firstFailed = false
+            var secondFailed = false
             var compensated: Int? = null
             for ((i, row) in rows.withIndex()) {
                 val (x, expected) = row
-                val middle = requireNotNull(oldA(x))
-                val actual = requireNotNull(oldB(middle)) {
+                val actual = requireNotNull(applyAll(original, x)) {
                     "Исходную цепочку нельзя проверить на примере №${i + 1}."
                 }
+                val withFirst = applyAll(first, x)
+                val withSecond = applyAll(second, x)
                 if (actual != expected) originalFailed = true
-                val withSecond = newB(middle)
-                if (withSecond != expected) secondOnlyFailed = true
-                if (actual == expected && withSecond != expected && oldB(newA(x)) != expected && compensated == null)
-                    compensated = i + 1
+                if (withFirst != expected) firstFailed = true
+                if (withSecond != expected) secondFailed = true
+                if (actual == expected && withFirst != null && withSecond != null &&
+                    withFirst != expected && withSecond != expected && compensated == null) compensated = i + 1
             }
-            require(explicitSteps || (originalFailed && secondOnlyFailed)) {
+            require(explicitSteps || (originalFailed && firstFailed && secondFailed)) {
                 "Примеры не подтверждают необходимость обеих правок. Уточните порядок действий или добавьте пример."
             }
             return compensated
         }
         return when (spec) {
             is IntExamples.Spec -> inspect(spec.examples.map { it.input to it.expected },
-                requireNotNull(IntExamples.operation(left)), requireNotNull(IntExamples.operation(right)),
-                requireNotNull(a.intOperation), requireNotNull(b.intOperation))
+                old.map { requireNotNull(IntExamples.operation(it)) }, parts.map { requireNotNull(it.intOperation) })
             is StringExamples.Spec -> inspect(spec.examples.map { it.input to it.expected },
-                requireNotNull(StringExamples.parse(left)), requireNotNull(StringExamples.parse(right)),
-                requireNotNull(a.textOperation), requireNotNull(b.textOperation))
+                old.map { requireNotNull(StringExamples.parse(it)) }, parts.map { requireNotNull(it.textOperation) })
         }
     }
 
-    /** Только форма F16. Для каждой замены нужен отдельный открытый контрпример.
+    /** Только форма Кузницы. Для каждой замены нужен отдельный открытый контрпример.
      * Контроль остаётся закрытым до проверки собранной копии. */
     fun repair(source: String, spec: TaskExamples, probeBudget: Int = 0,
                order: ProbeOrder = ProbeOrder(), revision: String? = null): Repair {
-        require(spec.count >= 2 && spec.controlCount > 0 && spec.type == a.type && a.type == b.type) {
-            "Для двух функций нужны минимум два открытых примера и отдельный контроль."
+        require(spec.count >= 2 && spec.controlCount > 0 && parts.all { it.type == spec.type }) {
+            "Для цепочки нужны минимум два открытых примера и отдельный контроль."
         }
         val newline = if ("\r\n" in source) "\r\n" else "\n"
         val body = source.removeSuffix(newline)
         val lines = body.split(newline)
         val expected = code.lines()
-        require(lines.size == 5 && lines[0] == expected[0] && lines[1].isEmpty() && lines[3].isEmpty() &&
-            lines.none { '\r' in it || '\n' in it }) { "Изменена форма файла или порядок вызовов Кузницы." }
-        val changed = listOf(2, 4).filter { lines[it] != expected[it] }
-        val (left, right) = requireNotNull(examples(spec, false))
+        require(lines.size == expected.size && lines[0] == expected[0] &&
+            positions.all { lines[it - 1].isEmpty() } && lines.none { '\r' in it || '\n' in it }) {
+            "Изменена форма файла или порядок вызовов Кузницы."
+        }
+        val changed = positions.filter { lines[it] != expected[it] }
+        require(changed.size <= 2) { "За один ремонт можно изменить не более двух частей." }
+        val samples = requireNotNull(examples(spec, false))
         val changes = mutableListOf<Change>()
         val fixed = lines.toMutableList()
-        for (i in listOf(2, 4)) {
+        for ((index, i) in positions.withIndex()) {
             val prefix = expected[i].substringBefore(" = ") + " = "
             require(lines[i].startsWith(prefix)) { "Изменена сигнатура функции." }
-            val cases = if (i == 2) left else right
+            val cases = samples[index]
             val result = requireNotNull(cases.check(lines[i].removePrefix("private "), false)) {
                 "Выражение в строке ${i + 1} не удалось проверить."
             }
@@ -213,10 +247,10 @@ internal class StagePlan(
                 require(result.matched == cases.count) { "Соседняя функция не прошла проверку." }
                 continue
             }
-            require(cases.check(if (i == 2) first else second, false)?.matched == cases.count) {
+            require(cases.check(helpers[index], false)?.matched == cases.count) {
                 "Замена не прошла проверку своей части."
             }
-            val helper = if (i == 2) "prepare" else "finish"
+            val helper = names[index]
             val example = result.firstIndex?.plus(1)
             if (example == null) {
                 require(changed.size == 1) {
@@ -227,7 +261,7 @@ internal class StagePlan(
             changes += Change(helper, example, "Функция $helper, строка ${i + 1}\n- ${lines[i]}\n+ ${expected[i]}")
             fixed[i] = expected[i]
         }
-        require(spec.check(flat, false)?.matched == spec.count) { "Порядок действий расходится с примерами." }
+        require(total(spec, false)?.matched == spec.count) { "Порядок действий расходится с примерами." }
         if (changed.isEmpty()) return Repair(this, source, emptyList())
         if (changes.isEmpty()) {
             val index = changed.single()
@@ -235,16 +269,23 @@ internal class StagePlan(
             distinguish(source, lines, spec, probeBudget, order, scope)?.let { throw it }
             throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
         }
-        val compensated = if (changes.size == 2) jointCheck(lines, spec) else null
+        val compensated = if (changes.size == 2) jointCheck(lines, changed, spec) else null
         return Repair(this, fixed.joinToString(newline) + source.substring(body.length), changes, compensated)
     }
 
     companion object {
+        // Только подсказка для диалога и обнаружения неполной квитанции.
+        // Для допуска сравниваем весь файл с планом.
+        fun looksStaged(source: String): Boolean {
+            val entry = source.lineSequence().first()
+            return entry.startsWith("fun transform(") && "= finish(" in entry && "prepare(" in entry
+        }
+
         fun from(spec: TaskExamples, search: ExampleSearch.Result?): StagePlan? {
             if (search != null) return search.stages
             if (spec !is IntExamples.Spec) return null
-            val (a, b) = IntChain.split(spec.goal) ?: return null
-            return StagePlan(a.program(), b.program(), explicitSteps = true)
+            val chain = IntChain.split(spec.goal) ?: return null
+            return StagePlan(chain.map { it.program() }, explicitSteps = true)
         }
     }
 }

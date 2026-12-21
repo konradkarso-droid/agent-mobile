@@ -4420,7 +4420,7 @@ class MainActivity : AppCompatActivity() {
                                 else "Заменю одно выражение в копии.")
                             appendLine(patch.diff)
                         }
-                        appendLine("Без модели. Проверю обе части и итог, затем отдельный контроль.")
+                        appendLine("Без модели. Проверю каждую часть и итог, затем отдельный контроль.")
                     } else if (input.searchRepair) {
                         if (input.participants.isNotEmpty()) input.search?.program?.let {
                             appendLine("При расхождении предложу связку фрагментов — ${it.description}.")
@@ -4444,7 +4444,7 @@ class MainActivity : AppCompatActivity() {
                         if (input.spec?.type == "Int") appendLine("У очень больших чисел возможна смена знака из-за переполнения Int.")
                     }
                     if (input.stages != null) {
-                        appendLine("Две функции и общий вход. Проверю каждую часть и весь результат. Одна компиляция в Termux без модели. При ошибке остановлюсь.")
+                        appendLine("Число частей — ${input.stages?.count}. Общий вход один. Проверю каждую часть и весь результат. Одна компиляция в Termux без модели. При ошибке остановлюсь.")
                     } else {
                         appendLine(if (input.localFirst) "Первый черновик соберу без модели. При ошибке возможен один ремонт с моделью."
                             else "Локальная модель создаст код. Возможен один ремонт.")
@@ -4518,7 +4518,7 @@ class MainActivity : AppCompatActivity() {
             if (id == ForgeAdmission.FILE_ORDER && selected != null) {
                 approval.setNeutralButton("Исправить копию") { _, _ ->
                     confirmForge(text, ForgeAdmission.REPAIR_ORDER, selected,
-                        stagedFile = input.initialDraft.lineSequence().first().contains("= finish(prepare("))
+                        stagedFile = StagePlan.looksStaged(input.initialDraft))
                 }
             }
             approval.show()
