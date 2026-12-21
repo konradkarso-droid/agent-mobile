@@ -53,6 +53,60 @@ class SearchWordsTest {
         assertEquals(matching, bestExcerpt(page, query))
     }
 
+    @Test
+    fun excerptShowsLateEvidenceWithinTheVisibleLimit() {
+        val words = SearchWords("CSS фотографии", dictionary)
+        val evidence = "Для фотографий CSS не нужен."
+        val line = "CSS ".repeat(120) + "📸".repeat(220) + " " + evidence + " 📸".repeat(220)
+        val page = IndexedPage("https://example.org", "Галерея", line)
+        val hit = checkNotNull(SearchHit.from(page.title, page.url, bestExcerpt(page, words)))
+        assertTrue(hit.description.contains(evidence))
+        assertTrue(hit.description.length <= 260)
+        assertEquals(hit.description, hit.description.toByteArray().decodeToString())
+        assertTrue(bestExcerpt(page, words, 500).contains(evidence))
+    }
+
+    @Test
+    fun distantMatchesInOneParagraphDoNotOutrankACompleteQuote() {
+        val words = SearchWords("сброс данные")
+        val evidence = "Сброс не удалит данные."
+        val page = IndexedPage("https://example.org", "Справка",
+            "Сброс " + "системы ".repeat(80) + "данные\n" + evidence)
+        assertEquals(evidence, bestExcerpt(page, words))
+        assertEquals("Пример", words.excerpt("Пример без совпадений", 6))
+    }
+
+    @Test
+    fun visibleQuoteKeepsTheWholeFactAtEveryTestPosition() {
+        val words = SearchWords("Сброс удаляет данные?")
+        val fact = "Сброс не удаляет данные."
+        val filler = "Справочная информация. "
+        for (position in 0..100) {
+            val text = filler.repeat(position) + fact + " " + filler.repeat(100 - position)
+            val page = IndexedPage("https://example.org/a", "Инструкция", text)
+            val hit = checkNotNull(SearchHit.from(page.title, page.url, bestExcerpt(page, words)))
+            assertTrue("Позиция $position", hit.description.contains(fact))
+        }
+    }
+
+    @Test
+    fun shortNounsUseVerifiedFormsWithoutBroadPrefixesOrAmbiguousReadings() {
+        val nouns = LemmaDictionary.read(sequenceOf(
+            "LEM1", "T 2", "NOUN", "VERB",
+            "E 4", "|ь|0", "|и|0", "|ью|0", "|и|1",
+            "P 2", "ь|0 1 2", "ить|3",
+            "S 3", "0сет 0", "0сол 0", "0сол 1",
+        ))
+        val query = SearchWords("сеть", nouns)
+        assertEquals(listOf("сеть", "сети", "сетью"), query.terms)
+        assertTrue(query.missingGroups("без сети").isEmpty())
+        assertTrue(SearchWords("сети", nouns).missingGroups("сеть").isEmpty())
+        assertEquals(listOf("сеть"), query.missingGroups("сетка сетевой"))
+        assertEquals(listOf("соль"), SearchWords("соль", nouns).missingGroups("соли"))
+        assertEquals(listOf("сеть"), SearchWords("сеть").terms)
+        assertTrue(query.scoreIndexMatch(matchInfo(0 to 0, 0 to 1, 0 to 0)).missingWords.isEmpty())
+    }
+
     private fun matchInfo(vararg hits: Pair<Int, Int>): ByteArray {
         val data = ByteBuffer.allocate((2 + hits.size * 2 * 3) * Int.SIZE_BYTES).order(ByteOrder.nativeOrder())
         data.putInt(hits.size).putInt(2)

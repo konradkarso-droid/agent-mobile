@@ -21,16 +21,28 @@ private fun searchGroups(query: String, dictionary: LemmaDictionary?): List<Set<
         val tokens = word.findAll(query.lowercase(Locale.ROOT)).map { it.value }
             .filter { it.length in 2..48 && it !in filler }.distinct().take(12)
         for (token in tokens) {
-            val lemma = dictionary?.analyze(token)?.firstOrNull()?.lemma?.lowercase(Locale.ROOT)
+            val analyses = dictionary?.analyze(token).orEmpty()
+            val lemma = analyses.firstOrNull()?.lemma?.lowercase(Locale.ROOT)
                 ?.takeIf(word::matches)
             val forms = getOrPut(lemma ?: token) { linkedSetOf() }
             forms.add(token)
             if (lemma != null && lemma.length >= 5) {
                 forms.add(lemma)
                 forms.add(lemma.dropLast(1) + "*")
+            } else if (dictionary != null && lemma != null && lemma.length == 4 && lemma.endsWith('ь') &&
+                analyses.onlyNoun(lemma)) {
+                // «Сет*» захватило бы и «сетку». Проверяем точные формы один раз
+                // для запроса. Не расширяем омонимы, например «соли» от «солить».
+                for (ending in listOf("ь", "и", "ью")) {
+                    val candidate = lemma.dropLast(1) + ending
+                    if (candidate !in forms && dictionary.analyze(candidate).onlyNoun(lemma)) forms.add(candidate)
+                }
             }
         }
     }.values.toList()
+
+private fun List<LemmaDictionary.Analysis>.onlyNoun(lemma: String): Boolean =
+    isNotEmpty() && all { it.lemma == lemma && "NOUN" in it.tags }
 
 internal fun semanticTokens(text: String): Sequence<String> = word.findAll(text)
     .map { it.value }.filter { it.length in 3..48 && it !in filler }
@@ -42,16 +54,55 @@ internal class SearchWords(query: String, dictionary: LemmaDictionary? = null) {
     val terms = groups.flatten().distinct()
     private val termGroups = terms.map { term -> groups.indices.filter { term in groups[it] } }
 
+    private val prefixes = groups.map { forms -> forms.filter { it.endsWith('*') }.map { it.dropLast(1) } }
+
     fun matchingGroups(text: String): Set<Int> {
         val tokens = word.findAll(text.lowercase(Locale.ROOT)).map { it.value }.toSet()
         return groups.indices.filterTo(mutableSetOf()) { group ->
-            groups[group].any { form ->
-                if (form.endsWith('*')) {
-                    val prefix = form.dropLast(1)
-                    tokens.any { it.startsWith(prefix) }
-                } else form in tokens
+            groups[group].any { it in tokens } ||
+                prefixes[group].any { prefix -> tokens.any { it.startsWith(prefix) } }
+        }
+    }
+
+    /** Выдержка должна показывать совпадение, даже когда оно далеко от начала абзаца.
+     * Для каждой группы достаточно помнить последнее вхождение. Повторы не добавляют веса. */
+    fun excerpt(line: String, limit: Int): String {
+        if (line.length <= limit) return line
+        val room = limit - 2 // место для многоточий по краям
+        val last = IntArray(groups.size) { -1 }
+        var bestCount = 0
+        var start = 0
+        var end = 0
+        for (hit in word.findAll(line)) {
+            val token = hit.value.lowercase(Locale.ROOT)
+            var found = false
+            for (group in groups.indices) {
+                if (token in groups[group] || prefixes[group].any { token.startsWith(it) }) {
+                    last[group] = hit.range.first
+                    found = true
+                }
+            }
+            if (!found) continue
+            val right = hit.range.last + 1
+            var left = right
+            var count = 0
+            for (offset in last) {
+                if (offset >= 0 && right - offset <= room) {
+                    count++
+                    left = minOf(left, offset)
+                }
+            }
+            if (count > bestCount || (count == bestCount && count > 1 && right - left < end - start)) {
+                bestCount = count
+                start = left
+                end = right
             }
         }
+        if (bestCount == 0) return line.take(limit).trimEnd { it.isHighSurrogate() }
+        val from = (start - (room - (end - start)) / 2).coerceIn(0, line.length - room)
+        val until = from + room
+        val text = line.substring(from, until).trimStart { it.isLowSurrogate() }.trimEnd { it.isHighSurrogate() }
+        return (if (from > 0) "…" else "") + text + (if (until < line.length) "…" else "")
     }
 
     fun missingGroups(text: String): List<String> {
