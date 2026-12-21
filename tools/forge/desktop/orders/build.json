@@ -1,0 +1,15 @@
+{
+  "mode": "build",
+  "project": "greeting",
+  "function": "greet",
+  "inputs": ["text"],
+  "output": "text",
+  "examples": [
+    [["Мир"], "Привет, Мир!"],
+    [[""], "Привет, !"]
+  ],
+  "control": [
+    [["Ёж"], "Привет, Ёж!"],
+    [["А Б"], "Привет, А Б!"]
+  ]
+}

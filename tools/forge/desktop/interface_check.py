@@ -43,6 +43,10 @@ def validate(spec, project, files):
         seen.add(key)
 
 
+def digest(spec):
+    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+
+
 def compare(spec, entries):
     expected = spec["inputs"] + [spec["output"]]
     checks = {}
@@ -66,6 +70,6 @@ def compare(spec, entries):
             continue
         check.update(inputs=signature[:-1], output=signature[-1],
                      status="match" if signature == expected else "mismatch")
-    return dict(sha256=hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest(),
+    return dict(sha256=digest(spec),
                 inputs=spec["inputs"], output=spec["output"], examples=len(spec["examples"]),
                 checks=checks, executed=False)

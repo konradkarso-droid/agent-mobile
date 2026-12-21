@@ -198,15 +198,15 @@ def attempt(boundary, snapshot, examples, check_empty=False):
     return dict(result, **info, repair=dict(path=path, revision=revision, source=replacement.decode()))
 
 
-def check(root, manifest, contract, controls, *, repair=False):
-    snapshot = project.read_snapshot(manifest, contract)
+def check_snapshot(root, snapshot, read_control, *, repair=False):
+    """До сверки объявлений контроль не читается. Источник повторно проверяет вызывающая сторона."""
     spec = snapshot[-1]
     choices = repair and spec["inputs"] == ["text", "text"]
     inspection = project.inspect_snapshot(*snapshot, choices=choices)
     if inspection["status"] != "declarations_match":
         return dict(status="precondition", reason=inspection["status"])
     digest = inspection["contract"]["sha256"]
-    control = read_controls(controls)
+    control = read_control()
     examples = cases(snapshot, digest, control)
     app = root.resolve() / ".stand/Sandbox/prostranstvo/app"
     boundary = stand.module(app / "model_sandbox.py", stand.BOUNDARY_SHA)
@@ -225,9 +225,17 @@ def check(root, manifest, contract, controls, *, repair=False):
     else:
         answers = observe(boundary, spec, sources, examples)
         result = answers if "status" in answers else score(examples, answers, len(spec["examples"]))
-    if snapshot != project.read_snapshot(manifest, contract) or control != read_controls(controls):
+    if control != read_control():
         return dict(status="stale")
     return dict(revision=inspection["revision"], contract=digest, **result)
+
+
+def check(root, manifest, contract, controls, *, repair=False):
+    snapshot = project.read_snapshot(manifest, contract)
+    result = check_snapshot(root, snapshot, lambda: read_controls(controls), repair=repair)
+    if "revision" in result and snapshot != project.read_snapshot(manifest, contract):
+        return dict(status="stale")
+    return result
 
 
 def main():

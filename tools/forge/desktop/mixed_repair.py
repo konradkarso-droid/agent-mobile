@@ -239,16 +239,13 @@ def early_question(spec, sources, priorities=None, comparisons=None):
     return candidate if sum(agreements) == 1 else None
 
 
-def propose(language, name, source, examples, *, check_empty=False):
-    match = _expression(language, name, source, examples)
-    if match is None:
-        return None
-    arg = match["arg"]
+def infer(language, arg, other, examples, *, check_empty=False):
+    """Единый выбор выражения для новой функции и для ремонта после проверки типов."""
     if len(examples[0][0]) == 2:
         pattern = pair(examples, check_empty=check_empty, language=language)
         if pattern is None or isinstance(pattern, Question):
             return pattern
-        expression = pattern.format(arg, match["other"])
+        expression = pattern.format(arg, other)
     elif type(examples[0][1]) is bool:
         invert = {value != expected for (value,), expected in examples}
         if len(invert) != 1:
@@ -259,6 +256,17 @@ def propose(language, name, source, examples, *, check_empty=False):
         if parts is None or isinstance(parts, Question):
             return parts
         expression = template(language, arg, *parts)
+    return expression
+
+
+def propose(language, name, source, examples, *, check_empty=False):
+    match = _expression(language, name, source, examples)
+    if match is None:
+        return None
+    expression = infer(language, match["arg"], match.groupdict().get("other"), examples,
+                       check_empty=check_empty)
+    if not isinstance(expression, str):
+        return expression
     code = match.string
     start, end = match.span("body")
     updated = (code[:start] + expression + code[end:]).encode()
