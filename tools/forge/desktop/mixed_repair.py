@@ -56,40 +56,13 @@ _RULES = {
 }
 
 
-# Отдельная гипотеза для каждого порядка аргументов. Обе записи условия
-# распознаются, для новой правки используется только первая.
-_EMPTY = {
-    "python": ('{0} if {0} != "" else {1}', '{1} if {0} == "" else {0}'),
-    "kotlin": ('if ({0} != "") {0} else {1}', 'if ({0} == "") {1} else {0}'),
-}
-
-
-def _empty_rules(language, variant=0):
-    pattern = _EMPTY[language][variant]
+# Для генерации у каждого языка одна каноническая запись. Исходные
+# условия распознаются по дереву в двух анализаторах при сверке объявлений.
+def _empty_rules(language):
+    pattern = ('{0} if {0} != "" else {1}' if language == "python"
+               else 'if ({0} != "") {0} else {1}')
     return ((pattern, lambda a, b: a or b),
             (pattern.format("{1}", "{0}"), lambda a, b: b or a))
-
-
-def _empty_rule(language, match):
-    if match is None or match["t"] not in ("str", "String") or "other" not in match.groupdict():
-        return None
-    for variant in range(len(_EMPTY[language])):
-        for pattern, rule in _empty_rules(language, variant):
-            if match["body"] == pattern.format(match["arg"], match["other"]):
-                return rule
-    return None
-
-
-def consider_empty(spec, sources):
-    """В подбор передаётся только факт развилки, без приоритета аргументов."""
-    if spec["inputs"] != ["text", "text"] or spec["output"] != "text":
-        return False
-    for language in ("kotlin", "python"):
-        target = spec[language]
-        match = _expression(language, target["name"], sources[target["path"]], spec["examples"])
-        if _empty_rule(language, match) is not None:
-            return True
-    return False
 
 
 def pair(examples, *, check_empty=False, language="python"):
@@ -214,9 +187,6 @@ def _agrees(language, match, examples):
             return all(expected == literal[1] for _, expected in examples)
 
     if len(examples[0][0]) == 2:
-        fallback = _empty_rule(language, match)
-        if fallback is not None:
-            return all(fallback(*row) == expected for row, expected in examples)
         for pattern, rule in _RULES[kind]:
             if body == pattern.format(arg, match["other"]):
                 return all(rule(*row) == expected for row, expected in examples)
@@ -236,9 +206,10 @@ def _agrees(language, match, examples):
     return None
 
 
-def early_question(spec, sources):
+def early_question(spec, sources, priorities=None):
     """Только открытые пары. Право задать вопрос не даёт права выдать исправление."""
-    candidate = question(spec, check_empty=consider_empty(spec, sources))
+    priorities = priorities or {}
+    candidate = question(spec, check_empty=bool(priorities))
     if candidate is None:
         return None
     examples = spec["examples"]
@@ -246,11 +217,18 @@ def early_question(spec, sources):
     for language in ("kotlin", "python"):
         target = spec[language]
         match = _expression(language, target["name"], sources[target["path"]], examples)
-        if match is None:
-            return None
-        agrees = _agrees(language, match, examples)
-        if agrees is None:
-            return None
+        if language in priorities:
+            rule = _empty_rules(language)[priorities[language]][1]
+            agrees = all(rule(*row) == expected for row, expected in examples)
+            # Уточнение бесполезно, если неисправную функцию нельзя редактировать.
+            if not agrees and match is None:
+                return None
+        else:
+            if match is None:
+                return None
+            agrees = _agrees(language, match, examples)
+            if agrees is None:
+                return None
         agreements.append(agrees)
     return candidate if sum(agreements) == 1 else None
 

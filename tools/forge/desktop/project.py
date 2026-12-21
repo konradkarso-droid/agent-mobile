@@ -116,7 +116,18 @@ def selection(raw):
     return project, files
 
 
-def parse_results(raw, paths):
+def empty_priority(tag):
+    """Проверяемый аргумент должен возвращаться ровно в непустом случае."""
+    if tag == "-":
+        return None
+    op, arg, yes, no = tag.split(":")
+    if op not in ("eq", "ne") or any(i not in ("0", "1") for i in (arg, yes, no)):
+        raise ValueError("Повреждённое описание условия")
+    nonempty = yes if op == "ne" else no
+    return int(arg) if nonempty == arg and yes != no else None
+
+
+def parse_results(raw, paths, *, choices=False):
     # На каждый вход обязателен заголовок и ровно заявленное число функций.
     rows = iter(raw.decode("ascii").splitlines())
     result = {}
@@ -126,7 +137,9 @@ def parse_results(raw, paths):
             raise ValueError("Некорректный отчёт")
         functions = []
         for _ in range(count):
-            line, params, encoded, types = next(rows).split("\t")
+            fields = next(rows).split("\t")
+            tag = fields.pop() if choices else "-"
+            line, params, encoded, types = fields
             name = base64.b64decode(encoded, validate=True).decode()
             if not name or int(line) < 1 or int(params) < 0:
                 raise ValueError("Некорректная функция")
@@ -134,23 +147,32 @@ def parse_results(raw, paths):
             if signature is not None and (len(signature) != int(params) + 1
                                           or not all(t in interface_check.TYPES for t in signature)):
                 raise ValueError("Повреждённая сигнатура")
-            functions.append(dict(line=int(line), name=name, parameters=int(params), signature=signature))
+            fn = dict(line=int(line), name=name, parameters=int(params), signature=signature)
+            if tag != "-":
+                if signature != ["text", "text", "text"]:
+                    raise ValueError("Условие не соответствует типам функции")
+                priority = empty_priority(tag)
+                if priority is not None:
+                    fn["priority"] = priority
+            functions.append(fn)
         result[path] = dict(status="syntax_error" if errors else "parsed", functions=functions)
     if next(rows, None) is not None:
         raise ValueError("Лишний ответ анализатора")
     return result
 
 
-def inspect_language(language, files):
+def inspect_language(language, files, *, choices=False):
     try:
         cmd = LANGUAGES[language].command()
+        if choices:
+            cmd.append("--choices")
         payload = b"".join(base64.b64encode(data) + b"\n" for data in files.values())
         with tempfile.TemporaryDirectory() as work:
             proc = subprocess.run(cmd, input=payload, capture_output=True, timeout=TIMEOUT,
                                   cwd=work, env={"KOTLIN_ANALYSIS_EXPECTED": "1.9.22"})
         if proc.returncode:
             raise ValueError("Анализатор завершился с ошибкой")
-        return parse_results(proc.stdout, files)
+        return parse_results(proc.stdout, files, choices=choices)
     except FileNotFoundError as e:
         status, reason = "tool_missing", str(e)
     except subprocess.TimeoutExpired:
@@ -196,7 +218,7 @@ def describe(project, files, snapshot):
     return entries, revision
 
 
-def inspect_snapshot(project, files, snapshot, spec):
+def inspect_snapshot(project, files, snapshot, spec, *, choices=False):
     entries, revision = describe(project, files, snapshot)
     languages = sorted(set(files.values()))
     if spec is not None and spec["revision"] != revision:
@@ -204,7 +226,7 @@ def inspect_snapshot(project, files, snapshot, spec):
                     requested=spec["revision"], executed=False)
     for language in languages:
         group = {p: snapshot[p] for p in files if files[p] == language}
-        report = inspect_language(language, group)
+        report = inspect_language(language, group, choices=choices)
         for item in entries:
             if item["language"] == language:
                 item.update(report[item["path"]])
@@ -218,10 +240,16 @@ def inspect_snapshot(project, files, snapshot, spec):
             states = {c["status"] for c in evidence["checks"].values()}
             result["status"] = ("declarations_match" if states == {"match"} else
                                 "mismatch" if "mismatch" in states else "unknown")
+    # Внутренняя подсказка привязана к выбранной функции проверенного снимка.
     # Обычный отчёт о файлах сохраняет прежний формат.
     for entry in entries:
+        lang = entry["language"]
         for fn in entry.get("functions", []):
             del fn["signature"]
+            priority = fn.pop("priority", None)
+            if (priority is not None and result["status"] == "declarations_match"
+                    and entry["path"] == spec[lang]["path"] and fn["name"] == spec[lang]["name"]):
+                result.setdefault("priorities", {})[lang] = priority
     return result
 
 

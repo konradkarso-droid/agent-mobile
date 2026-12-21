@@ -24,6 +24,35 @@ def signature(fn, module):
     return ",".join(names[node.id] for node in types)
 
 
+def empty_choice(fn):
+    """Позиции параметров в сравнении с пустой строкой и двух ветвях."""
+    if len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return):
+        return "-"
+    choice = fn.body[0].value
+    if not isinstance(choice, ast.IfExp):
+        return "-"
+    condition = choice.test
+    inverted = isinstance(condition, ast.UnaryOp) and isinstance(condition.op, ast.Not)
+    test = condition.operand if inverted else condition
+    if (not isinstance(test, ast.Compare) or len(test.ops) != 1
+            or not isinstance(test.ops[0], (ast.Eq, ast.NotEq))):
+        return "-"
+    left, right = test.left, test.comparators[0]
+    if isinstance(left, ast.Constant) and left.value == "":
+        arg = right
+    elif isinstance(right, ast.Constant) and right.value == "":
+        arg = left
+    else:
+        return "-"
+    names = [p.arg for p in fn.args.posonlyargs + fn.args.args]
+    nodes = (arg, choice.body, choice.orelse)
+    if (len(set(names)) != 2 or len(names) != 2
+            or any(not isinstance(n, ast.Name) or n.id not in names for n in nodes)):
+        return "-"
+    op = "eq" if isinstance(test.ops[0], ast.Eq) != inverted else "ne"
+    return ":".join([op] + [str(names.index(n.id)) for n in nodes])
+
+
 def units(tree, source):
     # Объявление вместе с телом, без переходов в соседнее определение.
     # Значения литералов и произвольные идентификаторы не передаются.
@@ -68,7 +97,11 @@ def main():
             count = (len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
                      + int(args.vararg is not None) + int(args.kwarg is not None))
             name = base64.b64encode(fn.name.encode()).decode("ascii")
-            print(f"{fn.lineno}\t{count}\t{name}\t{signature(fn, module)}")
+            types = signature(fn, module)
+            fields = [str(fn.lineno), str(count), name, types]
+            if sys.argv[1:] == ["--choices"]:
+                fields.append(empty_choice(fn) if types == "text,text,text" and len(tree.body) == 1 else "-")
+            print("\t".join(fields))
 
 
 if __name__ == "__main__":

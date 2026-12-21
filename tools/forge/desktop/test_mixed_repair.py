@@ -184,6 +184,71 @@ class EditTest(unittest.TestCase):
                                        [[[True], False], [[False], False]]))
 
 
+class ShapeTest(unittest.TestCase):
+    def test_equivalent_conditions_and_near_misses(self):
+        for lang, header in (
+            ("python", "def f(l: str, r: str) -> str:\n    return "),
+            ("kotlin", "fun f(l: String, r: String): String = "),
+        ):
+            cases = {}
+            for priority, (arg, other) in enumerate((("l", "r"), ("r", "l"))):
+                for equal in (True, False):
+                    op = "==" if equal else "!="
+                    empty = "''" if lang == "python" else '""'
+                    for left, right in ((arg, empty), (empty, arg)):
+                        for inverted in (True, False):
+                            condition = f"(({left}){op}({right}))"
+                            if inverted:
+                                condition = ("not " if lang == "python" else "!") + condition
+                            yes, no = (other, arg) if equal != inverted else (arg, other)
+                            source = (f"(({yes}) if {condition}\n        else ({no}))" if lang == "python" else
+                                      f"if({condition})\n    ({yes}) else ({no})")
+                            cases[source] = priority
+            self.assertEqual(len(cases), 16)
+            for test, yes, no in (
+                ('l != " "', "l", "r"), ('l != ""', "l", "l"), ('l == ""', "l", "r"),
+                ('l == r', "r", "l"), ('l != ""', "l", '""'), ('l != ""', "l", "call(r)"),
+                ('call(l) != ""', "l", "r"), ('z != ""', "l", "r"),
+            ):
+                source = f"{yes} if {test} else {no}" if lang == "python" else f"if ({test}) {yes} else {no}"
+                cases[source] = None
+            files = {str(i): (header + body).encode() for i, body in enumerate(cases)}
+            with patch("project.subprocess.run", wraps=subprocess.run) as runs:
+                parsed = project.inspect_language(lang, files, choices=True)
+                runs.assert_called_once()
+            for i, (body, expected) in enumerate(cases.items()):
+                entry = parsed[str(i)]
+                self.assertEqual(entry["status"], "parsed", (lang, body, entry))
+                self.assertEqual(entry["functions"][0].get("priority"), expected, (lang, body))
+
+    def test_protocol_rejects_bad_choices(self):
+        raw = b"0\t1\n1\t2\tZg==\ttext,text,text"
+        for suffix in (b"", b"\tne:2:1:0", b"\teq:0:1", b"\tbad:1:0:1", b"\tne:1:1:0\t-"):
+            with self.assertRaises(ValueError):
+                project.parse_results(raw + suffix, ["f"], choices=True)
+        self.assertNotIn("priority", project.parse_results(raw, ["f"])["f"]["functions"][0])
+
+    def test_hint_bound_to_target_and_absent_from_public_report(self):
+        name, files, sources, spec = project.read_snapshot(project.HERE / "example/project.json", "contract.json")
+        sources.update({"Greeting.kt": b'fun greet(a: String, b: String): String = "?"',
+                        "greeting.py": b'def greet(a: str, b: str) -> str:\n    return (a if "" != a else b)',
+                        "other.py": b'def greet(a: str, b: str) -> str:\n    return b if b != "" else a'})
+        files["other.py"] = "python"
+        spec.update(inputs=["text", "text"], examples=[[["A", "B"], "A"]],
+                    revision=project.describe(name, files, sources)[1])
+        snapshot = (name, files, sources, spec)
+        public = project.inspect_snapshot(*snapshot)
+        with patch("project.subprocess.run", wraps=subprocess.run) as runs:
+            inspection = project.inspect_snapshot(*snapshot, choices=True)
+            self.assertEqual(runs.call_count, 2)
+        priorities = inspection.pop("priorities")
+        self.assertEqual(priorities, {"python": 0})
+        self.assertEqual(inspection, public)
+        self.assertEqual(edit.early_question(spec, sources, priorities), edit.Question(("", "x"), True))
+        sources["greeting.py"] += b"\n"
+        self.assertEqual(project.inspect_snapshot(*snapshot, choices=True)["status"], "stale")
+
+
 class PlanTest(unittest.TestCase):
     def setUp(self):
         self.snapshot = project.read_snapshot(project.HERE / "example/project.json", "contract.json")
@@ -206,7 +271,10 @@ class PlanTest(unittest.TestCase):
         ):
             sources["Greeting.kt"] = ("fun greet(a: String, b: String): String = " + kt).encode()
             sources["greeting.py"] = ("def greet(a: str, b: str) -> str:\n    return " + py).encode()
-            self.assertEqual(edit.early_question(self.spec, sources),
+            parsed = project.inspect_language("python", {"f": sources["greeting.py"]}, choices=True)
+            priority = parsed["f"]["functions"][0].get("priority")
+            hints = {"python": priority} if priority is not None else {}
+            self.assertEqual(edit.early_question(self.spec, sources, hints),
                              edit.Question(("x", "y")) if ask else None)
         self.spec["examples"].append([["x", "y"], "y"])
         self.assertIsNone(edit.early_question(self.spec, sources))
@@ -219,15 +287,17 @@ class PlanTest(unittest.TestCase):
                              ('l if r == "" else r', True), ('l if l != "" else ""', False),
                              ('l if l != " " else r', False), ('l', False)):
             sources["greeting.py"] = ("def greet(l: str, r: str) -> str:\n    return " + body).encode()
-            self.assertEqual(edit.consider_empty(self.spec, sources), signal)
+            parsed = project.inspect_language("python", {"f": sources["greeting.py"]}, choices=True)
+            self.assertEqual("priority" in parsed["f"]["functions"][0], signal)
         # Тот же вопрос при отключённой ранней проверке. Скрытый ответ не влияет.
         sources["greeting.py"] = b'def greet(l: str, r: str) -> str:\n    return l if l != "" else r'
         expected = dict(inputs=["", "x"], output="text", focus="empty_input")
-        self.assertEqual(edit.early_question(self.spec, sources).report("text"), expected)
+        self.assertEqual(edit.early_question(self.spec, sources, {"python": 0}).report("text"), expected)
         self.assertIsNone(edit.question(self.spec))
         for secret in ("", "x"):
             with patch("mixed.observe", return_value=dict(kotlin=["?"], python=["A"])) as observed:
-                report = mixed.attempt(None, self.snapshot, self.spec["examples"] + [[["", "x"], secret]])
+                report = mixed.attempt(None, self.snapshot, self.spec["examples"] + [[["", "x"], secret]],
+                                       check_empty=True)
                 self.assertEqual(report["question"], expected)
                 self.assertEqual(report["basis"], "observed")
                 self.assertNotIn("repair", report)

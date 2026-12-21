@@ -183,6 +183,29 @@ class BehaviorTest(unittest.TestCase):
                     hidden=[[["Ю", ""], ""]])
         self.assertEqual(self.repair("stopped")["reason"], "both_failed")
 
+    def test_equivalent_conditions_use_one_early_question(self):
+        # В обоих случаях проверяем одно правило, меняются язык и запись условия.
+        for lang, py, kt in (
+            ("kotlin", "((a) if not ('' == (a))\n            else (b))", '"?"'),
+            ("python", '"?"', 'if(!("" != (a)))\n    (b) else (a)'),
+        ):
+            with self.subTest(repair=lang):
+                visible = [[["Л", "П"], "Л"]]
+                self.change("def greet(a: str, b: str) -> str:\n    return " + py,
+                            "fun greet(a: String, b: String): String = " + kt,
+                            dict(inputs=["text", "text"], output="text", examples=visible),
+                            [[["", "Ю"], "Ю"], [[" ", "Ю"], " "]])
+                with patch.object(mixed, "execute", wraps=mixed.execute) as calls:
+                    result = self.repair("stopped")
+                    self.assertEqual(result["basis"], "source")
+                    self.assertEqual(result["question"], dict(inputs=["", "x"], output="text", focus="empty_input"))
+                    calls.assert_not_called()
+                    self.change(spec_changes=dict(examples=visible + [[["", "x"], "x"]]))
+                    checked = self.repair("passed")
+                    self.assertEqual(checked["language"], lang)
+                    self.assertEqual(checked["control"][lang], 2)
+                    self.assertEqual(calls.call_count, 4)
+
     def test_unseen_default_still_needs_control(self):
         # Непустая константа вместо другого аргумента вне поддерживаемой формы.
         self.change('def greet(l: str, r: str) -> str:\n    return l if l != "" else "нет"',

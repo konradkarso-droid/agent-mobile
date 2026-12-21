@@ -147,7 +147,7 @@ def observe(boundary, spec, sources, examples):
     return answers
 
 
-def attempt(boundary, snapshot, examples):
+def attempt(boundary, snapshot, examples, check_empty=False):
     name, files, sources, spec = snapshot
     visible = spec["examples"]
     answers = observe(boundary, spec, sources, visible)
@@ -172,7 +172,7 @@ def attempt(boundary, snapshot, examples):
     path = target["path"]
     info = dict(language=language, witness=witness + 1, before=before)
     replacement = mixed_repair.propose(language, target["name"], sources[path], visible,
-                                       check_empty=mixed_repair.consider_empty(spec, sources))
+                                       check_empty=check_empty)
     if isinstance(replacement, mixed_repair.Question):
         # Только открытый вход. До уточнения не исполняем ни один из вариантов.
         return dict(status="stopped", reason="needs_example",
@@ -200,7 +200,9 @@ def attempt(boundary, snapshot, examples):
 
 def check(root, manifest, contract, controls, *, repair=False):
     snapshot = project.read_snapshot(manifest, contract)
-    inspection = project.inspect_snapshot(*snapshot)
+    spec = snapshot[-1]
+    choices = repair and spec["inputs"] == ["text", "text"] and spec["output"] == "text"
+    inspection = project.inspect_snapshot(*snapshot, choices=choices)
     if inspection["status"] != "declarations_match":
         return dict(status="precondition", reason=inspection["status"])
     digest = inspection["contract"]["sha256"]
@@ -210,14 +212,16 @@ def check(root, manifest, contract, controls, *, repair=False):
     boundary = stand.module(app / "model_sandbox.py", stand.BOUNDARY_SHA)
     if stand.fingerprint(boundary.SEAL) != stand.SEAL_SHA or boundary.check() is not None:
         return dict(status="blocked")
-    _, _, sources, spec = snapshot
+    sources = snapshot[2]
     if repair:
-        early = mixed_repair.early_question(spec, sources)
+        priorities = inspection.get("priorities", {})
+        early = mixed_repair.early_question(spec, sources, priorities)
         if early is not None:
             result = dict(status="stopped", reason="needs_example", basis="source",
                           question=early.report(spec["output"]))
         else:
-            result = attempt(boundary, snapshot, examples)
+            # Порядок из исходника не подсказывает ответ при подборе правки.
+            result = attempt(boundary, snapshot, examples, bool(priorities))
     else:
         answers = observe(boundary, spec, sources, examples)
         result = answers if "status" in answers else score(examples, answers, len(spec["examples"]))
