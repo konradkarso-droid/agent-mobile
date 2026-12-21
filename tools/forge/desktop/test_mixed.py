@@ -398,10 +398,66 @@ class ProjectRepairTest(unittest.TestCase):
             self.options["confirm"] = plan["plan"]
             self.assertEqual((plan["files"], plan["functions"]), (28, 104))
             self.attempt([self.correct], "no_failure")
-            self.assertEqual([c.kwargs["trace"] for c in inspect.call_args_list], ["--trace", "--trace"])
+            self.assertEqual([c.kwargs["trace"] for c in inspect.call_args_list], ["--graph", "--graph"])
             values = [self.original, self.partial, self.correct, self.correct, [13, 0, 8]]
             report, _ = self.attempt(values, "verified")
             self.assertEqual(report["focus"], {"files": 3, "functions": 3})
             deep = [c.args[1] for c in inspect.call_args_list if c.kwargs["trace"] == "--repair"]
             self.assertEqual(len(deep), 1)
             self.assertEqual(set(deep[0]), {"app.py", "amounts.py", "limits.py"})
+
+
+class ClassRepairTest(unittest.TestCase):
+    def test_owner_resolves_both_at_the_graph_and_in_detail(self):
+        import repair_project as repair
+        sample = project.HERE / "shipping"
+        for lang in ("python", "kotlin"):
+            with self.subTest(lang=lang):
+                args = sample / lang / "project.json", sample / "tests.json", sample / "controls.json"
+                _, _, sources, _, public, _, _ = repair.read(*args)
+                functions, routes = repair.analyze(lang, sources, public)
+                self.assertEqual(routes[0], {"free_delivery": 0, "Shipping.eligible": 1, "Shipping.meets": 2})
+                self.assertEqual(routes[3], {"bonus": 0, "Bonus.eligible": 1})
+                self.assertEqual(repair.focus(lang, sources, functions, routes, {0}), dict(files=2, functions=3))
+                _, change = next(repair.candidates(functions, routes, {0}, set()))
+                self.assertEqual(change["function"], "Shipping.meets")
+                self.assertEqual(change["new"], ">=")
+                changed = repair.edited(sources, [change])
+                self.assertEqual([p for p in sources if changed[p] != sources[p]], [change["path"]])
+
+    def test_unknown_receiver_and_rebinding(self):
+        import repair_project as repair
+        for code in ("def call(x): return x.eligible(1)",
+                     "def call(x):\n    a = Rule()\n    a = x\n    return a.eligible(1)",
+                     "def call(x):\n    a = Rule()\n    if x: a = x\n    return a.eligible(1)"):
+            source = "class Rule:\n    def eligible(self, n): return True\n" + code
+            with self.assertRaises(ValueError):
+                repair.analyze("python", {"sample.py": source.encode()}, [["call", [1], True]])
+
+    def test_boolean_edits_preserve_comments_and_strings(self):
+        import repair_project as repair
+        for lang, source, old, new in [
+                ("python", 'def active():\r\n    # False\r\n    return False\r\ndef label(): return "False"', "False", "True"),
+                ("kotlin", 'fun active(): Boolean = false // false\r\nfun label() = "false"', "false", "true")]:
+            data = {"source": source.encode("utf-8-sig")}
+            functions, routes = repair.analyze(lang, data, [["active", [], True]])
+            repair.focus(lang, data, functions, routes, {0})
+            edits = list(repair.candidates(functions, routes, {0}, set()))
+            self.assertEqual(len(edits), 1)
+            change = edits[0][1]
+            self.assertEqual((change["old"], change["new"]), (old, new))
+            changed = repair.edited(data, [change])["source"]
+            self.assertEqual(changed, data["source"].replace(b"return False", b"return True")
+                             .replace(b"= false", b"= true"))
+
+    def test_initializers_and_methods_are_restricted_before_execution(self):
+        import ast
+        for snippet in ("class Bad:\n    field = 1", "class Bad(Base):\n    pass",
+                        "class Bad:\n    def __init__(self, value): self.value = value + 1",
+                        "class Bad:\n    def __del__(self): return True"):
+            with self.assertRaises(ValueError):
+                mixed_worker.class_shape(ast.parse(snippet).body[0])
+        for line in ("self.value = 0", "return self.__class__", "return obj.check()", "return self.unknown()"):
+            fn = ast.parse("def check(self): " + line).body[0]
+            with self.assertRaises(ValueError):
+                mixed_worker.validate_body(fn, "Rule", {"Rule": ({"check"}, {"value"})}, {"Rule"})

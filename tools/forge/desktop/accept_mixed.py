@@ -501,6 +501,48 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_same_method_in_two_classes(self):
+        import repair_project
+        sample = project.HERE / "shipping"
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                args = sample / language / "project.json", sample / "tests.json", sample / "controls.json"
+                before = project.read_snapshot(args[0])
+                plan = repair_project.repair(*args)
+                result = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                               confirm=plan["plan"], out=root)
+                self.assertEqual(result["status"], "verified", result)
+                self.assertEqual(result["failed_before"], [1])
+                self.assertEqual(result["focus"], {"files": 2, "functions": 3})
+                self.assertEqual(result["trials"], 1)
+                self.assertEqual(result["changes"][0]["chain"],
+                                 ["free_delivery", "Shipping.eligible", "Shipping.meets"])
+                self.assertEqual(before, project.read_snapshot(args[0]))
+                with zipfile.ZipFile(root / "result.zip") as z:
+                    for path, data in before[2].items():
+                        if path.lower().startswith("delivery."):
+                            data = data.replace(b"amount > ", b"amount >= ")
+                        self.assertEqual(z.read("project/" + path), data)
+
+    def test_reject_class_side_effects(self):
+        import repair_project
+        sample = project.HERE / "shipping"
+        for language, filename, unsafe in [
+                ("python", "delivery.py", "    def update(self):\n        self.limit = 0\n"),
+                ("kotlin", "Delivery.kt", "class Extra(val value: Int) { init { val copy = value } }\n")]:
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                shutil.copytree(sample / language, root / "src")
+                with (root / "src" / filename).open("a") as stream:
+                    stream.write(unsafe)
+                args = root / "src/project.json", sample / "tests.json", sample / "controls.json"
+                plan = repair_project.repair(*args)
+                result = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                               confirm=plan["plan"], out=root)
+                self.assertEqual(result["status"], "unsupported", result)
+                self.assertFalse((root / "result.zip").exists())
+
     def test_python_project(self):
         self.scenario("python")
 

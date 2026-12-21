@@ -18,6 +18,7 @@ import run_order
 # Одна проба проверяет весь открытый набор. Две финальные проверки вне бюджета поиска.
 TRIALS = 16
 OPTIONS = {
+    "True": ("False",), "False": ("True",), "true": ("false",), "false": ("true",),
     "+": ("-", "*"), "-": ("+", "*"), "*": ("+", "-"), "/": ("*",), "//": ("*",), "%": ("*",),
     ">": (">=", "<", "<="), ">=": (">", "<=", "<"), "<": ("<=", ">", ">="), "<=": ("<", ">=", ">"),
     "==": ("!=",), "!=": ("==",), "and": ("or",), "or": ("and",), "&&": ("||",), "||": ("&&",),
@@ -53,12 +54,12 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = hashlib.sha256(json.dumps(["F33-v1", revision, public, control]).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(["F33-v2", revision, public, control]).encode()).hexdigest()
     return name, files, sources, revision, public, control, digest
 
 
 def analyze(language, sources, tests):
-    report = project.inspect_language(language, sources, trace="--trace")
+    report = project.inspect_language(language, sources, trace="--graph")
     functions, graph = {}, {}
     for path, part in report.items():
         if part["status"] != "parsed":
@@ -74,6 +75,13 @@ def analyze(language, sources, tests):
                     graph[name].add(site["name"])
                 elif site["kind"] != "edit":
                     raise ValueError("Косвенный вызов")
+    # Конструктор принимает только значения полей. Код инициализации проверяется
+    # в Sandbox отдельно. Сами методы остаются в графе под именем Класс.метод.
+    classes = {name.split(".")[0] for name in graph if "." in name}
+    if classes.intersection(graph):
+        raise ValueError("Класс и функция с одинаковым именем")
+    for edges in graph.values():
+        edges.difference_update(classes)
     # Снизу исключаем листья. Неразрешённые вызовы и циклы не считаем полной цепочкой.
     pending = {name: set(edges) for name, edges in graph.items()}
     parents = {name: set() for name in graph}

@@ -231,17 +231,37 @@ private fun comparisonShape(fn: KtNamedFunction, predicate: Boolean): String {
 // без путей. Имена в Base64 не могут добавить строку отчёта.
 // Координаты в теле выбранной функции. Объявления вложенных функций
 // и тела лямбд не считаем безусловной частью пути внешней функции.
-private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?): String {
+// Для F33 различаем методы по владельцу. Вывод типа ограничен прямым созданием объекта.
+// По произвольному выражению или параметру выбирать класс лишь по имени метода нельзя.
+private fun KtExpression?.calledName() =
+    ((this as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
+
+private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?,
+                      graph: Boolean, owner: KtClass?): String {
     val result = mutableListOf<String>()
     val body = fn.bodyExpression ?: return ""
+    val bindings = mutableMapOf<String, String>()
+    if (graph && body is KtBlockExpression) {
+        for (local in body.statements.filterIsInstance<KtProperty>()) {
+            val name = local.name ?: continue
+            if (!local.isVar) local.initializer.calledName()?.let { bindings[name] = it }
+        }
+    }
+    val methods = owner?.declarations?.filterIsInstance<KtNamedFunction>()?.map { it.name }.orEmpty()
     body.accept(object : KtTreeVisitorVoid() {
         override fun visitElement(element: com.intellij.psi.PsiElement) {
             if (result.size > 64 || element is KtNamedFunction || element is KtClassOrObject ||
                 element is KtLambdaExpression) return
-            // Для ремонта нужны позиции оператора в исходнике, без комментариев и строк.
-            if (repairText != null && element is KtBinaryExpression) {
-                val op = element.operationReference
-                if (op.text in setOf("+", "-", "*", "/", "%", ">", "<", ">=", "<=", "==", "!=", "&&", "||")) {
+            // В правку идут узлы PSI. Тот же текст в строке или комментарии не подходит.
+            if (repairText != null) {
+                val op: KtExpression? = when (element) {
+                    is KtBinaryExpression -> element.operationReference.takeIf {
+                        it.text in setOf("+", "-", "*", "/", "%", ">", "<", ">=", "<=", "==", "!=", "&&", "||")
+                    }
+                    is KtConstantExpression -> element.takeIf { it.text == "true" || it.text == "false" }
+                    else -> null
+                }
+                if (op != null) {
                     val offset = op.textOffset
                     val start = repairText.lastIndexOf('\n', offset - 1) + 1
                     result.add("${lines.at(offset)}:edit:${repairText.codePointCount(start, offset)}:${op.text}")
@@ -249,10 +269,21 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
             }
             val tag = when (element) {
                 is KtCallExpression -> {
-                    val name = (element.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
-                    val qualified = (element.parent as? KtQualifiedExpression)?.selectorExpression == element
-                    if (name == null || name.length > 96) "dynamic"
-                    else (if (qualified) "member:" else "call:") + Base64.getEncoder().encodeToString(name.toByteArray())
+                    val name = element.calledName()
+                    val parent = (element.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == element }
+                    val receiver = parent?.receiverExpression
+                    val target = when {
+                        name == null -> null
+                        !graph -> name
+                        parent == null -> if (owner != null && name in methods) "${owner.name}.$name" else name
+                        parent !is KtDotQualifiedExpression -> null
+                        receiver is KtThisExpression -> owner?.name?.let { "$it.$name" }
+                        receiver is KtNameReferenceExpression -> bindings[receiver.text]?.let { "$it.$name" }
+                        else -> receiver.calledName()?.let { "$it.$name" }
+                    }
+                    if (target == null || target.length > 96) "dynamic"
+                    else (if (parent != null && !graph) "member:" else "call:") +
+                        Base64.getEncoder().encodeToString(target.toByteArray())
                 }
                 is KtIfExpression, is KtWhenExpression -> "branch"
                 is KtThrowExpression -> "raise"
@@ -281,18 +312,21 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
         val functions = if (errors == 0) PsiTreeUtil.findChildrenOfType(file, KtNamedFunction::class.java)
             .filter { it.name != null } else emptyList()
         val lines = Lines(text)
+        val graph = trace == "--graph" || trace == "--repair"
         println("${errors}\t${functions.size}")
         for (fn in functions) {
             // Начало диапазона PSI может захватить комментарий перед объявлением.
             val start = fn.funKeyword?.textOffset ?: fn.textOffset
-            val name = encoder.encodeToString(requireNotNull(fn.name).toByteArray())
+            val owner = if (graph) (fn.parent as? KtClassBody)?.parent as? KtClass else null
+            val key = owner?.let { "${it.name}.${fn.name}" } ?: requireNotNull(fn.name)
+            val name = encoder.encodeToString(key.toByteArray())
             val types = signature(fn)
             val extra = if (!choices) "" else "\t" + when (types) {
                 "text,text,text" -> comparisonShape(fn, false)
                 "text,text,boolean" -> comparisonShape(fn, true)
                 else -> "-"
             }
-            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" })
+            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" }, graph, owner)
             println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$sites")
         }
     }
@@ -305,7 +339,7 @@ fun main(args: Array<String>) {
         }
     }
     val choices = args.contentEquals(arrayOf("--inventory", "--choices"))
-    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--repair") }
+    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--graph", "--repair") }
     if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices || trace != null) {
         val disposable = Disposer.newDisposable()
         try {

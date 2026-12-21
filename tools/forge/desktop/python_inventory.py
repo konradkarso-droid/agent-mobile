@@ -88,13 +88,36 @@ def operators(source):
     found = {}
     text = source.replace("\r\n", "\n").replace("\r", "\n")
     for t in tokenize.generate_tokens(io.StringIO(text).readline):
-        if t.string in {"+", "-", "*", "//", "%", ">", "<", ">=", "<=", "==", "!=", "and", "or"}:
+        if t.string in {"+", "-", "*", "//", "%", ">", "<", ">=", "<=", "==", "!=", "and", "or", "True", "False"}:
             line, col = t.start
             found.setdefault(line, []).append((col, t.string))
     return text.split("\n"), found
 
 
-def locations(fn, detail, edits=None):
+def receiver_name(value, bindings):
+    if isinstance(value, ast.Name):
+        return bindings.get(value.id)
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
+        return value.func.id
+    return None
+
+
+def bindings_for(fn, owner):
+    # Только прямое присваивание. Повторная запись лишает переменную известного типа.
+    bindings = {"self": owner} if owner else {}
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+            name = stmt.targets[0].id
+            bindings[name] = None if name in bindings else receiver_name(stmt.value, {})
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and node not in fn.body:
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    bindings.pop(target.id, None)
+    return bindings
+
+
+def locations(fn, detail, edits=None, bindings=None):
     """Имена вызовов и места решений. Не импортируем проект и не вычисляем аргументы."""
     result = []
     stack = list(reversed(fn.body))
@@ -108,7 +131,11 @@ def locations(fn, detail, edits=None):
             if isinstance(node.func, (ast.Name, ast.Attribute)):
                 direct = isinstance(node.func, ast.Name)
                 name = node.func.id if direct else node.func.attr
-                if len(name) <= 96:
+                if not direct and bindings is not None:
+                    owner = receiver_name(node.func.value, bindings)
+                    direct = True
+                    name = f"{owner}.{name}" if owner else None
+                if name and len(name) <= 96:
                     tag = ("call:" if direct else "member:") + base64.b64encode(name.encode()).decode()
         elif detail:
             if isinstance(node, (ast.If, ast.IfExp, ast.Match)):
@@ -152,6 +179,9 @@ def main():
             print("1\t0")
             continue
         edits = operators(source) if sys.argv[1:] == ["--repair"] else None
+        graph = sys.argv[1:] in (["--graph"], ["--repair"])
+        owners = {fn: cls.name for cls in tree.body if isinstance(cls, ast.ClassDef)
+                  for fn in cls.body if isinstance(fn, ast.FunctionDef)} if graph else {}
         module = set(tree.body)
         functions = [node for node in ast.walk(tree)
                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -160,14 +190,16 @@ def main():
             args = fn.args
             count = (len(args.posonlyargs) + len(args.args) + len(args.kwonlyargs)
                      + int(args.vararg is not None) + int(args.kwarg is not None))
-            name = base64.b64encode(fn.name.encode()).decode("ascii")
+            owner = owners.get(fn)
+            key = f"{owner}.{fn.name}" if owner else fn.name
+            name = base64.b64encode(key.encode()).decode("ascii")
             types = signature(fn, module)
             fields = [str(fn.lineno), str(count), name, types]
             if sys.argv[1:] == ["--choices"]:
                 eligible = types in ("text,text,text", "text,text,boolean") and len(tree.body) == 1
                 fields.append(comparison_shape(fn, types == "text,text,boolean") if eligible else "-")
-            if sys.argv[1:] in (["--detail"], ["--trace"], ["--repair"]):
-                fields.append(locations(fn, sys.argv[1] == "--detail", edits))
+            if sys.argv[1:] in (["--detail"], ["--trace"], ["--graph"], ["--repair"]):
+                fields.append(locations(fn, sys.argv[1] == "--detail", edits, bindings_for(fn, owner) if graph else None))
             print("\t".join(fields))
 
 
