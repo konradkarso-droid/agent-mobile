@@ -108,6 +108,10 @@ def parse(raw, count, kind):
 def execute(boundary, language, target, sources, inputs, kind):
     payload = dict(language=language, name=target["name"], inputs=inputs,
                    source=sources[target["path"]].decode("utf-8-sig"))
+    return invoke(boundary, language, payload, lambda raw: parse(raw, len(inputs), kind))
+
+
+def invoke(boundary, language, payload, parse_output):
     with tempfile.TemporaryDirectory() as work, tempfile.TemporaryFile() as output:
         path = Path(work) / "steps.json"
         path.write_bytes(json.dumps(payload).encode())
@@ -117,7 +121,7 @@ def execute(boundary, language, target, sources, inputs, kind):
             return dict(status={12: "unsupported", 13: "compile_error"}.get(proc.returncode, "failed"),
                         language=language, code=proc.returncode)
         output.seek(0)
-        return parse(output.read(400001), len(inputs), kind)
+        return parse_output(output.read(400001))
 
 
 def score(examples, answers, cut):

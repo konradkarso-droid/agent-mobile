@@ -459,5 +459,54 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(self.submit(path.name, code=1)["status"], "closed")
 
 
+class WholeProjectTest(unittest.TestCase):
+    def scenario(self, language):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            shutil.copytree(project.HERE / "expenses", root / "example")
+            sample = root / "example"
+            args = sample / language / "project.json", sample / "tests.json", sample / "controls.json"
+            if language == "python":
+                # Соседние модули должны попасть в копию, но не в подробный поиск правки.
+                config = json.loads(args[0].read_text())
+                for i in range(25):
+                    path = f"extra{i}.py"
+                    config["files"].append(path)
+                    (args[0].parent / path).write_text("".join(
+                        f"def extra{i}_{j}(x): return x + {j}\n" for j in range(4)))
+                args[0].write_text(json.dumps(config))
+            original = {p: p.read_bytes() for p in sample.rglob("*") if p.is_file()}
+            plan = repair_project.repair(*args)
+            answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                           confirm=plan["plan"], out=root)
+            self.assertEqual(answer["status"], "verified", answer)
+            self.assertEqual(answer["failed_before"], [1, 2, 4, 5])
+            self.assertEqual(answer["focus"], {"files": 3, "functions": 3})
+            if language == "python":
+                self.assertEqual((answer["files"], answer["functions"]), (28, 104))
+            self.assertEqual(answer["trials"], 2)
+            self.assertEqual([c["chain"] for c in answer["changes"]],
+                             [["payable", "subtotal"], ["payable", "qualifies"]])
+            self.assertEqual(original, {p: p.read_bytes() for p in sample.rglob("*") if p.is_file()})
+            with zipfile.ZipFile(root / "result.zip") as z:
+                self.assertEqual(json.loads(z.read("receipt.json")), answer)
+                self.assertNotIn("controls.json", z.namelist())
+                for path in json.loads(args[0].read_text())["files"]:
+                    content = original[args[0].parent / path]
+                    if "amounts" in path.lower():
+                        prefix, suffix = content.rsplit(b"a - b", 1)
+                        content = prefix + b"a + b" + suffix
+                    elif "limits" in path.lower():
+                        content = content.replace(b"amount > limit", b"amount >= limit")
+                    self.assertEqual(z.read("project/" + path), content)
+
+    def test_python_project(self):
+        self.scenario("python")
+
+    def test_kotlin_project(self):
+        self.scenario("kotlin")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
