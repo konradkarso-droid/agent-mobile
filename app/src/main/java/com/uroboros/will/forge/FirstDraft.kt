@@ -5,10 +5,12 @@ package com.uroboros.will.forge
 internal object FirstDraft {
     /** Выбор зависит только от задачи и открытых примеров. Ответы контроля
      * читает прежняя проверка уже после компиляции. */
-    fun create(spec: TaskExamples): String? {
+    fun create(spec: TaskExamples): String? = create(spec, IntSearch.from(spec))
+
+    fun create(spec: TaskExamples, search: IntSearch.Result?): String? {
         if (spec.controlCount == 0) return null
         if (spec is IntExamples.Spec && spec.count >= 2) {
-            val chain = IntChain.parse(spec.goal)
+            val chain = IntChain.parse(spec.goal) ?: search?.chain
             if (chain != null) return chain.code.takeIf { spec.check(it, hidden = false)?.matched == spec.count }
         }
         val sample = basic(spec.goal) ?: return null

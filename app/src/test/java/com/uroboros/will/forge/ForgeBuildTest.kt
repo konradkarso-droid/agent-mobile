@@ -415,6 +415,58 @@ class ForgeBuildTest {
         assertEquals(336, tested)
     }
 
+    @Test fun meetingAsksForADifferenceThenKeepsTheNextAnswerPrivate() = runBlocking {
+        val chat = ForgeDialogue()
+        val phrase = "Напиши функцию по примерам: 1 → 5, 3 → 9"
+        val question = requireNotNull(chat.receive(phrase, ChatTaskPlan.forgeBuildRequest(phrase)))
+        assertNull(question.task)
+        assertTrue(question.message, "-10" in question.message)
+        assertEquals(question, chat.receive("да", false))
+        val control = requireNotNull(chat.receive("минус 17", false))
+        assertTrue(control.message, "-7" in control.message)
+        val task = requireNotNull(chat.receive("-11", false)?.task)
+        assertFalse(chat.active)
+        val input = ForgeAdmission.read(id, null, task, assets::getValue)
+        assertEquals("умножить на 2 → прибавить 3", input.localSteps)
+        assertTrue("-10 → -17" in input.spec!!.prompt && "-11" !in input.spec!!.prompt)
+        val dir = folder.newFolder()
+        val wiring = ForgeWiring({ CompileResult.Success("") }, { _, _ -> error("лишний вызов модели") })
+        val result = wiring.runArchived(dir, input, { true }) {}
+        assertNull(result.stop)
+        assertEquals(1, result.attempts)
+        assertEquals(3, result.exampleMatches)
+        assertEquals(1, result.controlMatches)
+        ZipInputStream(ForgeArchive.history(dir).single().exportZip().inputStream()).use {
+            assertEquals("report.json", it.nextEntry.name)
+            assertEquals("CORE", JSONObject(it.readBytes().decodeToString()).getString("finalOrigin"))
+        }
+        val wrong = ForgeAdmission.read(id, null, task.replace("-11", "42"), assets::getValue)
+        assertEquals(input.localSteps, wrong.localSteps)
+        val failed = wiring.runArchived(folder.newFolder(), wrong, { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
+        assertEquals(1, failed.attempts)
+    }
+
+    @Test fun meetingAcceptsASeparateReplyAndDoesNotUseTheHoldoutToBreakATie() {
+        val chat = ForgeDialogue()
+        val goal = "Нужна функция по примерам"
+        assertNull(chat.receive(goal, ChatTaskPlan.forgeBuildRequest(goal))!!.task)
+        assertTrue("-10" in chat.receive("1 → 5, 3 → 9", false)!!.message)
+        assertNull(chat.receive("0", false)!!.task)
+        val task = requireNotNull(chat.receive("0", false)?.task)
+        val steps = ForgeAdmission.read(id, null, task, assets::getValue).localSteps
+        assertEquals("умножить на 2 → прибавить 3 → ограничить от 0 до 100", steps)
+        val tied = "$goal\nПримеры: 1 → 5, 3 → 9\nКонтроль: -10 → -17"
+        assertNull(FirstDraft.create(TaskExamples.parse(tied)!!))
+        assertThrows(IllegalArgumentException::class.java) { ForgeAdmission.read(id, null, tied, assets::getValue) }
+        val qualified = task.replace(goal, "$goal только для чётных")
+        assertNull(FirstDraft.create(TaskExamples.parse(qualified)!!))
+        chat.receive(goal, true)
+        chat.receive("отмена", false)
+        assertFalse(chat.active)
+        assertNull(chat.receive("42", false))
+    }
+
     @Test fun manualExamplesRemainUsable() {
         val original = "В Кузнице напиши функцию удвоения. Примеры: 1 → 2. Контроль: 2 → 4"
         val chat = ForgeDialogue()
