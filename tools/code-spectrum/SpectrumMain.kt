@@ -256,7 +256,7 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
             if (repairText != null) {
                 val op: KtExpression? = when (element) {
                     is KtBinaryExpression -> element.operationReference.takeIf {
-                        it.text in setOf("+", "-", "*", "/", "%", ">", "<", ">=", "<=", "==", "!=", "&&", "||")
+                        it.text in setOf("+=", "-=", "+", "-", "*", "/", "%", ">", "<", ">=", "<=", "==", "!=", "&&", "||")
                     }
                     is KtConstantExpression -> element.takeIf { it.text == "true" || it.text == "false" }
                     else -> null

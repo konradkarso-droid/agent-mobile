@@ -543,6 +543,28 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertEqual(result["status"], "unsupported", result)
                 self.assertFalse((root / "result.zip").exists())
 
+    def test_accounting_in_both_languages(self):
+        import integer_ops
+        import repair_project
+        sample = project.HERE / "ledger"
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                args = sample / language / "project.json", sample / "tests.json", sample / "controls.json"
+                before = project.read_snapshot(args[0])
+                plan = repair_project.repair(*args)
+                result = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                               confirm=plan["plan"], out=root)
+                self.assertEqual(result["status"], "verified", result)
+                self.assertEqual(result["failed_before"], [1, 3])
+                self.assertEqual(result["trials"], 1)
+                self.assertEqual(result["changes"][0]["chain"], ["balance", "Account.apply"])
+                self.assertEqual(result["changes"][0]["operation"], integer_ops.ADD.key)
+                self.assertEqual(before, project.read_snapshot(args[0]))
+                with zipfile.ZipFile(root / "result.zip") as z:
+                    for path, data in before[2].items():
+                        self.assertEqual(z.read("project/" + path), data.replace(b"-= delta", b"+= delta"))
+
     def test_python_project(self):
         self.scenario("python")
 
