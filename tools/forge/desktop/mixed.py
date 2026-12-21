@@ -61,7 +61,7 @@ def clarify(manifest, contract):
         return dict(status="stale")
     if choice is not None:
         return dict(status="needs_example", revision=revision,
-                    question=dict(inputs=list(choice.inputs), output=spec["output"]))
+                    question=choice.report(spec["output"]))
     return dict(status="no_question", revision=revision)
 
 
@@ -171,11 +171,12 @@ def attempt(boundary, snapshot, examples):
     target = spec[language]
     path = target["path"]
     info = dict(language=language, witness=witness + 1, before=before)
-    replacement = mixed_repair.propose(language, target["name"], sources[path], visible)
+    replacement = mixed_repair.propose(language, target["name"], sources[path], visible,
+                                       check_empty=mixed_repair.consider_empty(spec, sources))
     if isinstance(replacement, mixed_repair.Question):
         # Только открытый вход. До уточнения не исполняем ни один из вариантов.
         return dict(status="stopped", reason="needs_example",
-                    basis="observed", question=dict(inputs=list(replacement.inputs), output=spec["output"]), **info)
+                    basis="observed", question=replacement.report(spec["output"]), **info)
     if replacement is None:
         return dict(status="stopped", reason="no_unique_edit", **info)
     updated = {**sources, path: replacement}
@@ -214,7 +215,7 @@ def check(root, manifest, contract, controls, *, repair=False):
         early = mixed_repair.early_question(spec, sources)
         if early is not None:
             result = dict(status="stopped", reason="needs_example", basis="source",
-                          question=dict(inputs=list(early.inputs), output=spec["output"]))
+                          question=early.report(spec["output"]))
         else:
             result = attempt(boundary, snapshot, examples)
     else:

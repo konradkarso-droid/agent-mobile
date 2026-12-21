@@ -84,6 +84,42 @@ class EditTest(unittest.TestCase):
                     if language == "python":
                         mixed_worker.python_tree(updated.decode(), "f")
 
+    def test_empty_choices_from_all_subsets(self):
+        # Эталоны заданы независимо. Покрываем и случаи, когда пустота
+        # различает варианты раньше, чем пара разных непустых строк.
+        rows = [["x", "y"], ["", "x"], ["x", ""], ["x", "x"], ["", ""]]
+        for python, kotlin, answers in (
+            ("a", "a", ["x", "", "x", "x", ""]),
+            ("b", "b", ["y", "x", "", "x", ""]),
+            ('a if a != "" else b', 'if (a != "") a else b', ["x", "x", "x", "x", ""]),
+            ('b if b != "" else a', 'if (b != "") b else a', ["y", "x", "x", "x", ""]),
+        ):
+            for mask in range(1, 1 << len(rows)):
+                visible = [[r, answers[i]] for i, r in enumerate(rows) if mask & (1 << i)]
+                start = len(visible)
+                while isinstance(q := edit.pair(visible, check_empty=True), edit.Question):
+                    row = list(q.inputs)
+                    self.assertNotIn(row, [r for r, _ in visible])
+                    visible.append([row, answers[rows.index(row)]])
+                    self.assertLessEqual(len(visible) - start, 2)
+                for lang, header, expr in (
+                    ("python", "def f(a: str, b: str) -> str:\r\n    return ", python),
+                    ("kotlin", "fun f(a: String, b: String): String = ", kotlin),
+                ):
+                    source = (header + '"?"  \r\n').encode()
+                    updated = edit.propose(lang, "f", source, visible, check_empty=True)
+                    self.assertEqual(updated, (header + expr + "  \r\n").encode())
+                    if lang == "python":
+                        mixed_worker.python_tree(updated.decode(), "f")
+
+    def test_no_guess_when_room_runs_out(self):
+        cases = [[[str(i), "other"], str(i)] for i in range(16)]
+        self.assertEqual(edit.pair(cases), "{0}")
+        self.assertIsNone(edit.pair(cases, check_empty=True))
+        self.assertIsNone(edit.pair([[["a", "b"], "other"]], check_empty=True))
+        self.assertEqual(edit.pair(cases[:1] + [[["", "v"], "v"]]), '{0} if {0} != "" else {1}')
+        self.assertEqual(edit.pair(cases[:1] + [[["", "v"], ""]], check_empty=True), "{0}")
+
     def test_pair_limits_and_conflicts(self):
         src = b'def f(a: str, b: str) -> str:\n    return "?"'
         for rows in ([[["a", "b"], "c"]], [[["a", "b"], "a"], [["y", "x"], "x"]],
@@ -163,7 +199,8 @@ class PlanTest(unittest.TestCase):
         for kt, py, ask in (
             ("a", "b", False), ('"?"', '"!"', False),
             ('"?"', "b", True), ("a", '""', True),
-            ('"?"', 'a if a != "" else b', False),
+            ('"?"', 'a if a != "" else b', True),
+            ('"?"', 'a if a != "" else ""', False),
             ('"?"', 'a # b', False), ('"?"', "other(a)", False),
             ('"?"', 'a\n    return b', False),
         ):
@@ -173,6 +210,29 @@ class PlanTest(unittest.TestCase):
                              edit.Question(("x", "y")) if ask else None)
         self.spec["examples"].append([["x", "y"], "y"])
         self.assertIsNone(edit.early_question(self.spec, sources))
+
+    def test_source_can_trigger_but_not_answer(self):
+        self.spec.update(inputs=["text", "text"], examples=[[["A", "B"], "A"]])
+        sources = self.snapshot[2]
+        sources["Greeting.kt"] = b'fun greet(a: String, b: String): String = "?"'
+        for body, signal in (('r if l == "" else l', True), ('l if l != "" else r', True),
+                             ('l if r == "" else r', True), ('l if l != "" else ""', False),
+                             ('l if l != " " else r', False), ('l', False)):
+            sources["greeting.py"] = ("def greet(l: str, r: str) -> str:\n    return " + body).encode()
+            self.assertEqual(edit.consider_empty(self.spec, sources), signal)
+        # Тот же вопрос при отключённой ранней проверке. Скрытый ответ не влияет.
+        sources["greeting.py"] = b'def greet(l: str, r: str) -> str:\n    return l if l != "" else r'
+        expected = dict(inputs=["", "x"], output="text", focus="empty_input")
+        self.assertEqual(edit.early_question(self.spec, sources).report("text"), expected)
+        self.assertIsNone(edit.question(self.spec))
+        for secret in ("", "x"):
+            with patch("mixed.observe", return_value=dict(kotlin=["?"], python=["A"])) as observed:
+                report = mixed.attempt(None, self.snapshot, self.spec["examples"] + [[["", "x"], secret]])
+                self.assertEqual(report["question"], expected)
+                self.assertEqual(report["basis"], "observed")
+                self.assertNotIn("repair", report)
+                self.assertEqual(observed.call_count, 1)
+                self.assertEqual(observed.call_args.args[-1], self.spec["examples"])
 
     def test_known_comparisons_and_constants(self):
         self.spec.update(inputs=["text", "text"], output="boolean", examples=[[["", "Z"], False]])
