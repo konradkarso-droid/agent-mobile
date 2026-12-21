@@ -10,7 +10,7 @@ import com.uroboros.will.ToteResult
 import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeRun
-import com.uroboros.will.forge.IntFragment
+import com.uroboros.will.forge.ForgeFragment
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -39,7 +39,7 @@ internal class ForgeTask(
     private val safeToWork: () -> Boolean,
     private val asset: (String) -> String,
     private val graph: (() -> com.uroboros.project.ProjectGraph)? = null,
-    private val fragments: () -> List<IntFragment> = { emptyList() },
+    private val fragments: () -> List<ForgeFragment> = { emptyList() },
     private val runForge: suspend (ForgeAdmission.Input, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
 ) {
     enum class Phase { IDLE, RUNNING, FINISHED, STOPPED }

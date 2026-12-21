@@ -23,7 +23,10 @@ internal object ExampleSearch {
         requested(spec.goal, spec is StringExamples.Spec, repair = true)
 
     // Для копии сразу строим выражение с именем из сигнатуры. Никаких замен по тексту кода.
-    class Program(parameter: String, type: String, val description: String, val expression: (String) -> String) {
+    class Program(
+        val parameter: String, val type: String, val description: String,
+        val textOperation: ((String) -> String)? = null, val expression: (String) -> String,
+    ) {
         val code = "fun transform($parameter: $type): $type = " + expression(parameter)
     }
 
@@ -31,7 +34,7 @@ internal object ExampleSearch {
         val meeting: ForgeCore.Meeting<*, *>, val program: Program?, val question: String?,
         /** Сравнения полных выходов после встречи. Отдельно от числа узлов поиска. */
         val comparisons: Int,
-        val composition: ForgeCore.Trial<Int, Int>? = null,
+        val composition: ForgeCore.Trial<*, *>? = null,
     ) {
         val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
@@ -42,10 +45,10 @@ internal object ExampleSearch {
     }
 
     fun from(spec: TaskExamples?, repair: Boolean = false, first: Int? = null,
-             fragments: List<IntFragment> = emptyList()): Result? {
+             fragments: List<ForgeFragment> = emptyList()): Result? {
         if (spec == null || spec.count < 2 || !requested(spec.goal, spec is StringExamples.Spec, repair)) return null
         // Ошибка исходника меняет только очередность. Остальные пары и лимит остаются прежними.
-        return when (spec) {
+        val base = when (spec) {
             is StringExamples.Spec -> {
                 val rows = if (first == null || first == 0) spec.examples
                     else spec.examples.toMutableList().apply { add(0, removeAt(first)) }
@@ -53,10 +56,10 @@ internal object ExampleSearch {
             }
             is IntExamples.Spec -> {
                 val r = IntSearch.find(spec.examples, first = first)
-                val base = Result(r.meeting, r.chain?.let { Program("n", "Int", it.description, it::expression) },
+                Result(r.meeting, r.chain?.let { Program("n", "Int", it.description, expression = it::expression) },
                     r.meeting.question?.toString(), r.comparisons)
-                FragmentSearch.extend(base, fragments, spec.examples, first)
             }
         }
+        return FragmentSearch.extend(base, fragments, spec, first)
     }
 }

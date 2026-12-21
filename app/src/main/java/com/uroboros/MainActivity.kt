@@ -4427,8 +4427,9 @@ class MainActivity : AppCompatActivity() {
                         appendLine("Скрытых входов: ${input.controlCount}. Модель их не увидит.")
                         if (type == "Int" && input.participants.isEmpty()) {
                             appendLine("Кузница может запомнить и повторно проверить замену одного числа.")
-                            if (input.localFirst) appendLine("Проверенная цепочка сможет участвовать в новых задачах этой сборки.")
                         }
+                        if (input.localFirst && input.participants.isEmpty() && input.exampleCount >= 2)
+                            appendLine("Проверенная цепочка сможет участвовать в новых задачах этой сборки.")
                     }
                     appendLine("Задача, код и диагностика сохранятся в архиве. Код не исполняется.")
                     appendLine()

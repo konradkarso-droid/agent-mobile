@@ -104,7 +104,7 @@ object ForgeRun {
         author: (suspend (String, String) -> String?)? = null,
         fileRepair: Boolean = false,
         preferLocal: Boolean = false,
-        fragments: List<IntFragment> = emptyList(),
+        fragments: List<ForgeFragment> = emptyList(),
     ): ForgeReport {
         require((task == null) == (author == null))
         require(!fileRepair || task != null)

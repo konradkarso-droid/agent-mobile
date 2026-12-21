@@ -178,7 +178,7 @@ class ForgeWiring internal constructor(
         firstProbe: ShortlistProbe? = null,
         compileOnly: Boolean = false,
         fileRepair: Boolean = false,
-        fragments: List<IntFragment> = emptyList(),
+        fragments: List<ForgeFragment> = emptyList(),
         task: String? = null,
         author: (suspend (String, String) -> String?)? = null,
     ): ForgeRun.ForgeReport {
