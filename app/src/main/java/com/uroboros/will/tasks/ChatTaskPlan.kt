@@ -47,11 +47,52 @@ internal object ChatTaskPlan {
         "выполни", "выполняй", "прогони", "продолжи", "возобнови")
     private val discussion = Regex("""(?<!\p{L})(не|без|если|как|зачем|почему|обсуди|объясни|расскажи|покажи|напиши|опиши|обзор|сводку|информацию|сведения)(?!\p{L})""")
 
+    // Читаем начало просьбы до предмета, чтобы «объясни, как сделать приложение»
+    // и названия в чужой речи остались в обычном разговоре.
+    fun applicationRequest(text: String): Boolean {
+        if (!plainProjectText(text)) return false
+        val words = tokens.findAll(TextFold.fold(text)).map { it.value }.toList().dropWhile { it in SentenceKind.LEAD_INS }
+        val subject = words.indexOfFirst { it in setOf("приложение", "программу", "программа", "apk", "апк") }
+        if (subject !in 1..8) return false
+        val lead = words.take(subject)
+        val verbs = setOf("сделай", "создай", "разработай", "спроектируй", "собери", "напиши",
+            "хочу", "нужно", "нужна", "хотелось", "хотел", "хотела")
+        if (lead.none { it in verbs } || lead.any { it !in verbs && it !in SentenceKind.LEAD_INS &&
+                it !in setOf("мне", "я", "бы", "для", "меня", "простое", "простую", "небольшое", "небольшую",
+                    "мобильное", "мобильную", "android", "андроид", "десктопное", "десктопную", "кузница") }) return false
+        val tail = words.drop(subject + 1)
+        if (tail.firstOrNull() == "к") return false
+        // Программа тренировок и уже поддержанные задачи на одну функцию — отдельные случаи.
+        if (!words[subject].startsWith("программ")) return true
+        if (tail.any { it in setOf("python", "питоне", "питон", "пайтоне", "android", "apk",
+                "телефон", "телефона", "компьютер", "компьютера", "десктопа", "пк", "windows", "linux") }) return true
+        if (tail.any { it in setOf("число", "строку") } && tail.any { it == "kotlin" || it == "котлине" })
+            return false
+        return tail.zipWithNext().any { (preposition, word) ->
+            preposition == "на" && (word == "котлине" || word.all { it in 'a'..'z' })
+        }
+    }
+
+    // Распознавание ссылок остаётся на стороне чата. Чистому диалогу доступен
+    // только вид реплики, без зависимости от сетевого поиска.
+    fun receiveForge(dialogue: ForgeDialogue, text: String, build: Boolean): ForgeDialogue.Reply? {
+        val turn = when {
+            build && applicationRequest(text.trim()) -> ForgeDialogue.ProjectTurn.START
+            !build && plainProjectText(text.trim()) -> ForgeDialogue.ProjectTurn.DETAIL
+            else -> ForgeDialogue.ProjectTurn.NONE
+        }
+        return dialogue.receive(text, build, turn)
+    }
+
+    private fun plainProjectText(text: String): Boolean = text.length in 1..1600 &&
+        '?' !in text && !quoted.containsMatchIn(text) && !SearchIntent.hasLink(text) && !ForgeOrder.mentionsOrder(text)
+
     /** Новое задание предлагает диалог. Текст реплики не управляет заказами из APK. */
     fun forgeBuildRequest(text: String): Boolean {
         val phrase = TextFold.fold(text.trim())
         if (phrase.length > 1600 || ForgeOrder.mentionsOrder(phrase) ||
             quoted.matchesAt(phrase, 0) || SearchIntent.hasLink(phrase) || phrase.endsWith('?')) return false
+        if (applicationRequest(phrase)) return true
         // Кавычки разрешаем только в полностью разобранных парах после просьбы.
         // Слова внутри примеров не могут превратить обсуждение в поручение.
         if (':' in phrase && quoted.containsMatchIn(phrase)) {

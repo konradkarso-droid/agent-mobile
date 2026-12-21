@@ -3,6 +3,7 @@ package com.uroboros.will.tasks
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.ApplicationPlan
 import com.uroboros.will.forge.FirstDraft
 import com.uroboros.will.forge.ForgeCore
 import com.uroboros.will.forge.ExampleSearch
@@ -24,11 +25,12 @@ import com.uroboros.will.forge.TaskExamples
  * ухода с экрана, без записи ответов в очередь поручений или историю модели.
  */
 internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
+    enum class ProjectTurn { NONE, START, DETAIL }
     data class Reply(val message: String, val task: String? = null, val selected: String? = null,
                      val question: StagePlan.Question? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
-                             val question: StagePlan.Question? = null)
+                             val question: StagePlan.Question? = null, val application: Boolean = false)
 
     private var draft: Draft? = null
     val active get() = draft != null
@@ -217,13 +219,38 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         return ask(Draft(text, selected, kind(text)))
     }
 
+    // Вопрос о примере живёт столько же, сколько диалог. Проект не наследует
+    // выбранный для ремонта файл и никогда не создаёт исполняемый заказ.
+    private fun project(goal: String, example: String? = null): Reply {
+        val plan = ApplicationPlan.design(goal, example)
+        draft = if (plan.proposed == null && example == null) Draft(goal, null, application = true) else null
+        return Reply(plan.describe())
+    }
+
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */
-    fun receive(text: String, build: Boolean): Reply? {
+    fun receive(text: String, build: Boolean, projectTurn: ProjectTurn = ProjectTurn.NONE): Reply? {
         val phrase = text.trim()
         val previous = draft
-        if (build) return goal(phrase, previous?.takeIf { it.goal.isEmpty() }?.selected)
+        if (build && projectTurn == ProjectTurn.START) return project(phrase)
+        if (build) {
+            if (previous?.application == true) clear()
+            return goal(phrase, previous?.takeIf { it.goal.isEmpty() }?.selected)
+        }
         if (previous == null) return null
         val folded = TextFold.fold(phrase).trimEnd('.', '!')
+        if (previous.application) {
+            clear()
+            if (folded in setOf("отмена", "отмени", "стоп", "передумал", "передумала", "не надо", "нет"))
+                return Reply("Оставил проект. Сборку не запускал.")
+            if (projectTurn != ProjectTurn.DETAIL || previous.goal.length + phrase.length + 1 > 1600)
+                return null
+            return when {
+                folded.startsWith("для ") || folded.startsWith("чтобы ") -> project(previous.goal + " " + phrase)
+                folded.startsWith("например") || folded.startsWith("если ") || "→" in phrase || "->" in phrase ->
+                    project(previous.goal, phrase)
+                else -> null
+            }
+        }
         // Слова в кавычках принадлежат примеру, даже если внутри «отмена».
         if (phrase.startsWith('«') || phrase.startsWith('"')) {
             previous.question?.let { return answerStage(previous, it, phrase, folded) }
