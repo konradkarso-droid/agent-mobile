@@ -4405,7 +4405,11 @@ class MainActivity : AppCompatActivity() {
                     if (patch != null) {
                         appendLine("План — ${patch.plan.description}.")
                         if (question != null) {
-                            val order = if (question.reordered) "с учётом опыта" else "в обычном порядке"
+                            val order = when {
+                                question.transferred -> "по опыту похожей первой функции"
+                                question.reordered -> "с учётом опыта"
+                                else -> "в обычном порядке"
+                            }
                             appendLine("Проверил входов ${question.spent / 2} $order.")
                             if (question.hit != null) appendLine("После успешной проверки учту номер полезной пробы.")
                         }

@@ -42,7 +42,9 @@ internal class ForgeArchive private constructor(val dir: File) {
                     val row = JSONObject(file.readText())
                     val hit = row.optJSONObject("probe") ?: continue
                     if (!successfulRepair(row) || hit.getString("run") != dir.name) continue
-                    hits += ProbeOrder.Hit(hit.getString("scope"), hit.getInt("winner"), hit.getInt("missed"))
+                    val scope = CodePrototype.ProbeKey(hit.getString("scope"),
+                        hit.optString("fragment").takeIf { it.isNotBlank() })
+                    hits += ProbeOrder.Hit(scope, hit.getInt("winner"), hit.getInt("missed"))
                 } catch (_: Exception) {
                     // Пропуск одного повреждённого отчёта не блокирует ремонт.
                 }
@@ -280,7 +282,8 @@ internal class ForgeArchive private constructor(val dir: File) {
             checked?.describe() ?: "Зеркало ремонта · запись повреждена, нет сверки"
         }
         pendingHit?.takeIf { successfulRepair(row) }?.let {
-            row.put("probe", JSONObject().put("run", dir.name).put("scope", it.scope)
+            row.put("probe", JSONObject().put("run", dir.name).put("scope", it.scope.plan)
+                .put("fragment", it.scope.fragment)
                 .put("winner", it.winner).put("missed", it.missed))
         }
         write("report.json", row.toString())
