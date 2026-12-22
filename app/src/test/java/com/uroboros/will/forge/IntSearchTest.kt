@@ -53,6 +53,9 @@ class IntSearchTest {
         var trials = 0
         var standard = 0
         var prioritized = 0
+        var before = 0
+        var faster = 0
+        var slower = 0
         var cheaper = 0
         var costlier = 0
         for (m in -3..5) if (m != 0) for (b in -5..5) for (clamp in listOf(false, true)) {
@@ -78,6 +81,11 @@ class IntSearchTest {
                     assertEquals(plain.chain?.code, repair.chain?.code)
                     assertEquals(plain.meeting.question, repair.meeting.question)
                     assertEquals(plain.spent, repair.spent)
+                    val previous = IntSearch.find(rows, first = first, relay = false)
+                    assertEquals(previous.meeting, repair.meeting)
+                    before += previous.comparisons
+                    if (repair.comparisons < previous.comparisons) faster++
+                    if (repair.comparisons > previous.comparisons) slower++
                     trials++
                     standard += plain.comparisons
                     prioritized += repair.comparisons
@@ -87,8 +95,26 @@ class IntSearchTest {
             }
         }
         println("Int repair trials=$trials standard=$standard prioritized=$prioritized cheaper=$cheaper costlier=$costlier")
+        println("relay vs previous $before better=$faster worse=$slower")
+        assertTrue(faster > 0)
+        assertEquals(0, slower)
         assertEquals(52680, trials)
         assertTrue(prioritized < standard)
         assertEquals(0, costlier)
+    }
+
+    @Test fun noTransferAcrossOverflowOrBetweenIndependentSearches() {
+        val inputs = listOf(Int.MIN_VALUE, Int.MIN_VALUE + 3, -95, 0, 5, 95, 100, Int.MAX_VALUE - 4, Int.MAX_VALUE)
+        for (x in inputs) for (shift in -5..5) for (scale in listOf(-3, 1, 5)) {
+            val rows = listOf(x, x + 1, -x, 7).distinct().map { n ->
+                IntExamples.Case(n, (n * scale + shift).coerceIn(0, 100))
+            }
+            val baseline = IntSearch.find(rows, first = 0, relay = false)
+            val actual = IntSearch.find(rows, first = 0)
+            assertEquals(baseline.meeting, actual.meeting)
+            assertEquals(baseline.chain?.code, actual.chain?.code)
+            assertTrue(actual.comparisons <= baseline.comparisons)
+            assertEquals(0, IntSearch.find(rows).skipped)
+        }
     }
 }

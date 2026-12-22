@@ -41,12 +41,14 @@ internal object ExampleSearch {
         val stages: StagePlan? = null,
         /** Сколько разных пар продолжили, когда готового решения из двух частей не было. */
         val resumedPairs: Int = 0,
+        val skipped: Int = 0,
     ) {
         val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
             (composition?.let { it.selection.nodes + it.evaluations } ?: 0)
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
             "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}" +
+            (if (skipped > 0) " · пропущено по контрпримеру $skipped" else "") +
             (composition?.let {
                 if (resumedPairs > 0) " · пары не подошли, продолжено $resumedPairs · троек подошло ${it.candidates}"
                 else " · из пар проверенных фрагментов подошло ${it.candidates}"
@@ -54,9 +56,9 @@ internal object ExampleSearch {
     }
 
     fun from(spec: TaskExamples?, repair: Boolean = false, first: Int? = null,
-             fragments: List<ForgeFragment> = emptyList()): Result? {
+             fragments: List<ForgeFragment> = emptyList(), relay: Boolean = true): Result? {
         if (spec == null || spec.count < 2 || !requested(spec.goal, spec is StringExamples.Spec, repair)) return null
-        // Ошибка исходника меняет только очередность. Остальные пары и лимит остаются прежними.
+        // При ремонте можно менять порядок и пропускать доказанные отказы. Лимит общий.
         val base = when (spec) {
             is StringExamples.Spec -> {
                 val rows = if (first == null || first == 0) spec.examples
@@ -64,9 +66,9 @@ internal object ExampleSearch {
                 StringSearch.find(rows)
             }
             is IntExamples.Spec -> {
-                val r = IntSearch.find(spec.examples, first = first)
+                val r = IntSearch.find(spec.examples, first = first, relay = relay)
                 Result(r.meeting, r.chain?.program(),
-                    r.meeting.question?.toString(), r.comparisons)
+                    r.meeting.question?.toString(), r.comparisons, skipped = r.skipped)
             }
         }
         return FragmentSearch.extend(base, fragments, spec, first)

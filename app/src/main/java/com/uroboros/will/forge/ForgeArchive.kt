@@ -105,7 +105,10 @@ internal class ForgeArchive private constructor(val dir: File) {
                             if (patch != null) {
                                 put("stageRepair", true)
                                 if (patch.changes.size == 2) put("jointRepair", true)
-                            } else if (input.searchRepair) put("searchRepair", true)
+                            } else if (input.searchRepair) {
+                                put("searchRepair", true)
+                                if (input.spec is IntExamples.Spec) put("counterexampleRelay", true)
+                            }
                             put("originalHash", ForgeIntake.checklistRef(input.initialDraft))
                             put("taskHash", ForgeIntake.checklistRef(requireNotNull(input.task)))
                         }
@@ -464,7 +467,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             val first = if (outcome(1) == "SUCCEEDED") {
                 spec.check(before.function, hidden = false)?.firstIndex ?: return null
             } else null
-            val replay = ExampleSearch.from(spec, repair = true, first = first, fragments = fragments(meta)) ?: return null
+            // В прошлых архивах в отчёте записано число сравнений до передачи отказов.
+            val replay = ExampleSearch.from(spec, repair = true, first = first, fragments = fragments(meta),
+                relay = meta.optBoolean("counterexampleRelay")) ?: return null
             if ((replay.composition != null) != meta.has("fragments")) return null
             if (replay.comparisons != row.getInt("searchComparisons") ||
                 before.apply(replay.program ?: return null, spec) != code) return null
