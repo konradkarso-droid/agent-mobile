@@ -2767,6 +2767,26 @@ class TransferAuditTest(unittest.TestCase):
         self.assertFalse(after["changed"])
         self.assertEqual((before["next_decision"], after["next_decision"]), ("refuted", "supported"))
 
+    def test_one_failed_example_can_raise_a_question_but_cannot_select_a_winner(self):
+        import compare_lessons as c
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), patch("mixed.invoke", c.simulate):
+            root = Path(work)
+            (root / ".stand").mkdir()
+            for i in range(2):
+                c.run(root, root, f"source{i}", [(12+i,3,2), (24+i,4,3), (11+i,2,3)], "teach")
+            book, = (root / ".stand").glob("forge-lessons-*.json")
+            original = book.read_bytes()
+            for kind in ("pair", "scale"):
+                for n in range(3):
+                    shown = [(12,3,12)] + [(0,i+1,0) for i in range(n)]
+                    report = c.run(root, root, f"job{n}{kind}", shown + [(18,3,4)], "consult", kind)
+                    self.assertEqual(report["status"], "needs_example")
+                    self.assertEqual(report["corrections"][0]["question"]["inputs"], [12,3,13])
+                    self.assertEqual(book.read_bytes(), original)
+                    report = c.run(root, root, f"answer{n}{kind}", shown + [(12,3,13),(18,3,4)], "consult", kind)
+                    self.assertEqual(report["status"], "verified")
+                    self.assertEqual(len(report["changes"]), 2 if kind == "pair" else 1)
+
     def test_passing_row_cannot_disable_the_review_in_any_position(self):
         import compare_lessons as c
         for position in range(3):

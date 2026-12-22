@@ -818,6 +818,20 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertEqual(json.loads(archive.read("tests.json")),
                                      data["public"] + [["drawing_base", [12,3], expected]])
 
+    def test_one_error_can_expose_a_tie_in_sandbox(self):
+        import compare_lessons
+        import transfer_audit
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                case = transfer_audit.calculation(language, "drawing", [(12,3,12,48), (18,3,4,58)])
+                result = compare_lessons.run_project(Path(work), Path(os.environ["FORGE_STAND"]),
+                                                     role=None, language=language, **case)
+                self.assertEqual(result["status"], "needs_example", result)
+                review, = result["corrections"]
+                self.assertEqual(review["trials"], [3, 4])
+                self.assertEqual(review["question"]["inputs"], [12,3,13])
+                self.assertNotIn("lesson_write", result)
+
     def test_open_alternatives_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]), self_correct=True)

@@ -672,10 +672,10 @@ class RepairBoards:
         # Чужая подсказка нужна только там, где срочность или лимит
         # сами не дали бы раннюю пробу. На исправленной копии граф устарел.
         consult = lessons is not None and not (used or high_cost or speculate)
-        # Два сбоя уже дают повод для прогноза пары. Верная строка
+        # Один сбой позволяет проверить лишь ничью. Верная строка
         # не снимает спор и остаётся обязательной для обеих копий.
         reviewable = (corrections is not None and not (used or speculate or high_cost)
-                      and self.expected is not None and len(self.failed) >= 2)
+                      and self.expected is not None and bool(self.failed))
         if reviewable and len(ahead) == 3 and len(self.failed) < len(public):
             # Верная отдельная проверка зависимости отодвигает её за обе
             # замены родителя. Вернём её перед развилкой, пока версии открыты.
@@ -689,6 +689,14 @@ class RepairBoards:
                     and any(row[0] == name for row in public)):
                 ahead = [child, outer, rival]
         window = self_correction.window(ahead, functions) if reviewable else []
+        if window and len(self.failed) == 1:
+            # Три произвольных хода сами по себе не оправдывают отключение
+            # подсказки памяти. У развилки есть два хода в одном месте.
+            child, outer, rival = window
+            if (outer[0] != rival[0] or outer[1]["old"] != "-" or outer[1]["new"] != "+"
+                    or rival[1]["new"] != "*" or child[1]["function"] == outer[1]["function"]
+                    or child[1]["function"] not in calls(functions[outer[1]["function"]][1])):
+                window = []
         reviewable = bool(window)
         early = None
         pending = []
@@ -734,6 +742,8 @@ class RepairBoards:
             if reviewable and can_predict():
                 review = self_correction.review_fork(window, self.singles, self.effects, functions,
                                                      self.sources, self.baseline, self.expected, public)
+            if len(self.failed) == 1 and review and review["reason"] != "ambiguous":
+                review = None
             # Точная память знает код, но не требования нового заказа.
             # При ничьей до выбора по памяти нужны пробы обеих досок.
             resolve_tie = review and review["reason"] == "ambiguous"
@@ -1030,7 +1040,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
-        plan = fingerprint([plan, "open-alternative-roles-4"])
+        plan = fingerprint([plan, "open-alternative-roles-5"])
     dialogue = clarify is not None or approve is not None
     if dialogue:
         if not (callable(clarify) and callable(approve)) or on_question is not None:
