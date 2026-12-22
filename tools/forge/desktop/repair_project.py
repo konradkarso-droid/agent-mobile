@@ -5,7 +5,7 @@ import difflib
 import fcntl
 import hashlib
 import io
-from itertools import combinations
+from itertools import chain, combinations, islice
 import json
 import math
 import os
@@ -347,6 +347,8 @@ class RepairBoards:
         self.history = history
         self.sources = sources
         self.early_key = None
+        self.relay = None
+        self.disputed = False
         self.routes = routes
         self.failed = failed
         self.baseline = baseline
@@ -587,40 +589,92 @@ class RepairBoards:
                 break
         return witnesses
 
-    def moves(self, functions, used):
-        # Сохраняем порядок одиночных проб А. Как только два проверенных
-        # варианта повлияли на одну ошибку, Б может узнать прежнюю пару.
+    def predicted_pair(self, pairs):
+        """Один способ сочетания эффектов должен объяснить все ошибки.
+        Два примера — объявленный минимум для прогноза без истории.
+        При конкуренции пар оставляем прежний порядок.
+        """
+        if self.expected is None or len(self.failed) < 2:
+            return None
+        winner = None
+        for group, common in pairs:
+            if common != self.failed:
+                continue
+            modes = {"add", "multiply"}
+            for i in common:
+                modes &= self.forecast(group, i, self.expected[i])
+                if not modes:
+                    break
+            if modes:
+                if winner is not None:
+                    self.disputed = True
+                    return None
+                winner = group
+        return winner
+
+    def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS):
+        # Смотрим не дальше остатка бюджета. Одиночные кандидаты могут
+        # впоследствии отпасть по истории отказов, это лишь прогноз очереди.
+        singles = iter(candidates(functions, self.routes, self.failed, used))
+        ahead = list(islice(singles, budget))
+        pressure = len(ahead) >= budget
+        speculate = not high_cost and (urgent or pressure)
+        known = self.history and self.history.known
         early = None
         pending = []
-        for move in candidates(functions, self.routes, self.failed, used):
+
+        # Прежняя подсказка по опыту имеет приоритет над новым прогнозом.
+        # При высокой цене ошибки срочность не меняет порядок.
+        def can_predict():
+            return not high_cost and not self.disputed and not (
+                self.history and (self.history.conflicts or self.history.forget))
+
+        for move in chain(ahead, singles):
             count = len(self.singles)
             yield (move,), None
-            if (not self.history or not self.history.known or early is not None
-                    or len(self.singles) == count):
+            if early is not None or len(self.singles) == count:
+                continue
+            if not known and not speculate:
                 continue
             b, right = self.singles[-1]
-            for a, left in self.singles[:-1]:
-                common = left & right
-                if not common or a[1]["function"] == b[1]["function"]:
-                    continue
-                key = self.history.key((a, b), self.sources)
-                if self.history.prefer(key, (a, b), functions, used):
-                    # Одна ранняя проба на снимок, в пределах общего лимита.
-                    self.early_key = key
-                    early = a, b
-                    self.feedback = None
-                    yield early, common
-                    if self.feedback is not None:
-                        pending.append((early, common, self.feedback))
-                    break
+            pairs = [((a, b), left & right) for a, left in self.singles[:-1]
+                     if a[1]["function"] != b[1]["function"] and left & right]
+            if known:
+                for group, common in pairs:
+                    key = self.history.key(group, self.sources)
+                    if self.history.prefer(key, group, functions, used):
+                        self.early_key = key
+                        early = group
+                        break
+            if early is None and speculate and can_predict():
+                early = self.predicted_pair(pairs)
+                if early:
+                    common = self.failed
+                    self.relay = "urgent" if urgent else "budget"
+            if early:
+                # Одна ранняя проба на неизменный снимок. При опровержении
+                # прогноза возвращаем ход А. На штатном месте пара прочитает
+                # готовый результат из кэша, сохранив возможность продолжения.
+                self.feedback = None
+                yield early, common
+                if self.early_key and self.feedback is not None:
+                    pending.append((early, common, self.feedback))
+                self.relay = None
 
         self.index_forks(functions)
         pairs = []
         for (a, left), (b, right) in combinations(self.singles, 2):
             common = left & right
-            if common and (a, b) != early and a[1]["function"] != b[1]["function"]:
+            if common and not (self.early_key and (a, b) == early) and a[1]["function"] != b[1]["function"]:
                 pairs.append(((a, b), common))
         pairs.sort(key=lambda pair: -len(pair[1]))
+        # В обычном режиме доска А заканчивает обход. Передаём Б
+        # только однозначную гипотезу, если она меняет порядок проб.
+        preferred = self.predicted_pair(pairs) if can_predict() and not early else None
+        if preferred and preferred != pairs[0][0]:
+            self.relay = "coverage"
+            yield preferred, self.failed
+            self.relay = None
         # Не тратим бюджет на удлинение, пока в прежней очереди есть пара
         # с прогнозом совпадения. После отказа возвращаем ход цепочкам.
         last = max((i for i, pair in enumerate(pairs) if self.plausible(*pair)), default=-1)
@@ -726,6 +780,12 @@ def archive(name, files, original, sources, public, report):
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
+    for item in report.get("relays", []):
+        reason = {"urgent": "срочность", "budget": "риск исчерпать попытки",
+                  "coverage": "прогноз по всем ошибкам"}[item["reason"]]
+        outcome = "подтвердился" if item["matched"] else "не подтвердился"
+        note.append(f'Доска Б получила пару раньше. Причина — {reason}. '
+                    f'На пробе {item["trial"]} прогноз {outcome}.')
     if report.get("early_pairs"):
         note.append(f'По опыту доска Б получила ход раньше. Таких проб — {report["early_pairs"]}, '
                     f'из них по сходству связанных функций — {report["shape_trials"]}. '
@@ -796,10 +856,14 @@ def observe(boundary, language, sources, suite):
     return mixed.invoke(boundary, language, payload, lambda raw: answers(raw, len(suite)))
 
 
-def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True):
+def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
+           urgent=False, high_cost=False):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
-    name, files, original, revision, public, control, plan = read(*paths)
+    if type(urgent) is not bool or type(high_cost) is not bool:
+        raise ValueError("Нужны признаки срочности и высокой цены ошибки")
+    name, files, original, revision, public, control, snapshot = read(*paths)
+    plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
     language = next(iter(files.values()))
     if confirm is not None and plan != confirm:
         return dict(status="stale")
@@ -807,6 +871,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     routes = routes[:len(public)]  # Даже имена входов контроля не влияют на порядок проб.
     report = dict(status="planned", revision=revision, language=language, files=len(files),
                   functions=len(functions), tests=len(public), controls=len(control), trials=0, pair_trials=0)
+    report.update(urgent=urgent, high_cost=high_cost, relays=[])
     if confirm is None:
         return dict(report, plan=plan)
     if stand is None or out is None or out.resolve().is_relative_to(manifest.parent.resolve()):
@@ -815,7 +880,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     def guard():
         if not allowed():
             raise Stop("revoked")
-        if read(*paths)[-1] != plan:
+        if read(*paths)[-1] != snapshot:
             raise Stop("stale")
 
     def check(sources, suite, *, trial=False):
@@ -878,7 +943,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 for move in swaps:
                     if "mirror" in move[1]:
                         yield (move,), None
-                yield from boards.moves(functions, used)
+                yield from boards.moves(functions, used, urgent=urgent, high_cost=high_cost,
+                                        budget=TRIALS - report["trials"])
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -891,6 +957,12 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     if rejected.blocked(attempt, current):
                         continue
                 trial, outcome = probe(group)
+                if boards.relay:
+                    report["relays"].append(dict(reason=boards.relay, trial=trial, examples=len(failed),
+                                                 matched=outcome is not None and not outcome[0]))
+                    if outcome is None or outcome[0]:
+                        # Не даём частичному совпадению вытеснить обычный ход А.
+                        continue
                 pair_key = None
                 if len(group) == 2:
                     pair_key = history.key(group, current)
@@ -990,6 +1062,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return report
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
+        if report["relays"] and str(stop) not in ("stale", "revoked"):
+            result["relays"] = report["relays"]
         if report.get("chain_trials"):
             result.update(chain_trials=report["chain_trials"], omission_trials=report["omission_trials"])
         if report["pair_trials"]:
@@ -1011,6 +1085,8 @@ def main():
     parser.add_argument("--stand", type=Path)
     parser.add_argument("--confirm")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--urgent", action="store_true", help="Разрешить раннюю пробу пары при срочном заказе")
+    parser.add_argument("--high-cost", action="store_true", help="Высокая цена ошибки, оставить прежний порядок")
     try:
         result = repair(**vars(parser.parse_args()))
     except (ValueError, OSError, RecursionError, RuntimeError):
