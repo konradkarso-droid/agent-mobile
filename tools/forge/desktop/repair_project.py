@@ -64,7 +64,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = fingerprint(["F33-v7", str(manifest.resolve()), revision, public, control])
+    digest = fingerprint(["F33-v8", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 
@@ -353,6 +353,7 @@ class RepairBoards:
         self.effects = {}
         self.feedback = None
         self.forks = {}
+        self.nested = []
 
     def observe(self, move, values):
         # Одиночная замена сохранила набор ошибок, но могла изменить сам
@@ -393,25 +394,82 @@ class RepairBoards:
         if len(observed) < 3:
             return
 
-        def calls(name):
-            return [s["name"] for s in functions[name][1]["sites"] if s["kind"] == "call"]
-
-        for join in functions:
-            children = calls(join)
+        calls = {name: [s["name"] for s in fn["sites"] if s["kind"] == "call"]
+                 for name, (_, fn) in functions.items()}
+        simple = {}
+        for join, children in calls.items():
             if len(children) != 2 or children[0] == children[1] or not all(c in functions for c in children):
                 continue
-            left, right = map(calls, children)
+            left, right = map(calls.get, children)
             if left != right or len(left) > 1:
                 continue
             # Листья либо независимы, либо оба вызывают одну общую функцию.
             # При нескольких слияниях сверяем доступность каждого по входу.
             branches = frozenset(children)
+            simple[join] = branches
             ends = frozenset([join] + left)
             if branches <= observed and ends & observed:
                 self.forks.setdefault(branches, []).append((join, ends))
             # Если одна ветвь исправна, парой служат общий источник и слияние.
             if len(ends) == 2 and ends <= observed and branches & observed:
                 self.forks.setdefault(ends, []).append((join, branches))
+
+        # Два способа передачи результата. Слияние входит в следующее
+        # напрямую или через две ветви, которые используют его совместно.
+        for outer, children in calls.items():
+            if len(children) != 2 or children[0] == children[1]:
+                continue
+            if outer in simple:
+                if not calls[children[0]]:
+                    continue
+                inner = calls[children[0]][0]
+            else:
+                inner, sibling = children
+                if inner not in simple:
+                    inner, sibling = sibling, inner
+                if calls.get(sibling) != []:
+                    continue
+            if inner not in simple:
+                continue
+            inside = simple[inner] | {inner}
+            outside = frozenset(children + [outer]) - {inner}
+            if inside.isdisjoint(outside) and inside & observed and outside & observed:
+                self.nested.append((inner, outer, inside, outside))
+
+    def nested_moves(self):
+        # Одна однозначная замена на функцию. В окне до шести функций
+        # проверяем арифметический прогноз без запуска программы. Если эффекты
+        # нелинейны, остаётся одна проба всей группы на том же входе.
+        by_name = {}
+        for move, affected in self.singles:
+            name = move[1]["function"]
+            by_name[name] = (move, affected) if name not in by_name else None
+        choices = {}
+        for inner, outer, inside, outside in self.nested:
+            window = inside | outside
+            sites = [name for name, item in by_name.items() if item and name in window]
+            for size in range(3, len(sites) + 1):
+                for names in combinations(sites, size):
+                    if inside.isdisjoint(names) or outside.isdisjoint(names):
+                        continue
+                    group = tuple(by_name[name][0] for name in names)
+                    shared = set.intersection(*(by_name[name][1] for name in names))
+                    shared = {i for i in shared if inner in self.routes[i] and outer in self.routes[i]}
+                    if not shared:
+                        continue
+                    hit = self.plausible(group, shared)
+                    if hit or size == len(sites):
+                        choices[names] = (not hit, group, shared)
+        for _, group, shared in sorted(choices.values(), key=lambda c: (c[0], len(c[1]), -len(c[2]))):
+            yield group, shared
+
+    def nested_joins(self, group, row):
+        names = {edit["function"] for _, edit in group}
+        for inner, outer, inside, outside in self.nested:
+            if (inner in self.routes[row] and outer in self.routes[row] and names <= inside | outside
+                    and names & inside and names & outside):
+                return [inner, outer]
+        return None
 
     def fork_join(self, group, row):
         names = [edit["function"] for _, edit in group]
@@ -564,16 +622,25 @@ class RepairBoards:
         # Не тратим бюджет на удлинение, пока в прежней очереди есть пара
         # с прогнозом совпадения. После отказа возвращаем ход цепочкам.
         last = max((i for i, pair in enumerate(pairs) if self.plausible(*pair)), default=-1)
+        nested_after = last
         if self.forks and self.expected is not None:
             # В оставшейся очереди при равном охвате раньше проверяем пару,
             # которую ещё одна наблюдавшаяся замена может довести до цели.
-            def priority(item):
-                group, common = item
+            def shorter(group, common):
                 key = frozenset(edit["function"] for _, edit in group)
-                hit = key in self.forks and any(self.plausible(*choice) for choice in self.fork_moves(group, common))
-                return -len(common), not hit
+                if key not in self.forks:
+                    return False
+                return any(self.plausible(*choice) for choice in self.fork_moves(group, common))
 
-            pairs[last + 1:] = sorted(pairs[last + 1:], key=priority)
+            # Учитываем и пары из начала очереди. Они могут открыть путь
+            # к простой развилке даже при неверном прогнозе для самой пары.
+            hits = {i for i, pair in enumerate(pairs) if shorter(*pair)}
+            tail = sorted(range(last + 1, len(pairs)), key=lambda i: (-len(pairs[i][1]), i not in hits))
+            pairs[last + 1:] = [pairs[i] for i in tail]
+            if hits or any(shorter(group, rows) for group, rows, _ in pending):
+                nested_after = max(0, last, *(i for i, j in enumerate(tail, last + 1) if j in hits))
+        if self.nested and nested_after == -1:
+            yield from self.nested_moves()
         for i, (group, common) in enumerate(pairs):
             self.feedback = None
             yield group, common
@@ -584,6 +651,8 @@ class RepairBoards:
                     self.feedback = values
                     yield from self.extend(seed, shared, functions)
                 pending.clear()
+            if self.nested and i == nested_after:
+                yield from self.nested_moves()
 
 
 def different(a, b):
@@ -670,6 +739,8 @@ def archive(name, files, original, sources, public, report):
     for c in report["changes"]:
         if "chain_trial" in c and c["chain_trial"] != prev_pair:
             prev_pair = c["chain_trial"]
+            if "joins" in c:
+                note.append("Связанные слияния в графе — " + " → ".join(c["joins"]) + ".")
             if "join" in c:
                 note.append(f'По графу обе ветви сходятся в {c["join"]}.')
             note.append(f'Проба № {prev_pair}. При отмене каждой из следующих правок '
@@ -842,6 +913,10 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         join = boards.fork_join(group, i)
                         if join is not None:
                             change["join"] = join
+                        else:
+                            joins = boards.nested_joins(group, i)
+                            if joins:
+                                change["joins"] = joins
                     elif common is not None:
                         change.update(pair=trial, witness=i+1)
                     changes.append(change)

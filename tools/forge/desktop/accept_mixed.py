@@ -544,6 +544,32 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
                 print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
+    def test_nested_joins_in_sandbox(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            code = ("def left(a: int, b: int) -> int: return a // b\n"
+                    "def right(c: int, d: int) -> int: return c // d\n"
+                    "def inner(a: int, b: int, c: int, d: int) -> int: return left(a,b) // right(c,d)\n"
+                    "def other(e: int, f: int) -> int: return e // f\n"
+                    "def total(a: int, b: int, c: int, d: int, e: int, f: int) -> int: return inner(a,b,c,d) // other(e,f)")
+            (src / "amounts.py").write_text(code)
+            args = src / "project.json", root / "tests.json", root / "controls.json"
+            args[0].write_text(json.dumps(dict(project="nested", languages=["python"], files=["amounts.py"])))
+            args[1].write_text('[["total",[24000,2,60,3,12,2],207360000],["total",[12000,3,40,2,12,3],103680000]]')
+            args[2].write_text('[["total",[144,3,2,2,4,2],13824]]')
+            plan = repair_project.repair(*args)
+            answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                           confirm=plan["plan"], out=root)
+            self.assertEqual("verified", answer["status"], answer)
+            self.assertEqual(11, answer["trials"])
+            self.assertEqual([["inner", "total"]] * 5, [c["joins"] for c in answer["changes"]])
+            self.assertEqual(code, (src / "amounts.py").read_text())
+            with zipfile.ZipFile(root / "result.zip") as z:
+                self.assertEqual(code.replace("//", "*"), z.read("project/amounts.py").decode())
+
     def test_two_branches_and_merge_in_sandbox(self):
         import repair_project
         with tempfile.TemporaryDirectory() as work:
