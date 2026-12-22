@@ -394,8 +394,10 @@ def function_cloud(result, root, fn, by_name, files, *, layer="sites"):
 
 
 def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None, cloud=False, key=None,
-         lambdas=False):
+         lambdas=False, stand=None):
     """Ветка вызовов, отдельное объявление или его облако в одной редакции. Без запуска."""
+    if stand is not None and not cloud:
+        raise ValueError("История относится к облаку одного объявления")
     if lambdas and not cloud:
         raise ValueError("Для приближения к лямбдам выберите облако")
     detail = path is not None
@@ -444,6 +446,11 @@ def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None
                     matches=[addr for addr, _ in roots[:12]], limited=len(roots) > 12)
     root, fn = roots[0]
     if cloud:
+        if stand is not None:
+            import function_history
+            result["history"] = function_history.recall(stand, manifest, {root["key"]})
+            if snapshot != read_snapshot(manifest):
+                return dict(status="stale")
         if lambdas:
             result["lambdas"] = function_cloud(result, root, fn, by_name, files, layer="lambda_sites")
         return function_cloud(result, root, fn, by_name, files)
@@ -491,8 +498,11 @@ def main():
     parser.add_argument("--revision")
     parser.add_argument("--cloud", action="store_true", help="Связи одного объявления внутри снимка")
     parser.add_argument("--lambdas", action="store_true", help="Сверить карту и показать вызовы в лямбдах")
+    parser.add_argument("--stand", type=Path, help="Сверить облако с местной историей ремонта")
     parser.add_argument("--key", help="Ключ объявления из облака той же редакции")
     args = parser.parse_args()
+    if args.stand is not None and not args.cloud:
+        parser.error("--stand требует --cloud")
     if args.lambdas and not args.cloud:
         parser.error("--lambdas требует --cloud")
     if args.branch and args.contract or not args.branch and (args.cloud or any(
@@ -502,7 +512,7 @@ def main():
         if args.branch:
             report = zoom(args.manifest, args.branch, language=args.language,
                           path=args.path, line=args.line, revision=args.revision, cloud=args.cloud, key=args.key,
-                          lambdas=args.lambdas)
+                          lambdas=args.lambdas, stand=args.stand)
         else:
             report = inspect_project(args.manifest, args.contract)
     except (OSError, ValueError, RecursionError) as e:

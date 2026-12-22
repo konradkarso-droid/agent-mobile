@@ -19,6 +19,7 @@ import uuid
 import zipfile
 
 import call_mirror
+import function_history
 import integer_ops
 import mixed
 import open_evidence
@@ -1002,6 +1003,18 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     if role:
         report["lesson_mode"] = role
     if confirm is None:
+        if stand is not None:
+            # При планировании видна только область открытых входов. История
+            # не меняет подтверждаемый план, рейтинг кандидатов или выдачу.
+            keys = function_history.coordinates(revision, language, functions)
+            visible = {keys[f]: f for route in routes for f in route}
+            previous = function_history.recall(stand, manifest, visible, public)
+            for entry in previous.get("entries", []):
+                for place in entry["places"]:
+                    place["function"] = visible[place.pop("key")]
+            if read(*paths)[-1] != snapshot:
+                return dict(status="stale")
+            report["function_history"] = previous
         return dict(report, plan=plan)
     if stand is None or out is None or out.resolve().is_relative_to(manifest.parent.resolve()):
         raise ValueError("Нужны стенд и отдельный каталог выдачи")
@@ -1022,7 +1035,18 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             if current_files != supplied:
                 raise Stop("stale")
 
+    observations = None
+
     def finish(result):
+        status = result["status"]
+        if observations is not None and status in ("verified", "control_failed", "no_progress", "limit"):
+            if status in ("verified", "control_failed"):
+                observations.record(public, changes, status)
+            try:
+                observations.save(guard)
+            except (OSError, ValueError, RecursionError, RuntimeError, Stop):
+                # Сбой местного журнала не меняет уже выданную квитанцию.
+                pass
         # Успех записываем только после выдачи. Идентификатор урока
         # остаётся у стенда, в архиве программы его нет.
         if not lessons:
@@ -1152,6 +1176,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             raise Stop("no_failure")
         guard()
         report["focus"] = focus(language, original, functions, routes, failed)
+        # Два журнала независимы. Отказ чтения подсказок пар не стирает наблюдения.
+        observations = function_history.History(stand, manifest, revision, language, functions)
         while failed:
             boards = RepairBoards(routes, failed, baseline, history, current, [row[2] for row in public])
             cache = {}
@@ -1169,8 +1195,14 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         report["pair_trials"] += 1
                     elif len(group) > 2:
                         report["chain_trials"] += 1
-                    proposal = edited(original, changes + [item for _, item in group])
-                    cache[key] = report["trials"], check(proposal, public, trial=True)
+                    edits = changes + [item for _, item in group]
+                    outcome = check(edited(original, edits), public, trial=True)
+                    cache[key] = report["trials"], outcome
+                    if observations is not None and outcome is not None:
+                        wrong = outcome[0]
+                        verdict = ("regression" if wrong - failed else "no_progress" if wrong == failed
+                                   else "partial" if wrong else "open_match")
+                        observations.record(public, edits, verdict)
                 return cache[key]
 
             def moves():

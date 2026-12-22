@@ -794,6 +794,97 @@ class ProjectRepairTest(unittest.TestCase):
         self.cold = self.singles + self.success
         self.warm = self.singles[:3] + self.success
 
+    def test_function_history_is_local_to_declaration_and_shared_trial(self):
+        import function_history
+        self.pair_fixture()
+        def memory(name, path=None):
+            return project.zoom(path or self.args[0], name, cloud=True, stand=self.root)["history"]
+        self.assertEqual("empty", memory("area")["status"])
+        self.attempt(self.cold, "verified")
+        area = memory("area")["entries"]
+        volume = memory("volume")["entries"]
+        self.assertEqual("verified", area[0]["outcome"])
+        self.assertEqual(2, area[0]["edits"])
+        self.assertEqual("// -> *", area[0]["places"][0]["action"])
+        self.assertEqual(area[0]["trial"], volume[0]["trial"])
+        self.assertNotEqual(area[0]["places"], volume[0]["places"])
+        self.assertIn("no_progress", {e["outcome"] for e in area[1:]})
+        self.assertEqual("empty", memory("qualifies")["status"])
+        with patch("mixed.checked_boundary", side_effect=AssertionError):
+            preview = self.repair(*self.args, stand=self.root)
+        self.assertEqual(self.options["confirm"], preview["plan"])
+        entry = preview["function_history"]["entries"][0]
+        self.assertTrue(entry["same_examples"])
+        old = self.args[1].read_bytes()
+        self.args[1].write_text('[["volume",[12,3,2],40]]')
+        revised = self.repair(*self.args, stand=self.root)
+        self.assertFalse(revised["function_history"]["entries"][0]["same_examples"])
+        self.args[1].write_bytes(old)
+        self.assertEqual({"area", "volume"}, {x["function"] for x in entry["places"]})
+        file = self.root / ".stand" / function_history.FILE
+        for word in ("area", "volume", ".py", "11, 2, 3", "12, 3, 2", "amounts", "return", "sample"):
+            self.assertNotIn(word, file.read_text())
+        (self.root / "result.zip").unlink()
+        self.attempt(self.warm, "verified")
+        self.assertEqual(1, sum(e["outcome"] == "verified" for e in memory("area")["entries"]))
+        clone = self.root / "clone"
+        shutil.copytree(self.args[0].parent, clone)
+        self.assertEqual("empty", memory("area", clone / "project.json")["status"])
+        (self.args[0].parent / "app.py").write_text("def volume(): return 0")
+        self.assertEqual("empty", memory("area")["status"])
+
+    def test_function_history_identifies_the_regression_and_ignores_interrupted_work(self):
+        import function_history
+        (self.root / ".stand").mkdir()
+        wrong = self.original.copy()
+        wrong[2] = 9
+        with patch("repair_project.TRIALS", 1):
+            self.attempt([self.original, wrong], "limit")
+        preview = self.repair(*self.args, stand=self.root)
+        self.assertEqual(["regression"], [e["outcome"] for e in preview["function_history"]["entries"]])
+        file = self.root / ".stand" / function_history.FILE
+        before = file.read_bytes()
+        self.attempt([self.original, self.partial, dict(status="blocked")], "blocked")
+        self.assertEqual(before, file.read_bytes())
+
+    def test_function_history_keeps_refutation_without_granting_success(self):
+        import function_history
+        self.pair_fixture()
+        self.attempt(self.cold[:-1] + [[0]], "control_failed")
+        def memory():
+            return project.zoom(self.args[0], "area", cloud=True, stand=self.root)["history"]
+        rows = memory()["entries"]
+        self.assertEqual("control_failed", rows[0]["outcome"])
+        self.assertFalse(any(row["outcome"] == "verified" for row in rows))
+        self.attempt(self.cold, "verified")
+        rows = memory()["entries"]
+        self.assertEqual({"verified", "control_failed"},
+                         {row["outcome"] for row in rows if row["trial"] == rows[0]["trial"]})
+        file = self.root / ".stand" / function_history.FILE
+        file.write_text('[[1]]')
+        self.assertEqual("unavailable", memory()["status"])
+        (self.root / "result.zip").unlink()
+        self.attempt(self.warm, "verified")
+        self.assertEqual('[[1]]', file.read_text())
+
+    def test_function_history_requires_issue_and_unchanged_access(self):
+        import function_history
+        self.pair_fixture()
+        file = self.root / ".stand" / function_history.FILE
+        with patch("mixed.checked_boundary", return_value=None):
+            self.assertEqual("blocked", self.repair(*self.args, **self.options)["status"])
+        self.assertFalse(file.exists())
+        with patch("run_order.publish", side_effect=FileExistsError):
+            self.attempt(self.cold, "exists")
+        self.assertFalse(file.exists())
+        allowed = lambda: not (self.root / "result.zip").exists()
+        self.attempt(self.cold, "verified", allowed=allowed)
+        self.assertFalse(file.exists())
+        self.assertEqual([], list((self.root / ".stand").glob(".*")))
+        file.symlink_to(self.args[1])
+        view = project.zoom(self.args[0], "volume", cloud=True, stand=self.root)
+        self.assertEqual("unavailable", view["history"]["status"])
+
     def test_alternative_needs_matching_plan_and_only_open_evidence(self):
         import zipfile
         self.pair_fixture()
