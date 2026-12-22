@@ -1369,6 +1369,138 @@ if False:
             fn = ast.parse(f"def area({signature}) -> int: return x // y").body[0]
             self.assertIsNone(mixed_worker.named_inputs(fn, 2))
 
+    def compound_case(self, language):
+        folder = self.args[0].parent
+        if language == "python":
+            filename = "box.py"
+            source = ("def area(a: int, b: int) -> int: return a // b\n"
+                      "def fee(x: int) -> int: return x * 2\n"
+                      "def volume(a: int, b: int, c: int) -> int: return area(a,c) - fee(b)")
+        else:
+            filename = "Box.kt"
+            source = ("fun area(a: Int, b: Int): Int = a / b\n"
+                      "fun fee(x: Int): Int = x * 2\n"
+                      "fun volume(a: Int, b: Int, c: Int): Int = area(a,c) - fee(b)")
+        (folder / filename).write_text(source)
+        self.args[0].write_text(json.dumps(dict(project="box", languages=[language], files=[filename])))
+        self.args[1].write_text('[["volume",[4,4,2],16],["volume",[6,9,3],36]]')
+        self.args[2].write_text('[["volume",[18,2,3],58]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        self.draw = [[-6,-16], [0,0], [-4,-9], [0,-5], [10,20], [16,36], [16,36]]
+
+    def test_compound_shift_and_inconsistent_measurement(self):
+        import self_correction as sc
+        self.compound_case("python")
+        file = self.args[0].parent / "box.py"
+        file.write_text(file.read_text().replace("x * 2", "x + 4"))
+        # Для прежних ответов на втором входе требовалось 18. Здесь 9 + 4 = 13.
+        r, _ = self.attempt(self.draw[:6] + [[16,36], [0]], "control_failed",
+                            confirm=self.repair(*self.args)["plan"])
+        self.assertNotIn("corrections", r)
+        sample = sc.question([["volume",[4,4,2],16]], [-6], "volume", [0,2,1], (1,4))
+        self.assertEqual(([4,5,2], 18, 17), (sample["inputs"], sample["predicted_single"], sample["predicted_pair"]))
+
+    def test_compound_kotlin_two_branches_and_fresh_question(self):
+        self.compound_case("kotlin")
+        r, run = self.attempt(self.draw, "needs_example")
+        self.assertEqual(7, run.call_count)
+        self.assertEqual([4,5,2], r["agent_question"]["inputs"])
+        self.assertEqual([0,2,1], r["corrections"][0]["roles"])
+        self.assertEqual([2,0], r["corrections"][0]["adjustment"])
+
+    def test_compound_python_dialogue_keeps_both_boards_and_control(self):
+        self.compound_case("python")
+        def clarify(frame):
+            self.assertEqual([4,5,2], frame["question"]["inputs"])
+            return dict(request=frame["request"], answer=18)
+        def approve(frame):
+            return dict(request=frame["request"], confirm=frame["plan"])
+        settings = dict(clarify=clarify, approve=approve)
+        plan = self.repair(*self.args, **settings)
+        r, run = self.attempt(self.draw + [[20], [18], [16,36,18], [58]], "verified",
+                              confirm=plan["plan"], **settings)
+        self.assertEqual(("pair", 8), (r["corrections"][0]["selected"], r["trials"]))
+        self.assertEqual(["area", "volume"], [e["function"] for e in r["changes"]])
+        self.assertEqual([["volume", [18,2,3]]], run.call_args_list[-1].args[2]["tests"])
+
+    def test_role_transfer_needs_the_same_returned_value(self):
+        import function_history
+        fn = dict(name="cost", line=1, parameters=2)
+        def signature(body):
+            return function_history.simple_formula("python", body.encode(), fn)
+        direct = "def cost(x: int,y: int) -> int: return x-y"
+        local = "def cost(x: int,y: int) -> int:\n    s = x-y\n    return s"
+        self.assertIsNotNone(signature(direct))
+        self.assertEqual(signature(direct), signature(local))
+        for changed in (local.replace("return s", "return y"), local.replace("s =", "x =").replace("return s", "return x"),
+                        local + "\n    return x", local.replace("x-y","x-y+1"), "import other\n" + local):
+            self.assertIsNone(signature(changed))
+
+    def test_role_transfer_after_local_rename_and_reformat(self):
+        for language, old, updated, swapped in (
+                ("python", "def subtotal(a: int,b: int) -> int: return a-b",
+                 "def subtotal(price: int, count: int) -> int:\n    total = price - count\n    return total", "count - price"),
+                ("kotlin", "fun subtotal(a: Int,b: Int): Int = a-b",
+                 "fun subtotal(price: Int, count: Int): Int {\n    val total = price - count\n    return total\n}", "count - price")):
+            with self.subTest(language=language):
+                folder = self.sample / language
+                src = next(folder.glob("*mounts.*"))
+                self.args = (folder / "project.json", *self.args[1:])
+                (self.root / ".stand").mkdir(exist_ok=True)
+                self.args[1].write_text('[["subtotal",[3,2],6],["subtotal",[4,2],8]]')
+                self.args[2].write_text('[["subtotal",[5,3],15]]')
+                for i, body in enumerate((old, updated, updated.replace("price - count", swapped))):
+                    src.write_text(body)
+                    out = self.root / (language + str(i))
+                    out.mkdir()
+                    plan = self.repair(*self.args, stand=self.root)
+                    candidates = plan["function_history"]["prior_revisions"]
+                    self.assertEqual(int(i == 1), len(candidates))
+                    # Проверяем смену ролей даже при совпадении наблюдаемых ответов.
+                    values = [[1,2], [6,8], [6,8], [15]]
+                    if i != 1:
+                        values.insert(1, [5,6])
+                    r, calls = self.attempt(values, "verified", confirm=plan["plan"], out=out)
+                    self.assertEqual(("single" if i == 1 else "no_match"), r["cloud_priority"])
+                    if i == 1:
+                        self.assertIn("price * count", calls.call_args_list[1].args[2]["program"][src.name])
+                    self.assertEqual(body, src.read_text())
+
+    def test_compound_python_single_wins_and_cancel_keeps_original(self):
+        self.compound_case("python")
+        src = self.args[0].parent / "box.py"
+        before = src.read_bytes()
+        self.args[2].write_text('[["volume",[18,2,3],24]]')
+        def approve(frame):
+            return dict(request=frame["request"], confirm=frame["plan"])
+        for cancel in (True, False):
+            def clarify(frame):
+                return None if cancel else dict(request=frame["request"], answer=20)
+            settings = dict(approve=approve, clarify=clarify)
+            plan = self.repair(*self.args, **settings)
+            if cancel:
+                self.attempt(self.draw, "cancelled", confirm=plan["plan"], **settings)
+            else:
+                r, _ = self.attempt(self.draw + [[20], [18], [16,36,20], [24]], "verified",
+                                    confirm=plan["plan"], **settings)
+                self.assertEqual("single", r["corrections"][0]["selected"])
+                self.assertEqual(["volume"], [e["function"] for e in r["changes"]])
+            self.assertEqual(before, src.read_bytes())
+
+    def test_compound_unsupported_branch_and_shared_operand(self):
+        import self_correction as sc
+        self.compound_case("python")
+        file = self.args[0].parent / "box.py"
+        original = file.read_text()
+        file.write_text(original.replace("x * 2", "2 * x"))
+        plan = self.repair(*self.args)["plan"]
+        r, _ = self.attempt(self.draw[:6] + [[16,36], [0]], "control_failed", confirm=plan)
+        self.assertNotIn("corrections", r)
+        self.assertIsNone(sc.question([["price",[4,2,4],16]], [-6], "price", [0,1,0], [2,0]))
+        self.assertIsNone(sc.python_roles(original.encode(), "volume", "area", via="other"))
+        self.assertIsNone(sc.python_roles(original.replace("fee(b)", "fee(b+1)").encode(),
+                                          "volume", "area", via="fee"))
+
     def test_kotlin_question_changes_only_the_external_argument(self):
         source = ("fun area(a: Int, b: Int): Int = a / b\n"
                   "fun volume(a: Int, b: Int, c: Int): Int = area(a,c) - b")
