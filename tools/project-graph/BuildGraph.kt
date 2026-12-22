@@ -78,6 +78,13 @@ fun main(args: Array<String>) {
     val copy = GraphSnapshot.read(output.inputStream())
     check(copy.files == files && copy.mentions == mentions)
     println(copy.summary())
+    // В приложении показываем несколько примеров. Полный список текущей
+    // редакции остаётся в журнале сборки рядом со сверкой графа.
+    val review = copy.reviewConnections()
+    check(ProjectGraph.accepts("Исследуй себя"))
+    println("P03 · функций с вызовами из тестов ${review.checked}, отложено ссылок ${review.referenced}, " +
+        "проверить вручную ${review.pending.size}, пропущено имён ${review.skipped}")
+    for (link in review.pending) println("P03 · ${link.candidate.title} ← ${link.origin.title}")
     for (name in listOf("ProjectReader.answer", "ForgeTask.start", "ErrorSignature.of", "TextFold.fold", "MirrorStep.run", "MirrorChecker.check", "DolmenCircle.seat", "GateWho.of", "Coordinates.aboutRecord")) {
         val a = copy.find(name).single()
         println(copy.describe(a, copy.impact(a)))

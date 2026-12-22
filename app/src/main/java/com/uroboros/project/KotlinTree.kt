@@ -20,7 +20,8 @@ object KotlinTree {
     data class Source(val path: String, val hash: String, val errors: List<Int>,
                       val imports: List<String>, val functions: List<Function>,
                       val initializers: List<ProjectGraph.Node>,
-                      val units: List<List<String>>, val fields: List<Field>)
+                      val units: List<List<String>>, val fields: List<Field>,
+                      val references: Set<String>)
     data class Field(val owner: String, val name: String, val type: String?, val location: String)
 
     /**
@@ -72,7 +73,7 @@ object KotlinTree {
         ProjectGraph.Node(c.owner, c.name, f.line, c.start, c.parameters.map { it.type ?: "?" },
             c.receiver, c.output, f.shape.takeUnless { FragmentContracts.Mark.NO_BODY in c.marks },
             f.digest, f.incomplete, f.sites)
-    } + initializers)
+    } + initializers, references)
 
     /** Только явно переданный фрагмент. Не запускаем его и не добавляем в снимок приложения. */
     fun inspect(code: String, spectrum: LexemeSpectrum? = null): String {
@@ -223,10 +224,18 @@ object KotlinTree {
         }
         val units = mutableListOf<List<String>>()
         var functionEnd = -1
+        val references = mutableSetOf<String>()
         val range = 0 until tree.size / 5
         for (i in range) {
             while (owners.isNotEmpty() && owners.last().first <= i) owners.removeAt(owners.lastIndex)
             when (tag(i)) {
+                // Ссылка может использоваться как обработчик. Имя не доказывает
+                // вызов, но исключает уверенное заключение об отсутствии связи.
+                "callable_reference", "navigation_suffix" -> if (
+                    tag(i) == "callable_reference" || source.startsWith("::", start(i))
+                ) children(i).lastOrNull { tag(it) == "simple_identifier" }?.let {
+                    references += text(it).trim('`')
+                }
                 "ERROR" -> errors += line(i)
                 "import_header" -> imports += text(i).removePrefix("import").trim()
                 in classes -> owners += next(i) to (child(i, "type_identifier")?.let(::text) ?: "Companion")
@@ -296,7 +305,7 @@ object KotlinTree {
                 }
             }
         }
-        return Source(path, hash, errors.distinct(), imports, functions, initializers, units, fields)
+        return Source(path, hash, errors.distinct(), imports, functions, initializers, units, fields, references)
     }
 
     private fun digest(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes)
