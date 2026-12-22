@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -316,12 +317,22 @@ def parse_sites(raw, *, nested=False):
         elif kind == "edit" and len(label) >= 2 and label[0].isdigit():
             site.update(column=int(label[0]), op=label[1])
             if len(label) > 2:
-                if len(label) >= 6 and label[-2] == "via":
+                helpers = []
+                while len(label) >= 6 and label[-2] == "via" and len(helpers) < 2:
                     helper = base64.b64decode(label[-1], validate=True).decode()
                     if not helper or not helper.isprintable() or len(helper) > 96:
                         raise ValueError("Повреждено имя второй ветви")
-                    site["via"] = helper
+                    helpers.append(helper)
                     label = label[:-2]
+                if helpers:
+                    site["via"] = helpers[-1]
+                    if len(helpers) == 2:
+                        site["inner"] = helpers[0]
+                    elif len(label) >= 7 and label[-3] == "tail":
+                        if label[-2] not in ("+", "-", "*") or not re.fullmatch("0|[1-9][0-9]{0,8}", label[-1]):
+                            raise ValueError("Повреждён второй шаг поправки")
+                        site["tail"] = (label[-2], int(label[-1]))
+                        label = label[:-3]
                 if label[1] != "-" or (len(label), label[2]) not in ((4, "args"), (6, "named")):
                     raise ValueError("Неизвестная форма вызова")
                 if len(label[3]) != 3 or set(label[3]) - set("012"):

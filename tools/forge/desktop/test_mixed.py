@@ -1388,6 +1388,96 @@ if False:
         self.options["confirm"] = self.repair(*self.args)["plan"]
         self.draw = [[-6,-16], [0,0], [-4,-9], [0,-5], [10,20], [16,36], [16,36]]
 
+    def chain_case(self, language, inline):
+        self.compound_case(language)
+        src = self.args[0].parent / ("box.py" if language == "python" else "Box.kt")
+        shift = ("def shift(x: int) -> int: return x + 2" if language == "python"
+                 else "fun shift(x: Int): Int = x + 2")
+        body = src.read_text().replace("fee(b)", "(fee(b) + 2)" if inline else "shift(fee(b))")
+        src.write_text(body if inline else shift + "\n" + body)
+        self.args[1].write_text('[["volume",[4,3,2],16],["volume",[6,8,3],36]]')
+        self.args[2].write_text('[["volume",[18,1,3],58]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        self.draw = [[-6,-16], [0,0], [-5,-10], [-1,-6], [10,20], [16,36], [16,36]]
+        if not inline:
+            self.draw.insert(3, [-2,-12])
+            self.draw.insert(5, [-10,-30])
+        return src
+
+    def test_chain_question_after_both_steps_and_cancel(self):
+        for language in ("python", "kotlin"):
+            for inline in (True, False):
+                with self.subTest(language=language, inline=inline):
+                    src = self.chain_case(language, inline)
+                    before = src.read_bytes()
+                    def cancel(frame):
+                        self.assertEqual(frame["question"]["inputs"], [4,4,2])
+                        return None
+                    opts = dict(clarify=cancel, approve=lambda frame: self.fail("После отмены нет подтверждения"))
+                    plan = self.repair(*self.args, **opts)
+                    r, run = self.attempt(self.draw, "cancelled", confirm=plan["plan"], **opts)
+                    review, = r["corrections"]
+                    self.assertEqual(review["steps"], [[2,0],[1,2]])
+                    self.assertEqual(review["adjustment"], [2,2])
+                    self.assertEqual(review["question"], dict(function="volume", inputs=[4,4,2],
+                                                              predicted_single=20, predicted_pair=18))
+                    self.assertEqual(len(self.draw), run.call_count)
+                    self.assertEqual(before, src.read_bytes())
+
+    def test_chain_pair_and_single_after_one_answer(self):
+        for inline, answer in ((False,18), (True,20)):
+            with self.subTest(inline=inline):
+                src = self.chain_case("python", inline)
+                before = src.read_bytes()
+                if inline:
+                    self.args[2].write_text('[["volume",[18,1,3],24]]')
+                opts = dict(clarify=lambda f: dict(request=f["request"], answer=answer),
+                            approve=lambda f: dict(request=f["request"], confirm=f["plan"]))
+                plan = self.repair(*self.args, **opts)
+                r, run = self.attempt(self.draw + [[20], [18], [16,36,answer], [24 if inline else 58]],
+                                      "verified", confirm=plan["plan"], **opts)
+                self.assertEqual("single" if inline else "pair", r["corrections"][0]["selected"])
+                self.assertEqual(8 if inline else 10, r["trials"])
+                self.assertEqual([["volume",[18,1,3]]], run.call_args_list[-1].args[2]["tests"])
+                self.assertTrue(all(["volume",[18,1,3]] not in c.args[2]["tests"] for c in run.call_args_list[:-1]))
+                self.assertEqual(before, src.read_bytes())
+                (self.root / "result.zip").unlink()
+
+    def test_chain_reversed_order_does_not_fit_measured_offset(self):
+        src = self.chain_case("python", False)
+        src.write_text(src.read_text().replace("shift(fee(b))", "fee(shift(b))"))
+        plan = self.repair(*self.args)["plan"]
+        r, _ = self.attempt(self.draw[:-1] + [[16,36], [0]], "control_failed", confirm=plan)
+        self.assertNotIn("corrections", r)
+
+    def test_chain_disagrees_only_on_intermediate_probe(self):
+        self.chain_case("python", False)
+        # Конечная формула совпадает, но замена умножения сложением
+        # внутри fee дала неожиданный ответ на втором открытом входе.
+        self.draw[2] = [-5,-11]
+        r, _ = self.attempt(self.draw[:-1] + [[16,36], [0]], "control_failed")
+        self.assertNotIn("corrections", r)
+
+    def test_chain_no_unsafe_neighbor_or_unrecognized_step(self):
+        import self_correction as sc
+        steps = [(1,2), (1,-2)]
+        top = 2**31 - 1
+        self.assertIsNone(sc.adjusted(top, steps))
+        # Увеличение вызывает переполнение до обратного сдвига, уменьшение безопасно.
+        row = ["volume", [1,top-2,1], 0]
+        q = sc.question([row], [2-top], "volume", [0,2,1], steps=steps)
+        self.assertEqual([1,top-3,1], q["inputs"])
+        self.assertEqual((0,-1), (q["predicted_single"], q["predicted_pair"]))
+        self.assertIsNone(sc.question([row], [2-top], "volume", [0,1,1], steps=steps))
+        for expr in ("fee(b) + True", "fee(b) / 2", "fee(b) + c", "2 * fee(b)", "fee(b+2)",
+                     "fee(b) * 1000000000", "fee(b) + 1 + 1"):
+            body = f"def volume(a,b,c): return area(a,c) - ({expr})"
+            self.assertIsNone(sc.python_shape(body.encode(), "volume", "area", None, ["fee"]))
+        for suffix in ("tail:+:2", "tail:/:2:via:ZmVl", "tail:+:00:via:ZmVl",
+                       "via:ZmVl:via:ZmVl:via:ZmVl", "tail:+:2:via:ZmVl:via:ZmVl"):
+            with self.assertRaises(ValueError):
+                project.parse_sites("1:edit:4:-:args:021:" + suffix)
+
     def test_compound_shift_and_inconsistent_measurement(self):
         import self_correction as sc
         self.compound_case("python")
