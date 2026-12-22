@@ -69,6 +69,10 @@ def check(*, stand=None, confirm=None, allowed=lambda: True):
     if stand is None:
         return dict(status="blocked")
 
+    return run_copy(original, clean, damaged, CASES, PUBLIC, CONTROL, stand, allowed)
+
+
+def run_copy(original, clean, damaged, cases, public, control, stand, allowed):
     def current():
         return allowed() and original == snapshot()
 
@@ -80,7 +84,7 @@ def check(*, stand=None, confirm=None, allowed=lambda: True):
             (src / name).write_text(code)
         paths = src / "project.json", root / "tests.json", root / "controls.json"
         files = dict(project="self_check", files=list(damaged), languages=["python"])
-        for path, data in zip(paths, (files, PUBLIC, CONTROL)):
+        for path, data in zip(paths, (files, public, control)):
             path.write_text(json.dumps(data))
         request = repair.repair(*paths)
         result = repair.repair(*paths, confirm=request["plan"], stand=stand, out=root, allowed=current)
@@ -91,12 +95,13 @@ def check(*, stand=None, confirm=None, allowed=lambda: True):
         if result["status"] != "verified":
             return dict(status=result["status"], trials=result.get("trials", 0))
         with zipfile.ZipFile(root / "result.zip") as archive:
-            restored = [name for path, name, *_ in CASES if archive.read("project/" + path) == clean[path].encode()]
+            restored = [name for path, name, *_ in cases if archive.read("project/" + path) == clean[path].encode()]
         unchanged = all((src / path).read_bytes() == text.encode() for path, text in damaged.items())
-        ok = unchanged and len(restored) == len(CASES)
-        return dict(status="restored" if ok else "mismatch", restored=restored,
+        ok = unchanged and len(restored) == len(cases)
+        return dict(chains=[change["chain"] for change in result["changes"]],
+                    status="restored" if ok else "mismatch", restored=restored,
                     unchanged=unchanged, trials=result["trials"], failed_before=result["failed_before"],
-                    tests=len(PUBLIC), controls=len(CONTROL))
+                    tests=len(public), controls=len(control))
 
 
 if __name__ == "__main__":

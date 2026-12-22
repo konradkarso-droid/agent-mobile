@@ -131,12 +131,37 @@ def same_kind(left, right):
     return type(left) is type(right)
 
 
+def checked_length(x, encoded):
+    if type(x) is str:
+        return len(x.encode()) if encoded else len(x)
+    if type(x) is list and not encoded:
+        return len(x)
+    raise ValueError()
+
+
+def all_ints(predicate, values):
+    # Один ограниченный проход. Пустой список проходит, как у all.
+    if type(values) is not list or len(values) > 64:
+        raise ValueError()
+    for value in values:
+        if type(value) is not int:
+            raise ValueError()
+        result = predicate(value)
+        if type(result) is not bool:
+            raise ValueError()
+        if not result:
+            return False
+    return True
+
+
 class ScalarChecks(ast.NodeTransformer):
     """Только сравнение типов прямых параметров. В коде проекта нет
     встроенной функции type и возможности получить объект типа.
     """
 
-    def __init__(self, fn, args):
+    def __init__(self, fn, args, symbols, classes):
+        self.symbols = symbols
+        self.classes = classes
         self.args = args
         self.bound = set(args) | {n.id for n in ast.walk(fn)
                                   if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
@@ -149,6 +174,43 @@ class ScalarChecks(ast.NodeTransformer):
             raise ValueError()
         return node.args[0]
 
+    def visit_Call(self, node):
+        if not isinstance(node.func, ast.Name) or node.func.id not in {"len", "all"}:
+            return self.generic_visit(node)
+        if node.keywords or len(node.args) != 1:
+            raise ValueError()
+        arg = node.args[0]
+        if node.func.id == "len":
+            encoded = isinstance(arg, ast.Call)
+            if encoded:
+                if (not isinstance(arg.func, ast.Attribute) or arg.func.attr != "encode"
+                        or arg.args or arg.keywords):
+                    raise ValueError()
+                arg = arg.func.value
+            helper = "__forge_length"
+            reserved = {"len", helper}
+            args = [arg, ast.Constant(encoded)]
+        else:
+            # Функция должна быть объявлена в снимке. Из параметра или
+            # атрибута нельзя взять произвольную функцию для вызова.
+            if (not isinstance(arg, ast.Call) or not isinstance(arg.func, ast.Name)
+                    or arg.func.id != "map" or arg.keywords or len(arg.args) != 2):
+                raise ValueError()
+            predicate, arg = arg.args
+            if (not isinstance(predicate, ast.Name) or predicate.id not in self.symbols
+                    or predicate.id in self.bound or predicate.id in self.classes):
+                raise ValueError()
+            helper = "__forge_all_ints"
+            reserved = {"all", "map", helper}
+            args = [predicate, arg]
+        if (not isinstance(arg, ast.Name) or arg.id not in self.args
+                or reserved.intersection(self.bound) or reserved.intersection(self.symbols)):
+            raise ValueError()
+        name = ast.Name(helper, ast.Load())
+        call = ast.Call(name, args, [])
+        self.checks.update((name, call))
+        return ast.fix_missing_locations(ast.copy_location(call, node))
+
     def visit_Compare(self, node):
         if not any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops):
             return self.generic_visit(node)
@@ -157,7 +219,10 @@ class ScalarChecks(ast.NodeTransformer):
         left = self.operand(node.left)
         right = node.comparators[0]
         samples = {"int": 0, "bool": False, "str": ""}
-        if isinstance(right, ast.Name) and right.id in samples and right.id not in self.bound:
+        if isinstance(right, ast.Name) and right.id == "list" and right.id not in self.bound:
+            right = ast.List([], ast.Load())
+            self.checks.add(right)
+        elif isinstance(right, ast.Name) and right.id in samples and right.id not in self.bound:
             right = ast.Constant(samples[right.id])
         else:
             right = self.operand(right)
@@ -207,7 +272,7 @@ def validate_body(fn, owner, classes, symbols):
         raise ValueError()
     permitted = set()
     if owner is None:
-        checks = ScalarChecks(fn, args)
+        checks = ScalarChecks(fn, args, symbols, classes)
         for stmt in fn.body:
             checks.visit(stmt)
         if checks.checks and ("type" in symbols or "__forge_same_kind" in checks.bound):
@@ -265,7 +330,8 @@ def python_project(program, tests):
             raise ValueError()
         scope = {"__builtins__": {"__build_class__": __build_class__}, "__name__": module,
                  "str": str, "bool": bool, "int": int, "list": list,
-                 "__forge_same_kind": same_kind}
+                 "__forge_same_kind": same_kind, "__forge_length": checked_length,
+                 "__forge_all_ints": all_ints}
         tree = ast.parse(text)
         modules[module] = scope, tree
         body = []

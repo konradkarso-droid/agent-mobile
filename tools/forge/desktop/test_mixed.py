@@ -1622,13 +1622,13 @@ class SelfCheckTest(unittest.TestCase):
 
     def test_type_predicates_and_constant_limits(self):
         import ast
-        for expression in ("type(x) is int", "type(x) is not bool", "type(x) is str",
+        for expression in ("type(x) is int", "type(x) is not bool", "type(x) is str", "type(x) is list",
                            "type(x) is not type(y)", "-(2**31) <= x < 2**31"):
             tree = ast.parse("def f(x, y): return " + expression)
             mixed_worker.validate_body(tree.body[0], None, {}, {"f"})
             compile(tree, "case.py", "exec")
             self.assertNotIn("type(", ast.unparse(tree))
-        for expression in ("type(x)", "type(1) is int", "x is y", "type(x) is list",
+        for expression in ("type(x)", "type(1) is int", "x is y", "type(x) is tuple",
                            "type(x) is int is type(y)", "type(x+y) is int",
                            "__forge_same_kind(x, y)", "type(x) is type(y, x)",
                            "2**32", "x**2", "2**y", "2**-1", "3**4"):
@@ -1653,3 +1653,143 @@ class SelfCheckTest(unittest.TestCase):
         self.assertEqual([op for _, op in pos[1]], ["is not", "and", "<=", "-", "<"])
         for column, op in pos[1]:
             self.assertTrue(lines[0].startswith(op, column))
+
+
+class LinkedCheckTest(unittest.TestCase):
+    def setUp(self):
+        import linked_check
+        self.linked = linked_check
+        self.expected = [row[2] for row in linked_check.PROBES]
+        self.plan = linked_check.check()["plan"]
+        self.args = dict(stand=Path("unused"), confirm=self.plan)
+
+    def test_only_confirmed_mode_and_unchanged_sources(self):
+        with patch("mixed.checked_boundary") as boundary:
+            self.assertEqual(self.linked.check(**self.args, exercise=True)["status"], "stale")
+            self.assertEqual(self.linked.check(**self.args, allowed=lambda: False)["status"], "revoked")
+            self.assertEqual(self.linked.check(confirm=self.plan)["status"], "blocked")
+            data = self.linked.self_check.snapshot()
+            data["integer_ops.py"] += b"\n"
+            with patch("self_check.snapshot", return_value=data):
+                self.assertEqual(self.linked.check(**self.args)["status"], "stale")
+            boundary.assert_not_called()
+
+    def test_single_clean_probe_does_not_activate_repair(self):
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", return_value=self.expected) as run, \
+                patch("self_check.run_copy") as repair:
+            self.assertEqual(self.linked.check(**self.args), dict(status="matched", probes=len(self.expected)))
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.args[2]["tests"], [row[:2] for row in self.linked.PROBES])
+            repair.assert_not_called()
+
+    def test_review_only_after_same_mismatch_twice_even_in_exercise(self):
+        wrong = [1, *self.expected[1:]]
+        args = dict(stand=Path("unused"), exercise=True, confirm=self.linked.check(exercise=True)["plan"])
+        for replies, status in (([wrong, wrong], "review"), ([wrong, self.expected], "unstable"),
+                                ([wrong, [False, *wrong[1:]]], "unstable"),
+                                ([wrong, dict(status="unsupported")], "unsupported"),
+                                ([dict(status="failed")], "failed")):
+            with self.subTest(status=status), patch("mixed.checked_boundary"), \
+                    patch("mixed.invoke", side_effect=replies) as run, patch("self_check.run_copy") as repair:
+                result = self.linked.check(**args)
+                self.assertEqual(result["status"], status)
+                if status == "review":
+                    self.assertEqual(result["functions"], ["valid_input"])
+                    self.assertEqual(result["failed"], [1])
+                self.assertEqual(run.call_count, len(replies))
+                repair.assert_not_called()
+
+    def test_recheck_respects_revocation_and_source_change(self):
+        original = self.linked.self_check.snapshot()
+        changed = dict(original)
+        changed["integer_ops.py"] += b"\n"
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", return_value=[False] * len(self.expected)) as run:
+            with patch("self_check.snapshot", side_effect=[original, original, changed]):
+                self.assertEqual(self.linked.check(**self.args)["status"], "stale")
+            self.assertEqual(run.call_count, 1)
+            allowed = iter([True, True, True, False])
+            self.assertEqual(self.linked.check(**self.args, allowed=lambda: next(allowed))["status"], "revoked")
+            self.assertEqual(run.call_count, 2)
+
+    def test_failures_only_at_entry_point_lead_to_inner_function(self):
+        import ast
+        original = self.linked.self_check.snapshot()
+        clean = self.linked.fragments(original)
+        public = [row[2] for row in self.linked.PUBLIC]
+        control = [row[2] for row in self.linked.CONTROL]
+        replies = iter([self.expected, [False, False, *public[2:]], public, public, control])
+        seen = []
+
+        def observe(boundary, language, payload, parse):
+            for source in payload["program"].values():
+                tree = ast.parse(source)
+                for fn in tree.body:
+                    if isinstance(fn, ast.FunctionDef):
+                        mixed_worker.validate_body(fn, None, {}, {"valid_input", "scalar", "int32"})
+                compile(tree, "sample.py", "exec")
+            seen.append(payload["program"])
+            return next(replies)
+
+        plan = self.linked.check(exercise=True)
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=observe):
+            report = self.linked.check(stand=Path("unused"), confirm=plan["plan"], exercise=True)
+        self.assertEqual(report["status"], "restored", report)
+        self.assertEqual(report["failed_before"], [1, 2])
+        self.assertEqual(report["chains"], [["valid_input", "int32"]])
+        self.assertEqual(seen[0], clean)
+        self.assertNotEqual(seen[1]["integer_ops.py"], clean["integer_ops.py"])
+        self.assertTrue(all(p["repair_project.py"] == clean["repair_project.py"] for p in seen))
+        self.assertEqual(seen[-3:], [clean] * 3)
+        self.assertEqual(original, self.linked.self_check.snapshot())
+
+    def test_length_and_map_are_restricted(self):
+        import ast
+        for expr in ("len(x.encode('ascii'))", "len(x.real)", "len(f(x))", "x.encode()",
+                     "map(f, x)", "all(x)", "all(map(x, x))", "all(map(f, x, x))",
+                     "all(map(x.f, x))", "all(map(missing, x))", "__forge_length(x, False)",
+                     "__forge_all_ints(f, x)"):
+            with self.subTest(expr=expr), self.assertRaises(ValueError):
+                fn = ast.parse("def check(x): return " + expr).body[0]
+                mixed_worker.validate_body(fn, None, {}, {"check", "f"})
+        for name in ("map", "all", "f", "__forge_all_ints"):
+            with self.assertRaises(ValueError):
+                fn = ast.parse(f"def check(x, {name}): return all(map(f, x))").body[0]
+                mixed_worker.validate_body(fn, None, {}, {"check", "f"})
+        self.assertEqual(mixed_worker.checked_length("ё", True), 2)
+        self.assertEqual(mixed_worker.checked_length("ё", False), 1)
+        self.assertTrue(mixed_worker.all_ints(bool, []))
+        self.assertFalse(mixed_worker.all_ints(bool, [0]))
+        for data in ([True], [1] * 65, "12"):
+            with self.assertRaises(ValueError):
+                mixed_worker.all_ints(bool, data)
+        with self.assertRaises(ValueError):
+            mixed_worker.all_ints(int, [1])
+
+    def test_unknown_predicate_and_cycle_are_not_hidden(self):
+        for name in ("unknown", "check"):
+            src = f"def check(x): return all(map({name}, x))".encode()
+            with self.assertRaises(ValueError):
+                self.linked.repair.analyze("python", {"sample.py": src}, [])
+
+    def test_bad_scalar_does_not_judge_its_own_answers(self):
+        def observe(boundary, language, payload, parse):
+            return parse(b"ready\n" + json.dumps([1, *self.expected[1:]]).encode())
+
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=observe), \
+                patch("repair_project.scalar", side_effect=AssertionError):
+            result = self.linked.check(**self.args)
+        self.assertEqual(result, dict(status="review", failed=[1], functions=["valid_input"]))
+
+    def test_first_single_edit_is_independent_of_example_order_here(self):
+        from itertools import permutations
+        repair = self.linked.repair
+        files = self.linked.fragments(self.linked.self_check.snapshot())
+        files["integer_ops.py"] = files["integer_ops.py"].replace(" is int ", " is not int ")
+        sources = {k: v.encode() for k, v in files.items()}
+        functions, paths = repair.analyze("python", sources, self.linked.PUBLIC)
+        repair.focus("python", sources, functions, paths, {0, 1})
+        for order in permutations(range(len(paths))):
+            failed = {order.index(0), order.index(1)}
+            moves = repair.candidates(functions, [paths[i] for i in order], failed, set())
+            edit = next(moves)[1]
+            self.assertEqual((edit["function"], edit["old"], edit["new"]), ("int32", "is not", "is"))

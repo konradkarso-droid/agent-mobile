@@ -498,6 +498,34 @@ class ProjectMirrorTest(unittest.TestCase):
 
 
 class SelfCheckTest(unittest.TestCase):
+    def test_linked_check_and_repair_in_sandbox(self):
+        import linked_check
+        import self_check
+        stand = Path(os.environ["FORGE_STAND"])
+        before = self_check.snapshot()
+        plan = linked_check.check(exercise=True)
+        report = linked_check.check(stand=stand, confirm=plan["plan"], exercise=True)
+        self.assertEqual("restored", report["status"], report)
+        self.assertEqual([1, 2], report["failed_before"])
+        self.assertEqual([["valid_input", "int32"]], report["chains"])
+        self.assertEqual(["int32", "scalar", "valid_input"], report["restored"])
+        self.assertTrue(report["unchanged"])
+        self.assertEqual(before, self_check.snapshot())
+        print("F33 linked", report["chains"], "trials", report["trials"], flush=True)
+
+    def test_existing_mismatch_stops_exercise_in_sandbox(self):
+        import linked_check
+        import self_check
+        # Заменён только снимок для чтения. Оба ответа даёт настоящий стенд.
+        data = self_check.snapshot()
+        data["integer_ops.py"] = data["integer_ops.py"].replace(b"<= x <", b"< x <", 1)
+        with patch("self_check.snapshot", return_value=data):
+            plan = linked_check.check(exercise=True)
+            report = linked_check.check(stand=Path(os.environ["FORGE_STAND"]),
+                                        confirm=plan["plan"], exercise=True)
+        self.assertEqual(dict(status="review", failed=[1], functions=["valid_input"]), report)
+        print("F33 linked review", report["failed"], flush=True)
+
     def test_repair_own_functions_in_sandbox(self):
         import self_check
         before = self_check.snapshot()

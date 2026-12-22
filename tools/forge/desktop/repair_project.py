@@ -778,12 +778,14 @@ def edited(original, changes):
     return result
 
 
-def answers(raw, count):
+def answers(raw, count, *, validator=None):
+    if validator is None:
+        validator = scalar
     lines = raw.splitlines()
     if len(raw) > 400000 or len(lines) != 2 or lines[0] != b"ready":
         raise ValueError("Неполный ответ Sandbox")
     values = json.loads(lines[1].decode("ascii"))
-    if type(values) is not list or len(values) != count or not all(map(scalar, values)):
+    if type(values) is not list or len(values) != count or not all(map(validator, values)):
         raise ValueError("Повреждённый результат")
     return values
 
