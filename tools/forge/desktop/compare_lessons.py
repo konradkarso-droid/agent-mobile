@@ -26,7 +26,8 @@ def run(root, stand, name, cases, role, kind="pair", *, self_correct=True):
     return run_project(root, stand, name, files, examples[:-1], examples[-1:], role, self_correct=self_correct)
 
 
-def run_project(root, stand, name, files, public, control, role, *, reference=None, self_correct=True):
+def run_project(root, stand, name, files, public, control, role, *, reference=None, self_correct=True,
+                language="python", group=None):
     # Разные каталоги исключают срабатывание точной местной памяти.
     folder = name + "_" + (role or "plain")
     src = root / folder
@@ -36,11 +37,11 @@ def run_project(root, stand, name, files, public, control, role, *, reference=No
     for path, code in files.items():
         (src / path).write_text(code, encoding="utf-8")
     args = src / "project.json", root / "tests.json", root / "controls.json"
-    manifest = dict(project=name, languages=["python"], files=list(files))
+    manifest = dict(project=name, languages=[language], files=list(files))
     for path, data in zip(args, (manifest, public, control)):
         path.write_text(json.dumps(data))
     original = {p: p.read_bytes() for p in [*src.iterdir(), *args[1:]]}
-    options = {role: root.name} if role else {}
+    options = {role: root.name if group is None else group} if role else {}
     options["self_correct"] = self_correct
     plan = repair_project.repair(*args, **options)
     report = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out, **options)

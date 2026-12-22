@@ -2601,6 +2601,111 @@ class LessonAuditTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class TransferAuditTest(unittest.TestCase):
+    def test_isolated_refutation_and_independent_control(self):
+        import compare_lessons
+        import transfer_audit as audit
+        cases = dict(audit.targets("python"))
+        for key in ("files", "public"):
+            self.assertEqual(cases["area_plus"][key], cases["scale"][key])
+        self.assertNotEqual(cases["area_plus"]["control"], cases["scale"]["control"])
+        self.assertEqual(cases["scale"]["control"], cases["scale_example"]["control"])
+        self.assertEqual(cases["scale"]["public"], cases["scale_example"]["public"][:-1])
+
+        def invoke(boundary, language, payload, parse):
+            files = payload["program"]
+            mapped = {"amounts.py": files["units.py"], "app.py": files["order.py"]}
+            return compare_lessons.simulate(boundary, language, dict(payload, program=mapped), parse)
+
+        def measure(keys):
+            selected = [(key, cases[key]) for key in keys]
+            with patch.object(audit, "targets", return_value=selected), patch("mixed.checked_boundary"), \
+                    patch("mixed.invoke", invoke):
+                return audit.audit(stand, "python")
+
+        with tempfile.TemporaryDirectory() as work:
+            stand = Path(work)
+            home = stand / ".stand"
+            home.mkdir()
+            memory = home / "forge-pairs-v1.json"
+            memory.write_bytes(b"untouched")
+            keys = ["area_plus", "scale", "invoice", "direct", "scale_example"]
+            report = measure(keys)
+            reversed_order = measure(["scale", "invoice", "direct", "scale_example", "area_plus"])
+            self.assertEqual([memory], list(home.iterdir()))
+            self.assertEqual(b"untouched", memory.read_bytes())
+        pairs = report["pairs"]
+        for key in keys:
+            for field in ("status", "trials", "outcome", "open_match", "refuted"):
+                self.assertEqual(pairs[key][field], reversed_order["pairs"][key][field])
+        self.assertEqual(pairs["area_plus"]["first"], "plain")
+        self.assertEqual(pairs["scale"]["first"], "consult")
+        self.assertEqual(pairs["invoice"]["trials"], [4,3])
+        self.assertEqual(pairs["direct"]["status"], ["needs_example"] * 2)
+        self.assertEqual(pairs["scale_example"]["outcome"], "same")
+        self.assertIsNone(pairs["scale_example"]["open_match"])
+        self.assertEqual(report["setup"]["trials"], 8)
+        self.assertNotIn("lesson_id", json.dumps(report))
+
+        for name in ("area_plus", "scale"):
+            self.assertEqual(pairs[name]["status"], ["needs_example"] * 2)
+            self.assertFalse(pairs[name]["refuted"])
+            for reviews in pairs[name]["corrections"]:
+                self.assertEqual(reviews[0]["question"], dict(function="drawing", inputs=[12,3,13],
+                                                              predicted_single=52, predicted_pair=49))
+        before, after = (report["cascade"][key] for key in ("without_review", "with_review"))
+        self.assertEqual(before["trials"], [3,4])
+        self.assertEqual(after["trials"], [4,3])
+        self.assertTrue(before["changed"])
+        self.assertFalse(after["changed"])
+        self.assertEqual((before["next_decision"], after["next_decision"]), ("refuted", "supported"))
+
+    def test_local_result_requires_one_unchanged_binding(self):
+        import self_correction as sc
+        py = "def draw(a,b,c):\n    value = area(c,a)\n    return value - b"
+        self.assertEqual(sc.python_roles(py.encode(), "draw", "area"), [2,0,1])
+        for bad in (py.replace("value - b", "a - b"), py.replace("value", "c"),
+                    py.replace("value =", "value = t ="), py.replace("area(c,a)", "area(c,a) + 1"),
+                    py.replace("return", "value = a\n    return"), py.replace("area(c,a)", "area(c+1,a)")):
+            self.assertIsNone(sc.python_roles(bad.encode(), "draw", "area"))
+        kt = "fun draw(a:Int,b:Int,c:Int):Int { val value = area(c,a); return value - b }"
+        variants = [kt, kt.replace("value - b", "a - b"), kt.replace("value", "c"),
+                    kt.replace("val ", "var "), kt.replace("area(c,a)", "area(c,a) + 1"),
+                    kt.replace("return", "val t = a; return"), kt.replace("area(c,a)", "area(c+1,a)")]
+        files = {f"Draw{i}.kt": code.encode() for i, code in enumerate(variants)}
+        inspected = project.inspect_language("kotlin", files, trace="--repair")
+        for i, path in enumerate(files):
+            sites = inspected[path]["functions"][0]["sites"]
+            minus, = [s for s in sites if s.get("op") == "-"]
+            self.assertEqual(minus.get("roles"), [2,0,1] if i == 0 else None, path)
+
+    def test_only_matching_verified_copies_count_as_savings(self):
+        import transfer_audit
+        import lesson_audit
+        ok = dict(status="verified", result="one", trials=3)
+        lost = dict(status="control_failed", trials=2)
+        rows = [(ok, dict(ok, trials=2)), (ok, lost), (lost, ok), (lost, lost), (ok, dict(ok, result="two"))]
+        pairs = {i: dict(lesson_audit.comparison(*row), elapsed_ms=[10, 11]) for i, row in enumerate(rows)}
+        totals = transfer_audit.summary(pairs)
+        self.assertEqual(totals["issued"], [3,3])
+        self.assertEqual(totals["outcomes"], dict(same=1, gained=1, lost=1, stopped=1, different=1))
+        self.assertEqual(totals["same_trials"], [3,2])
+        self.assertEqual(totals["same_ms"], [10,11])
+        self.assertEqual(totals["elapsed_ms"], [50,55])
+
+    def test_infrastructure_fault_does_not_score_as_loss(self):
+        import transfer_audit
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary", return_value=None), \
+                patch("mixed.invoke") as invoke:
+            with self.assertRaisesRegex(RuntimeError, "blocked"):
+                transfer_audit.audit(Path(work), "python")
+            invoke.assert_not_called()
+        for status in ("timeout", "incomplete", "stale", "failed", "revoked"):
+            with patch("compare_lessons.run_project", return_value=dict(status=status, trials=1)):
+                with self.assertRaisesRegex(RuntimeError, status):
+                    transfer_audit.run(Path("."), "kotlin", {"name":"demo"}, "consult")
+
+
 class LinkedCheckTest(unittest.TestCase):
     def setUp(self):
         import linked_check

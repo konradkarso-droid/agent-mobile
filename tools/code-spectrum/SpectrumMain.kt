@@ -257,15 +257,30 @@ private fun parameterLabels(fn: KtNamedFunction): String {
 // двум аргументам прямого вызова и правому операнду вычитания. Сохраняем
 // повторы, иначе изменение одного входа можно принять за независимый шаг.
 private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String {
-    if (fn.parent !is KtFile || fn.receiverTypeReference != null || fn.hasBlockBody() ||
+    if (fn.parent !is KtFile || fn.receiverTypeReference != null ||
         fn.typeReference?.text != "Int" ||
-        fn.valueParameters.any { it.typeReference?.text != "Int" || it.isVarArg || it.hasDefaultValue() } ||
-        unwrapped(fn.bodyExpression) !== body) return ""
+        fn.valueParameters.any { it.typeReference?.text != "Int" || it.isVarArg || it.hasDefaultValue() }) return ""
     val names = fn.valueParameters.map { it.name ?: return "" }
     if (body.operationToken != KtTokens.MINUS || names.size != 3 || names.distinct().size != 3) return ""
-    val call = unwrapped(body.left) as? KtCallExpression ?: return ""
+    val call = if (!fn.hasBlockBody()) {
+        if (unwrapped(fn.bodyExpression) !== body) return ""
+        unwrapped(body.left) as? KtCallExpression ?: return ""
+    } else {
+        // Идём от возвращаемого значения к единственному источнику.
+        // Перезапись, затенение входа и промежуточный расчёт меняют смысл.
+        val statements = fn.bodyBlockExpression?.statements ?: return ""
+        if (statements.size != 2) return ""
+        val local = statements.first() as? KtProperty ?: return ""
+        val result = statements.last() as? KtReturnExpression ?: return ""
+        val ref = unwrapped(body.left) as? KtNameReferenceExpression ?: return ""
+        if (unwrapped(result.returnedExpression) !== body || local.isVar ||
+            local.hasDelegate() || local.modifierList != null || local.accessors.isNotEmpty() ||
+            local.typeReference?.text?.let { it != "Int" } == true || local.name in names ||
+            local.name != ref.getReferencedName()) return ""
+        unwrapped(local.initializer) as? KtCallExpression ?: return ""
+    }
     val args = call.valueArguments
-    if (call.calledName() == null || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
+    if (call.calledName() == null || call.calledName() in names || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
         args.any { it.getSpreadElement() != null }) return ""
     // Читаем снаружи внутрь. Правый операнд бывает цепочкой из двух
     // вызовов или вызовом с последующей операцией над целой константой.
