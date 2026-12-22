@@ -317,11 +317,60 @@ def parse_sites(raw):
     return sites
 
 
-def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None):
-    """Ветка вызовов либо уточнение по адресу на той же редакции. Без запуска."""
+def declaration_key(revision, address, ordinal):
+    """Как PersonKey, имя само по себе не задаёт личность. Ключ действует в одной редакции."""
+    # Даже две перегрузки в одной строке одного файла получают разные координаты.
+    data = json.dumps([revision, address, ordinal], sort_keys=True).encode()
+    return hashlib.sha256(data).hexdigest()
+
+
+def function_cloud(result, root, fn, by_name, files):
+    """Как Clouds, собираем по запросу и сохраняем, от кого пришло каждое упоминание."""
+    language = root["language"]
+    partial = any(files[row["path"]] == language for row in result["incomplete"])
+    incoming, outgoing = [], []
+    limited = False
+    for (lang, _), group in by_name.items():
+        if lang != language:
+            continue
+        for origin, body in group:
+            own = origin == root
+            sites = body["sites"]
+            if len(sites) > 64:
+                limited = True
+            for slot, site in enumerate(sites[:64], 1):
+                # Своё место вызова видно всегда. Чужое упоминание засчитываем
+                # только как гипотезу и лишь при одном адресате в разобранном языке.
+                direct = site["kind"] == "call"
+                if not own and (not direct or site["name"] != root["name"]):
+                    continue
+                matches = by_name.get((lang, site["name"]), []) if direct else []
+                edge = dict(origin=origin, slot=slot, site=site, resolution="unknown")
+                if len(matches) > 1:
+                    edge.update(resolution="ambiguous")
+                elif matches and partial:
+                    edge.update(resolution="incomplete")
+                elif matches:
+                    target = matches[0][0]
+                    edge.update(resolution="possible", target=target)
+                    if target == root:
+                        if len(incoming) < 32:
+                            incoming.append(edge)
+                        else:
+                            limited = True
+                if own:
+                    outgoing.append(edge)
+    return dict(result, status="located", function=root, parameters=fn["parameters"],
+                signature=fn["signature"], outgoing=outgoing, incoming=incoming, limited=limited)
+
+
+def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None, cloud=False, key=None):
+    """Ветка вызовов, отдельное объявление или его облако в одной редакции. Без запуска."""
     detail = path is not None
     if detail != (line is not None) or (detail and not revision):
         raise ValueError("Для уточнения нужны путь, строка и редакция")
+    if key is not None and (not cloud or not revision):
+        raise ValueError("Ключ требует облака и редакции")
     snapshot = read_snapshot(manifest)
     project, files, sources, _ = snapshot
     current = describe(project, files, sources)[1]
@@ -329,32 +378,40 @@ def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None
         return dict(status="stale")
     if detail and path not in files:
         raise ValueError("Файл вне снимка")
-    result = dict(revision=current, executed=False, level="detail" if detail else "branch")
+    result = dict(revision=current, executed=False, level="cloud" if cloud else "detail" if detail else "branch")
+    trace = "--graph" if cloud else "--detail" if detail else "--trace"
     by_name = {}
     incomplete = []
     for lang in sorted(set(files.values())):
         if language is not None and lang != language:
             continue
-        group = {p: sources[p] for p in files if files[p] == lang and (not detail or p == path)}
+        group = {p: sources[p] for p in files if files[p] == lang and (cloud or not detail or p == path)}
         if not group:
             continue
-        rows = inspect_language(lang, group, trace="--detail" if detail else "--trace")
+        rows = inspect_language(lang, group, trace=trace)
         for p, row in rows.items():
             if row["status"] != "parsed":
                 incomplete.append(dict(path=p, status=row["status"]))
                 continue
-            for fn in row["functions"]:
+            for ordinal, fn in enumerate(row["functions"], 1):
                 address = dict(language=lang, path=p, line=fn["line"], name=fn["name"])
+                if cloud:
+                    address["key"] = declaration_key(current, address, ordinal)
                 by_name.setdefault((lang, fn["name"]), []).append((address, fn))
     if snapshot != read_snapshot(manifest):
         return dict(status="stale")
-    roots = [item for (_, name), group in by_name.items() if name == symbol for item in group
-             if not detail or item[0]["line"] == line]
+    roots = [(addr, fn) for (_, name), group in by_name.items()
+             if name == symbol or (cloud and name.rsplit(".", 1)[-1] == symbol)
+             for addr, fn in group
+             if (not detail or (addr["path"] == path and addr["line"] == line))
+             and (key is None or addr["key"] == key)]
     result.update(incomplete=incomplete)
     if len(roots) != 1:
         return dict(result, status="ambiguous" if roots else "unknown",
                     matches=[addr for addr, _ in roots[:12]], limited=len(roots) > 12)
     root, fn = roots[0]
+    if cloud:
+        return function_cloud(result, root, fn, by_name, files)
     if detail:
         return dict(result, status="located", function=root, parameters=fn["parameters"],
                     signature=fn["signature"], sites=fn["sites"][:64], limited=len(fn["sites"]) > 64)
@@ -397,14 +454,16 @@ def main():
     parser.add_argument("--path")
     parser.add_argument("--line", type=int)
     parser.add_argument("--revision")
+    parser.add_argument("--cloud", action="store_true", help="Связи одного объявления внутри снимка")
+    parser.add_argument("--key", help="Ключ объявления из облака той же редакции")
     args = parser.parse_args()
-    if args.branch and args.contract or not args.branch and any(
-            x is not None for x in (args.language, args.path, args.line, args.revision)):
+    if args.branch and args.contract or not args.branch and (args.cloud or any(
+            x is not None for x in (args.language, args.path, args.line, args.revision, args.key))):
         parser.error("Ветка требует --branch и разбирается отдельно от --contract")
     try:
         if args.branch:
             report = zoom(args.manifest, args.branch, language=args.language,
-                          path=args.path, line=args.line, revision=args.revision)
+                          path=args.path, line=args.line, revision=args.revision, cloud=args.cloud, key=args.key)
         else:
             report = inspect_project(args.manifest, args.contract)
     except (OSError, ValueError, RecursionError) as e:

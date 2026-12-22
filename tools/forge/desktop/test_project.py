@@ -152,6 +152,97 @@ def part(x: str) -> str:
             self.assertEqual({"status": "stale"}, project.zoom(self.manifest, "part", path="A.kt",
                                                              line=6, revision=report["revision"]))
 
+    def test_cloud_distinguishes_owners_languages_and_returns_to_each_call(self):
+        self.py.write_text("""raise RuntimeError('не запускать')
+class Book:
+    def save(self): store()
+class Photo:
+    def save(self): compress()
+def twice(): Book().save(); Book().save()
+def once(): Photo().save()
+def another(): Book().save()
+def unknown(obj): obj.save()
+""")
+        self.kt.write_text("""class Book { fun save() = store() }
+class Photo { fun save() = compress() }
+fun once() = Photo().save()
+fun another() = Book().save()
+""")
+        self.manifest.write_text(json.dumps(self.config))
+        report = project.zoom(self.manifest, "save", cloud=True)
+        self.assertEqual("ambiguous", report["status"])
+        keys = {(a["language"], a["name"]): a["key"] for a in report["matches"]}
+        self.assertEqual(4, len(set(keys.values())))
+        self.assertNotIn("incoming", report)
+        rev = report["revision"]
+        for lang in ("python", "kotlin"):
+            with self.subTest(lang=lang):
+                book = project.zoom(self.manifest, "save", cloud=True, language=lang,
+                                    revision=rev, key=keys[lang, "Book.save"])
+                self.assertFalse(book["executed"])
+                self.assertEqual(["store"], [e["site"]["name"] for e in book["outgoing"]])
+                origins = [e["origin"]["name"] for e in book["incoming"]]
+                self.assertEqual((["twice", "twice"] if lang == "python" else []) + ["another"], origins)
+                for edge in book["incoming"]:
+                    self.assertEqual("possible", edge["resolution"])
+                    self.assertEqual(book["function"], edge["target"])
+                    self.assertEqual(lang, edge["origin"]["language"])
+                if lang == "python":
+                    first, second = book["incoming"][:2]
+                    self.assertEqual(first["site"], second["site"])
+                    self.assertNotEqual(first["slot"], second["slot"])
+                    caller = project.zoom(self.manifest, "twice", cloud=True, revision=rev,
+                                          key=second["origin"]["key"], language=lang)
+                    self.assertEqual(second, caller["outgoing"][second["slot"] - 1])
+        self.assertEqual("unknown", project.zoom(self.manifest, "Photo.save", cloud=True, revision=rev,
+                                                key=keys["python", "Book.save"], language="python")["status"])
+
+    def test_cloud_does_not_assign_ambiguous_or_incomplete_mentions(self):
+        self.py.write_text("def save(): a()\ndef caller(): save()\n")
+        other = self.root / "C.py"
+        other.write_text("def save(): b()\n")
+        self.manifest.write_text(json.dumps(dict(self.config, languages=["python"], files=["B.py", "C.py"])))
+        def cloud(name, **kwargs):
+            return project.zoom(self.manifest, name, cloud=True, **kwargs)
+        report = cloud("save")
+        rev = report["revision"]
+        self.assertEqual("ambiguous", cloud("caller")["outgoing"][0]["resolution"])
+        for addr, expected in zip(report["matches"], ["a", "b"], strict=True):
+            view = cloud("save", revision=rev, path=addr["path"], line=addr["line"])
+            self.assertEqual(addr, view["function"])
+            self.assertEqual([], view["incoming"])
+            self.assertEqual(expected, view["outgoing"][0]["site"]["name"])
+        key = report["matches"][0]["key"]
+        with self.assertRaises(ValueError):
+            cloud("save", key=key)
+        other.write_text("def bad(:")
+        with patch("project.inspect_language", side_effect=AssertionError):
+            self.assertEqual({"status": "stale"}, cloud("save", revision=rev, key=key))
+        new = cloud("save")
+        self.assertNotEqual(key, new["function"]["key"])
+        self.assertEqual("unknown", cloud("save", revision=new["revision"], key=key)["status"])
+        self.assertEqual([], new["incoming"])
+        self.assertEqual("incomplete", cloud("caller")["outgoing"][0]["resolution"])
+        self.assertEqual(["C.py"], [r["path"] for r in new["incomplete"]])
+
+    def test_cloud_bounds_and_same_line_overloads(self):
+        self.kt.write_text("fun f(x: Int) = x; fun f(x: String) = x\nfun test() = f(1)")
+        self.manifest.write_text(json.dumps(dict(self.config, languages=["kotlin"], files=["A.kt"])))
+        report = project.zoom(self.manifest, "f", cloud=True)
+        left, right = report["matches"]
+        self.assertEqual(left["line"], right["line"])
+        self.assertNotEqual(left["key"], right["key"])
+        view = project.zoom(self.manifest, "f", cloud=True, key=right["key"], revision=report["revision"])
+        self.assertEqual(right, view["function"])
+        self.assertEqual([], view["incoming"])
+        self.py.write_text("def f(): f()\ndef g():\n" + "    f()\n" * 100)
+        self.manifest.write_text(json.dumps(dict(self.config, languages=["python"], files=["B.py"])))
+        report = project.zoom(self.manifest, "f", cloud=True)
+        self.assertTrue(report["limited"])
+        self.assertEqual(32, len(report["incoming"]))
+        self.assertEqual(report["outgoing"][0], report["incoming"][0])
+        self.assertEqual(64, len(project.zoom(self.manifest, "g", cloud=True)["outgoing"]))
+
     def test_zoom_cycles_unknown_members_homonyms_and_limits(self):
         self.py.write_text("def a(): b(); other.a(); dup()\ndef b(): a()\ndef dup(): pass\ndef dup(): pass")
         self.manifest.write_text(json.dumps(dict(self.config, languages=["python"], files=["B.py"])))
