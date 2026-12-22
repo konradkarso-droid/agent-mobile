@@ -1,6 +1,7 @@
 """L01/F29. Сборка небольшого консольного расчёта по открытым примерам."""
 
 from collections import Counter
+from dataclasses import dataclass
 from functools import lru_cache
 import io
 from itertools import combinations, permutations, product
@@ -14,9 +15,11 @@ import mixed
 import project
 
 
-# Объявленные границы. В дереве до четырёх листьев, каждый вход ровно один раз.
+# Объявленные границы. До четырёх листьев, каждый вход не более одного раза.
 # При |x| <= 100 даже произведение всех четырёх помещается в Int.
 OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul}
+COMPARE = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+GAPS = {-1: "below", 0: "equal", 1: "above"}
 LIMIT = 100
 LANGUAGES = ("python", "kotlin")
 
@@ -27,7 +30,8 @@ def valid_args(values, size):
 
 
 def validate(job, answers):
-    if (set(job) != {"mode", "project", "inputs", "output", "examples", "control"}
+    if (type(job.get("conditional", False)) is not bool
+            or set(job) - {"conditional"} != {"mode", "project", "inputs", "output", "examples", "control"}
             or job["output"] != "integer" or type(job["project"]) is not str
             or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", job["project"])):
         raise ValueError("Нужен заказ целочисленной программы")
@@ -47,7 +51,27 @@ def validate(job, answers):
             seen.add(tuple(row[0]))
 
 
+@dataclass(frozen=True)
+class Branch:
+    base: int | tuple
+    threshold: int
+    adjustment: int
+    op: str
+    comparison: str
+
+    def select(self, args):
+        if COMPARE[self.comparison](value(self.base, args), args[self.threshold]):
+            return self.op, self.base, self.adjustment
+        return self.base
+
+    def informative(self, args):
+        base = value(self.base, args)
+        return OPS[self.op](base, args[self.adjustment]) != base
+
+
 def value(tree, args):
+    if isinstance(tree, Branch):
+        tree = tree.select(args)
     if type(tree) is int:
         return args[tree]
     op, left, right = tree
@@ -55,7 +79,7 @@ def value(tree, args):
 
 
 @lru_cache(maxsize=2)
-def rules(size):
+def arithmetic_parts(size):
     # Доска от входа строит подвыражения из непересекающихся наборов.
     # У каждого многочлена степень по каждой переменной не выше единицы.
     # Значения на всех вершинах 0/1 однозначно задают такой многочлен.
@@ -73,12 +97,30 @@ def rules(size):
                         for right, b in parts[keys.difference(first)].items():
                             for op, fn in OPS.items():
                                 options.setdefault(tuple(map(fn, left, right)), (op, a, b))
-    return tuple(parts[frozenset(range(size))].values())
+    return {keys: tuple(options.values()) for keys, options in parts.items()}
+
+
+@lru_cache(maxsize=4)
+def rules(size, conditional=False):
+    parts = arithmetic_parts(size)
+    indices = frozenset(range(size))
+    if not conditional:
+        return parts[indices]
+    # Оба исхода развилки сами по себе остаются кандидатами. Вершины
+    # 0/1 различают многочлены, но склеивать по ним условия нельзя.
+    plain = tuple(t for group in parts.values() for t in group)
+    branches = (Branch(base, limit, change, op, cmp)
+                for limit, change in permutations(range(size), 2)
+                for base in parts[indices - {limit, change}]
+                for op in OPS for cmp in COMPARE)
+    return plain + tuple(branches)
 
 
 def fits(tree, args, goal):
     # Встречная проверка от цели к первому входу. Умножение на ноль
     # снимает ограничение с другой стороны только при нулевой цели.
+    if isinstance(tree, Branch):
+        tree = tree.select(args)
     while type(tree) is not int:
         op, tree, right = tree
         known = value(right, args)
@@ -95,27 +137,61 @@ def fits(tree, args, goal):
     return args[tree] == goal
 
 
-def infer(size, examples):
-    matches = [t for t in rules(size) if all(fits(t, x, y) for x, y in examples)]
+def nearby(tree, size, examples, gap):
+    # Меняем только порог. Нулевая доплата или множитель 1 скроют ошибку.
+    for args in [x for x, _ in examples] + [[2, 3, 5, 7][:size]]:
+        limit = value(tree.base, args) - gap
+        if abs(limit) <= LIMIT and tree.informative(args):
+            probe = list(args)
+            probe[tree.threshold] = limit
+            return tuple(probe)
+    raise ValueError("Нет точки для проверки границы")
+
+
+def witnesses(tree, examples):
+    seen = {}
+    for index, (args, _) in enumerate(examples, 1):
+        gap = value(tree.base, args) - args[tree.threshold]
+        if gap in GAPS and tree.informative(args):
+            seen.setdefault(GAPS[gap], index)
+    return seen
+
+
+def infer(size, examples, conditional=False):
+    matches = [t for t in rules(size, conditional) if all(fits(t, x, y) for x, y in examples)]
     if not matches:
         return dict(status="stopped", reason="no_rule")
     if len(matches) == 1:
-        return matches[0]
+        tree = matches[0]
+        if isinstance(tree, Branch):
+            seen = witnesses(tree, examples)
+            for gap in (0, -1, 1):
+                if GAPS[gap] not in seen:
+                    args = nearby(tree, size, examples, gap)
+                    return dict(status="stopped", reason="needs_example",
+                                question=dict(inputs=list(args), output="integer", variants=1,
+                                              worst=1, purpose="boundary", gap=gap))
+        return tree
     # Сначала минимизируем худший остаток. При равенстве выбираем
     # меньшее число пар, которые ответ всё ещё не сможет различить.
-    probes = [*product((0, 1), repeat=size), *permutations((2, 3, 5, 7)[:size])]
+    probes = {}
+    for tree in matches:
+        if isinstance(tree, Branch):
+            for gap in (0, -1, 1):
+                probes.setdefault(nearby(tree, size, examples, gap), 0)
+    for args in [*product((0, 1), repeat=size), *permutations((2, 3, 5, 7)[:size])]:
+        probes.setdefault(args, 1)
     best = None
-    for args in probes:
+    for args, priority in probes.items():
         groups = Counter(value(t, args) for t in matches)
         if len(groups) > 1:
-            score = max(groups.values()), sum(n*n for n in groups.values()), args
+            score = max(groups.values()), sum(n*n for n in groups.values()), priority, args
             if best is None or score < best:
                 best = score
-    # Разные правила различимы хотя бы на одной вершине.
     if best is None:
-        raise ValueError("Не удалось разделить правила")
+        return dict(status="stopped", reason="indistinguishable")
     return dict(status="stopped", reason="needs_example",
-                question=dict(inputs=list(best[2]), output="integer", variants=len(matches), worst=best[0]))
+                question=dict(inputs=list(best[-1]), output="integer", variants=len(matches), worst=best[0]))
 
 
 def sources(tree, size, language):
@@ -128,20 +204,34 @@ def sources(tree, size, language):
         if type(node) is int:
             return variables[node]
         op, left, right = node
-        a, b = step(left), step(right)
+        return operation(op, step(left), step(right))
+
+    def operation(op, a, b):
         name = {"+": "add", "-": "subtract", "*": "multiply"}[op]
         parts[name] = (f"def {name}(x: int, y: int) -> int: return x {op} y" if python else
                        f"fun {name}(x: Int, y: Int): Int = x {op} y")
         return f"{name}({a}, {b})"
 
-    expression = step(tree)
     params = ", ".join(f"{k}: int" if python else f"{k}: Int" for k in variables)
+    if isinstance(tree, Branch):
+        base = step(tree.base)
+        condition = f"base {tree.comparison} {variables[tree.threshold]}"
+        changed = operation(tree.op, "base", variables[tree.adjustment])
+        body = (f"\n    base = {base}\n    return {changed} if {condition} else base" if python else
+                f" {{\n    val base = {base}\n    return if ({condition}) {changed} else base\n}}")
+    else:
+        expression = step(tree)
+        if not parts:
+            parts["identity"] = ("def identity(x: int) -> int: return x" if python else
+                                 "fun identity(x: Int): Int = x")
+            expression = f"identity({expression})"
+        body = f"\n    return {expression}" if python else f" = {expression}"
+    helpers = "\n".join(parts.values())+"\n"
     if python:
         imports = ", ".join(parts)
-        main = f"from parts import {imports}\n\ndef calculate({params}) -> int:\n    return {expression}\n"
-        return {"parts.py": "\n".join(parts.values())+"\n", "calculation.py": main}
-    return {"Parts.kt": "\n".join(parts.values())+"\n",
-            "Calculation.kt": f"fun calculate({params}): Int = {expression}\n"}
+        main = f"from parts import {imports}\n\ndef calculate({params}) -> int:{body}\n"
+        return {"parts.py": helpers, "calculation.py": main}
+    return {"Parts.kt": helpers, "Calculation.kt": f"fun calculate({params}): Int{body}\n"}
 
 
 def launchers(size):
@@ -170,6 +260,10 @@ if __name__ == "__main__":
 
 
 def formula(tree, labels):
+    if isinstance(tree, Branch):
+        base = formula(tree.base, labels)
+        return (f"если {base} {tree.comparison} {labels[tree.threshold]}, "
+                f"то {base} {tree.op} {labels[tree.adjustment]}, иначе {base}")
     if type(tree) is int:
         return labels[tree]
     op, a, b = tree
@@ -209,7 +303,7 @@ def evaluate(stand, job, answers):
     validate(job, answers)
     examples = job["examples"] + answers
     size = len(job["inputs"])
-    tree = infer(size, examples)
+    tree = infer(size, examples, job.get("conditional", False))
     if isinstance(tree, dict):
         return tree, None
     programs = {lang: sources(tree, size, lang) for lang in LANGUAGES}
@@ -227,4 +321,8 @@ def evaluate(stand, job, answers):
             counts[lang] = sum(int32(v) and v == y for v, (_, y) in zip(result, rows, strict=True))
         if any(counts[lang] != len(rows) for lang in LANGUAGES):
             return dict(status="mismatch", **scores), None
+    if job.get("conditional"):
+        scores["conditional"] = isinstance(tree, Branch)
+        if isinstance(tree, Branch):
+            scores["boundary"] = witnesses(tree, examples)
     return package(job, examples, programs, scores, tree)
