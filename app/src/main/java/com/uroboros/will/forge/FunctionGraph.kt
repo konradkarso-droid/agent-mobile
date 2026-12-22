@@ -79,12 +79,14 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         val sources = node.inputs.joinToString(" и ") { if (it == 0) "вход" else "№$it" }
         "№${node.id} · $sources → ${node.label}"
     }
+    private fun Node.callLine(arguments: List<Int> = inputs): String {
+        val args = arguments.joinToString { if (it == 0) "n" else "v$it" }
+        return "    val v$id = part$id($args)"
+    }
+
     override val entry = buildString {
         appendLine("fun transform(n: Int): Int {")
-        for (node in order) {
-            val args = node.inputs.joinToString { if (it == 0) "n" else "v$it" }
-            appendLine("    val v${node.id} = part${node.id}($args)")
-        }
+        for (node in order) appendLine(node.callLine())
         appendLine("    return v${order.last().id}")
         append("}")
     }
@@ -121,16 +123,39 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         val lines = body.split(newline)
         val expected = code.lines()
         val firstHelper = entry.lines().size + 1
-        val positions = order.indices.map { firstHelper + 2 * it }
-        require(lines.size == expected.size && lines.indices.all { i ->
-            '\r' !in lines[i] && '\n' !in lines[i] && if (i in positions)
-                lines[i].startsWith(expected[i].substringBefore(" = ") + " = ")
-            else lines[i] == expected[i]
+        val helpersAt = order.indices.map { firstHelper + 2 * it }
+        require(lines.size == expected.size) { "Изменена форма файла Кузницы." }
+        // В точной форме F23 можно отличить перестановку двух известных
+        // значений от произвольной перепривязки входов. На одном узле
+        // исправляем либо вызов, либо тело. Две инверсии уже дают верный ответ.
+        val positions = helpersAt.toMutableList()
+        val reversed = mutableSetOf<Int>()
+        for ((i, node) in order.withIndex()) {
+            if (node !is Merge || node.join != Join.DIFFERENCE) continue
+            val call = i + 1
+            val helper = helpersAt[i]
+            if (lines[call] != expected[call] && lines[call] == node.callLine(node.inputs.reversed())) {
+                require(lines[helper] == expected[helper]) { "В одной части изменены и вызов, и выражение." }
+                positions[i] = call
+                reversed += i
+            } else if (lines[helper] == expected[helper].replace("a - b", "b - a")) {
+                reversed += i
+            }
+        }
+        require(lines.indices.all { i ->
+            '\r' !in lines[i] && '\n' !in lines[i] && when {
+                i in helpersAt -> lines[i].startsWith(expected[i].substringBefore(" = ") + " = ")
+                i in positions -> true
+                else -> lines[i] == expected[i]
+            }
         }) { "Изменены связи ветвей, сигнатуры или форма файла Кузницы." }
         val changed = order.indices.filter { lines[positions[it]] != expected[positions[it]] }
         if (changed.isEmpty()) return StagePlan.Repair(this, source, emptyList())
         val old = order.mapIndexed { i, node ->
-            node.verifier(lines[positions[i]].removePrefix("private "))
+            if (i in reversed) {
+                val (left, right) = node.inputs
+                Merge(node.id, right, left, Join.DIFFERENCE).verifier()
+            } else node.verifier(lines[helpersAt[i]].removePrefix("private "))
         }
         val witnesses = IntArray(count)
         val traces = spec.examples.mapIndexed { row, example ->
@@ -147,7 +172,8 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
             val line = positions[i]
             val name = "part${order[i].id}"
             require(witnesses[i] != 0) { "Для $name нет отдельного примера ошибки. Оставлю файл без изменений." }
-            StagePlan.Change(name, witnesses[i], "Функция $name, строка ${line + 1}\n- ${lines[line]}\n+ ${expected[line]}")
+            val diff = "Функция $name, строка ${line + 1}\n- ${lines[line]}\n+ ${expected[line]}"
+            StagePlan.Change(name, witnesses[i], diff, reversedOperands = i in reversed)
         }
         val masked = changed.asReversed().filter { i ->
             // Сначала берём свидетельство доски А. Повторно считаем лишь

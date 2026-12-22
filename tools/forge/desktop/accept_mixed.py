@@ -544,6 +544,33 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
                 print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
+    def test_mirror_operand_order_in_sandbox(self):
+        import repair_project
+        for language, path, source in (
+            ("python", "balance.py", "def balance(total: int, paid: int) -> int: return paid - total\n"
+             "def left(a: int, b: int) -> int: return a - b"),
+            ("kotlin", "Balance.kt", "fun balance(total: Int, paid: Int): Int = paid - total\n"
+             "fun left(a: Int, b: Int): Int = a - b"),
+        ):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                src = root / "src"
+                src.mkdir()
+                (src / path).write_text(source)
+                args = src / "project.json", root / "tests.json", root / "controls.json"
+                args[0].write_text(json.dumps(dict(project="balance", languages=[language], files=[path])))
+                args[1].write_text('[["balance",[11,3],8],["balance",[2,7],-5],["left",[11,3],8],["left",[2,7],-5]]')
+                args[2].write_text('[["balance",[5,8],-3],["balance",[10,10],0]]')
+                plan = repair_project.repair(*args)
+                answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                               confirm=plan["plan"], out=root)
+                self.assertEqual("verified", answer["status"], answer)
+                self.assertEqual(1, answer["trials"])
+                self.assertEqual("left", answer["changes"][0]["mirror"])
+                self.assertEqual(source, (src / path).read_text())
+                with zipfile.ZipFile(root / "result.zip") as z:
+                    self.assertEqual(source.replace("paid - total", "total - paid"), z.read("project/" + path).decode())
+
     def test_nested_joins_in_sandbox(self):
         import repair_project
         with tempfile.TemporaryDirectory() as work:

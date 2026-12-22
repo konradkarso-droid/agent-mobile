@@ -373,6 +373,104 @@ class ProjectRepairTest(unittest.TestCase):
         return [[60, 20], [240, 180], [6, 5], [24000, 8000], [26, 45],
                 self.complete, [96000, 72000], [216000, 32000]]
 
+    def mirror_case(self, peer=True):
+        folder = self.args[0].parent
+        (folder / "amounts.py").write_bytes(
+            b"def balance(total: int, paid: int) -> int:\r\n    return paid - total\r\n")
+        (folder / "app.py").write_text("def left(a: int, b: int) -> int: return a - b")
+        self.args[0].write_text(json.dumps(dict(project="balance", languages=["python"],
+                                               files=["amounts.py", "app.py"])))
+        cases = [["balance", [11, 3], 8], ["balance", [2, 7], -5]]
+        if peer:
+            cases += [["left", [11, 3], 8], ["left", [2, 7], -5]]
+        self.args[1].write_text(json.dumps(cases))
+        self.args[2].write_text('[["balance",[10,10],0],["balance",[5,8],-3]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+
+    def test_passing_peer_moves_reversal_first_and_preserves_original(self):
+        import zipfile
+        self.mirror_case()
+        before = project.read_snapshot(self.args[0])
+        correct = [8, -5, 8, -5]
+        report, run = self.attempt([[-8, 5, 8, -5], correct, correct, [0, -3]], "verified")
+        self.assertEqual(1, report["trials"])
+        self.assertEqual("left", report["changes"][0]["mirror"])
+        self.assertEqual("swap_operands", report["changes"][0]["action"])
+        self.assertEqual(before, project.read_snapshot(self.args[0]))
+        self.assertEqual(4, run.call_count)
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertIn("Порядок подсказала функция left", z.read("repair.txt").decode())
+            for path in ["amounts.py", "app.py"]:
+                original = (self.args[0].parent / path).read_bytes()
+                self.assertEqual(original.replace(b"paid - total", b"total - paid"), z.read("project/"+path))
+
+    def test_no_peer_preserves_ordinary_order(self):
+        self.mirror_case(False)
+        report, run = self.attempt([[-8, 5], [14, 9], [33, 14], [8, -5], [8, -5], [0, -3]], "verified")
+        self.assertEqual(3, report["trials"])
+        self.assertNotIn("mirror", report["changes"][0])
+        self.assertIn("paid + total", run.call_args_list[1].args[2]["program"]["amounts.py"])
+
+    def test_mirror_prediction_can_fail_and_control_cannot_rescue_it(self):
+        self.mirror_case()
+        original = [-8, 5, 8, -5]
+        correct = [8, -5, 8, -5]
+        self.attempt([original, correct, correct, [0, 3]], "control_failed")
+        self.attempt([original, [8, 5, 8, -5], original, original], "no_progress")
+        self.attempt([original, [8, -5, 0, -5], original, original], "no_progress")
+        with patch("repair_project.TRIALS", 0):
+            self.attempt([original], "limit")
+
+    def test_mirror_needs_two_distinguishing_inputs_and_exact_shape(self):
+        import operand_mirror
+        import repair_project
+        self.mirror_case()
+        _, _, original, _, public, _, _ = repair_project.read(*self.args)
+        functions, paths = repair_project.analyze("python", original, public)
+        repair_project.focus("python", original, functions, paths, {0, 1})
+
+        def propose(rows=public, failed={0, 1}, values=(-8, 5, 8, -5)):
+            return list(operand_mirror.proposals("python", original, functions, rows, failed, values, set()))
+        self.assertFalse(propose(failed={0}))
+        self.assertNotIn("mirror", propose(values=(-8, 5, True, -5))[0][1])
+        self.assertFalse(propose(values=(-8, 0, 8, -5)))
+        self.assertNotIn("mirror", propose(failed={0, 1, 2})[0][1])
+        self.assertNotIn("mirror", propose(rows=public[:3])[0][1])
+        for invalid in [b"paid - paid", b"paid - total + 1", b"paid - total # text", b"call(paid) - total"]:
+            original["amounts.py"] = b"def balance(total: int, paid: int) -> int:\n    return " + invalid
+            self.assertFalse(propose())
+
+    def test_kotlin_mirror_uses_parameter_roles_and_real_operator_position(self):
+        import operand_mirror
+        import repair_project
+        source = ("fun quotient(total: Int, count: Int): Int = count / total\n"
+                  "fun ratio(x: Int, y: Int): Int = x / y\n")
+        original = {"Ratio.kt": source.encode()}
+        cases = [["quotient", [-7, 2], -3], ["quotient", [12, 4], 3],
+                 ["ratio", [-7, 2], -3], ["ratio", [12, 4], 3]]
+        functions, paths = repair_project.analyze("kotlin", original, cases)
+        failed = {0, 1}
+        repair_project.focus("kotlin", original, functions, paths, failed)
+        def proposals(used):
+            return list(operand_mirror.proposals("kotlin", original, functions, cases, failed, [0, 0, -3, 3], used))
+        (key, change), = proposals(set())
+        self.assertEqual("ratio", change["mirror"])
+        self.assertEqual(source.replace("count / total", "total / count").encode(),
+                         repair_project.edited(original, [change])["Ratio.kt"])
+        self.assertFalse(proposals({key}))
+        cases[0] = ["quotient", [-7, 0], -3]
+        self.assertFalse(proposals(set()))
+
+    def test_reversal_respects_integer_semantics(self):
+        import operand_mirror
+        value = operand_mirror.value
+        self.assertEqual(-1, value("kotlin", "/", -3, 2))
+        self.assertEqual(-2, value("python", "//", -3, 2))
+        self.assertEqual(-1, value("kotlin", "%", -3, 2))
+        self.assertEqual(1, value("python", "%", -3, 2))
+        self.assertIsNone(value("kotlin", "/", 2, 0))
+        self.assertEqual(-2147483648, value("kotlin", "-", 2147483647, -1))
+
     def nested(self):
         args = self.args
         code = ("def left(a: int, b: int) -> int: return a // b\n"
