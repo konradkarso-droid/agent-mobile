@@ -6,7 +6,11 @@ import java.io.File
 fun main() {
     var cert: String? = null
     for ((name, detail) in listOf("diagram" to "с диаграммой", "simple" to "без диаграмм")) {
-        val plan = ApplicationPlan.design("Сделай приложение для Android для учёта расходов $detail без интернета")
+        val goal = "Сделай мне программу"
+        check(ApplicationPlan.needsPurpose(goal))
+        val order = "$goal Для учёта расходов на Android $detail без интернета"
+        check(!ApplicationPlan.needsPurpose(order))
+        val plan = ApplicationPlan.design(order)
         val item = requireNotNull(ExpenseProject.from(plan))
         check(item.chart == (name == "diagram"))
         val req = ExpenseApk.request(item, cert) { File("app/src/main/assets", it).readText() }

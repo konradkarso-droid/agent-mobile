@@ -33,6 +33,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
                              val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
                              val question: StagePlan.Question? = null, val application: Boolean = false)
 
+    private val purpose = Regex("""^(учет|учёт|учитывать|записывать|считать|вести|хранить|показывать|на телефоне|на android|на компьютере)\s+""")
     private var draft: Draft? = null
     val active get() = draft != null
 
@@ -226,6 +227,11 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     // Вопрос о примере живёт столько же, сколько диалог. Проект не наследует
     // выбранный для ремонта файл и никогда не создаёт исполняемый заказ.
     private fun project(goal: String, example: String? = null): Reply {
+        if (example == null && ApplicationPlan.needsPurpose(goal)) {
+            draft = Draft(goal, null, application = true)
+            return Reply("Что должна делать программа и где ты хочешь её запускать? " +
+                "Например, для учёта расходов на телефоне без интернета.")
+        }
         val plan = ApplicationPlan.design(goal, example)
         draft = if (plan.proposed == null && example == null) Draft(goal, null, application = true) else null
         val project = ExpenseProject.from(plan)
@@ -250,7 +256,9 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             if (projectTurn != ProjectTurn.DETAIL || previous.goal.length + phrase.length + 1 > 1600)
                 return null
             return when {
-                folded.startsWith("для ") || folded.startsWith("чтобы ") -> project(previous.goal + " " + phrase)
+                folded.startsWith("для ") || folded.startsWith("чтобы ") ||
+                    (ApplicationPlan.needsPurpose(previous.goal) && purpose.containsMatchIn(folded)) ->
+                    project(previous.goal + " " + phrase)
                 folded.startsWith("например") || folded.startsWith("если ") || "→" in phrase || "->" in phrase ->
                     project(previous.goal, phrase)
                 else -> null

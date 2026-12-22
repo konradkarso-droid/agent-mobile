@@ -74,6 +74,9 @@ internal object ChatTaskPlan {
                     "мобильное", "мобильную", "android", "андроид", "десктопное", "десктопную", "кузница") }) return false
         val tail = words.drop(subject + 1)
         if (tail.firstOrNull() == "к") return false
+        if (tail.isEmpty()) return true
+        if (tail.first() == "для" && tail.getOrNull(1) in setOf("учета", "учёта") &&
+            tail.getOrNull(2) in setOf("расходов", "трат")) return true
         // Программа тренировок и уже поддержанные задачи на одну функцию — отдельные случаи.
         if (!words[subject].startsWith("программ")) return true
         if (tail.any { it in setOf("python", "питоне", "питон", "пайтоне", "android", "apk",

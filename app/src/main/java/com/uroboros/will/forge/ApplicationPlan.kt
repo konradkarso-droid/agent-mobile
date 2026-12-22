@@ -76,6 +76,14 @@ internal class ApplicationPlan private constructor(
         )
         private val disconnected = Regex("""(?<!\p{L})(без\s+(доступа\s+к\s+)?(интернета?|сети)|офф?лайн|offline|автономно)(?!\p{L})""")
 
+        // Вызывается после распознавания просьбы в чате. Пока известно
+        // только, что нужен проект, нет оснований выбирать модули и пример.
+        private val subjects = setOf("программу", "программа", "приложение", "apk", "апк")
+        fun needsPurpose(goal: String): Boolean {
+            val words = token.findAll(TextFold.fold(goal)).map { it.value }.toList()
+            return words.isNotEmpty() && words.indexOfFirst { it in subjects } == words.lastIndex
+        }
+
         fun design(goal: String, example: String? = null): ApplicationPlan {
             val text = TextFold.fold(goal)
             val words = token.findAll(text).map { it.value }.toList()
