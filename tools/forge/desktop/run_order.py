@@ -16,6 +16,7 @@ import interface_check
 import mixed
 import mixed_repair
 import project
+import program_build
 
 
 FILES = {"Solution.kt": "kotlin", "solution.py": "python"}
@@ -33,6 +34,9 @@ def load(path):
     try:
         raw = project.read_file(fd, path.name, 65536)
         job = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=project.unique)
+        if type(job) is dict and job.get("mode") == "program":
+            program_build.validate(job, [])
+            return job, {}, hashlib.sha256(raw).hexdigest()
         if type(job) is not dict or job.get("mode") not in ("build", "repair"):
             raise ValueError("Нужен режим заказа")
         repair = job["mode"] == "repair"
@@ -154,6 +158,8 @@ def package(spec, sources, result, job, original):
 
 
 def evaluate(stand, job, sources, answers):
+    if job["mode"] == "program":
+        return program_build.evaluate(stand, job, answers)
     spec = contract(job, sources, answers)
     name = spec["project"]
     # Сначала проверяем обе группы, включая непересечение входов и пределы размеров.
@@ -210,14 +216,29 @@ def advance(stand, order, fd, answer):
         answers = state["answers"]
         question = state["question"]
         inputs = question["inputs"]
+        numeric = job["mode"] == "program"
         if (type(answers) is not list or len(answers) + 1 != len(names)
                 or question["output"] != job["output"] or type(inputs) is not list
-                or len(inputs) != len(job["inputs"]) or not all(type(v) is str for v in inputs)):
+                or len(inputs) != len(job["inputs"])):
+            raise ValueError("Повреждённое продолжение")
+        if numeric:
+            program_build.validate(job, answers)
+            # Уточнение всегда относится к предложенному входу, даже
+            # при возобновлении со второго вопроса после перезапуска.
+            for index, row in enumerate(answers + [[inputs, None]]):
+                expected = program_build.infer(len(inputs), job["examples"] + answers[:index])
+                if (not isinstance(expected, dict) or expected.get("reason") != "needs_example"
+                        or expected["question"]["inputs"] != row[0]):
+                    raise ValueError("Другой вопрос")
+            if not program_build.valid_args(inputs, len(inputs)) or expected["question"] != question:
+                raise ValueError("Повреждённый вопрос")
+        elif not all(type(v) is str for v in inputs):
             raise ValueError("Повреждённое продолжение")
         if answer is None:
             return dict(status="stopped", reason="needs_example", question=question)
         reply = json.loads(answer)
-        if type(reply) is not list or len(reply) != 2 or reply[0] != inputs:
+        if (type(reply) is not list or len(reply) != 2 or reply[0] != inputs
+                or numeric and not program_build.valid_args(reply[0], len(inputs))):
             return dict(status="rejected", reason="wrong_question")
         answers = answers + [reply]
     elif answer is not None:
@@ -270,7 +291,8 @@ def main():
         question = report["question"]
         inputs = question["inputs"]
         kind = question["output"]
-        hint = "true или false" if kind == "boolean" else "строка без кавычек, Enter для пустой"
+        hint = {"boolean": "true или false", "integer": "целое число"}.get(
+            kind, "строка без кавычек, Enter для пустой")
         print(f"Что вернуть для {json.dumps(inputs, ensure_ascii=False)} ({hint})?", file=sys.stderr, flush=True)
         try:
             value = input()
@@ -278,6 +300,11 @@ def main():
             break
         if kind == "boolean" and value in ("true", "false"):
             value = value == "true"
+        if kind == "integer":
+            try:
+                value = int(value)
+            except ValueError:
+                break
         report = run(args.stand, args.order, args.out, json.dumps([inputs, value]))
     print(json.dumps(report, ensure_ascii=False))
     if report.get("reason") == "needs_example":

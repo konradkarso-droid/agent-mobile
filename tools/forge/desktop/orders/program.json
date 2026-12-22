@@ -1,0 +1,15 @@
+{
+  "mode": "program",
+  "project": "invoice",
+  "inputs": ["price", "count", "shipping", "discount"],
+  "output": "integer",
+  "examples": [
+    [[12, 3, 5, 2], 39],
+    [[6, 2, 8, 1], 19],
+    [[7, 4, 0, 3], 25]
+  ],
+  "control": [
+    [[17, 5, 3, 4], 84],
+    [[90, 0, 0, 0], 0]
+  ]
+}

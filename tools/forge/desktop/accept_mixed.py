@@ -411,6 +411,29 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(checked["contract"]["sha256"], report["contract"])
         return dest
 
+    def test_program_from_examples_in_sandbox(self):
+        path = self.orders / "program.json"
+        job = json.loads(path.read_bytes())
+        job["examples"] = job["examples"][:1]
+        path.write_text(json.dumps(job))
+        original = path.read_bytes()
+        first = self.submit("program.json", code=2)
+        q = first["question"]
+        self.assertEqual((q["variants"], q["worst"]), (3, 1))
+        a, b, c, d = q["inputs"]
+        report = self.submit("program.json", "--answer", json.dumps([q["inputs"], a*b+c-d]))
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(report["status"], "passed")
+        for group in ("open", "control"):
+            self.assertEqual(report[group], dict(total=2, python=2, kotlin=2))
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertEqual(report, json.loads(z.read("receipt.json")))
+            self.assertIn("kotlin/Main.kt", z.namelist())
+            self.assertIn("python/main.py", z.namelist())
+            self.assertNotIn(b"17, 5, 3, 4", b"".join(z.read(n) for n in z.namelist()))
+            name, files = project.selection(z.read("project.json"))
+            self.assertEqual(report["revision"], project.describe(name, files, {k:z.read(k) for k in files})[1])
+
     def test_build_without_sources(self):
         report = self.submit("build.json")
         dest = self.check_archive(report)
