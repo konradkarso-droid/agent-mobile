@@ -1,6 +1,7 @@
 """F33. Ремонт снимка по примерам. До подтверждения доступен только статический разбор."""
 
 import argparse
+from collections import deque
 import difflib
 import fcntl
 import hashlib
@@ -164,9 +165,15 @@ def candidates(functions, paths, failed, used):
     # Сверху — провалившиеся примеры. Снизу — общие зависимости этих входов.
     def rank(name):
         hits = [paths[i][name] for i in failed if name in paths[i]]
-        return -len(hits), sum(name in p for p in paths) - len(hits), -sum(hits), functions[name][0], name
+        return -len(hits), sum(name in p for p in paths) - len(hits), -sum(hits)
 
-    for name in sorted(set().union(*(paths[i] for i in failed)), key=rank):
+    def width(name):
+        # Начинаем круг с меньшего числа оставшихся одиночных замен.
+        path, fn = functions[name]
+        return sum(len(OPTIONS.get(site["op"], (None,))) for site in fn["sites"]
+                   if site["kind"] == "edit" and (path, site["line"], site["column"]) not in used)
+
+    def options(name):
         path, fn = functions[name]
         for site in fn["sites"]:
             if site["kind"] != "edit":
@@ -184,6 +191,23 @@ def candidates(functions, paths, failed, used):
             for new in OPTIONS[site["op"]]:
                 yield key, dict(path=path, function=name, line=key[1], column=key[2],
                                 old=site["op"], new=new)
+
+    # При равной опоре на примеры один длинный файл мог исчерпать весь
+    # бюджет раньше соседа. По одной правке на функцию в пределах ничьей.
+    ties = {}
+    for name in set().union(*(paths[i] for i in failed)):
+        ties.setdefault(rank(name), []).append(name)
+    for priority in sorted(ties):
+        group = ties[priority]
+        if len(group) > 1:
+            group.sort(key=lambda name: (width(name), name))
+        active = deque(options(name) for name in group)
+        while active:
+            moves = active.popleft()
+            move = next(moves, None)
+            if move is not None:
+                yield move
+                active.append(moves)
 
 
 def fingerprint(fields):
@@ -778,12 +802,14 @@ def edited(original, changes):
     return result
 
 
-def answers(raw, count):
+def answers(raw, count, *, validator=None):
+    if validator is None:
+        validator = scalar
     lines = raw.splitlines()
     if len(raw) > 400000 or len(lines) != 2 or lines[0] != b"ready":
         raise ValueError("Неполный ответ Sandbox")
     values = json.loads(lines[1].decode("ascii"))
-    if type(values) is not list or len(values) != count or not all(map(scalar, values)):
+    if type(values) is not list or len(values) != count or not all(map(validator, values)):
         raise ValueError("Повреждённый результат")
     return values
 

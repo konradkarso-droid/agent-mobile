@@ -136,7 +136,7 @@ def locations(fn, detail, edits=None, bindings=None):
     """Имена вызовов и места решений. Не импортируем проект и не вычисляем аргументы."""
     result = []
     stack = list(reversed(fn.body))
-    type_tests = set()
+    intrinsics = set()
     while stack and len(result) <= 64:
         node = stack.pop()
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -150,8 +150,27 @@ def locations(fn, detail, edits=None, bindings=None):
                 if (isinstance(side, ast.Call) and isinstance(side.func, ast.Name)
                         and side.func.id == "type" and not side.keywords and len(side.args) == 1
                         and isinstance(side.args[0], ast.Name)):
-                    type_tests.add(side)
-        if isinstance(node, ast.Call) and node not in type_tests:
+                    intrinsics.add(side)
+        # Длина параметра и его представления UTF-8 вычисляются работником.
+        # Для all(map(...)) в граф входит именно проверяемая функция.
+        if (bindings is not None and isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and len(node.args) == 1 and not node.keywords):
+            arg = node.args[0]
+            if node.func.id == "len":
+                if isinstance(arg, ast.Name):
+                    intrinsics.add(node)
+                elif (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)
+                      and arg.func.attr == "encode" and isinstance(arg.func.value, ast.Name)
+                      and not arg.args and not arg.keywords):
+                    intrinsics.update((node, arg))
+            if (node.func.id == "all" and isinstance(arg, ast.Call) and isinstance(arg.func, ast.Name)
+                    and arg.func.id == "map" and len(arg.args) == 2 and not arg.keywords
+                    and all(isinstance(item, ast.Name) for item in arg.args)):
+                name = arg.args[0].id
+                if len(name) <= 96:
+                    intrinsics.update((node, arg))
+                    tag = "call:" + base64.b64encode(name.encode()).decode()
+        if isinstance(node, ast.Call) and node not in intrinsics:
             tag = "dynamic"
             if isinstance(node.func, (ast.Name, ast.Attribute)):
                 direct = isinstance(node.func, ast.Name)
