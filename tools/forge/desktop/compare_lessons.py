@@ -7,34 +7,52 @@ import json
 from pathlib import Path
 import random
 import tempfile
+import zipfile
 from unittest.mock import patch
 
 import repair_project
 
 
 def run(root, stand, name, cases, role, kind="pair"):
+    inner = name + "_base"
+    body = f"c - {inner}(a, b)" if kind == "reverse" else f"{inner}(a, b) - c"
+    files = {"amounts.py": f"def {inner}(a: int, b: int) -> int: return a // b",
+             "app.py": f"from amounts import {inner}\ndef {name}(a: int, b: int, c: int) -> int: return {body}"}
+    examples = []
+    for a, b, c in cases:
+        answer = {"scale": (a//b)*c, "healthy": a//b-c, "pair": a*b+c, "unreachable": a*b+c+1,
+                  "reverse": c*(a//b), "multiply": a*b*c}[kind]
+        examples.append([name, [a, b, c], answer])
+    return run_project(root, stand, name, files, examples[:-1], examples[-1:], role)
+
+
+def run_project(root, stand, name, files, public, control, role, *, reference=None):
     # Разные каталоги исключают срабатывание точной местной памяти.
     folder = name + "_" + (role or "plain")
     src = root / folder
     src.mkdir()
     out = root / (folder + "_out")
     out.mkdir()
-    inner = name + "_base"
-    body = f"c - {inner}(a, b)" if kind == "reverse" else f"{inner}(a, b) - c"
-    (src / "amounts.py").write_text(f"def {inner}(a: int, b: int) -> int: return a // b")
-    (src / "app.py").write_text(f"from amounts import {inner}\n"
-                                f"def {name}(a: int, b: int, c: int) -> int: return {body}")
+    for path, code in files.items():
+        (src / path).write_text(code, encoding="utf-8")
     args = src / "project.json", root / "tests.json", root / "controls.json"
-    args[0].write_text(json.dumps(dict(project=name, languages=["python"], files=["amounts.py", "app.py"])))
-    examples = []
-    for a, b, c in cases:
-        answer = {"pair": a*b+c, "reverse": c*(a//b), "multiply": a*b*c}[kind]
-        examples.append([name, [a, b, c], answer])
-    args[1].write_text(json.dumps(examples[:-1]))
-    args[2].write_text(json.dumps(examples[-1:]))
+    manifest = dict(project=name, languages=["python"], files=list(files))
+    for path, data in zip(args, (manifest, public, control)):
+        path.write_text(json.dumps(data))
+    original = {p: p.read_bytes() for p in [*src.iterdir(), *args[1:]]}
     options = {role: root.name} if role else {}
     plan = repair_project.repair(*args, **options)
-    return repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out, **options)
+    report = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out, **options)
+    if any(path.read_bytes() != content for path, content in original.items()):
+        raise ValueError("Изменены исходные данные опыта")
+    archive = out / "result.zip"
+    if archive.exists() != (report["status"] == "verified"):
+        raise ValueError("Выдача не соответствует результату проверки")
+    if reference and archive.exists():
+        with zipfile.ZipFile(archive) as z:
+            if any(z.read("project/" + path) != code.encode() for path, code in reference.items()):
+                raise ValueError("Копия не совпала с эталоном")
+    return report
 
 
 def simulate(boundary, language, payload, parse):

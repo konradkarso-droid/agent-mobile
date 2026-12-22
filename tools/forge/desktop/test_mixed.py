@@ -1655,6 +1655,62 @@ class SelfCheckTest(unittest.TestCase):
             self.assertTrue(lines[0].startswith(op, column))
 
 
+class LessonAuditTest(unittest.TestCase):
+    def test_stops_and_different_results_are_not_savings(self):
+        from lesson_audit import comparison
+        passed = dict(status="verified", result="one", trials=3)
+        blocked = dict(status="blocked")
+        self.assertEqual(comparison(passed, blocked)["outcome"], "lost")
+        self.assertEqual(comparison(blocked, passed)["outcome"], "gained")
+        self.assertEqual(comparison(passed, dict(passed, result="two"))["outcome"], "different")
+        both = comparison(blocked, dict(status="no_failure", trials=0))
+        self.assertEqual(both["outcome"], "stopped")
+        self.assertEqual(both["trials"], [None, 0])
+
+    def test_pairing_and_isolation(self):
+        import compare_lessons
+        import lesson_audit
+        import linked_check
+        public = [row[2] for row in linked_check.PUBLIC]
+        control = [row[2] for row in linked_check.CONTROL]
+        replies = iter([[False, False, *public[2:]], public, public, control] * 2)
+
+        def invoke(boundary, language, payload, parse):
+            if "app.py" in payload["program"]:
+                return compare_lessons.simulate(boundary, language, payload, parse)
+            return next(replies)
+
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), patch("mixed.invoke", invoke):
+            stand = Path(work)
+            home = stand / ".stand"
+            home.mkdir()
+            memory = home / "forge-pairs-v1.json"
+            memory.write_bytes(b"untouched")
+            pairs = lesson_audit.audit(stand)["pairs"]
+            self.assertEqual(list(home.iterdir()), [memory])
+            self.assertEqual(memory.read_bytes(), b"untouched")
+        self.assertEqual(len(pairs), 11)
+        self.assertEqual(pairs["mirror"]["outcome"], "gained")
+        self.assertEqual(pairs["partial"]["status"], ["no_progress", "verified"])
+        self.assertEqual(pairs["invoice"]["trials"], [4, 3])
+        self.assertEqual(pairs["extra"]["trials"], [3, 4])
+        self.assertEqual(pairs["ambiguous"]["outcome"], "lost")
+        self.assertEqual(pairs["distinct"]["outcome"], "same")
+        self.assertEqual(pairs["later"]["decision"], "refuted")
+        self.assertEqual(pairs["invoice_again"]["trials"], [4, 4])
+        self.assertEqual(pairs["linked"]["outcome"], "same")
+        for name in ("outside", "healthy"):
+            self.assertEqual(pairs[name]["outcome"], "stopped")
+
+    def test_no_sandbox_no_measurement(self):
+        import lesson_audit
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary", return_value=None), \
+                patch("mixed.invoke") as run:
+            with self.assertRaisesRegex(RuntimeError, "blocked"):
+                lesson_audit.audit(Path(work))
+            run.assert_not_called()
+
+
 class LinkedCheckTest(unittest.TestCase):
     def setUp(self):
         import linked_check
