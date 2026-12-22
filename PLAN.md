@@ -28,7 +28,7 @@
 | Входы | [Зависимости из снимка](docs/orders/forge-sources.md), [файл через «+»](docs/orders/forge-file.md), [задача из чата](docs/orders/forge-kotlin.md), IntExamples | Обычная сборка файла без модели. Отдельно доступны создание и ремонт копии по примерам Int → Int и String → String |
 | Опыт ремонта | project/RepairStudy хранит исходы компиляции. [PrototypeBook](app/src/main/java/com/uroboros/will/forge/PrototypeBook.kt) и CodePrototype сопоставляют форму, контракт, лексемы и сигнал модели | Прогноз по похожему ремонту и применённое исправление учитывать раздельно |
 | Память и зеркало | memory/dream/MirrorStep и MirrorChecker сверяют прогноз реплики. DreamRecall находит связанные записи. DolmenCircle распределяет места, AgentRecall отмечает использование | Диалоговое зеркало изолировано. В Кузнице [RepairMirror](app/src/main/java/com/uroboros/will/forge/RepairMirror.kt) сверяет прогноз со второй попыткой в архиве заказа |
-| Врата и навигация | gate/GateWho, CrossChannel, memory/nav/Coordinates различают участников, полномочия, место и источник | Между разговорами есть навигация. Между проектами ещё нужен явный маршрут с областью доступа |
+| Врата и навигация | gate/GateWho, CrossChannel, memory/nav/Coordinates различают участников, полномочия, место и источник | В P06 у каждого объявления есть ключ и облако внутри снимка. Между проектами ещё нужен явный маршрут с областью доступа |
 | Инициатива и поручения | initiative/InitiativeHolder, InitiativeDecision, GapCuriosity, memory/desk, will/tasks/ChatTasks, TaskTrajectory, TaskReview | Предложение следующего шага само по себе не даёт права запустить код |
 
 ## Очередь работ
@@ -720,6 +720,8 @@ kotlin -cp build/graph-classes:build/context-study.jar ContextStudyKt app/build/
 [#405](https://github.com/konradkarso-droid/agent-mobile/pull/405) · [приёмка на Linux](https://github.com/konradkarso-droid/agent-mobile/actions/runs/50876333405/job/157036085437). Сам переход от ветки к строке проверяется отдельно в [test_project.py](tools/forge/desktop/test_project.py).
 
 [От ветки к строке](tools/forge/desktop/README.md#от-ветки-к-строке-p06) работает на десктопе для Kotlin PSI и Python AST. Входом служит локальный снимок L01. После карты проекта можно выбрать функцию, увидеть гипотезы о вызовах и раскрыть одно место по редакции, файлу и строке. Ошибка в поведении требует контрольного примера P04. Дальше подключить другие анализаторы по тому же протоколу и возврат через Врата D02. На телефоне остаётся анализатор Kotlin.
+
+**Облако объявления.** По образцу [PersonKey](app/src/main/java/com/uroboros/memory/nav/Docking.kt), [Coordinates](app/src/main/java/com/uroboros/memory/nav/Coordinates.kt) и [Clouds](app/src/main/java/com/uroboros/memory/nav/Clouds.kt) отделяем имя от ключа, источник от адресата. Режим `--cloud` собирает входящие и исходящие связи из графа F33 на время запроса. Для возврата есть ключ отправителя и номер места вызова. Тёзки, перегрузки, неполный разбор и смена редакции проверяются в [test_project.py](tools/forge/desktop/test_project.py). Связи остаются гипотезами. Привязка опыта между редакциями и влияние облака на выбор ремонта пока не включены.
 
 ## Языки проекта L01
 
