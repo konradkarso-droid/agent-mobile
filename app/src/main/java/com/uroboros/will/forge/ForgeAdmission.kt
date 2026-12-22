@@ -23,6 +23,9 @@ internal object ForgeAdmission {
 
     data class Dependency(val path: String, val text: String)
 
+    /** Оценка до подтверждения. Не задаёт ни состав заказа, ни допуск. */
+    data class Estimate(val line: String, val millis: Long?, val model: String?, val kind: String)
+
     data class Input(
         val intake: ForgeIntake.Record,
         val auditMapJson: String,
@@ -39,6 +42,12 @@ internal object ForgeAdmission {
         val probeOrder: ProbeOrder? = null,
         val question: StagePlan.Question? = null,
     ) {
+        // Отметка прибора не участвует в равенстве заказа. Копирование
+        // Input сбросило бы уже вычисленный поиск и граф до показа плана.
+        var estimate: Estimate? = null
+            private set
+        fun withEstimate(value: Estimate?) = apply { estimate = value }
+
         val compileDraft get() = linked?.files?.first()?.text ?: initialDraft
         val compileDependencies get() = linked?.files?.drop(1) ?: dependencies
         val designMd get() = intake.designMd

@@ -151,6 +151,44 @@ internal object TaskTrajectory {
         ActionTrajectory.Comparison.DEVIATION -> "разошлось"
     }
 
+    /** Сохраняем различие между первоначальным планом и ставкой перед
+     * действием. Удачный последний шаг не стирает раннее расхождение.
+     * Сравнение ограничено окном текущей редакции этого поручения. */
+    private fun review(row: JSONObject, route: JSONObject?): String = buildString {
+        val state = row.optString("state")
+        if (state == "cancelled") return@buildString
+        val task = row.optString("id")
+        val version = row.optInt("version")
+        val first = rows(row.optJSONArray(TRACE)).firstOrNull { event ->
+            val actual = outcome(event)
+            if (event.optString("task") != task || event.optInt("version", -1) != version ||
+                actual?.measured != true) return@firstOrNull false
+            val before = model(event) ?: return@firstOrNull false
+            if (before != model(event, "modelIdAfter")) return@firstOrNull false
+            val initial = route?.takeIf { model(it) == before }?.let { event.optJSONObject("routeForecast") }
+            listOf(initial, event.optJSONObject("forecast")).any {
+                ActionTrajectory.compare(forecast(it), actual) == ActionTrajectory.Comparison.DEVIATION
+            }
+        }
+        first?.let {
+            append("\nПервое расхождение в окне · шаг ${it.optInt("index") + 1} · ${it.optString("tool")} · ${outcomeName(outcome(it))}")
+        }
+        if (state !in setOf("ready", "sending", "done")) return@buildString
+        val count = row.optJSONArray("plan")?.length() ?: 0
+        val results = row.optJSONArray("results")
+        val complete = count > 0 && results != null && count == results.length() &&
+            (0 until count).all { results.optString(it).isNotBlank() && !results.isNull(it) }
+        val receipt = when {
+            !complete -> "не все результаты плана записаны"
+            state == "ready" -> "результат сохранён, выдача ещё не подтверждена"
+            state == "sending" -> "подтверждения Telegram нет, повторно не отправляю"
+            row.has("bot") -> "Telegram принял результат, прочтение неизвестно"
+            row.has("format") -> "файл подготовлен, сохранение владельцем не проверено"
+            else -> "ответ сохранён в приложении"
+        }
+        append("\nВыдача · $receipt")
+    }
+
     /** Самостоятельная строка прибора. Текст ответа и результаты не изменяются. */
     fun summary(row: JSONObject): String = buildString {
         val route = row.optJSONObject(ROUTE)?.takeIf { it.optInt("version", -1) == row.optInt("version") }
@@ -166,7 +204,9 @@ internal object TaskTrajectory {
             }
         }
         val entries = rows(row.optJSONArray(TRACE))
-        val current = entries.filter { it.optString("task") == row.optString("id") }
+        val current = entries.filter {
+            it.optString("task") == row.optString("id") && it.optInt("version") == row.optInt("version")
+        }
         current.lastOrNull()?.let { last ->
             val prediction = forecast(last.optJSONObject("forecast"))
             val observed = outcome(last)
@@ -189,6 +229,7 @@ internal object TaskTrajectory {
         append("\nНе учат из-за отпечатка: ${entries.count {
             outcome(it)?.measured == true && (model(it) == null || model(it) != model(it, "modelIdAfter"))
         }}")
+        append(review(row, route))
         TaskReview.feedback(row).takeIf { it.isNotEmpty() }?.let { append("\n$it") }
         append(anomalies(row))
     }
@@ -206,11 +247,14 @@ internal object TaskTrajectory {
         else if (route == null) append("не записана; жду план/допуск")
         else if (point == null) append("нет оставшихся шагов")
         else append("точка ${index + 1}: ${point.optString("tool")} — ${predictionText(forecast(point.optJSONObject("forecast")))}")
-        rows(row.optJSONArray(TRACE)).lastOrNull { it.optString("task") == row.optString("id") }?.let {
+        rows(row.optJSONArray(TRACE)).lastOrNull {
+            it.optString("task") == row.optString("id") && it.optInt("version") == row.optInt("version")
+        }?.let {
             val actual = outcome(it)
             append("\nПоследняя точка ${it.optInt("index") + 1}: ${actual?.let(::outcomeName) ?: "ещё нет"} · ")
             append(comparisonText(ActionTrajectory.compare(forecast(it.optJSONObject("forecast")), actual)))
         }
+        append(review(row, route))
         TaskReview.feedback(row).takeIf { it.isNotEmpty() }?.let { append("\n$it") }
         if (row.optLong(LOST_PENDING) != 0L || row.optLong(MISSING_FINISH) != 0L) append(anomalies(row))
     }

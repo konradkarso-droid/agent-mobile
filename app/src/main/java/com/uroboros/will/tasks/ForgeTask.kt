@@ -44,6 +44,7 @@ internal class ForgeTask(
     private val graph: (() -> com.uroboros.project.ProjectGraph)? = null,
     private val fragments: () -> List<ForgeFragment> = { emptyList() },
     private val probeOrder: () -> ProbeOrder? = { null },
+    private val estimate: ((ForgeAdmission.Input) -> ForgeAdmission.Estimate?)? = null,
     private val runForge: suspend (ForgeAdmission.Input, suspend () -> Boolean, (ForgeRun.ForgeReport) -> Unit) -> ForgeRun.ForgeReport,
 ) {
     enum class Phase { IDLE, RUNNING, FINISHED, STOPPED }
@@ -70,7 +71,7 @@ internal class ForgeTask(
         fun chatStatus(): String = when (phase) {
             Phase.IDLE -> "Сборка не началась."
             Phase.RUNNING -> if (thermal == Thermal.WAITING) "Жду, пока телефон остынет."
-                else "Работаю над задачей в Кузнице."
+                else listOfNotNull("Работаю над задачей в Кузнице.", report?.pace).joinToString("\n")
             Phase.STOPPED -> "${nextStep()} Подробности на экране Кузницы."
             Phase.FINISHED -> {
                 val checked = report?.takeIf { it.compiled && it.draftTested && it.stop == null &&
@@ -94,7 +95,8 @@ internal class ForgeTask(
         val history = probeOrder()
         val order = if (id == ForgeAdmission.REPAIR_ORDER && !document.isNullOrBlank())
             history?.forDocument(document) else history
-        return ForgeAdmission.read(id, selected, task, graph, asset, fragments(), order, question)
+        val input = ForgeAdmission.read(id, selected, task, graph, asset, fragments(), order, question)
+        return input.withEstimate(estimate?.invoke(input))
     }
 
     private fun refuse(reason: String): Boolean {
@@ -134,7 +136,7 @@ internal class ForgeTask(
                         detail = report?.let { (it.refused + listOfNotNull(it.stopReason)).joinToString("; ") }.orEmpty(), awaitingFirstAttempt = report == null)
                 },
                 operate = StepOperate { _, _ ->
-                    runForge(request, ::cooled) { report -> publish { it.copy(report = report) } }
+                    runForge(request.withEstimate(confirmed.estimate), ::cooled) { report -> publish { it.copy(report = report) } }
                 },
                 watchdog = watchdog,
                 // Одна агентная операция; иначе новый ForgeRun сбросит лимит компиляции.

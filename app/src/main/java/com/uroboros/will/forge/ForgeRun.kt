@@ -48,6 +48,7 @@ object ForgeRun {
         val handoffs: Int = 0,
         /** Прогноз и его сверка не являются проверками самой программы. */
         val mirror: String? = null,
+        val pace: String? = null,
     )
 
     internal data class Prepared(
