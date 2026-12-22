@@ -131,7 +131,19 @@ internal class DeferredSearchScheduler(private val app: Context) {
 
     fun remove(id: String): Boolean = synchronized(lock) { write(read().filterNot { it.id == id }) }
 
-    private fun read(): List<DeferredSearch> {
+    /** Читаем под тем же замком, что и постановку, чтобы не поймать
+     * полузаписанное поручение. Сбой Android не равен пустому расписанию. */
+    fun appQueue(): DeferredProgress.Queue = synchronized(lock) {
+        val orders = read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null }
+            .map { DeferredProgress.Order(it.id, it.runAt) }
+        val jobs = if (orders.isEmpty()) emptySet() else runCatching {
+            scheduler?.allPendingJobs?.filter { it.service.className == DeferredSearchJobService::class.java.name }
+                ?.mapNotNull { it.extras.getString(EXTRA_ID) }?.toSet()
+        }.getOrNull()
+        DeferredProgress.Queue(orders, jobs)
+    }
+
+    private fun read(strict: Boolean = false): List<DeferredSearch> {
         val array = JSONArray(prefs.getString(ROWS, "[]").orEmpty())
         return (0 until array.length()).mapNotNull { index ->
             runCatching {
@@ -147,7 +159,7 @@ internal class DeferredSearchScheduler(private val app: Context) {
                     row.getString("id"), row.getString("query"), row.getLong("runAt"),
                     SearchChannel.valueOf(row.getString("channel")), telegram, row.opt("reply") as? String,
                 )
-            }.getOrNull()
+            }.getOrElse { if (strict) throw it else null }
         }
     }
 

@@ -117,7 +117,10 @@ internal class SearchPlatform(
             is SearchCommand.Find, SearchCommand.Refresh -> perform(command, SearchChannel.APP)
             is SearchCommand.AutoRefresh -> autoRefreshCommand(command, ownerPresent)
             SearchCommand.Last -> engine.snapshot().latestReply()
-            SearchCommand.History -> SearchReply(engine.snapshot().historyText())
+            SearchCommand.History -> {
+                val (history, progress) = appHistory()
+                SearchReply(listOfNotNull(progress?.line, history.historyText()).joinToString("\n"))
+            }
             is SearchCommand.Deferred -> scheduleDeferred(command)
         }
         if (onReply != null) withContext(Dispatchers.Main.immediate) { onReply(reply) }
@@ -134,6 +137,16 @@ internal class SearchPlatform(
     }
 
     suspend fun snapshot(): SearchView = withContext(Dispatchers.IO) { engine.snapshot() }
+
+    // Историю берём после очереди. Если поиск закончился между чтениями,
+    // вторая запись уже покажет итог. В Telegram эту сводку не передаём.
+    private suspend fun appHistory(): Pair<SearchView, DeferredProgress.Reading?> {
+        val queue = runCatching { DeferredSearchScheduler(app).appQueue() }.getOrNull()
+        val history = engine.snapshot()
+        return history to DeferredProgress.inspect(queue, history, System.currentTimeMillis())
+    }
+
+    suspend fun deferredProgress(): DeferredProgress.Reading? = withContext(Dispatchers.IO) { appHistory().second }
 
     fun deferredSearchAllowed(): Boolean = !blocked() && MoveState.holdReason(app) == null
 
@@ -198,6 +211,7 @@ internal class SearchPlatform(
     suspend fun runDeferred(request: DeferredSearch, stillAllowed: () -> Boolean = { true }): SearchReply =
         perform(
             SearchCommand.Find(request.query), request.channel, request.id,
+            notBefore = request.runAt.takeIf { request.channel == SearchChannel.APP },
             stillOwner = { deferredSearchAllowed() && stillAllowed() }, resume = true,
         )
 
@@ -403,6 +417,7 @@ internal class SearchPlatform(
     private suspend fun perform(
         command: SearchCommand, channel: SearchChannel, requestId: String = UUID.randomUUID().toString(),
         stillOwner: () -> Boolean = { true }, onAccepted: () -> Unit = {}, resume: Boolean = false, evidenceOnly: Boolean = false,
+        notBefore: Long? = null,
     ): SearchReply {
         val phrase = when (command) {
             is SearchCommand.Find -> command.query
@@ -410,7 +425,8 @@ internal class SearchPlatform(
             else -> error("Not a search operation")
         }
         return engine.search(
-            phrase, channel, requestId, stillOwner, onAccepted, refresh = command == SearchCommand.Refresh, resume = resume,
+            phrase, channel, requestId, stillOwner, onAccepted, refresh = command == SearchCommand.Refresh,
+            resume = resume, notBefore = notBefore,
         ) {
             val allowed = { stillOwner() && !blocked() }
             if (command == SearchCommand.Refresh) {
