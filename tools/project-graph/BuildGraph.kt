@@ -92,6 +92,11 @@ fun main(args: Array<String>) {
     check(copy.impact(copy.find("ProjectReader.answer").single()).steps.any {
         it.origin.file.path.endsWith("MainActivity.kt") && it.site.via?.contains("ProjectReader") == true
     }) { "Потерян путь от чата к чтению графа" }
+    val question = copy.impact(copy.find("ForgeDialogue.askStage").single(), depth = 1)
+    check(question.steps.any {
+        !it.origin.file.test && it.origin.node.symbol == "MainActivity.confirmForge" &&
+            it.site.via?.contains("ForgeDialogue") == true
+    }) { "Потерян путь от ремонта в чате к вопросу Кузницы" }
     check(copy.impact(copy.find("ForgeTask.start").single()).steps.any { it.origin.file.test })
     check(copy.impact(copy.find("ErrorSignature.of").single()).steps.any { it.origin.file.path.endsWith("KotlinCodingTask.kt") })
     println(ProjectStudy.answer(copy,"Сравни TextFold.fold и ErrorSignature.of").text.lineSequence().take(6).joinToString("\n"))

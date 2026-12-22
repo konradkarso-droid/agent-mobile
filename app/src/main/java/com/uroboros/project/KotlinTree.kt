@@ -181,7 +181,12 @@ object KotlinTree {
                 path.substringAfterLast('/') + ":" + line(id)))
         }
         val constructor = Regex("""(?:val|var)\s+(\w+)\s*=\s*([A-Z]\w*)\s*[(\{]""")
+        // Локальное имя для пути по полям. Проверку каждого типа оставляем bind.
+        // Вызовы, делегаты, var и присваивания через другое локальное имя исключены.
+        val pathAlias = Regex("""val\s+([a-z_]\w*)\s*=\s*([a-z_]\w*(?:\.[a-z_]\w*)+)""")
+        data class Alias(val path: String, val declaration: Int, val until: Int)
         fun sitesIn(root: Int): List<ProjectGraph.Site> = buildList {
+            val aliases = mutableMapOf<String, Alias>()
             val locals = mutableMapOf<String, Pair<String, Int>>()
             val scopes = mutableListOf<Int>()
             // Даже совпадение вне ближайшего блока лучше пропустить, чем приписать
@@ -193,8 +198,23 @@ object KotlinTree {
                 when (tag(j)) {
                     "function_declaration" -> { j = next(j); continue }
                     "statements" -> scopes.add(next(j))
-                    "variable_declaration", "parameter" -> child(j,"simple_identifier")?.let { shadow.add(text(it)) }
+                    "variable_declaration", "parameter" -> child(j,"simple_identifier")?.let {
+                        val name = text(it)
+                        shadow.add(name)
+                        if (aliases[name]?.declaration != j) aliases.remove(name)
+                    }
                     "property_declaration" -> {
+                        if (scopes.isNotEmpty() && end(j) - start(j) <= 256) {
+                            val alias = pathAlias.matchEntire(text(j))
+                            val declaration = child(j, "variable_declaration")
+                            if (alias != null && declaration != null) {
+                                val (name, fieldPath) = alias.destructured
+                                val base = fieldPath.substringBefore('.')
+                                // Неявный it лямбды может скрыть оба имени.
+                                if (name != "it" && base != "it" && name !in shadow && base !in shadow)
+                                    aliases[name] = Alias(fieldPath, declaration, scopes.last())
+                            }
+                        }
                         val match = constructor.matchAt(source, start(j))
                         if (match != null) locals[match.groupValues[1]] =
                             match.groupValues[2] to (scopes.lastOrNull() ?: next(root))
@@ -209,8 +229,12 @@ object KotlinTree {
                         }
                         if (id != null) {
                             val prefix = if (callee == id) "" else source.substring(start(callee), start(id)).trim().removeSuffix(".").trim()
+                            val first = prefix.substringBefore('.')
+                            val alias = aliases[first]
                             val receiver = when {
                                 callee == id -> ""
+                                alias != null && j < alias.until && (prefix == first || simplePath.matches(prefix)) ->
+                                    alias.path + prefix.removePrefix(first)
                                 simplePath.matches(prefix) -> if (prefix.substringBefore('.') in shadow) "?" else prefix
                                 else -> children(callee).firstOrNull()?.takeIf { tag(it) in identifiers }?.let(::text) ?: "?"
                             }
