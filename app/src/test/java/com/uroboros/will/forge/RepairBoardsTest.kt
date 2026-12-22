@@ -75,9 +75,71 @@ class RepairBoardsTest {
         val result = check(0, 0, 0)
         assertEquals(List(3) { 1 }, result.singles)
         assertEquals(List(3) { 1 }, result.omissions)
+        assertTrue(result.review.pending.isEmpty())
         assertThrows(IllegalArgumentException::class.java) { check(0, 2, 0) }
         assertThrows(IllegalArgumentException::class.java) { check(1, 0, 0) }
         assertThrows(IllegalArgumentException::class.java) { check(0, 0, 3) }
+    }
+
+    @Test fun boardWithoutEvidenceCannotSilentlyRemoveADisputedAlternative() {
+        val plan = listOf("первая", "вторая", "обе")
+        val a = mapOf("первая" to 2, "вторая" to null, "обе" to 3)
+        val b = mapOf("вторая" to 1, "первая" to null)
+        val next = RepairBoards.review(plan, a, b)
+        assertEquals(listOf("обе"), next.pending)
+        assertEquals(DebateOutcome.STEP_REMOVED, next.outcome)
+        val retry = RepairBoards.review(next.pending, a, b)
+        assertEquals(DebateOutcome.NO_PROGRESS, retry.outcome)
+        assertTrue(retry.stalled)
+        val empty = RepairBoards.review(emptyList(), emptyMap(), emptyMap())
+        assertEquals(DebateOutcome.BOTH_EMPTY, empty.outcome)
+        assertTrue(empty.stalled)
+    }
+
+    @Test fun reconsiderThePremiseBeforeSpendingTheRestOfTheBudget() {
+        val impossible = listOf(Case("Ёж", "еж"), Case("Q", "Z"))
+        val trial = RepairBoards.trial(code, impossible, 0, budget = 2)!!
+        assertEquals(Stop.EXHAUSTED, trial.stop)
+        assertEquals(2, trial.spent)
+        assertNull(trial.draft)
+        assertTrue("Чеклист 3 → 0" in trial.describe())
+        // Цель требует оставить первую букву. Совместная правка исключена,
+        // хотя вторую ещё можно попробовать отдельно.
+        val other = RepairBoards.trial(code, listOf(Case("ЁË", "ёе")), 0)!!
+        assertEquals(listOf(1, 2), other.moves.map { it.mask })
+        assertTrue("Чеклист 3 → 1" in other.describe())
+        assertEquals(Stop.MATCH, other.stop)
+        val partial = RepairBoards.trial(code, both, 1, budget = 4)!!
+        assertEquals(Stop.BUDGET, partial.stop)
+        assertEquals(4, partial.spent)
+        assertTrue("Чеклист 3 → 1" in partial.describe())
+        assertNull(partial.draft)
+    }
+
+    @Test fun reverseCheckPreservesEverySolutionOfTheFullSearch() {
+        // Все пары открытых примеров, включая противоречия и изменение длины.
+        val rows = listOf("", "Ё", "Ë", "е", "ЁË", "É", "İ").flatMap { x ->
+            listOf("", "ё", "ë", "е", "ёе", "еë", "ее", "?", "i\u0307").map { Case(x, it) }
+        }
+        var tasks = 0
+        var full = 0
+        var relay = 0
+        for (x in rows) for (y in rows) {
+            val cases = listOf(x, y)
+            val first = cases.indexOfFirst { it.input.lowercase() != it.expected }
+            if (first < 0) continue
+            val baseline = RepairBoards.trial(code, cases, first, Mode.OPEN)!!
+            val actual = RepairBoards.trial(code, cases, first)!!
+            assertEquals(baseline.draft, actual.draft)
+            assertEquals(baseline.stop, actual.stop)
+            assertTrue(actual.spent <= baseline.spent)
+            assertEquals(actual.moves.size, actual.moves.distinctBy { it.mask }.size)
+            full += baseline.spent
+            relay += actual.spent
+            tasks++
+        }
+        assertTrue(relay < full)
+        println("Open pairs=$tasks checks full=$full relay=$relay")
     }
 
     @Test fun oneWinnerStopsBothAndOnlyQuestionsMove() {
@@ -148,6 +210,7 @@ class RepairBoardsTest {
             assertTrue(result.stringRepair)
             assertEquals(6, result.repairChecks)
             assertEquals(1, result.handoffs)
+            assertTrue(result.samples.any { "Чеклист 3 → 1" in it && "одной правки мало" in it })
             assertEquals(3, result.exampleMatches)
             assertEquals(1, result.controlMatches)
             assertTrue("Скрытый контроль · прогноз да, факт да · совпало" in requireNotNull(result.mirror))
@@ -270,6 +333,7 @@ class RepairBoardsTest {
                 assertEquals(compensation, trial.compensated)
                 assertEquals(left.isEmpty(), trial.firstFailed == null)
                 assertEquals(right.isEmpty(), trial.secondFailed == null)
+                assertEquals(listOf(left, right).count { it.isEmpty() }, trial.review.pending.size)
                 trial.firstFailed?.let { assertTrue(it - 1 in left) }
                 trial.secondFailed?.let { assertTrue(it - 1 in right) }
                 val inferred = runCatching { RepairBoards.linked(rows, old, plan, first, second, false) }

@@ -123,6 +123,11 @@ internal class StagePlan private constructor(
                 append("Доска Б по очереди отменяла замены. Ошибка вернулась в ${it.omissions.count { n -> n != null }} случаях. ")
                 if (null in it.omissions) append("Остальные замены подтверждены только на промежуточных шагах плана. ")
             }
+            (boards?.review ?: chain?.review)?.let {
+                val total = if (boards != null) 2 else changes.size * 2
+                append("Чеклист · сокращённых вариантов без опровержения ${it.pending.size} из $total. ")
+                if (it.pending.isNotEmpty()) append("Полный порядок задан в задаче. ")
+            }
             compensated?.let { append("На примере №$it ошибки компенсируют друг друга. ") }
         }
 
