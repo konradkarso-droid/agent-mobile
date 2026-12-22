@@ -78,12 +78,14 @@ internal class StagePlan private constructor(
 
     data class Change(val helper: String, val example: Int, val diff: String)
 
-    class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null) {
+    class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
+                 val pairScope: String? = null) {
         val compensated get() = boards?.compensated
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
             for (change in changes) append("Расхождение в ${change.helper} на примере №${change.example}. ")
             boards?.let {
+                if (it.preferred) append("По опыту доски начали с разных примеров. ")
                 append("Доски А и Б проверили одиночные замены за ${it.evaluations} шагов. ")
                 if (it.firstFailed != null && it.secondFailed != null) {
                     append("А не прошла пример №${it.firstFailed}, Б — №${it.secondFailed}. ")
@@ -179,24 +181,26 @@ internal class StagePlan private constructor(
     /** Сравниваем исходную цепочку и обе одиночные замены. Если порядок
      * действий выведен только из примеров, иной способ разбиения допустим,
      * пока итог не опровергнут хотя бы на одном открытом входе. */
-    private fun jointCheck(lines: List<String>, changed: List<Int>, spec: TaskExamples): RepairBoards.Joint {
+    private fun jointCheck(lines: List<String>, changed: List<Int>, spec: TaskExamples,
+                           changes: List<Change>, preferSeparate: Boolean): RepairBoards.Joint {
+        val witnesses = (changes.first().example - 1) to (changes.last().example - 1)
         val old = positions.map { lines[it].removePrefix("private ") }
         val first = positions.indexOf(changed.first())
         val second = positions.indexOf(changed.last())
         return when (spec) {
             is IntExamples.Spec -> RepairBoards.linked(spec.examples.map { it.input to it.expected },
                 old.map { requireNotNull(IntExamples.operation(it)) }, parts.map { requireNotNull(it.intOperation) },
-                first, second, explicitSteps)
+                first, second, explicitSteps, witnesses, preferSeparate)
             is StringExamples.Spec -> RepairBoards.linked(spec.examples.map { it.input to it.expected },
                 old.map { requireNotNull(StringExamples.parse(it)) }, parts.map { requireNotNull(it.textOperation) },
-                first, second, explicitSteps)
+                first, second, explicitSteps, witnesses, preferSeparate)
         }
     }
 
     /** Только форма Кузницы. Для каждой замены нужен отдельный открытый контрпример.
      * Контроль остаётся закрытым до проверки собранной копии. */
     fun repair(source: String, spec: TaskExamples, probeBudget: Int = 0,
-               order: ProbeOrder = ProbeOrder(), revision: String? = null): Repair {
+               order: ProbeOrder = ProbeOrder(), revision: String? = null, preferSeparate: Boolean = false): Repair {
         require(spec.count >= 2 && spec.controlCount > 0 && parts.all { it.type == spec.type }) {
             "Для цепочки нужны минимум два открытых примера и отдельный контроль."
         }
@@ -246,8 +250,15 @@ internal class StagePlan private constructor(
             distinguish(source, lines, spec, probeBudget, order, scope)?.let { throw it }
             throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
         }
-        val boards = if (changes.size == 2) jointCheck(lines, changed, spec) else null
-        return Repair(this, fixed.joinToString(newline) + source.substring(body.length), changes, boards)
+        val copy = fixed.joinToString(newline) + source.substring(body.length)
+        if (changes.size != 2) return Repair(this, copy, changes)
+        // У отдельного файла нет идентификатора проекта. Не переносим опыт
+        // по похожим именам или форме выражения на другую пару текстов.
+        val scope = revision?.let {
+            ForgeIntake.checklistRef("pair-1/$it/" + ForgeIntake.checklistRef(source) + "/" + ForgeIntake.checklistRef(copy))
+        }
+        val boards = jointCheck(lines, changed, spec, changes, preferSeparate || order.separate(scope))
+        return Repair(this, copy, changes, boards, scope)
     }
 
     companion object {

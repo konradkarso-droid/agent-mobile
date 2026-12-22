@@ -22,6 +22,7 @@ internal class ForgeArchive private constructor(val dir: File) {
     private var count = 0
     private var moduleHash: String? = null
     private var forecastHash: String? = null
+    private var pendingPair: Pair<String, Boolean>? = null
     private var pendingHit: ProbeOrder.Hit? = null
 
     /** Восстанавливаем очередь только из кратких показаний в локальном
@@ -36,12 +37,22 @@ internal class ForgeArchive private constructor(val dir: File) {
             val recent = root.listFiles().orEmpty().filter { it.isDirectory && runName.matches(it.name) }
                 .sortedByDescending { it.name }.take(ProbeOrder.HISTORY)
             val hits = mutableListOf<ProbeOrder.Hit>()
+            val pairs = mutableMapOf<String, Boolean>()
             for (dir in recent) {
                 if (!allowed()) return
                 try {
                     val file = File(dir, "report.json")
                     if (file.length() !in 1L..32768L) continue
                     val row = JSONObject(file.readText())
+                    row.optJSONObject("pairProbe")?.let { pair ->
+                        val scope = pair.optString("scope")
+                        val separate = pair.opt("separate") as? Boolean
+                        if (pair.optString("run") == dir.name && separate != null &&
+                            pairScope.matches(scope) && successfulRepair(row, minimum = 2)) {
+                            // Более свежая проверка может отменить старый совет.
+                            pairs.putIfAbsent(scope, separate)
+                        }
+                    }
                     val hit = row.optJSONObject("probe") ?: continue
                     if (!successfulRepair(row) || hit.getString("run") != dir.name) continue
                     val scope = CodePrototype.ProbeKey(hit.getString("scope"),
@@ -51,7 +62,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                     // Пропуск одного повреждённого отчёта не блокирует ремонт.
                 }
             }
-            if (allowed()) order = ProbeOrder(hits)
+            if (allowed()) order = ProbeOrder(hits, pairs)
         }
     }
 
@@ -59,11 +70,13 @@ internal class ForgeArchive private constructor(val dir: File) {
         const val FORECAST = "forecast-2.json"
         private val runName = Regex("""[0-9]+-[a-f0-9-]{36}""")
 
-        private fun successfulRepair(row: JSONObject) =
+        private val pairScope = Regex("sha256:[a-f0-9]{64}")
+
+        private fun successfulRepair(row: JSONObject, minimum: Int = 3) =
             row.optString("state") == "FINISHED" && row.has("stop") && row.isNull("stop") &&
                 row.optInt("attempts") == 2 && row.optInt("lastTested") == 2 && row.optBoolean("compiled") &&
                 row.optString("compilation") == "SUCCEEDED" && row.optString("buildForecast") == "MATCH" &&
-                row.optString("controlForecast") == "MATCH" && row.optInt("expressionCases") >= 3 &&
+                row.optString("controlForecast") == "MATCH" && row.optInt("expressionCases") >= minimum &&
                 row.optInt("expressionCases") == row.optInt("expressionMatches") && row.optInt("controlCases") > 0 &&
                 row.optInt("controlCases") == row.optInt("controlMatches")
 
@@ -82,6 +95,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             val run = File(order, "${System.currentTimeMillis()}-${UUID.randomUUID()}")
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
+                pendingPair = input.stageRepair?.let { patch ->
+                    patch.pairScope?.let { scope -> scope to requireNotNull(patch.boards).separate }
+                }
                 pendingHit = input.question?.takeIf { it.confirmed(input) }?.hit
                 write("order.md", input.designMd)
                 input.task?.let { write("task.txt", it) }
@@ -309,6 +325,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.put("buildForecast", checked?.build?.verdict ?: "INVALID")
             row.put("controlForecast", checked?.control?.verdict ?: "INVALID")
             checked?.describe() ?: "Зеркало ремонта · запись повреждена, нет сверки"
+        }
+        pendingPair?.takeIf { successfulRepair(row, minimum = 2) }?.let { (scope, separate) ->
+            row.put("pairProbe", JSONObject().put("run", dir.name).put("scope", scope).put("separate", separate))
         }
         pendingHit?.takeIf { successfulRepair(row) }?.let {
             row.put("probe", JSONObject().put("run", dir.name).put("scope", it.scope.plan)

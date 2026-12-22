@@ -223,7 +223,8 @@ object ProcessObjects {
             }
         }, fragments = { fragments.entries }, probeOrder = { questions.order }) { request, cooled, observe ->
             val result = forgeWiring.runArchived(app.filesDir, request, cooled, observe)
-            if (request.question?.hit != null && result.stop == null && canStudy()) {
+            if (result.stop == null && canStudy() &&
+                (request.question?.hit != null || request.stageRepair?.boards != null)) {
                 withContext(Dispatchers.IO) { questions.refresh(app.filesDir, ::canStudy) }
             }
             if (request.localFirst && request.stages == null && result.stop == null && canStudy()) {

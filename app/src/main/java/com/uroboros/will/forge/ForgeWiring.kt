@@ -178,6 +178,7 @@ class ForgeWiring internal constructor(
                     local ?: infer(system, message)
                 },
                 fragments = input.participants,
+                preferSeparate = input.stageRepair?.boards?.preferred == true,
                 fileRepair = input.intake.orderId == ForgeAdmission.REPAIR_ORDER,
                 compileOnly = input.dependencies.isNotEmpty() || (input.intake.draftOrigin == ForgeIntake.Origin.LOCAL_FILE &&
                     input.intake.orderId != ForgeAdmission.REPAIR_ORDER),
@@ -237,6 +238,7 @@ class ForgeWiring internal constructor(
         fileRepair: Boolean = false,
         fragments: List<ForgeFragment> = emptyList(),
         task: String? = null,
+        preferSeparate: Boolean = false,
         author: (suspend (String, String) -> String?)? = null,
     ): ForgeRun.ForgeReport {
         require(!compileOnly || task == null)
@@ -254,6 +256,7 @@ class ForgeWiring internal constructor(
             stagedOrder = stagedOrder,
             textFoldStudy = textFoldStudy, coreOrder = coreOrder, firstProbe = firstProbe,
             compile = { diagnostics(compile(it)) },
+            preferSeparate = preferSeparate,
             compileModule = { draft, parts ->
                 val together = compileTogether ?: throw ForgeRun.CompilerRefusal("нет совместного компилятора")
                 diagnostics(together(draft, parts))

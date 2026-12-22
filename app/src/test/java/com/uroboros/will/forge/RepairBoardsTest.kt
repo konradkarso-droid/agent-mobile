@@ -222,6 +222,19 @@ class RepairBoardsTest {
                     accepted++
                 } else assertTrue(inferred.exceptionOrNull() is IllegalArgumentException)
                 val full = 3 * rows.size * size
+                // Даже заведомо неточный совет о двух разных входах
+                // не должен менять решение, в том числе о компенсации.
+                val hint = 0 to rows.lastIndex
+                val warm = RepairBoards.linked(rows, old, plan, first, second, true, hint, true)
+                assertEquals(compensation, warm.compensated)
+                assertEquals(left.isEmpty(), warm.firstFailed == null)
+                assertEquals(right.isEmpty(), warm.secondFailed == null)
+                warm.firstFailed?.let { assertTrue(it - 1 in left) }
+                warm.secondFailed?.let { assertTrue(it - 1 in right) }
+                assertTrue(warm.evaluations <= full)
+                val hinted = runCatching { RepairBoards.linked(rows, old, plan, first, second, false, hint, true) }
+                if (allowed) assertEquals(warm, hinted.getOrThrow())
+                else assertTrue(hinted.exceptionOrNull() is IllegalArgumentException)
                 assertTrue(trial.evaluations <= full)
                 if (trial.evaluations < full) cheaper++
                 trials++

@@ -501,6 +501,38 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_pair_priority_in_sandbox(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            (src / "area.py").write_text("def area(a: int, b: int) -> int: return a // b")
+            (src / "box.py").write_text("from area import area\n"
+                                        "def volume(a: int, b: int, c: int) -> int: return area(a, b) - c")
+            args = src / "project.json", root / "tests.json", root / "controls.json"
+            args[0].write_text(json.dumps(dict(project="box", languages=["python"], files=["area.py", "box.py"])))
+            before = project.read_snapshot(args[0])
+            stand = Path(os.environ["FORGE_STAND"])
+            for index, (tests, control) in enumerate((
+                ([[12, 3, 2], [24, 4, 3]], [11, 2, 3]),
+                ([[10, 4, 2], [15, 2, 3]], [9, 3, 1]),
+            )):
+                out = root / str(index)
+                out.mkdir()
+                for path, rows in zip(args[1:], (tests, [control])):
+                    path.write_text(json.dumps([["volume", [a, b, c], a*b+c] for a, b, c in rows]))
+                plan = repair_project.repair(*args)
+                result = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out)
+                self.assertEqual("verified", result["status"], result)
+                self.assertEqual((4-index, 1, index), (result["trials"], result["pair_trials"], result["early_pairs"]))
+                self.assertEqual(before, project.read_snapshot(args[0]))
+                with zipfile.ZipFile(out / "result.zip") as z:
+                    self.assertEqual(result, json.loads(z.read("receipt.json")))
+                    self.assertIn(b"a * b", z.read("project/area.py"))
+                    self.assertIn(b"area(a, b) + c", z.read("project/box.py"))
+                print("F33 Python trials", result["trials"], "early", result["early_pairs"], flush=True)
+
     def test_pair_across_files_in_sandbox(self):
         import repair_project
         projects = {
