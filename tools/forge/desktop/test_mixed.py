@@ -1223,3 +1223,107 @@ class StatefulTest(unittest.TestCase):
             self.assertEqual(result, dict(status="no_progress", trials=3, skipped=2))
             self.assertEqual(calls.call_count, 4)
             self.assertFalse((root / "result.zip").exists())
+
+
+class ProjectMirrorTest(unittest.TestCase):
+    def setUp(self):
+        import project_mirror
+        self.review = project_mirror.review
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+        def side(name, code, tests, control):
+            root = self.root / name
+            root.mkdir()
+            src = root / "src"
+            src.mkdir()
+            manifest = src / "project.json"
+            manifest.write_text(json.dumps(dict(project=name, languages=["python"], files=[name + ".py"])))
+            (src / (name + ".py")).write_text(code)
+            obj = project_mirror.Side(manifest, root / "tests.json", root / "controls.json", name)
+            obj.tests.write_text(json.dumps([[name, [x], x + 1] for x in tests]))
+            obj.controls.write_text(json.dumps([[name, [control], control + 1]]))
+            return obj
+
+        self.ref = side("start", "def advance(x: int) -> int: return x + 1\n"
+                        "def start(n: int) -> int: return advance(n)", [10, 3], -999)
+        self.target = side("resume", "def resume(v: int) -> int: return v", [3, 10], -777)
+        self.source = self.target.manifest.parent / "resume.py"
+        self.args = self.ref, self.target
+
+    def run_checks(self, replies, **kwargs):
+        token = self.review(*self.args)["plan"]
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=replies) as calls:
+            answer = self.review(*self.args, confirm=token, stand=self.root, **kwargs)
+        self.calls = [c.args[2] for c in calls.call_args_list]
+        return answer
+
+    def test_initiative_passes_back_without_target_control(self):
+        r = self.run_checks([[3, 10], [11, 4], [-998]])
+        self.assertEqual((r["status"], r["initiative"], r["examples"]), ("question", "target", [1, 2]))
+        self.assertIn("потерялся", r["question"])
+        self.assertEqual(r["checks"], ["target.open", "reference.open", "reference.control"])
+        self.assertEqual([list(c["program"]) for c in self.calls], [["resume.py"], ["start.py"], ["start.py"]])
+        self.assertEqual([c["tests"] for c in self.calls],
+                         [[["resume", [3]], ["resume", [10]]], [["start", [10]], ["start", [3]]],
+                          [["start", [-999]]]])
+        for marker in ("start", "advance", "999", "998", "777", "return"):
+            self.assertNotIn(marker, str(r))
+
+    def test_bad_reference_cannot_advise(self):
+        for replies in ([[3, 10], [11, 3]], [[3, 10], [11, 4], [42]]):
+            r = self.run_checks(replies)
+            self.assertEqual((r["status"], r["initiative"]), ("unverified_reference", "reference"))
+            self.assertNotIn("examples", r)
+            self.assertEqual(len(self.calls), len(replies))
+
+    def test_insufficient_or_control_only_stops_before_peer(self):
+        for replies, status in (([[4, 10]], "insufficient"), ([[4, 11], [42]], "control_only")):
+            r = self.run_checks(replies)
+            self.assertEqual((r["status"], r["initiative"]), (status, "owner"))
+            self.assertTrue(all(c.startswith("target.") for c in r["checks"]))
+
+    def test_valid_alternative_is_not_a_defect(self):
+        self.source.write_text("def resume(v: int) -> int: return v + 1")
+        r = self.run_checks([[4, 11], [-776], [11, 4], [-998]])
+        self.assertEqual((r["status"], r["initiative"]), ("alternative", "none"))
+        self.assertNotIn("question", r)
+        self.assertEqual(r["checks"], ["target.open", "target.control", "reference.open", "reference.control"])
+
+    def test_no_execution_without_matching_rules_and_control(self):
+        with patch("mixed.checked_boundary") as boundary:
+            with self.assertRaises(ValueError):
+                self.review(self.ref, self.ref)
+            self.assertEqual(self.review(*self.args)["status"], "planned")
+            self.ref.controls.write_text('[["advance",[1],2]]')
+            self.assertEqual(self.review(*self.args)["status"], "no_control")
+            self.ref.tests.write_text('[["start",[10],11],["start",[3],5]]')
+            self.assertEqual(self.review(*self.args)["status"], "different_tasks")
+            boundary.assert_not_called()
+
+    def test_snapshot_and_order_bound_to_confirmation(self):
+        token = self.review(*self.args)["plan"]
+        self.assertEqual(self.review(*reversed(self.args), confirm=token), dict(status="stale"))
+        self.assertEqual(self.review(*self.args, confirm=token), dict(status="blocked"))
+        with patch("mixed.checked_boundary", return_value=None):
+            self.assertEqual(self.review(*self.args, confirm=token, stand=self.root), dict(status="blocked"))
+        self.ref.controls.write_text('[["start",[1],2]]')
+        self.assertEqual(self.review(*self.args, confirm=token), dict(status="stale"))
+
+    def test_change_during_check_discards_partial_observations(self):
+        def replace(*args):
+            self.source.write_text("def resume(v: int) -> int: return v + 1")
+            return [3, 10]
+        self.assertEqual(self.run_checks(replace), dict(status="stale"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_revoke_after_first_check(self):
+        active = True
+
+        def revoke(*args):
+            nonlocal active
+            active = False
+            return [3, 10]
+        self.assertEqual(self.run_checks(revoke, allowed=lambda: active), dict(status="revoked"))
+        self.assertEqual(len(self.calls), 1)

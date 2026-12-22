@@ -789,6 +789,13 @@ class Stop(Exception):
     pass
 
 
+def observe(boundary, language, sources, suite):
+    # Работник получает только один снимок и входы. Ответы сверяет стенд.
+    payload = dict(language=language, program={p: b.decode("utf-8-sig") for p, b in sources.items()},
+                   tests=[row[:2] for row in suite])
+    return mixed.invoke(boundary, language, payload, lambda raw: answers(raw, len(suite)))
+
+
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
@@ -813,9 +820,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
 
     def check(sources, suite, *, trial=False):
         guard()
-        payload = dict(language=language, program={p: b.decode("utf-8-sig") for p, b in sources.items()},
-                       tests=[row[:2] for row in suite])
-        values = mixed.invoke(boundary, language, payload, lambda raw: answers(raw, len(suite)))
+        values = observe(boundary, language, sources, suite)
         if isinstance(values, dict):
             if trial and values["status"] in ("compile_error", "unsupported"):
                 return None

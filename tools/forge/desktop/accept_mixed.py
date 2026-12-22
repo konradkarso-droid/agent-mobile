@@ -459,6 +459,43 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(self.submit(path.name, code=1)["status"], "closed")
 
 
+class ProjectMirrorTest(unittest.TestCase):
+    def test_initiative_between_python_and_kotlin(self):
+        import project_mirror
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+
+            def side(language, path, name, source, control):
+                folder = root / language
+                folder.mkdir(exist_ok=True)
+                (folder / path).write_text(source)
+                part = project_mirror.Side(folder / "project.json", root / (name + ".json"),
+                                           root / (name + "-control.json"), name)
+                part.manifest.write_text(json.dumps(dict(project=name, languages=[language], files=[path])))
+                part.tests.write_text(json.dumps([[name, [x], x + 1] for x in (3, 10)]))
+                part.controls.write_text(json.dumps([[name, [control], control + 1]]))
+                return part
+
+            ref = side("python", "counter.py", "start", "def advance(x: int) -> int: return x + 1\n"
+                       "def start(n: int) -> int: return advance(n)", -1)
+            for expr, status in (("step(step(v))", "question"), ("v + 1", "alternative")):
+                with self.subTest(expr=expr):
+                    own = side("kotlin", "Counter.kt", "resume", "fun step(x: Int): Int = x + 1\n"
+                               "fun resume(v: Int): Int = " + expr, -2)
+                    plan = project_mirror.review(ref, own)
+                    self.assertEqual(plan["status"], "planned", plan)
+                    result = project_mirror.review(ref, own, confirm=plan["plan"],
+                                                   stand=Path(os.environ["FORGE_STAND"]))
+                    self.assertEqual(result["status"], status, result)
+                    if status == "question":
+                        self.assertEqual(result["initiative"], "target")
+                        self.assertIn("второй раз", result["question"])
+                        self.assertNotIn("target.control", result["checks"])
+                    else:
+                        self.assertEqual(result["initiative"], "none")
+                        self.assertEqual(len(result["checks"]), 4)
+
+
 class WholeProjectTest(unittest.TestCase):
     def scenario(self, language):
         import repair_project
