@@ -655,7 +655,7 @@ class WholeProjectTest(unittest.TestCase):
         import transfer_audit
         for language in ("python", "kotlin"):
             with self.subTest(language=language):
-                report = transfer_audit.audit(Path(os.environ["FORGE_STAND"]), language)
+                report = transfer_audit.audit(Path(os.environ["FORGE_STAND"]), language, observe=True)
                 print("P05", language, json.dumps(report), flush=True)
                 pairs = report["pairs"]
                 self.assertEqual(len(pairs), 9 if language == "python" else 8)
@@ -673,6 +673,13 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIsNone(pairs[name]["open_match"])
                     for reviews in pairs[name]["corrections"]:
                         self.assertEqual(reviews[0]["question"]["inputs"], [12,3,13])
+                observations = report["cascade"]["observation"]
+                self.assertEqual(observations["scores"], dict(hit=1, false_alarm=1, quiet=3))
+                self.assertEqual([r["effect"] for r in observations["comparisons"]],
+                                 ["contained", "deferred_success"])
+                self.assertEqual([(r["extra_first"], r["saved_next"]) for r in observations["comparisons"]],
+                                 [(1, 1), (1, 0)])
+                self.assertEqual(observations["open_examples"]["scale_example"]["sensitive"], [3])
                 before = report["cascade"]["without_review"]
                 after = report["cascade"]["with_review"]
                 self.assertEqual(report["cascade"]["passing_row"], after)

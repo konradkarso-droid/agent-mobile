@@ -2878,6 +2878,95 @@ class TransferAuditTest(unittest.TestCase):
                     transfer_audit.run(Path("."), "kotlin", {"name":"demo"}, "consult")
 
 
+class CascadeObserverTest(unittest.TestCase):
+    def test_only_exact_answers_and_omissions_in_the_forecast(self):
+        import cascade_observer as observer
+        import transfer_audit as audit
+        for language in ("python", "kotlin"):
+            def predict(rows):
+                case = audit.calculation(language, "sample", rows + [(18,3,4,58)])
+                return audit.predict(language, case, False)
+            rows = [(12,3,12,48), (6,2,6,18)]
+            self.assertEqual(predict(rows).state, "both")
+            self.assertTrue(predict(rows).risk)
+            self.assertFalse(predict(rows[:1]).risk)
+            for value, state in ((49, "pair"), (50, "neither"), (52, "single")):
+                for index in range(3):
+                    trial = rows.copy()
+                    trial.insert(index, (12,3,13,value))
+                    result = predict(trial)
+                    self.assertEqual((result.state, result.sensitive), (state, (index+1,)))
+                    self.assertFalse(result.risk)
+            neutral = predict(rows + [(0,1,0,0)])
+            self.assertTrue(neutral.risk)
+            self.assertEqual((neutral.errors, neutral.passing, neutral.sensitive), (2,1,()))
+            for bad in ((-1,2,3,0), (1,0,1,0), (True,1,1,1), (2**30,3,0,0), (1,1,1,False)):
+                self.assertIsNone(predict([bad]).risk)
+            case = audit.calculation(language, "sample", rows + [(0,1,0,0)])
+            del case["control"]
+            self.assertEqual(audit.predict(language, case, False), predict(rows))
+            case["files"].clear()
+            with self.assertRaises(ValueError):
+                audit.predict(language, case, False)
+        self.assertIsNone(observer.forecast("sample", [], False).risk)
+
+    def test_reverse_trace_requires_each_link_and_a_working_reference(self):
+        import cascade_observer as observer
+        forecast = observer.forecast("f", [["f",[12,3,12],48], ["f",[6,2,6],18]], False)
+        first = dict(status="control_failed", lesson_write="refuted", trials=3,
+                     relays=[dict(reason="lesson", matched=True)])
+        second = dict(status="verified", lesson_decision="refuted", trials=4)
+        reference = dict(status="verified", lesson_decision="supported", trials=3)
+        def run(a=first, changed=True, b=second, clean=reference):
+            return observer.observe(forecast, a, changed, b, clean)
+        self.assertEqual(run()["score"], "hit")
+        for missing, case in (
+            ("early_pair", run(a=dict(first, relays=[]))),
+            ("control_rejected", run(a=dict(first, status="verified"))),
+            ("lesson_refuted", run(changed=False)),
+            ("next_blocked", run(b=dict(second, lesson_decision="supported"))),
+            ("extra_trials", run(b=dict(second, trials=3))),
+        ):
+            self.assertEqual((case["reverse_gap"],case["actual"]), (missing,False))
+        for case in (run(a=dict(first, status="timeout")), run(a=dict(first, status="needs_example")),
+                     run(b=dict(second, status="blocked")),
+                     run(clean=dict(reference, lesson_decision="insufficient"))):
+            self.assertEqual(case["score"], "unscored")
+            self.assertIsNone(case["actual"])
+            summary = observer.summarize({"before":run(), "after":case}, [("before","after")], "python")
+            self.assertEqual(summary["library"], [])
+
+    def test_both_consequences_are_recorded_without_touching_the_working_book(self):
+        import compare_lessons
+        import transfer_audit as audit
+        cases = [(k,v) for k,v in audit.targets("python") if k in ("invoice","area_plus","scale","scale_example")]
+        def invoke(boundary, language, payload, parse):
+            files = payload["program"]
+            mapped = {"amounts.py": files["units.py"], "app.py": files["order.py"]}
+            return compare_lessons.simulate(boundary, language, dict(payload, program=mapped), parse)
+        with tempfile.TemporaryDirectory() as work, patch.object(audit, "targets", return_value=cases), \
+                patch("mixed.checked_boundary"), patch("mixed.invoke", invoke):
+            root = Path(work)
+            folder = root / ".stand"
+            folder.mkdir()
+            memory = folder / "forge-lessons-audit.json"
+            memory.write_bytes(b"untouched")
+            normal = audit.audit(root, "python")["cascade"]
+            observed = audit.audit(root, "python", observe=True)["cascade"]
+            self.assertEqual(normal, {k:observed[k] for k in normal})
+            self.assertNotIn("observation", normal)
+            self.assertEqual([memory], list(folder.iterdir()))
+            self.assertEqual(memory.read_bytes(), b"untouched")
+        report = observed["observation"]
+        self.assertEqual(report["scores"], dict(hit=1, false_alarm=1, quiet=3))
+        self.assertEqual(report["open_examples"]["scale_example"], dict(state="single", sensitive=[3]))
+        self.assertEqual([x["effect"] for x in report["comparisons"]], ["contained", "deferred_success"])
+        self.assertEqual([x["saved_next"] for x in report["comparisons"]], [1,0])
+        self.assertEqual({x["effect"] for x in report["library"]}, {"contained","deferred_success"})
+        for key in ("control", "drawing", "owner", "inputs", "lesson_id", "order.py", "path"):
+            self.assertNotIn(key, json.dumps(report["library"]))
+
+
 class LinkedCheckTest(unittest.TestCase):
     def setUp(self):
         import linked_check
