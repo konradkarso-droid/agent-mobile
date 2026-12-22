@@ -154,6 +154,9 @@ def parse_results(raw, paths, *, choices=False, trace=None):
         for _ in range(count):
             fields = next(rows).split("\t")
             sites = parse_sites(fields.pop()) if trace else None
+            is_object = trace == "--cloud" and len(fields) == 5 and fields[-1] == "object"
+            if is_object:
+                fields.pop()
             labels = None
             if trace == "--repair" and path.endswith(".kt") and len(fields) == 5 and fields[-1].startswith("params:"):
                 labels = label_pair(fields.pop().split(":")[1:])
@@ -167,6 +170,8 @@ def parse_results(raw, paths, *, choices=False, trace=None):
                                           or not all(t in interface_check.TYPES for t in signature)):
                 raise ValueError("Повреждённая сигнатура")
             fn = dict(line=int(line), name=name, parameters=int(params), signature=signature)
+            if is_object:
+                fn["owner_kind"] = "object"
             if labels is not None:
                 if fn["parameters"] != 2:
                     raise ValueError("Число имён не совпадает с объявлением")
@@ -294,7 +299,7 @@ def parse_sites(raw):
         if not number.isdigit() or int(number) < 1 or len(sites) >= 65:
             raise ValueError("Некорректная позиция")
         site = dict(line=int(number), kind=kind)
-        if kind in ("member", "call") and len(label) == 1:
+        if kind in ("member", "call", "qualified") and len(label) == 1:
             name = base64.b64decode(label[0], validate=True).decode()
             if not name or len(name) > 96 or not name.isprintable():
                 raise ValueError("Некорректное имя вызова")
@@ -341,11 +346,17 @@ def function_cloud(result, root, fn, by_name, files):
             for slot, site in enumerate(sites[:64], 1):
                 # Своё место вызова видно всегда. Чужое упоминание засчитываем
                 # только как гипотезу и лишь при одном адресате в разобранном языке.
-                direct = site["kind"] == "call"
+                direct = site["kind"] in ("call", "qualified")
                 if not own and (not direct or site["name"] != root["name"]):
                     continue
                 matches = by_name.get((lang, site["name"]), []) if direct else []
                 edge = dict(origin=origin, slot=slot, site=site, resolution="unknown")
+                # Простое X.f() без известного типа получателя можно связать
+                # только с объявленным объектом X, не с методом экземпляра класса.
+                if len(matches) == 1:
+                    is_object = matches[0][1].get("owner_kind") == "object"
+                    if (site["kind"] == "qualified") != is_object:
+                        matches = []
                 if len(matches) > 1:
                     edge.update(resolution="ambiguous")
                 elif matches and partial:
@@ -388,7 +399,7 @@ def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None
         group = {p: sources[p] for p in files if files[p] == lang and (cloud or not detail or p == path)}
         if not group:
             continue
-        rows = inspect_language(lang, group, trace=trace)
+        rows = inspect_language(lang, group, trace="--cloud" if cloud and lang == "kotlin" else trace)
         for p, row in rows.items():
             if row["status"] != "parsed":
                 incomplete.append(dict(path=p, status=row["status"]))
