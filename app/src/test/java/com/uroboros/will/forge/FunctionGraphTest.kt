@@ -203,6 +203,51 @@ class FunctionGraphTest {
         assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
     }
 
+    @Test fun lostAndRepeatedCallsHaveSeparateCheckpoints() = runBlocking<Unit> {
+        val correct = input(task()).stages!!.code.replace("\n", "\r\n") + "\r\n"
+        val damaged = correct.replace("part1(n)", "n").replace("part2(v1)", "part2(part2(v1))")
+        val chat = ForgeDialogue()
+        chat.askGoal("Branch.kt", stagedFile = StagePlan.looksStaged(damaged))
+        val approved = repair(damaged, chat.receive(goal, false)!!.task!!)
+        val patch = approved.stageRepair!!
+        assertEquals(listOf("part1", "part2"), patch.changes.map { it.helper })
+        assertEquals(StagePlan.Checkpoint(3, 6, 3), patch.changes[0].point)
+        // Первое расхождение не переносится вниз. Вторая часть получает эталонные 6.
+        assertEquals(StagePlan.Checkpoint(6, 9, 12), patch.changes[1].point)
+        assertTrue("Пропущен вызов" in patch.diagnosis() && "Повторный вызов" in patch.diagnosis())
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(listOf(damaged, correct), calls)
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        File(entry.dir, "draft-1.kt").writeText(damaged.replace("part2(part2(v1))", "part3(v1)"))
+        assertFalse(entry.canExport())
+    }
+
+    @Test fun traceRejectsOtherRoutesAndUnobservableOmissions() {
+        val correct = input(task()).stages!!.code
+        for (replacement in listOf("n", "part3(v1)", "part2(part2(part2(v1)))", "v1 + 3", "v1; run()")) {
+            assertThrows(IllegalArgumentException::class.java) { repair(correct.replace("part2(v1)", replacement)) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            repair(correct.replace("part2(v1)", "v1").replace("n + 3", "n + 6"))
+        }
+        val req = goal + " Примеры: 0 → 2, -2147483648 → 2. Контроль: -7 → -26"
+        assertThrows(IllegalArgumentException::class.java) { repair(correct.replace("part1(n)", "part1(part1(n))"), req) }
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun controlVetoesMissingStepAndNestedRepairUsesPreviousMerge() = runBlocking {
+        val request = task(nested)
+        val correct = input(request).stages!!.code
+        val old = correct.replace("part5(v4)", "v4")
+        val approved = repair(old, request.replace("-7 → -30", "-7 → -29"))
+        assertEquals(StagePlan.Checkpoint(14, 19, 14), approved.stageRepair!!.changes.single().point)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, result.stop)
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
     @Test fun noRepairForRewiringMissingEvidenceOrUnexpectedCode() {
         val correct = input(task()).stages!!.code
         for (invalid in listOf(correct.replace("part3(v1)", "part3(n)"),

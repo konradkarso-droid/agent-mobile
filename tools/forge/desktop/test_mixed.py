@@ -373,6 +373,92 @@ class ProjectRepairTest(unittest.TestCase):
         return [[60, 20], [240, 180], [6, 5], [24000, 8000], [26, 45],
                 self.complete, [96000, 72000], [216000, 32000]]
 
+    def call_case(self, body="v", extra="", more=None):
+        folder = self.args[0].parent
+        code = ("def advance(x: int) -> int: return x + 1\n"
+                "def start(n: int) -> int: return advance(n)\n"
+                f"def resume(v: int) -> int:\n    return {body}\n" + extra)
+        (folder / "app.py").write_bytes(code.replace("\n", "\r\n").encode())
+        self.args[0].write_text(json.dumps(dict(project="counter", languages=["python"], files=["app.py"])))
+        self.open_calls = [[fn, [n], n + 1] for fn in ("resume", "start", "advance") for n in (3, 10)]
+        self.open_calls += [["advance", [4], 5], ["advance", [11], 12]] + (more or [])
+        self.args[1].write_text(json.dumps(self.open_calls))
+        self.args[2].write_text('[["resume",[-1],0],["resume",[1],2]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        return [r[2] for r in self.open_calls]
+
+    def test_missing_call_and_duplicate_must_both_restore_one_step(self):
+        import zipfile
+        for body, outputs, action in [("v", [3, 10], "restore_call"), ("advance(advance(v))", [5, 12], "remove_repeat")]:
+            with self.subTest(body=body):
+                good = self.call_case(body)
+                before = project.read_snapshot(self.args[0])
+                report, run = self.attempt([outputs + good[2:], good, good, [0, 2]], "verified")
+                self.assertEqual(4, run.call_count)
+                self.assertEqual(1, report["trials"])
+                change, = report["changes"]
+                self.assertEqual((action, "start", "advance", [1, 2]),
+                                 (change["action"], change["mirror"], change["step"], change["examples"]))
+                self.assertEqual(before, project.read_snapshot(self.args[0]))
+                with zipfile.ZipFile(self.root / "result.zip") as z:
+                    expected = (self.args[0].parent / "app.py").read_bytes().replace(
+                        ("    return " + body).encode(), b"    return advance(v)")
+                    self.assertEqual(expected, z.read("project/app.py"))
+                    self.assertIn("advance", z.read("repair.txt").decode())
+                (self.root / "result.zip").unlink()
+
+    def test_equivalent_call_path_is_untouched(self):
+        good = self.call_case("v + 1")
+        _, run = self.attempt([good], "no_failure")
+        self.assertEqual(1, run.call_count)
+
+    def test_trace_needs_one_supported_step_and_two_witnesses(self):
+        good = self.call_case(extra="def nextstep(x: int) -> int: return x + 1\n"
+                              "def other(x: int) -> int: return nextstep(x)\n",
+                              more=[[fn, [x], x+1] for fn in ("other", "nextstep") for x in (3, 10)])
+        self.attempt([[3, 10] + good[2:]], "no_progress")
+        good = self.call_case()
+        self.attempt([[3, 11] + good[2:]], "no_progress")
+        self.attempt([[3, 9] + good[2:]], "no_progress")
+
+    def test_double_call_cannot_use_controls_to_supply_missing_checkpoint(self):
+        import call_mirror
+        import repair_project
+        good = self.call_case("advance(advance(v))")
+        _, _, original, _, public, _, _ = repair_project.read(*self.args)
+        functions, paths = repair_project.analyze("python", original, public)
+        values = [5, 12] + good[2:]
+        def find(rows):
+            return call_mirror.proposal("python", original, functions, rows, {0, 1}, values, paths)
+        self.assertIsNotNone(find(public))
+        self.assertIsNone(find(public[:-1]))
+        values[0] = 4
+        self.assertIsNone(find(public))
+
+    def test_trace_never_publishes_partial_stale_or_failed_result(self):
+        good = self.call_case()
+        before = [3, 10] + good[2:]
+        self.attempt([before, [4, 10] + good[2:]], "no_progress")
+        self.attempt([before, good, good, [0, 3]], "control_failed")
+        self.attempt([before, good, before], "unstable")
+        with patch("repair_project.TRIALS", 0):
+            self.attempt([before], "limit")
+        self.args[1].write_text(json.dumps(self.open_calls[:-1]))
+        self.attempt([], "stale")
+
+    def test_kotlin_call_sites_include_nested_calls(self):
+        import call_mirror
+        import repair_project
+        good = self.call_case()
+        original = {"Main.kt": ("fun advance(x: Int): Int = x + 1\n"
+                    "fun start(n: Int): Int = advance(n)\n"
+                    "fun resume(v: Int): Int = advance(advance(v))").encode()}
+        functions, paths = repair_project.analyze("kotlin", original, self.open_calls)
+        repair_project.focus("kotlin", original, functions, paths, {0, 1})
+        _, change = call_mirror.proposal("kotlin", original, functions, self.open_calls, {0, 1}, [5, 12]+good[2:], paths)
+        self.assertEqual("remove_repeat", change["action"])
+        self.assertEqual("advance(v)", change["new"])
+
     def mirror_case(self, peer=True):
         folder = self.args[0].parent
         (folder / "amounts.py").write_bytes(

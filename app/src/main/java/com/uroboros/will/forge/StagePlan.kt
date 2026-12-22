@@ -76,7 +76,16 @@ internal class StagePlan private constructor(
         }
     }
 
-    data class Change(val helper: String, val example: Int, val diff: String, val reversedOperands: Boolean = false)
+    enum class Fault(val label: String) {
+        VALUE("Расхождение"), ORDER("Перепутан порядок вычитания"),
+        SKIP("Пропущен вызов"), TWICE("Повторный вызов")
+    }
+
+    // Значения только открытого примера. Это расчёт по выражению на
+    // правильном входе узла, а не наблюдение за выполнением чужой программы.
+    data class Checkpoint(val input: Int, val expected: Int, val before: Int)
+    data class Change(val helper: String, val example: Int, val diff: String,
+                      val fault: Fault = Fault.VALUE, val point: Checkpoint? = null)
 
     class Repair(val plan: FunctionParts, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
                  val pairScope: String? = null, val pairShape: String? = null,
@@ -86,8 +95,10 @@ internal class StagePlan private constructor(
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
             for (change in changes) {
-                val issue = if (change.reversedOperands) "Перепутан порядок вычитания" else "Расхождение"
-                append("$issue в ${change.helper} на примере №${change.example}. ")
+                append("${change.fault.label} в ${change.helper} на примере №${change.example}. ")
+                change.point?.let {
+                    append("На входе ${it.input} ожидалось ${it.expected}, по коду выходит ${it.before}. ")
+                }
             }
             if (plan is FunctionGraph) {
                 append("Доска А проверила входы ветвей, Б по очереди отменила правки. ")
