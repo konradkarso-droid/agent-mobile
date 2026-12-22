@@ -1,7 +1,7 @@
 """Локальная история F33. Одна строка относится к проверенному варианту целиком.
 
 Связь с объявлением ограничена каталогом и редакцией исходной программы.
-История подсказывает, что проверить, но не разрешает запуск или пропуск пробы.
+История меняет очередь проб, но не разрешает запуск или пропуск проверки.
 """
 import fcntl
 import hashlib
@@ -78,10 +78,17 @@ def load(fd):
         raise ValueError("Повреждена история функций")
     seen = set()
     for row in rows:
-        if (type(row) is not list or len(row) != 5 or not all(valid_id(row[i]) for i in (0, 1, 4))
+        if (type(row) is not list or len(row) not in (5, 6) or not all(valid_id(row[i]) for i in (0, 1, 4))
                 or type(row[2]) is not str or row[2] not in OUTCOMES or (row[1], row[2]) in seen
                 or type(row[3]) is not list or not 1 <= len(row[3]) <= 64):
             raise ValueError("Повреждена запись истории")
+        # Строки старого формата остаются доступны только для просмотра.
+        if len(row) == 6:
+            hint = row[5]
+            if (row[2] not in ("verified", "control_failed") or type(hint) is not list
+                    or len(hint) != 4 or not all(valid_id(x) for x in hint[:3])
+                    or type(hint[3]) is not bool or len(row[3]) not in (1, 2)):
+                raise ValueError("Повреждена подсказка доски")
         seen.add((row[1], row[2]))
         for move in row[3]:
             if (type(move) is not list or len(move) != 4 or not valid_id(move[0])
@@ -92,7 +99,7 @@ def load(fd):
     return rows
 
 
-def recall(stand, manifest, keys, public=None):
+def recall(stand, manifest, keys, public=None, *, stamp=None):
     """Только запрошенные объявления. Общий номер связывает участников одной пробы."""
     try:
         scope = digest(str(manifest.resolve()))
@@ -105,7 +112,8 @@ def recall(stand, manifest, keys, public=None):
         return dict(status="unavailable")
     entries = []
     examples = digest(scope, public) if public is not None else None
-    for owner, trial, outcome, moves, requirement in rows:
+    for row in rows:
+        owner, trial, outcome, moves, requirement = row[:5]
         if scope != owner:
             continue
         selected = [dict(key=key, action=action, line=line, column=column)
@@ -115,15 +123,112 @@ def recall(stand, manifest, keys, public=None):
             if examples is not None:
                 entry["same_examples"] = examples == requirement
             entries.append(entry)
-    return dict(status="found" if entries else "empty", entries=entries)
+    view = dict(status="found" if entries else "empty", entries=entries)
+    if stamp is not None:
+        # При планировании нет фактического сбоя. Показываем только совпадения
+        # пути и открытых примеров. Старые адреса не выдаём за новые.
+        view["prior_revisions"] = [
+            dict(trial=row[1], outcome=row[2], board="A" if len(row[3]) == 1 else "B")
+            for row in rows if len(row) == 6 and row[0] == scope and row[4] == examples
+            and row[5][0] == stamp and all(move[0] not in keys for move in row[3])]
+    return view
+
+
+def route_stamp(project_name, language, sources, functions, routes):
+    # Номер редакции меняется даже из-за постороннего файла. Для переноса
+    # сравниваем ВСЕ файлы на путях открытых примеров. Допустим сдвиг
+    # из-за пустых строк в начале файла, но не пробелов внутри программы.
+    paths = {functions[name][0] for route in routes for name in route}
+    files, offsets = [], {}
+    for path in sorted(paths):
+        source = sources[path]
+        body = source.lstrip(b"\r\n")
+        offsets[path] = source[:len(source) - len(body)].count(b"\n")
+        files.append((path, hashlib.sha256(body).hexdigest()))
+    return digest(project_name, language, files), offsets
+
+
+def write_rows(fd, rows, guard):
+    data = json.dumps(rows).encode()
+    if len(data) > 512 * 1024:
+        raise ValueError("Переполнение истории")
+    tmp = "." + uuid.uuid4().hex
+    run_order.publish(fd, tmp, data)
+    try:
+        guard()
+        os.replace(tmp, FILE, src_dir_fd=fd, dst_dir_fd=fd)
+    except BaseException:
+        os.unlink(tmp, dir_fd=fd)
+        raise
 
 
 class History:
-    def __init__(self, stand, manifest, revision, language, functions):
+    def __init__(self, stand, manifest, revision, language, functions, *,
+                 project_name, sources, routes, public, baseline):
         self.stand, self.manifest = stand, manifest
         self.keys = coordinates(revision, language, functions)
         self.scope = digest(str(manifest.resolve()))
         self.pending = {}
+        self.stamp, self.offsets = route_stamp(project_name, language, sources, functions, routes)
+        self.examples = digest(self.scope, public)
+        self.before = digest(self.scope, baseline)
+        self.decision = "inactive"
+        self.spent = False
+
+    def pattern(self, edits):
+        # Решение берём только из нынешней очереди. Журнал не поставляет код.
+        return digest(sorted((e["path"], e["function"], e["line"] - self.offsets[e["path"]],
+                              e["column"], e["old"], e["new"]) for e in edits))
+
+    def select(self, rows):
+        matches = [r for r in rows if len(r) == 6 and r[0] == self.scope and r[4] == self.examples
+                   and r[5][:2] == [self.stamp, self.before]]
+        if not matches:
+            self.decision = "no_match"
+        elif any(r[2] == "control_failed" for r in matches) or len({r[5][2] for r in matches}) != 1:
+            self.decision = "conflict"
+        elif not matches[0][5][3]:
+            self.decision = "spent"
+        else:
+            self.decision = "waiting"
+            row = matches[0]
+            return dict(trial=row[1], count=len(row[3]), pattern=row[5][2])
+
+    def offer(self):
+        try:
+            fd = directory(self.stand, self.manifest)
+            try:
+                return self.select(load(fd))
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, RecursionError, RuntimeError):
+            self.decision = "unavailable"
+
+    def claim(self, offer, guard):
+        # Два запуска могут читать одну подсказку. Снимаем её до пробы
+        # под блокировкой, даже если процесс потом прервётся.
+        if self.spent:
+            return False
+        try:
+            fd = directory(self.stand, self.manifest)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                rows = load(fd)
+                if self.select(rows) != offer:
+                    return False
+                for row in rows:
+                    if (len(row) == 6 and row[0] == self.scope and row[4] == self.examples
+                            and row[5][:2] == [self.stamp, self.before]):
+                        row[5][3] = False
+                write_rows(fd, rows, guard)
+                self.decision = "single" if offer["count"] == 1 else "pair"
+                self.spent = True
+                return True
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, RecursionError, RuntimeError):
+            self.decision = "unavailable"
+            return False
 
     def record(self, public, edits, outcome):
         if not edits or len(edits) > 64:
@@ -134,7 +239,13 @@ class History:
                  for e in edits]
         examples = digest(self.scope, public)
         trial = digest(examples, moves, [(e["old"], e["new"]) for e in edits])
-        self.pending[trial] = [self.scope, trial, outcome, moves, examples]
+        row = [self.scope, trial, outcome, moves, examples]
+        # Две последовательные удачи А не дают права на ранний ход пары Б.
+        pair = len(edits) == 2 and "pair" in edits[0] and edits[0]["pair"] == edits[1].get("pair")
+        if (outcome in ("verified", "control_failed") and examples == self.examples
+                and (len(edits) == 1 or pair) and all("action" not in e for e in edits)):
+            row.append([self.stamp, self.before, self.pattern(edits), outcome == "verified" and not self.spent])
+        self.pending[trial] = row
 
     def save(self, guard):
         if not self.pending:
@@ -148,16 +259,6 @@ class History:
             rows = (latest + [r for r in previous if (r[1], r[2]) not in seen])[:LIMIT]
             if rows == previous:
                 return
-            data = json.dumps(rows).encode()
-            if len(data) > 512 * 1024:
-                return
-            tmp = "." + uuid.uuid4().hex
-            run_order.publish(fd, tmp, data)
-            try:
-                guard()
-                os.replace(tmp, FILE, src_dir_fd=fd, dst_dir_fd=fd)
-            except BaseException:
-                os.unlink(tmp, dir_fd=fd)
-                raise
+            write_rows(fd, rows, guard)
         finally:
             os.close(fd)

@@ -794,6 +794,152 @@ class ProjectRepairTest(unittest.TestCase):
         self.cold = self.singles + self.success
         self.warm = self.singles[:3] + self.success
 
+    def product_case(self, language="python"):
+        (self.root / ".stand").mkdir(exist_ok=True)
+        self.args = (self.sample / language / "project.json", *self.args[1:])
+        self.src = next(self.args[0].parent.glob("*mounts.*"))
+        self.args[1].write_text('[["subtotal",[3,2],6],["subtotal",[4,2],8]]')
+        self.args[2].write_text('[["subtotal",[5,3],15]]')
+        self.normal = [[1, 2], [5, 6], [6, 8], [6, 8], [15]]
+        self.fast = [self.normal[0], *self.normal[2:]]
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        report, _ = self.attempt(self.normal, "verified", out=self.sample)
+        self.assertEqual(2, report["trials"])
+
+    def test_cloud_priority_claim_is_exclusive_and_respects_revocation(self):
+        import function_history
+        import repair_project
+        self.product_case()
+        name, _, sources, rev, public, _, _ = repair_project.read(*self.args)
+        functions, routes = repair_project.analyze("python", sources, public)
+        def reader():
+            return function_history.History(self.root, self.args[0], rev, "python", functions,
+                                            project_name=name, sources=sources, routes=routes,
+                                            public=public, baseline=self.normal[0])
+        a, b = reader(), reader()
+        first, second = a.offer(), b.offer()
+        def revoked():
+            raise repair_project.Stop("revoked")
+        with self.assertRaises(repair_project.Stop):
+            a.claim(first, revoked)
+        self.assertEqual([], list((self.root / ".stand").glob(".*")))
+        self.assertTrue(a.claim(first, lambda: None))
+        self.assertFalse(b.claim(second, lambda: None))
+        self.assertEqual("spent", b.decision)
+
+    def test_cloud_priority_legacy_entries_readable_but_silent(self):
+        import function_history
+        self.product_case()
+        journal = self.root / ".stand" / function_history.FILE
+        journal.write_text(json.dumps([row[:5] for row in json.loads(journal.read_text())]))
+        preview = self.repair(*self.args, stand=self.root)
+        self.assertEqual("found", preview["function_history"]["status"])
+        r, _ = self.attempt(self.normal, "verified")
+        self.assertEqual(("no_match", 2), (r["cloud_priority"], r["trials"]))
+
+    def test_cloud_priority_across_revisions_and_cold_turn_after_hit(self):
+        import zipfile
+        self.product_case()
+        self.src.write_text("\n\n" + self.src.read_text())
+        (self.src.parent / "limits.py").write_text("def qualifies(a,b): return a == b")
+        self.attempt([], "stale")
+        plan = self.repair(*self.args, stand=self.root)
+        memory = plan["function_history"]
+        self.assertEqual([], memory["entries"])
+        self.assertEqual(["A"], [x["board"] for x in memory["prior_revisions"]])
+        self.options["confirm"] = plan["plan"]
+        r, run = self.attempt(self.fast, "verified")
+        self.assertIn("return a * b", run.call_args_list[1].args[2]["program"]["amounts.py"])
+        self.assertEqual(("single", 1, "cloud_a"), (r["cloud_priority"], r["trials"], r["relays"][0]["reason"]))
+        self.assertEqual([2, 2, 2, 1], [len(c.args[2]["tests"]) for c in run.call_args_list])
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertEqual(r, json.loads(z.read("receipt.json")))
+        (self.root / "result.zip").unlink()
+        normal, _ = self.attempt(self.normal, "verified")
+        self.assertEqual(("spent", 2, []), (normal["cloud_priority"], normal["trials"], normal["relays"]))
+
+    def test_cloud_priority_miss_no_repeat_and_no_second_vote(self):
+        self.product_case()
+        r, run = self.attempt([[1, 2], [0, 0], [5, 6]], "no_progress")
+        self.assertEqual(2, r["trials"])
+        self.assertEqual(3, run.call_count)
+        self.assertEqual([dict(reason="cloud_a", trial=1, examples=2, matched=False)], r["relays"])
+        self.assertIn("a * b", run.call_args_list[1].args[2]["program"]["amounts.py"])
+        self.assertIn("a + b", run.call_args_list[2].args[2]["program"]["amounts.py"])
+        cold, _ = self.attempt(self.normal, "verified")
+        self.assertEqual(("spent", 2), (cold["cloud_priority"], cold["trials"]))
+
+    def test_cloud_priority_never_overrules_fresh_facts_or_cost(self):
+        self.product_case()
+        for option in (dict(high_cost=True), dict(urgent=True)):
+            plan = self.repair(*self.args, **option)["plan"]
+            r, _ = self.attempt(self.normal, "verified", confirm=plan, **option)
+            self.assertEqual((2, []), (r["trials"], r["relays"]))
+            (self.root / "result.zip").unlink()
+        changed = [[0, 1], *self.normal[1:]]
+        _, run = self.attempt(changed[:2] + [dict(status="blocked")], "blocked")
+        self.assertIn("return a + b", run.call_args_list[1].args[2]["program"]["amounts.py"])
+        # Другая реализация той же функции и неизменные ответы.
+        self.src.write_text(self.src.read_text().replace("a - b", "b - a"))
+        plan = self.repair(*self.args)["plan"]
+        r, _ = self.attempt(self.normal, "verified", confirm=plan)
+        self.assertEqual(("no_match", []), (r["cloud_priority"], r["relays"]))
+
+    def test_cloud_priority_control_refusal_and_interruption(self):
+        self.product_case()
+        self.attempt([self.normal[0], dict(status="blocked")], "blocked")
+        r, _ = self.attempt(self.normal, "verified")
+        self.assertEqual("spent", r["cloud_priority"])
+        (self.root / "result.zip").unlink()
+        r, _ = self.attempt(self.fast[:-1] + [[2]], "control_failed")
+        self.assertEqual("single", r["cloud_priority"])
+        cold, _ = self.attempt(self.normal, "verified")
+        self.assertEqual(("conflict", 2), (cold["cloud_priority"], cold["trials"]))
+
+    def test_cloud_priority_both_fresh_signals_before_board_b(self):
+        self.pair_fixture()
+        src = self.args[0].parent / "app.py"
+        src.write_text("from amounts import area\ndef identity(x): return x\n"
+                       "def volume(a, b, c): return area(a, b) - identity(c)")
+        self.args[1].write_text('[["volume",[12,3,2],38],["volume",[24,4,3],99],["volume",[7,1,0],7]]')
+        cold = [[2, 3, 7], [34, 93, 7], [6, 9, 7], [8, 18, 0], [38, 99, 7], [38, 99, 7], [25]]
+        self.attempt(cold, "verified", out=self.sample, confirm=self.repair(*self.args)["plan"])
+        # Из-за второго вызова нет переноса пары по форме. Сдвиг строк
+        # отменяет и точное совпадение в старом журнале пар.
+        past = self.history.read_bytes()
+        src.write_text("\n" + src.read_text())
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        r, _ = self.attempt([cold[0], [34, 3, 7], [2, 9, 7], cold[0]], "no_progress")
+        self.assertEqual([], r.get("relays", []))
+        r, run = self.attempt(cold[:3] + cold[4:], "verified")
+        self.assertEqual(("pair", 3, 1), (r["cloud_priority"], r["trials"], r["pair_trials"]))
+        self.assertEqual([dict(reason="cloud_b", trial=3, examples=2, matched=True)], r["relays"])
+        self.assertEqual(6, run.call_count)
+        self.assertEqual(past, self.history.read_bytes())
+        (self.root / "result.zip").unlink()
+        normal, _ = self.attempt(cold, "verified")
+        self.assertEqual(("spent", 4), (normal["cloud_priority"], normal["trials"]))
+
+    def test_cloud_priority_kotlin_and_changed_examples(self):
+        self.product_case("kotlin")
+        self.args[1].write_text('[["subtotal",[3,2],6],["subtotal",[5,3],15]]')
+        changed = [[1, 2], [5, 8], [6, 15], [6, 15], [18]]
+        self.args[2].write_text('[["subtotal",[6,3],18]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        r, _ = self.attempt(changed, "verified")
+        self.assertEqual(("no_match", 2), (r["cloud_priority"], r["trials"]))
+        (self.root / "result.zip").unlink()
+        self.src.write_text("\n" + self.src.read_text())
+        r, _ = self.attempt(changed[:1] + changed[2:], "verified", confirm=self.repair(*self.args)["plan"])
+        self.assertEqual(("single", 1), (r["cloud_priority"], r["trials"]))
+
+    def test_cloud_priority_does_not_promote_sequential_repairs_to_pair(self):
+        (self.root / ".stand").mkdir()
+        steps = [self.original, self.partial, self.correct, self.correct, [13, 0, 8]]
+        self.attempt(steps, "verified", out=self.sample)
+        r, _ = self.attempt(steps, "verified")
+        self.assertEqual(("no_match", []), (r["cloud_priority"], r["relays"]))
+
     def test_function_history_is_local_to_declaration_and_shared_trial(self):
         import function_history
         self.pair_fixture()
