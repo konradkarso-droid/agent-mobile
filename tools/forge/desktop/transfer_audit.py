@@ -98,11 +98,15 @@ def cascade(stand, root, language, cases, filename, snapshot):
     # Только здесь оставляем след первого заказа для следующего. Вторая
     # задача всегда идёт с самопроверкой. Различаться может лишь её память.
     result = {}
-    for mode in ("without_review", "with_review"):
+    for mode in ("without_review", "with_review", "passing_row"):
         folder = workspace(stand, root / "cascade" / mode)
         memory = folder / ".stand" / filename
         memory.write_bytes(snapshot)
-        first, _ = run(folder, language, cases["scale"], "consult", self_correct=mode == "with_review")
+        case = cases["scale"]
+        if mode == "passing_row":
+            # Обе правки и исходник уже дают ноль. Эта строка не решает спор.
+            case = dict(case, public=[*case["public"], [case["name"], [0,1,0], 0]])
+        first, _ = run(folder, language, case, "consult", self_correct=mode != "without_review")
         changed = memory.read_bytes() != snapshot
         # Между заказами передаём только книгу уроков, без точной
         # памяти пар и журнала функций первого проекта.
