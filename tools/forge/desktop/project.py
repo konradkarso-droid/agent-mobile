@@ -318,17 +318,16 @@ def parse_sites(raw, *, nested=False):
             site.update(column=int(label[0]), op=label[1])
             if len(label) > 2:
                 helpers = []
-                while len(label) >= 6 and label[-2] == "via" and len(helpers) < 2:
+                while len(label) >= 6 and label[-2] == "via" and len(helpers) < 3:
                     helper = base64.b64decode(label[-1], validate=True).decode()
                     if not helper or not helper.isprintable() or len(helper) > 96:
                         raise ValueError("Повреждено имя второй ветви")
                     helpers.append(helper)
                     label = label[:-2]
                 if helpers:
-                    site["via"] = helpers[-1]
-                    if len(helpers) == 2:
-                        site["inner"] = helpers[0]
-                    elif len(label) >= 7 and label[-3] == "tail":
+                    for key, name in zip(("via", "inner", "deepest"), reversed(helpers)):
+                        site[key] = name
+                    if len(helpers) < 3 and len(label) >= 7 and label[-3] == "tail":
                         if label[-2] not in ("+", "-", "*") or not re.fullmatch("0|[1-9][0-9]{0,8}", label[-1]):
                             raise ValueError("Повреждён второй шаг поправки")
                         site["tail"] = (label[-2], int(label[-1]))

@@ -44,11 +44,11 @@ def compare_open(baseline, inner, outer, expected):
 
 
 def window(ahead, functions):
-    # При двух шагах поправки её одиночные пробы могут чередоваться.
+    # При нескольких шагах поправки её одиночные пробы могут чередоваться.
     # Находим вычитание по графу и позиции, не переставляя очередь доски А.
     if len(ahead) == 3:
         return ahead
-    if len(ahead) not in (5, 7):
+    if len(ahead) not in (5, 7, 9):
         return []
     child = ahead[0]
     left = child[1]["function"]
@@ -61,7 +61,7 @@ def window(ahead, functions):
     edits = [s for s in sites if s["kind"] == "edit"]
     # Одна замена слева, по две на вычитании и на каждом шаге справа.
     # Вложенный вызов и операция в скобках занимают разные места графа.
-    if ((len(ahead), len(calls), len(edits)) not in ((5,2,1), (7,3,1), (7,2,2))
+    if ((len(ahead), len(calls), len(edits)) not in ((5,2,1), (7,3,1), (7,2,2), (9,4,1), (9,3,2))
             or calls[0] != left or edits[0]["op"] != "-"
             or any(name not in functions or functions[name][1]["parameters"] != 1 for name in calls[1:])):
         return []
@@ -135,7 +135,7 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
     child_sites = functions[child["function"]][1]["sites"]
     calls = [s["name"] for s in parent_sites if s["kind"] == "call"]
     edits = [s for s in parent_sites if s["kind"] == "edit"]
-    if (len(child_sites) != 1 or not 1 <= len(calls) <= 3 or calls[0] != child["function"]
+    if (len(child_sites) != 1 or not 1 <= len(calls) <= 4 or calls[0] != child["function"]
             or not edits or (edits[0]["line"], edits[0]["column"]) != second[1:]):
         return None
     # Уточняем форму выражения, только если прогноз может изменить ход.
@@ -147,9 +147,11 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
             for name, args, _ in public):
         return None
     helpers = calls[1:]
+    if len(set(helpers)) != len(helpers):
+        return None
     if second[0].endswith(".kt"):
         site = edits[0]
-        if [site[k] for k in ("via", "inner") if k in site] != helpers:
+        if [site[k] for k in ("via", "inner", "deepest") if k in site] != helpers:
             return None
         roles = kotlin_roles(site, functions[child["function"]][1])
         tail = site.get("tail")
@@ -183,7 +185,7 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
         path, fn = functions[via]
         steps.append(adjustment(path, fn, sources[path]))
     if tail:
-        if len(helpers) != 1 or edits[1]["op"] != tail[0]:
+        if len(helpers) not in (1, 2) or edits[1]["op"] != tail[0]:
             return None
         steps.append(linear_step(*tail))
     if any(step is None or step[0] == 0 for step in steps):
@@ -197,7 +199,7 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
             return None
         inputs.append(args[roles[2]])
         left.append(before + operand)
-    if len(steps) == 2 and not consistent_steps(helpers[::-1], steps, singles, effects, inputs, left):
+    if len(steps) >= 2 and not consistent_steps(helpers[::-1], steps, singles, effects, inputs, left):
         return None
     if review["reason"] == "ambiguous":
         review["roles"] = roles
@@ -258,7 +260,7 @@ def python_shape(source, name, callee, definition, helpers):
     side = expr.right
     if isinstance(side, ast.BinOp):
         op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}.get(type(side.op))
-        if (len(helpers) != 1 or not op or not isinstance(side.right, ast.Constant)
+        if (len(helpers) not in (1, 2) or not op or not isinstance(side.right, ast.Constant)
                 or type(side.right.value) is not int or not 0 <= side.right.value < 10**9):
             return None
         tail = op, side.right.value
