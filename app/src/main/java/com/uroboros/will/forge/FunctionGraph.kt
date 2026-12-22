@@ -1,5 +1,7 @@
 package com.uroboros.will.forge
 
+import com.uroboros.will.forge.StagePlan.Fault
+
 /** Один путь допуска, сборки и повторной проверки для цепочки и графа. */
 internal sealed interface FunctionPlan {
     val count: Int
@@ -129,18 +131,34 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         // значений от произвольной перепривязки входов. На одном узле
         // исправляем либо вызов, либо тело. Две инверсии уже дают верный ответ.
         val positions = helpersAt.toMutableList()
-        val reversed = mutableSetOf<Int>()
+        val faults = Array(count) { Fault.VALUE }
         for ((i, node) in order.withIndex()) {
-            if (node !is Merge || node.join != Join.DIFFERENCE) continue
             val call = i + 1
             val helper = helpersAt[i]
-            if (lines[call] != expected[call] && lines[call] == node.callLine(node.inputs.reversed())) {
-                require(lines[helper] == expected[helper]) { "В одной части изменены и вызов, и выражение." }
-                positions[i] = call
-                reversed += i
-            } else if (lines[helper] == expected[helper].replace("a - b", "b - a")) {
-                reversed += i
+            if (lines[call] == expected[call]) {
+                if (node is Merge && node.join == Join.DIFFERENCE &&
+                    lines[helper] == expected[helper].replace("a - b", "b - a")) faults[i] = Fault.ORDER
+                continue
             }
+            require(lines[helper] == expected[helper]) { "В одной части изменены и вызов, и выражение." }
+            // Узел по-прежнему получает тот же вход. Не достраиваем строки
+            // по догадке и не разрешаем подмену соседней функцией.
+            val fault = when (node) {
+                is Part -> {
+                    val arg = node.inputs.single().let { if (it == 0) "n" else "v$it" }
+                    val prefix = "    val v${node.id} = "
+                    val fn = "part${node.id}"
+                    when (lines[call]) {
+                        prefix + arg -> Fault.SKIP
+                        prefix + "$fn($fn($arg))" -> Fault.TWICE
+                        else -> null
+                    }
+                }
+                is Merge -> if (node.join == Join.DIFFERENCE &&
+                    lines[call] == node.callLine(node.inputs.reversed())) Fault.ORDER else null
+            }
+            faults[i] = requireNotNull(fault) { "Изменены связи ветвей." }
+            positions[i] = call
         }
         require(lines.indices.all { i ->
             '\r' !in lines[i] && '\n' !in lines[i] && when {
@@ -152,18 +170,35 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         val changed = order.indices.filter { lines[positions[it]] != expected[positions[it]] }
         if (changed.isEmpty()) return StagePlan.Repair(this, source, emptyList())
         val old = order.mapIndexed { i, node ->
-            if (i in reversed) {
-                val (left, right) = node.inputs
-                Merge(node.id, right, left, Join.DIFFERENCE).verifier()
-            } else node.verifier(lines[helpersAt[i]].removePrefix("private "))
+            when (faults[i]) {
+                Fault.ORDER -> {
+                    val (left, right) = node.inputs
+                    Merge(node.id, right, left, Join.DIFFERENCE).verifier()
+                }
+                Fault.SKIP -> { values: Map<Int, Int> -> values.getValue(node.inputs.single()) }
+                Fault.TWICE -> {
+                    val read = node.verifier()
+                    val input = node.inputs.single()
+                    val twice: (Map<Int, Int>) -> Int? = { values ->
+                        read(values)?.let { read(mapOf(input to it)) }
+                    }
+                    twice
+                }
+                Fault.VALUE -> node.verifier(lines[helpersAt[i]].removePrefix("private "))
+            }
         }
+        val points = arrayOfNulls<StagePlan.Checkpoint>(count)
         val witnesses = IntArray(count)
         val traces = spec.examples.mapIndexed { row, example ->
             val values = mutableMapOf(0 to example.input)
             for ((i, node) in order.withIndex()) {
                 val value = node.expected(values)
                 val before = requireNotNull(old[i](values)) { "Не удалось проверить part${node.id}." }
-                if (before != value && witnesses[i] == 0) witnesses[i] = row + 1
+                if (before != value && witnesses[i] == 0) {
+                    witnesses[i] = row + 1
+                    if (faults[i] == Fault.SKIP || faults[i] == Fault.TWICE)
+                        points[i] = StagePlan.Checkpoint(values.getValue(node.inputs.single()), value, before)
+                }
                 values[node.id] = value
             }
             values
@@ -173,7 +208,7 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
             val name = "part${order[i].id}"
             require(witnesses[i] != 0) { "Для $name нет отдельного примера ошибки. Оставлю файл без изменений." }
             val diff = "Функция $name, строка ${line + 1}\n- ${lines[line]}\n+ ${expected[line]}"
-            StagePlan.Change(name, witnesses[i], diff, reversedOperands = i in reversed)
+            StagePlan.Change(name, witnesses[i], diff, faults[i], points[i])
         }
         val masked = changed.asReversed().filter { i ->
             // Сначала берём свидетельство доски А. Повторно считаем лишь

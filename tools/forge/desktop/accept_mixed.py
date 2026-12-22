@@ -544,6 +544,39 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
                 print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
+    def test_skipped_duplicate_and_equivalent_calls_in_sandbox(self):
+        import repair_project
+        for language, path, template in (
+            ("python", "counter.py", "def advance(x: int) -> int: return x + 1\n"
+             "def start(n: int) -> int: return advance(n)\ndef resume(v: int) -> int: return {}"),
+            ("kotlin", "Counter.kt", "fun advance(x: Int): Int = x + 1\n"
+             "fun start(n: Int): Int = advance(n)\nfun resume(v: Int): Int = {}"),
+        ):
+            for body, action in (("v", "restore_call"), ("advance(advance(v))", "remove_repeat"), ("v + 1", None)):
+                with self.subTest(language=language, body=body), tempfile.TemporaryDirectory() as work:
+                    root = Path(work)
+                    src = root / "src"
+                    src.mkdir()
+                    (src / path).write_text(template.format(body))
+                    args = src / "project.json", root / "tests.json", root / "controls.json"
+                    args[0].write_text(json.dumps(dict(project="counter", languages=[language], files=[path])))
+                    rows = [[fn, [x], x + 1] for fn in ("resume", "start", "advance") for x in (3, 10)]
+                    args[1].write_text(json.dumps(rows + [["advance", [4], 5], ["advance", [11], 12]]))
+                    args[2].write_text('[["resume",[-1],0],["resume",[1],2]]')
+                    plan = repair_project.repair(*args)
+                    answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                                   confirm=plan["plan"], out=root)
+                    self.assertEqual(template.format(body), (src / path).read_text())
+                    if action is None:
+                        self.assertEqual("no_failure", answer["status"], answer)
+                        self.assertFalse((root / "result.zip").exists())
+                    else:
+                        self.assertEqual("verified", answer["status"], answer)
+                        self.assertEqual(1, answer["trials"])
+                        self.assertEqual(action, answer["changes"][0]["action"])
+                        with zipfile.ZipFile(root / "result.zip") as z:
+                            self.assertEqual(template.format("advance(v)"), z.read("project/" + path).decode())
+
     def test_mirror_operand_order_in_sandbox(self):
         import repair_project
         for language, path, source in (

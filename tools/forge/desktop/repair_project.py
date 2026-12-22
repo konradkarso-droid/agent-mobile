@@ -15,6 +15,7 @@ import subprocess
 import uuid
 import zipfile
 
+import call_mirror
 import integer_ops
 import mixed
 import operand_mirror
@@ -65,7 +66,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = fingerprint(["F33-v9", str(manifest.resolve()), revision, public, control])
+    digest = fingerprint(["F33-v10", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 
@@ -751,6 +752,10 @@ def archive(name, files, original, sources, public, report):
             note.append(f'Проба № {prev_pair}. По отдельности следующие две правки меняли ответ '
                         f'на примере № {c["witness"]}, но ошибка оставалась. '
                         'Вместе они исправили примеры № ' + ", ".join(map(str, c["fixed"])) + ".")
+        if c.get("action") in ("restore_call", "remove_repeat"):
+            why = "Пропущен вызов" if c["action"] == "restore_call" else "Повторный вызов"
+            note.append(f'{why} {c["step"]} в {c["function"]}. Сверил с {c["mirror"]} и отдельными '
+                        f'вызовами {c["step"]}. Расходились примеры № ' + ", ".join(map(str, c["examples"])) + ".")
         if c.get("action") == "swap_operands":
             note.append("В каком порядке нужны два значения? Открытые примеры подтвердили перестановку.")
             if "mirror" in c:
@@ -859,6 +864,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 return cache[key]
 
             def moves():
+                call = call_mirror.proposal(language, current, functions, public, failed, baseline, routes)
+                if call and call[0] not in used:
+                    yield (call,), None
                 # С подтверждённым аналогом проверяем порядок сразу.
                 # Без аналога отдаём ему оставшийся бюджет после обычных проб.
                 swaps = list(operand_mirror.proposals(language, current, functions, public, failed, baseline, used))
@@ -896,6 +904,11 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         rejected.remember(attempt, current, remaining - failed)
                     continue
                 fixed = failed - remaining
+                # После изменения связей нельзя продолжать по старому графу.
+                # Частичный успех не принимаем и не учим на нём доску Б.
+                if len(group) == 1 and group[0][1].get("action") in ("restore_call", "remove_repeat"):
+                    if remaining:
+                        continue
                 # Прогноз замены операндов должен сбыться на всех прямых
                 # примерах. Не передаём ложный прогноз в историю пар.
                 if len(group) == 1 and group[0][1].get("action") == "swap_operands":
