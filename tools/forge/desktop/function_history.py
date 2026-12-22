@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import uuid
 
+import operand_mirror
 import project
 import run_order
 
@@ -134,17 +135,64 @@ def recall(stand, manifest, keys, public=None, *, stamp=None):
     return view
 
 
+def simple_formula(language, body, fn):
+    # Перенос по ролям ограничен целым файлом с одной явной формулой.
+    # Зеркало различает a - b и b - a. Полное совпадение не даёт потерять
+    # импорт, декоратор, ещё одно выражение или инициализацию на уровне файла.
+    text = body.decode("utf-8-sig").replace("\r\n", "\n").rstrip("\n")
+    if len(text) > 4096:  # Объявленный предел распознавания простой формулы.
+        return None
+    pattern = operand_mirror.PYTHON if language == "python" else operand_mirror.KOTLIN
+    # Можно присвоить значение местной переменной и сразу вернуть её.
+    # Другие инструкции, другой результат и затенение аргумента исключены.
+    lines = text.split("\n")
+    python = language == "python"
+    temporary = None
+    if len(lines) > 2:
+        if python:
+            if len(lines) != 3 or not lines[0].endswith(":"):
+                return None
+            head = lines[0] + " return "
+            prefix = ""
+        else:
+            if len(lines) != 4 or not lines[0].endswith("{") or lines[3] != "}":
+                return None
+            head = lines[0][:-1] + "= "
+            prefix = "val +"
+        match = re.fullmatch(rf" +{prefix}({operand_mirror.NAME}) *= *(.+)", lines[1])
+        if not match or lines[2].strip() != "return " + match[1]:
+            return None
+        temporary = match[1]
+        text = head + match[2]
+    parsed = pattern.fullmatch(text)
+    if not parsed or temporary in parsed.group(2, 3):
+        return None
+    formula = operand_mirror.expression(language, text.split("\n"), dict(fn, line=1))
+    if formula:
+        return digest("operands", fn["name"], formula["op"], formula["reverse"])
+
+
 def route_stamp(project_name, language, sources, functions, routes):
     # Номер редакции меняется даже из-за постороннего файла. Для переноса
-    # сравниваем ВСЕ файлы на путях открытых примеров. Допустим сдвиг
-    # из-за пустых строк в начале файла, но не пробелов внутри программы.
+    # сравниваем все файлы на путях открытых примеров. За пределами
+    # простой формулы разрешаем только пустые строки в начале файла.
     paths = {functions[name][0] for route in routes for name in route}
+    by_path = {}
+    for path, fn in functions.values():
+        by_path.setdefault(path, []).append(fn)
     files, offsets = [], {}
     for path in sorted(paths):
         source = sources[path]
         body = source.lstrip(b"\r\n")
-        offsets[path] = source[:len(source) - len(body)].count(b"\n")
-        files.append((path, hashlib.sha256(body).hexdigest()))
+        formula = simple_formula(language, body, by_path[path][0]) if len(by_path[path]) == 1 else None
+        if formula:
+            # В этой форме ровно одна операция. Номер строки и колонка
+            # могут измениться вместе с длиной имён, роль операции остаётся.
+            offsets[path] = None
+            files.append((path, formula))
+        else:
+            offsets[path] = source[:len(source) - len(body)].count(b"\n")
+            files.append((path, hashlib.sha256(body).hexdigest()))
     return digest(project_name, language, files), offsets
 
 
@@ -177,8 +225,11 @@ class History:
 
     def pattern(self, edits):
         # Решение берём только из нынешней очереди. Журнал не поставляет код.
-        return digest(sorted((e["path"], e["function"], e["line"] - self.offsets[e["path"]],
-                              e["column"], e["old"], e["new"]) for e in edits))
+        def address(e):
+            offset = self.offsets[e["path"]]
+            position = (0, 0) if offset is None else (e["line"] - offset, e["column"])
+            return e["path"], e["function"], *position, e["old"], e["new"]
+        return digest(sorted(map(address, edits)))
 
     def select(self, rows):
         matches = [r for r in rows if len(r) == 6 and r[0] == self.scope and r[4] == self.examples

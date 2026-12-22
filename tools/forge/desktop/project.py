@@ -316,6 +316,12 @@ def parse_sites(raw, *, nested=False):
         elif kind == "edit" and len(label) >= 2 and label[0].isdigit():
             site.update(column=int(label[0]), op=label[1])
             if len(label) > 2:
+                if len(label) >= 6 and label[-2] == "via":
+                    helper = base64.b64decode(label[-1], validate=True).decode()
+                    if not helper or not helper.isprintable() or len(helper) > 96:
+                        raise ValueError("Повреждено имя второй ветви")
+                    site["via"] = helper
+                    label = label[:-2]
                 if label[1] != "-" or (len(label), label[2]) not in ((4, "args"), (6, "named")):
                     raise ValueError("Неизвестная форма вызова")
                 if len(label[3]) != 3 or set(label[3]) - set("012"):

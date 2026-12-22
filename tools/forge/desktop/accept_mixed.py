@@ -771,6 +771,8 @@ class WholeProjectTest(unittest.TestCase):
                 args[1].write_text(json.dumps(public))
                 args[2].write_text(json.dumps(control))
                 for i, count in enumerate(attempts):
+                    if board == "A" and i == 1:
+                        program = "def product(width: int, height: int) -> int:\n    total = width - height\n    return total"
                     source = "\n" * i + program
                     (src / "box.py").write_text(source)
                     out = root / str(i)
@@ -988,33 +990,45 @@ class WholeProjectTest(unittest.TestCase):
             with self.subTest(language=language):
                 self.check_coordinates(language, "area(missing=c, x=a)", rejected=True)
 
-    def check_coordinates(self, language, call, *, rejected=False):
+    def test_compound_coordinates_in_sandbox(self):
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language):
+                self.check_coordinates(language, "area(a,c)", compound=True)
+
+    def check_coordinates(self, language, call, *, rejected=False, compound=False):
         import repair_project
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             src = root / "src"
             src.mkdir()
+            right = "fee(b)" if compound else "b"
             if language == "kotlin":
                 child, parent = "Area.kt", "Box.kt"
                 (src / child).write_text("fun area(x: Int, y: Int): Int = x / y")
-                (src / parent).write_text(f"fun volume(a: Int, b: Int, c: Int): Int = {call} - b")
+                extra = "fun fee(x: Int): Int = x * 2\n" if compound else ""
+                (src / parent).write_text(extra + f"fun volume(a: Int, b: Int, c: Int): Int = {call} - {right}")
             else:
                 child, parent = "area.py", "box.py"
                 (src / child).write_text("def area(x: int, y: int) -> int: return x // y")
-                (src / parent).write_text("from area import area\n"
-                                         f"def volume(a: int, b: int, c: int) -> int: return {call} - b")
+                extra = "def fee(x: int) -> int: return x * 2\n" if compound else ""
+                (src / parent).write_text("from area import area\n" + extra +
+                                         f"def volume(a: int, b: int, c: int) -> int: return {call} - {right}")
             paths = src / "project.json", root / "tests.json", root / "controls.json"
             paths[0].write_text(json.dumps(dict(project="box", languages=[language], files=[parent,child])))
             paths[1].write_text('[["volume",[4,8,2],16],["volume",[6,18,3],36]]')
             paths[2].write_text('[["volume",[18,4,3],58]]')
+            if compound:
+                paths[1].write_text('[["volume",[4,4,2],16],["volume",[6,9,3],36]]')
+                paths[2].write_text('[["volume",[18,2,3],58]]')
+            sample, answer = ([4,5,2], 18) if compound else ([4,9,2], 17)
             original = project.read_snapshot(paths[0])
 
             def clarify(frame):
-                self.assertEqual(frame["question"]["inputs"], [4,9,2])
-                return dict(request=frame["request"], answer=17)
+                self.assertEqual(frame["question"]["inputs"], sample)
+                return dict(request=frame["request"], answer=answer)
 
             def approve(frame):
-                self.assertEqual(frame["example"], ["volume",[4,9,2],17])
+                self.assertEqual(frame["example"], ["volume",sample,answer])
                 return dict(request=frame["request"], confirm=frame["plan"])
 
             options = dict(clarify=clarify, approve=approve)
@@ -1030,12 +1044,12 @@ class WholeProjectTest(unittest.TestCase):
             review, = report["corrections"]
             self.assertEqual(review["roles"], [0,2,1])
             self.assertEqual(review["selected"], "pair")
-            self.assertEqual(report["trials"], 6)
+            self.assertEqual(report["trials"], 8 if compound else 6)
             self.assertEqual(project.read_snapshot(paths[0]), original)
             with zipfile.ZipFile(root / "result.zip") as archive:
-                self.assertIn((call + " + b").encode(), archive.read("project/" + parent))
+                self.assertIn((call + " + " + right).encode(), archive.read("project/" + parent))
                 self.assertIn(b"x * y", archive.read("project/" + child))
-            print("F33", language.capitalize(), "roles 0 2 1 verified 4 + 2", call, flush=True)
+            print("F33", language.capitalize(), "roles 0 2 1 verified", report["trials"], call, right, flush=True)
 
     def test_pair_across_files_in_sandbox(self):
         import repair_project

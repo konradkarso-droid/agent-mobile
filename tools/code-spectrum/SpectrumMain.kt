@@ -267,14 +267,25 @@ private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String
     val args = call.valueArguments
     if (call.calledName() == null || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
         args.any { it.getSpreadElement() != null }) return ""
-    val positions = (args.map { it.getArgumentExpression() } + body.right).map {
+    // Для второй ветви сохраняем также имя вызова. Смысл её единственного
+    // входа сверяется с отдельным объявлением и наблюдениями на стенде.
+    val right = unwrapped(body.right)
+    val via = right as? KtCallExpression
+    val operand = if (via == null) right else {
+        val arg = via.valueArguments.singleOrNull() ?: return ""
+        if (via.lambdaArguments.isNotEmpty() || arg.isNamed() || arg.getSpreadElement() != null ||
+            via.calledName() == null) return ""
+        arg.getArgumentExpression()
+    }
+    val positions = (args.map { it.getArgumentExpression() } + operand).map {
         val ref = unwrapped(it) as? KtNameReferenceExpression ?: return ""
         names.indexOf(ref.getReferencedName()).takeIf { i -> i >= 0 } ?: return ""
     }
     val order = positions.joinToString("")
-    if (args.none { it.isNamed() }) return ":args:$order"
+    val suffix = via?.let { ":via:" + Base64.getEncoder().encodeToString(it.calledName()!!.toByteArray()) } ?: ""
+    if (args.none { it.isNamed() }) return ":args:$order$suffix"
     val labels = pairLabels(args.map { it.getArgumentName()?.asName?.asString() ?: return "" }) ?: return ""
-    return ":named:$order:$labels"
+    return ":named:$order:$labels$suffix"
 }
 
 private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?,

@@ -672,7 +672,9 @@ class RepairBoards:
         # сами не дали бы раннюю пробу. На исправленной копии граф устарел.
         consult = lessons is not None and not (used or high_cost or speculate)
         reviewable = (corrections is not None and not (used or speculate or high_cost)
-                      and len(ahead) == 3 and len(self.failed) == len(self.expected))
+                      and len(ahead) in (3, 5) and len(self.failed) == len(self.expected))
+        window = self_correction.window(ahead, functions) if reviewable else []
+        reviewable = bool(window)
         early = None
         pending = []
 
@@ -710,12 +712,14 @@ class RepairBoards:
                      if a[1]["function"] != b[1]["function"] and left & right]
             review = None
             if reviewable and can_predict():
-                review = self_correction.fork(ahead, self.singles, self.effects, functions,
+                review = self_correction.fork(window, self.singles, self.effects, functions,
                                               self.sources, self.baseline, self.expected, public)
             # Точная память знает код, но не требования нового заказа.
             # При ничьей до выбора по памяти нужны пробы обеих досок.
             resolve_tie = review and review["reason"] == "ambiguous"
-            if known and not resolve_tie:
+            # На составной развилке сначала даём обеим доскам увидеть
+            # слияние. Ранняя пара из другой ветви может скрыть ничью.
+            if known and not resolve_tie and not (reviewable and len(ahead) == 5):
                 for group, common in pairs:
                     key = self.history.key(group, self.sources)
                     if self.history.prefer(key, group, functions, used):
@@ -729,7 +733,7 @@ class RepairBoards:
                 # При ничьей доска Б сохраняет пару, пока А проверяет одиночную
                 # замену. Совпадения прогнозов для остановки недостаточно.
                 if review["reason"] == "ambiguous":
-                    self.alternative = (tuple(ahead[:2]), ahead[2])
+                    self.alternative = (tuple(window[:2]), window[2])
                 corrections.append(review)
                 continue
             # Пара допускается лишь после двух свежих одиночных проб
@@ -743,6 +747,8 @@ class RepairBoards:
                         offer = None
                         break
             if early is None and (speculate or consult or review) and can_predict():
+                if review and len(ahead) == 5:
+                    pairs = [p for p in pairs if p[0] == tuple(window[:2])]
                 candidate = self.predicted_pair(pairs)
                 supported = candidate and consult and lessons.prefer(
                     self.lesson_pattern(lessons.section, candidate, functions))
@@ -996,7 +1002,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     role = "teach" if teach is not None else "consult" if consult is not None else None
     if type(self_correct) is not bool:
         raise ValueError("Нужен признак самопроверки")
-    plan = fingerprint(["F33-cloud-1", snapshot, urgent, high_cost])
+    plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
         plan = fingerprint([plan, "open-alternative-roles-2"])
     dialogue = clarify is not None or approve is not None
@@ -1297,7 +1303,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         function = single[1]["function"]
                         review = corrections[-1]
                         review.update(trials=[trial, rival_trial],
-                                      question=self_correction.question(public, baseline, function, review["roles"]))
+                                      question=self_correction.question(public, baseline, function, review["roles"],
+                                                                           review.get("adjustment", (1, 0))))
                         public = public + resolve(review, group, rival, function)
                         report["tests"] = len(public)
                         if review["selected"] == "pair":
