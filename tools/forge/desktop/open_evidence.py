@@ -18,7 +18,7 @@ import project
 MAX_FILES, MAX_BYTES = 8, 32768
 NAME = r"[a-zA-Z_]\w{0,95}"
 NUMBER = r"-?[0-9]{1,10}"
-LINE = re.compile(rf"({NAME})\(\s*({NUMBER})\s*,\s*({NUMBER})\s*,\s*({NUMBER})\s*\)"
+LINE = re.compile(rf"({NAME})\(\s*({NUMBER})\s*,\s*({NUMBER})(?:\s*,\s*({NUMBER}))?\s*\)"
                   rf"\s*(?:==|=|→|->|=>)\s*({NUMBER})", re.ASCII)
 
 
@@ -78,7 +78,7 @@ def assertions(text):
             expr = statement.test
             if (isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], ast.Eq)
                     and isinstance(expr.left, ast.Call) and isinstance(expr.left.func, ast.Name)
-                    and not expr.left.keywords and len(expr.left.args) == 3):
+                    and not expr.left.keywords and len(expr.left.args) in (2, 3)):
                 yield statement.lineno, [expr.left.func.id, [integer(x) for x in expr.left.args],
                                          integer(expr.comparators[0])]
 
@@ -102,7 +102,7 @@ def rows(path, raw):
             match = LINE.fullmatch(line)
             if match:
                 name, a, b, c, answer = match.groups()
-                yield index, [name, [int(a), int(b), int(c)], int(answer)]
+                yield index, [name, [int(x) for x in (a, b, c) if x is not None], int(answer)]
 
 
 def collect(files, public, control):
@@ -116,7 +116,7 @@ def collect(files, public, control):
         for number, row in rows(path, raw):
             if (not isinstance(row, list) or len(row) != 3 or not isinstance(row[0], str)
                     or not re.fullmatch(NAME, row[0], re.ASCII) or not isinstance(row[1], list)
-                    or len(row[1]) != 3 or not all(integer_ops.int32(x) for x in [*row[1], row[2]])):
+                    or len(row[1]) not in (2, 3) or not all(integer_ops.int32(x) for x in [*row[1], row[2]])):
                 if path.endswith(".json"):
                     raise ValueError("Нужны целые аргументы и ответ для примера F33")
                 continue
@@ -140,7 +140,7 @@ def ask(function, question, reason):
     if reason == "conflict":
         text = f"В открытых примерах разные ответы. Какой результат требуется для {target}?"
     elif reason == "neither":
-        text = f"Обе правки расходятся с требованиями. Уточни правило для {function}."
+        text = f"Обе правки расходятся с требованиями. Уточни правило для {target}."
     elif args:
         text = f"Какой результат должен получиться для {target}?"
     else:

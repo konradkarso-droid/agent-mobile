@@ -30,6 +30,16 @@ def comparison(plain, consult):
                 refuted=consult.get("lesson_write") == "refuted", decision=consult.get("lesson_decision"))
 
 
+def linked_case(original):
+    clean = linked_check.fragments(original)
+    source = clean["integer_ops.py"]
+    if source.count(" is int ") != 1:
+        raise ValueError("Изменилось правило int32")
+    damaged = {**clean, "integer_ops.py": source.replace(" is int ", " is not int ")}
+    return dict(name="linked", files=damaged, public=linked_check.PUBLIC,
+                control=linked_check.CONTROL, reference=clean)
+
+
 def audit(stand, *, self_correct=False):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
@@ -68,14 +78,9 @@ def audit(stand, *, self_correct=False):
                         fresh, root, name, extended, role, kind, self_correct=True) for role in roles))
 
         original = self_check.snapshot()
-        clean = linked_check.fragments(original)
-        source = clean["integer_ops.py"]
-        if source.count(" is int ") != 1:
-            raise ValueError("Изменилось правило int32")
-        damaged = {**clean, "integer_ops.py": source.replace(" is int ", " is not int ")}
+        case = linked_case(original)
         pairs["linked"] = comparison(*(compare_lessons.run_project(
-            root, root, "linked", damaged, linked_check.PUBLIC, linked_check.CONTROL, role, reference=clean, self_correct=self_correct)
-            for role in roles))
+            root, root, role=role, self_correct=self_correct, **case) for role in roles))
         if original != self_check.snapshot():
             raise ValueError("Снимок Кузницы изменился")
 

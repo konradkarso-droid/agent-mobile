@@ -590,6 +590,37 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_transfer_audit_in_sandbox(self):
+        import transfer_audit
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language):
+                report = transfer_audit.audit(Path(os.environ["FORGE_STAND"]), language)
+                print("P05", language, json.dumps(report), flush=True)
+                pairs = report["pairs"]
+                self.assertEqual(len(pairs), 9 if language == "python" else 8)
+                self.assertEqual(report["setup"]["trials"], 8)
+                self.assertEqual(pairs["invoice"]["trials"], [4, 3])
+                self.assertTrue(pairs["invoice"]["open_match"])
+                self.assertEqual(pairs["direct"]["status"], ["needs_example"] * 2)
+                for name in ("scale_example", "expenses", "shipping", "ledger", "linked"):
+                    if name == "linked" and language == "kotlin":
+                        continue
+                    self.assertEqual(pairs[name]["outcome"], "same", name)
+                    self.assertIsNone(pairs[name]["open_match"], name)
+                for name in ("area_plus", "scale"):
+                    self.assertEqual(pairs[name]["status"], ["needs_example"] * 2)
+                    self.assertIsNone(pairs[name]["open_match"])
+                    for reviews in pairs[name]["corrections"]:
+                        self.assertEqual(reviews[0]["question"]["inputs"], [12,3,13])
+                before = report["cascade"]["without_review"]
+                after = report["cascade"]["with_review"]
+                self.assertEqual(before["status"], ["control_failed", "verified"])
+                self.assertEqual(after["status"], ["needs_example", "verified"])
+                self.assertTrue(before["refuted"] and before["changed"])
+                self.assertFalse(after["refuted"] or after["changed"])
+                self.assertEqual([before["next_decision"], after["next_decision"]], ["refuted", "supported"])
+                self.assertEqual([before["trials"], after["trials"]], [[3,4], [4,3]])
+
     def test_lesson_audit_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]))
@@ -687,6 +718,43 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual(report["corrections"][0]["selected"], "single")
             self.assertEqual(before, {p: p.read_bytes() for p in src.iterdir()})
             print("F33 dialogue verified 4 + 2", flush=True)
+
+    def test_dependency_evidence_in_sandbox(self):
+        import repair_project
+        import transfer_audit
+        stand = Path(os.environ["FORGE_STAND"])
+        for language, case, expected, choice in (("python", "area_plus", 36, "pair"),
+                                                 ("kotlin", "scale", 4, "single")):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                src = root / "src"
+                src.mkdir()
+                data = dict(transfer_audit.targets(language))[case]
+                files = data["files"]
+                for name, text in files.items():
+                    binding = "val " if language == "kotlin" else ""
+                    text = text.replace("amount = drawing_base(a, b)",
+                                        "first = drawing_base(a, b)\n    " + binding + "amount = first")
+                    (src / name).write_text(text)
+                paths = src / "project.json", root / "open.json", root / "closed.json"
+                paths[0].write_text(json.dumps(dict(project=data["name"], languages=[language], files=list(files))))
+                paths[1].write_text(json.dumps(data["public"]))
+                paths[2].write_text(json.dumps(data["control"]))
+                (src / "rule.md").write_text(f"drawing_base(12, 3) → {expected}")
+                original = project.read_snapshot(paths[0])
+                options = dict(evidence=["rule.md"])
+                plan = repair_project.repair(*paths, **options)
+                report = repair_project.repair(*paths, stand=stand, confirm=plan["plan"], out=root, **options)
+                self.assertEqual(report["status"], "verified", report)
+                review, = report["corrections"]
+                self.assertIsNone(review["roles"])
+                self.assertEqual((review["remaining"], review["function"], review["selected"]),
+                                 (1, "drawing_base", choice))
+                self.assertEqual((report["trials"], report["evidence_trials"]), (6, 2))
+                self.assertEqual(project.read_snapshot(paths[0]), original)
+                with zipfile.ZipFile(root / "result.zip") as archive:
+                    self.assertEqual(json.loads(archive.read("tests.json")),
+                                     data["public"] + [["drawing_base", [12,3], expected]])
 
     def test_open_alternatives_in_sandbox(self):
         import lesson_audit

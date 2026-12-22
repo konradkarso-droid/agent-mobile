@@ -12,11 +12,10 @@ from mixed_worker import bind_named, named_inputs
 def compare_open(baseline, inner, outer, expected):
     """По уже измеренным ответам сравниваем два продолжения.
 
-    Пусть исходное выражение даёт разность x, а смена знака даёт сумму s.
-    Тогда произведение тех же операндов равно (s² − x²) / 4. Для замены
-    внутри вызова и одновременной смены знака складываем эффекты. Вложение
-    и порядок аргументов могут нарушить допущения. Это только прогноз
-    очередности. Оба варианта по-прежнему проверяет обычный исполнитель.
+    Доска А восстанавливает операнды по сумме и разности и прогнозирует
+    их произведение. Доска Б идёт от требуемого ответа назад. Для суммы
+    нужен левый операнд goal − right. Его сверяем с уже измеренной правкой
+    внутреннего вызова. При ничьей нужны обе реальные пробы и внешний ответ.
     """
     if len(expected) < 2:
         return None
@@ -24,9 +23,14 @@ def compare_open(baseline, inner, outer, expected):
     for i, (x, y, s, goal) in enumerate(zip(baseline, inner, outer, expected, strict=True), 1):
         if any(type(n) is not int for n in (x, y, s, goal)) or (s - x) % 2:
             return None
-        if s*s - x*x == 4*goal:
+        right = (s - x) // 2
+        left = x + right
+        repaired = y + right
+        if not all(map(int32, (left, right, repaired))):
+            return None
+        if left * right == goal:
             single.add(i)
-        if y + s - x == goal:
+        if goal - right == repaired:
             pair.add(i)
     all_rows = set(range(1, len(expected) + 1))
     if single == pair == all_rows:
@@ -138,6 +142,10 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
     review = compare_open(baseline, effects[first, child["new"]], effects[second, "+"], expected)
     if review is None:
         return None
+    if len(public) != len(baseline) or any(
+            name != parent["function"] or len(args) != 3 or not all(map(int32, args))
+            for name, args, _ in public):
+        return None
     helpers = calls[1:]
     if second[0].endswith(".kt"):
         site = edits[0]
@@ -147,10 +155,25 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
         tail = site.get("tail")
     else:
         shape = python_shape(sources[second[0]], parent["function"], child["function"], sources[first[0]], helpers)
-        if shape is None:
+        roles, tail = shape or (None, None)
+    if roles is None:
+        # Измерения могут предупредить о ничьей и без точной привязки
+        # аргументов. Разрешаем только сверить две имеющиеся правки.
+        # Ни выбор победителя, ни прогноз нового входа отсюда не следуют.
+        if review["reason"] != "ambiguous" or helpers or len(edits) != 1 or tail is not None:
             return None
-        roles, tail = shape
-    if roles is None or len(edits) != 1 + int(tail is not None):
+        call, = (s for s in parent_sites if s["kind"] == "call")
+        if call["line"] >= edits[0]["line"]:
+            return None
+        # Один и тот же вход должен объяснять вычитаемое на всех строках.
+        # Совпадение совместимо с передачей через переменные, но не
+        # устанавливает, как переданы остальные параметры.
+        plus = effects[second, "+"]
+        if any(all(after - before == 2 * args[k] for (_, args, _), before, after in
+                   zip(public, baseline, plus, strict=True)) for k in range(3)):
+            return dict(review, roles=None)
+        return None
+    if len(edits) != 1 + int(tail is not None):
         return None
     # В графе родитель идёт первым, вычисление начинается с внутреннего вызова.
     steps = []
@@ -167,12 +190,8 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
         return None
     # При замене минуса плюсом разность двух измерений должна
     # равняться удвоенному внешнему операнду каждой открытой строки.
-    if len(public) != len(baseline):
-        return None
     inputs, left = [], []
-    for (name, args, _), before, plus in zip(public, baseline, effects[second, "+"], strict=True):
-        if name != parent["function"] or len(args) != 3 or not all(map(int32, args)):
-            return None
+    for (_, args, _), before, plus in zip(public, baseline, effects[second, "+"], strict=True):
         operand = adjusted(args[roles[2]], steps)
         if operand is None or plus - before != 2 * operand or not int32(before + operand):
             return None
@@ -210,19 +229,31 @@ def python_roles(source, name, callee, definition=None, *, via=None):
 def python_shape(source, name, callee, definition, helpers):
     tree = ast.parse(source.decode("utf-8-sig"))
     fn = next((f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == name), None)
-    if (not fn or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return) or len(fn.args.args) != 3
+    if (not fn or len(fn.body) not in (1, 2) or not isinstance(fn.body[-1], ast.Return) or len(fn.args.args) != 3
             or fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.defaults or fn.args.vararg
             or fn.args.kwarg or fn.decorator_list):
         return None
-    expr = fn.body[0].value
-    if (definition is not None and isinstance(expr, ast.BinOp) and isinstance(expr.left, ast.Call)
-            and expr.left.keywords):
+    names = [a.arg for a in fn.args.args]
+    expr = fn.body[-1].value
+    if not isinstance(expr, ast.BinOp) or callee in names:
+        return None
+    left = expr.left
+    if len(fn.body) == 2:
+        # Единственное присваивание должно питать именно левый операнд
+        # результата. Одинаковое имя у параметра не доказывает эту связь.
+        assignment = fn.body[0]
+        if (not isinstance(assignment, ast.Assign) or len(assignment.targets) != 1
+                or not isinstance(assignment.targets[0], ast.Name) or not isinstance(left, ast.Name)
+                or assignment.targets[0].id != left.id or left.id in names):
+            return None
+        left = assignment.value
+    if not isinstance(left, ast.Call) or not isinstance(left.func, ast.Name) or left.func.id != callee:
+        return None
+    if definition is not None and left.keywords and len(fn.body) == 1:
         other = tree if definition is source else ast.parse(definition.decode("utf-8-sig"))
         target = next((f for f in other.body if isinstance(f, ast.FunctionDef) and f.name == callee), None)
         if target:
             bind_named(fn, {callee: named_inputs(target, 2)})
-    if not isinstance(expr, ast.BinOp):
-        return None
     tail = None
     side = expr.right
     if isinstance(side, ast.BinOp):
@@ -237,15 +268,11 @@ def python_shape(source, name, callee, definition, helpers):
                 or side.func.id != via or side.keywords or len(side.args) != 1):
             return None
         side = side.args[0]
-    names = [a.arg for a in fn.args.args]
-    if not (isinstance(expr.op, ast.Sub)
-            and isinstance(expr.left, ast.Call) and isinstance(expr.left.func, ast.Name)
-            and expr.left.func.id == callee and not expr.left.keywords
-            and isinstance(side, ast.Name)
-            and len(expr.left.args) == 2 and all(isinstance(arg, ast.Name) for arg in expr.left.args)
+    if not (isinstance(expr.op, ast.Sub) and not left.keywords and isinstance(side, ast.Name)
+            and len(left.args) == 2 and all(isinstance(arg, ast.Name) for arg in left.args)
             and len(set(names)) == 3):
         return None
-    refs = [*expr.left.args, side]
+    refs = [*left.args, side]
     if not set(helpers).intersection(names) and all(ref.id in names for ref in refs):
         return [names.index(ref.id) for ref in refs], tail
     return None
@@ -255,6 +282,8 @@ def question(public, baseline, function, roles, adjustment=(1, 0), *, steps=None
     """Ищем соседний вход по открытым измерениям. Проверяемый ответ
     должен прийти извне. Предсказания досок не попадают в набор проверки.
     """
+    if roles is None:
+        return None
     left, right, outside = roles
     steps = steps or [adjustment]
     if outside in (left, right):
