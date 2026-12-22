@@ -990,11 +990,17 @@ def observe(boundary, language, sources, suite):
 
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
            urgent=False, high_cost=False, teach=None, consult=None, self_correct=True,
-           evidence=(), on_question=None, clarify=None, approve=None):
+           evidence=(), on_question=None, clarify=None, approve=None, conversation=None):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
     if type(urgent) is not bool or type(high_cost) is not bool:
         raise ValueError("Нужны признаки срочности и высокой цены ошибки")
+    if conversation is not None:
+        if clarify is not None or approve is not None or on_question is not None:
+            raise ValueError("Для заказа нужна одна беседа")
+        if not allowed() or not conversation.allowed():
+            return dict(status="revoked")
+        clarify = approve = conversation.exchange
     name, files, original, revision, public, control, snapshot = read(*paths)
     language = next(iter(files.values()))
     if teach is not None and consult is not None:
@@ -1010,6 +1016,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         if not (callable(clarify) and callable(approve)) or on_question is not None:
             raise ValueError("Для диалога нужны обработчики вопроса и подтверждения")
         plan = fingerprint([plan, "F33-dialogue-1"])
+        if conversation is not None:
+            plan = fingerprint([plan, "F33-conversation-1", conversation.address.keys()])
     if (evidence or dialogue) and (not self_correct or role == "teach" or high_cost or urgent):
         raise ValueError("Открытые источники доступны для обычной самопроверки Python и Kotlin")
     evidence = tuple(evidence)
@@ -1058,12 +1066,16 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     if stand is None or out is None or out.resolve().is_relative_to(manifest.parent.resolve()):
         raise ValueError("Нужны стенд и отдельный каталог выдачи")
 
+    if conversation is not None and not conversation.claim():
+        return dict(status="cancelled")
     lessons = None
     learned = None
 
     def guard():
-        if not allowed() or (lessons and not lessons.valid()):
+        if not allowed() or (conversation is not None and not conversation.allowed()) or (lessons and not lessons.valid()):
             raise Stop("revoked")
+        if conversation is not None and conversation.closed:
+            raise Stop("cancelled")
         if read(*paths)[-1] != snapshot:
             raise Stop("stale")
         if supplied:
@@ -1452,6 +1464,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return dict(status="exists")
     except subprocess.TimeoutExpired:
         return dict(status="timeout")
+    finally:
+        if conversation is not None:
+            conversation.close()
 
 
 def exchange(frame):
@@ -1478,7 +1493,9 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--urgent", action="store_true", help="Разрешить раннюю пробу пары при срочном заказе")
     parser.add_argument("--high-cost", action="store_true", help="Высокая цена ошибки, оставить прежний порядок")
-    parser.add_argument("--dialogue", action="store_true", help="Принять одно уточнение и подтверждение через JSON-строки")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--alexander", action="store_true", help="Уточнение в текущем терминале Александра")
+    channel.add_argument("--dialogue", action="store_true", help="Принять одно уточнение и подтверждение через JSON-строки")
     parser.add_argument("--evidence", action="append", default=[],
                         help="Разрешённый открытый файл примеров относительно проекта. Можно повторить.")
     group = parser.add_mutually_exclusive_group()
@@ -1488,6 +1505,9 @@ def main():
         options = vars(parser.parse_args())
         if options.pop("dialogue"):
             options.update(clarify=exchange, approve=exchange)
+        if options.pop("alexander"):
+            import alexander_dialogue
+            options["conversation"] = alexander_dialogue.terminal()
         result = repair(**options)
     except (ValueError, OSError, RecursionError, RuntimeError):
         result = dict(status="unavailable")

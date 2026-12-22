@@ -1132,6 +1132,33 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertIn(b"x * y", archive.read("project/" + child))
             print("F33", language.capitalize(), "roles 0 2 1 verified", report["trials"], call, right, flush=True)
 
+    def test_alexander_dialogue_in_sandbox(self):
+        import repair_project
+        from alexander_dialogue import Address, Conversation
+        from test_alexander_dialogue import project_files
+        owner = Address("desktop", "box", "repair", "owner")
+        other = Address("desktop", "box", "repair", "other")
+        stand = Path(os.environ["FORGE_STAND"])
+        for last, status, trials in (("Отмена", "cancelled", 4), ("Подтверждаю", "verified", 6)):
+            with tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                paths = project_files(root)
+                before = project.read_snapshot(paths[0])
+                answers = iter(("49", last))
+
+                def post(route, message, text):
+                    self.assertEqual(route, owner)
+                    self.assertFalse(chat.reply(other, message, "52"))
+                    self.assertTrue(chat.reply(owner, message, next(answers)))
+
+                chat = Conversation(owner, lambda who: who == owner, post)
+                plan = repair_project.repair(*paths, conversation=chat)
+                report = repair_project.repair(*paths, stand=stand, out=root, conversation=chat, confirm=plan["plan"])
+                self.assertEqual(report["status"], status, report)
+                self.assertEqual((report["before_answer"], report["trials"]), (4, trials))
+                self.assertEqual((root / "result.zip").exists(), status == "verified")
+                self.assertEqual(before, project.read_snapshot(paths[0]))
+
     def test_pair_across_files_in_sandbox(self):
         import repair_project
         projects = {
