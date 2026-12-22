@@ -612,6 +612,40 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual(pairs[name]["decision"], "refuted")
             self.assertIsNone(pairs[name]["open_match"])
 
+    def test_open_alternatives_in_sandbox(self):
+        import lesson_audit
+        report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]), self_correct=True)
+        print("F33 alternatives", json.dumps(report), flush=True)
+        pairs = report["pairs"]
+        self.assertEqual(report["setup_trials"], 16)
+        for name in ("ambiguous", "mirror", "later"):
+            left, right = pairs[name]["corrections"]
+            self.assertEqual(left, right)
+            self.assertEqual(left[0]["reason"], "ambiguous")
+            self.assertEqual(left[0]["trials"], [3, 4])
+            self.assertEqual(pairs[name]["status"], ["needs_example"] * 2)
+            answered = report["followups"][name]
+            self.assertEqual(answered["outcome"], "same")
+            self.assertEqual(answered["trials"], [3, 3])
+            self.assertEqual(answered["corrections"][0][0]["witness"], 3)
+            self.assertIsNone(pairs[name]["open_match"])
+            self.assertFalse(pairs[name]["refuted"])
+        for name in ("invoice", "invoice_again"):
+            self.assertEqual(pairs[name]["trials"], [4, 3])
+            self.assertEqual(pairs[name]["decision"], "supported")
+        for name, reason, witness in (("partial", "keep_pair", 3), ("distinct", "prefer_single", 3),
+                                      ("extra", "prefer_single", 1)):
+            self.assertEqual(pairs[name]["corrections"], [[dict(reason=reason, witness=witness)]] * 2)
+            self.assertEqual(pairs[name]["trials"], [3, 3])
+        for name, row in pairs.items():
+            if name in report["followups"]:
+                continue
+            stop = {"healthy": "no_failure", "outside": "no_progress"}.get(name)
+            self.assertEqual(row["status"], [stop or "verified"] * 2, name)
+            if not stop:
+                self.assertEqual(row["outcome"], "same", name)
+        self.assertEqual([sum(row["trials"][i] for row in pairs.values()) for i in (0, 1)], [35, 33])
+
     def test_project_lessons_in_sandbox(self):
         import compare_lessons
         with tempfile.TemporaryDirectory() as work:

@@ -794,6 +794,72 @@ class ProjectRepairTest(unittest.TestCase):
         self.cold = self.singles + self.success
         self.warm = self.singles[:3] + self.success
 
+    def test_alternative_needs_matching_plan_and_only_open_evidence(self):
+        import zipfile
+        self.pair_fixture()
+        self.args[1].write_text(json.dumps([["volume", [12, 3, 12], 48], ["volume", [6, 2, 6], 18],
+                                            ["volume", [20, 4, 2], 82]]))
+        plan = self.repair(*self.args)["plan"]
+        self.attempt([], "stale", confirm=plan, self_correct=False)
+        with self.assertRaises(ValueError):
+            self.repair(*self.args, self_correct=1)
+        singles = [[-8, -3, 3], [24, 6, 78], [16, 9, 7]]
+        answer = [48, 18, 82]
+        wrong = singles + [answer, answer, [0]]
+        report, run = self.attempt(wrong, "control_failed", confirm=plan)
+        self.assertEqual(run.call_count, 6)
+        self.assertEqual(report["corrections"], [dict(reason="keep_pair", witness=3)])
+        self.assertEqual(report["relays"][0]["reason"], "alternative")
+        for call in run.call_args_list[:-1]:
+            self.assertEqual(len(call.args[2]["tests"]), 3)
+        self.assertEqual(run.call_args_list[-1].args[2]["tests"], [["volume", [11, 2, 3]]])
+        report, _ = self.attempt(singles + [answer, answer, [25]], "verified", confirm=plan)
+        self.assertEqual(report["trials"], 3)
+        with zipfile.ZipFile(self.root / "result.zip") as archive:
+            self.assertIn("пример № 3", archive.read("repair.txt").decode())
+
+    def test_two_boards_need_a_fresh_example_before_control(self):
+        self.pair_fixture()
+        public = [["volume", [12, 3, 12], 48], ["volume", [6, 2, 6], 18]]
+        self.args[1].write_text(json.dumps(public))
+        plan = self.repair(*self.args)["plan"]
+        observations = [[-8, -3], [24, 6], [16, 9], [48, 18], [48, 18]]
+        report, run = self.attempt(observations, "needs_example", confirm=plan)
+        self.assertEqual(report["trials"], 4)
+        self.assertFalse(self.history.exists())
+        self.assertEqual(run.call_count, 5)
+        for call in run.call_args_list:
+            self.assertEqual(call.args[2]["tests"], [row[:2] for row in public])
+        self.assertNotEqual(run.call_args_list[-1].args[2]["program"], run.call_args_list[-2].args[2]["program"])
+        question = report["corrections"][0]["question"]
+        self.assertEqual(question, dict(function="volume", inputs=[12, 3, 13],
+                                        predicted_single=52, predicted_pair=49))
+        # Меняем только закрытый ответ. Ход досок и вопрос должны совпасть.
+        self.args[2].write_text('[["volume",[11,2,3],15]]')
+        new_plan = self.repair(*self.args)["plan"]
+        again, _ = self.attempt(observations, "needs_example", confirm=new_plan)
+        self.assertEqual(report, again)
+        self.args[1].write_text(json.dumps(public + [["volume", question["inputs"], 52]]))
+        self.attempt([], "stale", confirm=new_plan)
+
+    def test_second_board_must_actually_match_before_asking(self):
+        self.pair_fixture()
+        self.args[1].write_text('[["volume",[12,3,12],48],["volume",[6,2,6],18]]')
+        plan = self.repair(*self.args)["plan"]
+        observations = [[-8, -3], [24, 6], [16, 9], [48, 18]]
+        self.attempt(observations + [dict(status="failed")], "failed", confirm=plan)
+        report, _ = self.attempt(observations + [[0, 18], [48, 18], [25]], "verified", confirm=plan)
+        self.assertNotIn("question", report["corrections"][0])
+
+    def test_self_correction_silent_for_high_cost_and_urgent(self):
+        self.pair_fixture()
+        self.args[1].write_text(json.dumps([["volume", [12, 3, 12], 48], ["volume", [6, 2, 6], 18]]))
+        for settings in (dict(urgent=True), dict(high_cost=True)):
+            plan = self.repair(*self.args, **settings)
+            report, _ = self.attempt([[-8, -3], [24, 6], [16, 9], [48, 18], [48, 18], [0]],
+                                     "control_failed", confirm=plan["plan"], **settings)
+            self.assertNotIn("corrections", report)
+
     def test_urgent_relay_and_high_cost_are_bound_to_plan(self):
         self.pair_fixture()
         urgent = self.repair(*self.args, urgent=True)
@@ -1656,6 +1722,17 @@ class SelfCheckTest(unittest.TestCase):
 
 
 class LessonAuditTest(unittest.TestCase):
+    def test_open_evidence_has_to_distinguish_the_forecasts(self):
+        import self_correction as sc
+        self.assertIsNone(sc.compare_open([2], [34], [6], [38]))
+        for first in (True, "2", 1):
+            self.assertIsNone(sc.compare_open([first, 3], [34, 93], [6, 9], [8, 18]))
+        rows = [(-8, 24, 16, 48), (-3, 6, 9, 18), (3, 78, 7, 82)]
+        for i in range(3):
+            reordered = rows[i:] + rows[:i]
+            self.assertEqual(sc.compare_open(*zip(*reordered)), dict(reason="keep_pair", witness=3-i))
+        self.assertEqual(sc.compare_open(*zip(*rows[:2])), dict(reason="ambiguous", witness=None))
+
     def test_stops_and_different_results_are_not_savings(self):
         from lesson_audit import comparison
         passed = dict(status="verified", result="one", trials=3)
