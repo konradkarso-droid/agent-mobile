@@ -59,7 +59,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         draft = Draft(next, selected, question = question)
         val input = if (spec is StringExamples.Spec) "из ${question.input}? Ответь в кавычках, сохрани пробелы."
             else "для числа ${question.input}?"
-        val reason = if (question.unresolved == null) "На открытых примерах файл и план дают одинаковый результат."
+        val reason = if (question.multiple) "Проверяю часть ${question.unresolved} отдельно от остальных."
+            else if (question.unresolved == null) "На открытых примерах файл и план дают одинаковый результат."
             else "Остальные правки подтверждены примерами. Нужно проверить ещё одну часть, ${question.unresolved}."
         return Reply("$reason Что должно получиться $input")
     }
@@ -72,7 +73,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             question.original -> if (question.unresolved == null)
                 Reply("Такой ответ уже даёт исходная функция. Копию менять не буду.")
             else Reply("Такой ответ даёт копия без правки ${question.unresolved}. Уточни задачу. Ремонт не запускал.")
-            question.proposed -> Reply("Добавил ответ к открытым примерам. Перед ремонтом проверь правку.",
+            question.proposed -> question.next()?.let { askStage(previous.goal, requireNotNull(previous.selected), it) }
+                ?: Reply("Добавил ответ к открытым примерам. Перед ремонтом проверь правку.",
                 previous.goal, previous.selected, question)
             else -> Reply("Ни один вариант не даёт такого ответа. Уточни задачу. Ремонт не запускал.")
         }

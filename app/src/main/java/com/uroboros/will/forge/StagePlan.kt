@@ -135,6 +135,8 @@ internal class StagePlan private constructor(
             if (candidate == fixed) plan.check(plan.code, spec, hidden) else null
     }
 
+    data class Probe(val helper: String, val input: String, val original: String, val proposed: String)
+
     /** Отказ в допуске до уточнения. Вопрос живёт только в диалоге.
      * Ответ относится к конкретному исходнику и тому же плану. */
     class Question(
@@ -143,10 +145,37 @@ internal class StagePlan private constructor(
         val hit: ProbeOrder.Hit? = null, val reordered: Boolean = false,
         val transferred: Boolean = false,
         val unresolved: String? = null,
+        private val batch: List<Probe> = emptyList(), private val cursor: Int = 0,
     ) : IllegalArgumentException("Для ремонта нужен ещё один открытый пример.") {
+        val probes get() = spent / (1 shl maxOf(1, batch.size))
+        val multiple get() = batch.isNotEmpty()
+
+        fun next(): Question? = batch.getOrNull(cursor + 1)?.let {
+            Question(it.input, it.original, it.proposed, spent, sourceHash, planHash,
+                unresolved = it.helper, batch = batch, cursor = cursor + 1)
+        }
+
         fun confirmed(request: ForgeAdmission.Input): Boolean {
             val repair = request.stageRepair ?: return false
             val plan = repair.plan as? StagePlan ?: return false
+            if (multiple) {
+                if (cursor != batch.lastIndex || !matches(request.initialDraft, plan)) return false
+                val base = request.exampleCount - batch.size
+                if (base < 2 || request.intake.orderSha == null) return false
+                return batch.withIndex().all { (i, probe) ->
+                    val row = base + i
+                    repair.changes.singleOrNull { it.example == row + 1 }?.helper == probe.helper &&
+                        when (val spec = request.spec) {
+                            is IntExamples.Spec -> spec.examples[row].let {
+                                probe.input == it.input.toString() && probe.proposed == it.expected.toString()
+                            }
+                            is StringExamples.Spec -> spec.examples[row].let {
+                                probe.input == "«${it.input}»" && probe.proposed == "«${it.expected}»"
+                            }
+                            null -> false
+                        }
+                }
+            }
             val change = if (unresolved == null) {
                 repair.changes.singleOrNull() ?: return false
             } else {
@@ -175,11 +204,57 @@ internal class StagePlan private constructor(
             sourceHash == ForgeIntake.checklistRef(source) && planHash == ForgeIntake.checklistRef(plan.code)
     }
 
+    // Бит означает возврат старого выражения. Для вопроса об одной части
+    // результат должен зависеть только от её бита при любом выборе соседей.
+    private fun <T : Any> separate(source: String, spec: TaskExamples, budget: Int, indices: List<Int>,
+                                   inputs: Sequence<T>, before: List<(T) -> T?>, after: List<(T) -> T>,
+                                   format: (T) -> String): Question? {
+        if (indices.size !in 2..3 || spec.count + spec.controlCount + indices.size > 12) return null
+        val width = 1 shl indices.size
+        val variants = (0 until width).map { mask ->
+            after.mapIndexed { i, op ->
+                val bit = indices.indexOf(i)
+                if (bit >= 0 && mask and (1 shl bit) != 0) before[i] else op
+            }
+        }
+        val questions = linkedMapOf<Int, Probe>()
+        var pending = (1 until width).map { it.toString() }
+        var spent = 0
+        for (x in inputs.distinct().take(budget / width)) {
+            spent += width
+            val values = variants.map { applyAll(it, x) }
+            if (null in values) continue
+            val choice = indices.indices.singleOrNull { values[1 shl it] != values[0] } ?: continue
+            if (choice in questions) continue
+            val bit = 1 shl choice
+            if (values.indices.any { values[it] != values[it and bit] }) continue
+            // А проверяет одиночные отмены, Б — совместные. До ответа
+            // владельца опровержения действуют только внутри прогноза.
+            val witness = spec.count + questions.size + 1
+            fun evidence(single: Boolean) = pending.associateWith { id ->
+                val mask = id.toInt()
+                witness.takeIf { (mask.countOneBits() == 1) == single && values[mask] != values[0] }
+            }
+            val review = RepairBoards.review(pending, evidence(true), evidence(false))
+            if (review.stalled) continue
+            pending = review.pending
+            questions[choice] = Probe(names[indices[choice]], format(x),
+                format(requireNotNull(values[bit])), format(requireNotNull(values[0])))
+            if (pending.isEmpty() && questions.size == indices.size) {
+                val first = questions.values.first()
+                return Question(first.input, first.original, first.proposed, spent,
+                    ForgeIntake.checklistRef(source), ForgeIntake.checklistRef(code),
+                    unresolved = first.helper, batch = questions.values.toList())
+            }
+        }
+        return null
+    }
+
     // Два прогноза полного результата на вход. Расхождение в середине, которое
     // скроет вторая функция, не позволяет владельцу выбрать по конечному ответу.
     private fun distinguish(source: String, lines: List<String>, spec: TaskExamples, budget: Int,
                             order: ProbeOrder, scope: CodePrototype.ProbeKey?,
-                            unresolved: String? = null): Question? {
+                            unresolved: String? = null, indices: List<Int> = emptyList()): Question? {
         require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         if (budget < 2 || spec.count + spec.controlCount >= 12) return null
         val old = positions.map { lines[it].removePrefix("private ") }
@@ -213,6 +288,7 @@ internal class StagePlan private constructor(
                     sequenceOf(Int.MIN_VALUE, Int.MAX_VALUE)).filter { x ->
                     spec.examples.none { it.input == x } && spec.controls.none { it.input == x }
                 }
+                if (indices.isNotEmpty()) return separate(source, spec, budget, indices, inputs, before, after) { it.toString() }
                 find(inputs, IntSearch.questions(emptyList()).toList(), { applyAll(before, it) },
                     { x -> after.fold(x) { n, op -> op(n) } }, { it.toString() })
             }
@@ -220,6 +296,7 @@ internal class StagePlan private constructor(
                 val before = old.map { StringExamples.parse(it) ?: return null }
                 val after = parts.map { it.textOperation ?: return null }
                 val inputs = StringSearch.questions(spec.examples).filter { x -> spec.controls.none { it.input == x } }
+                if (indices.isNotEmpty()) return separate(source, spec, budget, indices, inputs, before, after) { "«${it}»" }
                 find(inputs, StringSearch.questions(emptyList()).toList(), { applyAll(before, it) },
                     { x -> after.fold(x) { text, op -> op(text) } }, { "«$it»" })
             }
@@ -288,8 +365,11 @@ internal class StagePlan private constructor(
         if (changed.isEmpty()) return Repair(this, source, emptyList())
         if (changes.size < changed.size) {
             val unknown = changed.filter { fixed[it] != expected[it] }
-            require(unknown.size == 1) {
-                "Для нескольких частей нет отдельных примеров ошибки. Уточните задачу. Файл не изменён."
+            if (unknown.size > 1) {
+                distinguish(source, fixed, spec, probeBudget, order, null,
+                    indices = unknown.map { positions.indexOf(it) })?.let { throw it }
+                throw IllegalArgumentException(
+                "Для нескольких частей нет отдельных примеров ошибки. Уточните задачу. Файл не изменён.")
             }
             val index = unknown.single()
             // Обе версии уже включают правки с открытыми свидетельствами.
