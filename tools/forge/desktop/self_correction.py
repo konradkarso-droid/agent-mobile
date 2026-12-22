@@ -17,7 +17,7 @@ def compare_open(baseline, inner, outer, expected):
     нужен левый операнд goal − right. Его сверяем с уже измеренной правкой
     внутреннего вызова. При ничьей нужны обе реальные пробы и внешний ответ.
     """
-    if len(expected) < 2:
+    if not expected:
         return None
     single, pair = set(), set()
     for i, (x, y, s, goal) in enumerate(zip(baseline, inner, outer, expected, strict=True), 1):
@@ -35,6 +35,8 @@ def compare_open(baseline, inner, outer, expected):
     all_rows = set(range(1, len(expected) + 1))
     if single == pair == all_rows:
         return dict(reason="ambiguous", witness=None)
+    if len(expected) < 2:
+        return None
     if single == all_rows:
         return dict(reason="prefer_single", witness=min(single - pair))
     if single and pair == all_rows:
@@ -130,7 +132,7 @@ def review_fork(ahead, singles, effects, functions, sources, baseline, expected,
     indices = [i for i, row in enumerate(public) if row[0] == target]
     if len(indices) == len(public):
         return fork(ahead, singles, effects, functions, sources, baseline, expected, public)
-    if len(indices) < 2:
+    if not indices:
         return None
     for i, row in enumerate(public):
         if row[0] != target:
