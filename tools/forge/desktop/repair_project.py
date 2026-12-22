@@ -64,7 +64,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = fingerprint(["F33-v6", str(manifest.resolve()), revision, public, control])
+    digest = fingerprint(["F33-v7", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 
@@ -352,6 +352,7 @@ class RepairBoards:
         self.expected = expected
         self.effects = {}
         self.feedback = None
+        self.forks = {}
 
     def observe(self, move, values):
         # Одиночная замена сохранила набор ошибок, но могла изменить сам
@@ -383,6 +384,78 @@ class RepairBoards:
     def observe_group(self, values):
         # Только когда ни один пример не исправлен и нет новых ошибок.
         self.feedback = values
+
+    def index_forks(self, functions):
+        """Две отдельные ветви и один узел слияния. Карта вызовов даёт
+        кандидатов, но не гарантирует, что оба вызова выполнены на входе.
+        """
+        observed = {move[1]["function"] for move, _ in self.singles}
+        if len(observed) < 3:
+            return
+
+        def calls(name):
+            return [s["name"] for s in functions[name][1]["sites"] if s["kind"] == "call"]
+
+        for join in functions:
+            children = calls(join)
+            if len(children) != 2 or children[0] == children[1] or not all(c in functions for c in children):
+                continue
+            left, right = map(calls, children)
+            if left != right or len(left) > 1:
+                continue
+            # Листья либо независимы, либо оба вызывают одну общую функцию.
+            # При нескольких слияниях сверяем доступность каждого по входу.
+            branches = frozenset(children)
+            ends = frozenset([join] + left)
+            if branches <= observed and ends & observed:
+                self.forks.setdefault(branches, []).append((join, ends))
+            # Если одна ветвь исправна, парой служат общий источник и слияние.
+            if len(ends) == 2 and ends <= observed and branches & observed:
+                self.forks.setdefault(ends, []).append((join, branches))
+
+    def fork_join(self, group, row):
+        names = [edit["function"] for _, edit in group]
+        for join, others in self.forks.get(frozenset(names[:2]), ()):
+            if join in self.routes[row] and others.issuperset(names[2:]):
+                return join
+        return None
+
+    def fork_moves(self, group, common):
+        # Смотрим обе стороны развилки. Если первой ошибочно выбрали
+        # общую часть, место слияния всё ещё должно получить ход.
+        names = {edit["function"] for _, edit in group}
+        choices = []
+        for move, affected in self.singles:
+            if move[1]["function"] in names:
+                continue
+            proposal = (*group, move)
+            shared = {i for i in common & affected if self.fork_join(proposal, i) is not None}
+            if shared:
+                choices.append((proposal, shared))
+        return sorted(choices, key=lambda item: -len(item[1]))
+
+    def extend_fork(self, group, active):
+        pair_values = self.feedback
+        triples = self.fork_moves(group, active)
+        if self.expected is not None:
+            modes = {i: self.forecast(group, i, pair_values[i]) for i in active}
+
+            def predicted(item):
+                proposal, shared = item
+                return any(modes[i] & self.forecast(proposal, i, self.expected[i]) for i in shared)
+
+            triples.sort(key=predicted, reverse=True)
+        for triple, shared in triples:
+            self.feedback = None
+            yield triple, shared
+            if self.feedback is None:
+                continue
+            changed = {i for i in shared if different(self.feedback[i], pair_values[i])
+                       and different(self.feedback[i], self.baseline[i])}
+            if changed:
+                for proposal in self.fork_moves(triple, changed):
+                    self.feedback = None
+                    yield proposal
 
     def continuations(self, group, common, functions):
         """От глубокой функции к вызывающей. Только прямой вызов,
@@ -418,6 +491,9 @@ class RepairBoards:
             active = {i for i in common if different(self.feedback[i], previous[i])
                       and different(self.feedback[i], self.baseline[i])}
             if not active:
+                return
+            if len(group) == 2 and frozenset(c["function"] for _, c in group) in self.forks:
+                yield from self.extend_fork(group, active)
                 return
             choices = self.continuations(group, active, functions)
             choice = next(choices, None)
@@ -478,6 +554,7 @@ class RepairBoards:
                         pending.append((early, common, self.feedback))
                     break
 
+        self.index_forks(functions)
         pairs = []
         for (a, left), (b, right) in combinations(self.singles, 2):
             common = left & right
@@ -487,6 +564,16 @@ class RepairBoards:
         # Не тратим бюджет на удлинение, пока в прежней очереди есть пара
         # с прогнозом совпадения. После отказа возвращаем ход цепочкам.
         last = max((i for i, pair in enumerate(pairs) if self.plausible(*pair)), default=-1)
+        if self.forks and self.expected is not None:
+            # В оставшейся очереди при равном охвате раньше проверяем пару,
+            # которую ещё одна наблюдавшаяся замена может довести до цели.
+            def priority(item):
+                group, common = item
+                key = frozenset(edit["function"] for _, edit in group)
+                hit = key in self.forks and any(self.plausible(*choice) for choice in self.fork_moves(group, common))
+                return -len(common), not hit
+
+            pairs[last + 1:] = sorted(pairs[last + 1:], key=priority)
         for i, (group, common) in enumerate(pairs):
             self.feedback = None
             yield group, common
@@ -583,6 +670,8 @@ def archive(name, files, original, sources, public, report):
     for c in report["changes"]:
         if "chain_trial" in c and c["chain_trial"] != prev_pair:
             prev_pair = c["chain_trial"]
+            if "join" in c:
+                note.append(f'По графу обе ветви сходятся в {c["join"]}.')
             note.append(f'Проба № {prev_pair}. При отмене каждой из следующих правок '
                         f'снова расходится пример № {c["witness"]}.')
         if "pair" in c and c["pair"] != prev_pair:
@@ -750,6 +839,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     change = dict(candidate, fixed=numbers(fixed), chain=witness(functions, routes[i], function))
                     if len(group) > 2:
                         change.update(chain_trial=trial, witness=i+1)
+                        join = boards.fork_join(group, i)
+                        if join is not None:
+                            change["join"] = join
                     elif common is not None:
                         change.update(pair=trial, witness=i+1)
                     changes.append(change)

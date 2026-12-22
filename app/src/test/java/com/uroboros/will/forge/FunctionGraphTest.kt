@@ -36,6 +36,97 @@ class FunctionGraphTest {
     private fun input(text: String) = ForgeAdmission.read(ForgeAdmission.TASK_ORDER, null, text, null, ::asset)
     private fun task(text: String = goal) = ForgeDialogue().receive(text, true)!!.task!!
 
+    private fun repair(source: String, request: String = task()) =
+        ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, source, request, null, ::asset)
+
+    @Test fun dialogueRepairsBothBranchesAndJoinInOneCopy() = runBlocking<Unit> {
+        val chat = ForgeDialogue()
+        val correct = input(task()).stages!!.code.replace("\n", "\r\n") + "\r\n"
+        val old = correct.replace("n + 3", "n + 4").replace("n - 1", "n - 2").replace("a + b", "a - b")
+        assertTrue(StagePlan.looksStaged(old))
+        chat.askGoal("Branch.kt", stagedFile = StagePlan.looksStaged(old))
+        val approved = repair(old, chat.receive(goal, false)!!.task!!)
+        val patch = approved.stageRepair!!
+        assertEquals(listOf("part2", "part3", "part4"), patch.changes.map { it.helper })
+        assertNull(patch.pairScope)
+        assertTrue(patch.masked.isEmpty())
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(listOf(old, correct), calls)
+        assertEquals(1, result.controlMatches)
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            assertEquals("report.json", zip.nextEntry.name)
+            val report = JSONObject(zip.readBytes().decodeToString())
+            assertEquals(3, report.getInt("forkChanges"))
+            assertFalse(report.has("jointRepair") || report.has("chainChanges"))
+            assertEquals("final.kt", zip.nextEntry.name)
+            assertEquals(correct, zip.readBytes().decodeToString())
+        }
+        val run = File(entry.dir, "run.json")
+        run.writeText(JSONObject(run.readText()).put("forkChanges", 2).toString())
+        assertFalse(entry.canExport())
+    }
+
+    @Test fun upstreamFaultIsNotChargedToBothConsumersAndMaxCanHideAnError() {
+        val correct = input(task()).stages!!.code
+        val upstream = repair(correct.replace("n * 2", "n * 3")).stageRepair!!
+        assertEquals("part1", upstream.changes.single().helper)
+        assertTrue(upstream.masked.isEmpty())
+        val maximum = goal.replace("складывает оба значения", "выбирает большее")
+        val request = "$maximum Примеры: 3 → 9, 0 → 3. Контроль: -7 → -11"
+        val source = input(request).stages!!.code.replace("n - 1", "n - 2")
+        val patch = repair(source, request).stageRepair!!
+        assertEquals(listOf("part3"), patch.masked)
+        assertTrue("скрывает ошибку" in patch.diagnosis())
+        assertEquals(input(request).stages!!.code, patch.fixed)
+        // На границе Int из-за переполнения выигрывает вторая ветвь.
+        val boundary = request.replace("0 → 3", "0 → 3, -1073741824 → 2147483647")
+        assertTrue(repair(source, boundary).stageRepair!!.masked.isEmpty())
+    }
+
+    @Test fun eachSubsetChangesOnlyTheFaultyNodes() {
+        val request = task()
+        val correct = input(request).stages!!.code
+        val mutations = listOf("n * 2" to "n * 3", "n + 3" to "n + 4", "n - 1" to "n - 2", "a + b" to "a - b")
+        for (mask in 0..15) {
+            var old = correct
+            val wanted = mutableListOf<String>()
+            for ((i, edit) in mutations.withIndex()) if (mask and (1 shl i) != 0) {
+                old = old.replace(edit.first, edit.second)
+                wanted += "part${i + 1}"
+            }
+            val patch = repair(old, request).stageRepair!!
+            assertEquals(wanted, patch.changes.map { it.helper })
+            assertEquals(correct, patch.fixed)
+            assertNull(patch.pairScope)
+        }
+    }
+
+    @Test fun noRepairForRewiringMissingEvidenceOrUnexpectedCode() {
+        val correct = input(task()).stages!!.code
+        for (invalid in listOf(correct.replace("part3(v1)", "part3(n)"),
+            correct.replace("v2, v3", "v3, v2"), correct.replace("a + b", "b - a"),
+            correct.replace("n + 3", "n + 3 + 0"), correct + "\nfun extra() = 0")) {
+            assertThrows(IllegalArgumentException::class.java) { repair(invalid) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { repair(correct, task().substringBefore("Контроль:")) }
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test fun branchRepairWithholdsCopyOnControlFailure() = runBlocking<Unit> {
+        val correct = input(task()).stages!!.code
+        val old = correct.replace("n + 3", "n + 4").replace("n - 1", "n - 2")
+        val request = task().replace("-7 → -26", "-7 → -25")
+        val approved = repair(old, request)
+        assertEquals(2, approved.stageRepair!!.changes.size)
+        assertNull(approved.stageRepair!!.boards)
+        assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, approved, { true }) {}.stop)
+        assertEquals(listOf(old, correct), calls)
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
     @Test fun orderFollowsDependenciesAndPreservesPositionsOfArguments() {
         val nodes = listOf(Part(5, 4, twice), Merge(4, 3, 2, Join.DIFFERENCE),
             Part(2, 1, IntChain.segment("прибавляет 3")!!), Part(1, 0, twice),

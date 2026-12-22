@@ -78,14 +78,18 @@ internal class StagePlan private constructor(
 
     data class Change(val helper: String, val example: Int, val diff: String)
 
-    class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
+    class Repair(val plan: FunctionParts, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
                  val pairScope: String? = null, val pairShape: String? = null,
                  val advice: ProbeOrder.Advice = ProbeOrder.Advice.NONE,
-                 val chain: RepairBoards.Chain? = null) {
+                 val chain: RepairBoards.Chain? = null, val masked: List<String> = emptyList()) {
         val compensated get() = boards?.compensated
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
             for (change in changes) append("Расхождение в ${change.helper} на примере №${change.example}. ")
+            if (plan is FunctionGraph) {
+                append("Доска А проверила входы ветвей, Б по очереди отменила правки. ")
+                if (masked.isNotEmpty()) append("На открытых примерах итог скрывает ошибку в ${masked.joinToString()}. ")
+            }
             boards?.let {
                 when {
                     it.preferred && advice == ProbeOrder.Advice.SHAPE ->
@@ -122,10 +126,11 @@ internal class StagePlan private constructor(
     ) : IllegalArgumentException("Для ремонта нужен ещё один открытый пример.") {
         fun confirmed(request: ForgeAdmission.Input): Boolean {
             val repair = request.stageRepair ?: return false
+            val plan = repair.plan as? StagePlan ?: return false
             val change = repair.changes.singleOrNull() ?: return false
             if (change.example != request.exampleCount || !matches(request.initialDraft, repair.plan)) return false
             val revision = request.intake.orderSha ?: return false
-            val line = repair.plan.positions[repair.plan.names.indexOf(change.helper)]
+            val line = plan.positions[plan.names.indexOf(change.helper)]
             if (hit != null && hit.scope != CodePrototype.probeKey(revision, line, repair.plan.code,
                     request.initialDraft.lines()[line])) return false
             return when (val spec = request.spec) {
@@ -139,7 +144,7 @@ internal class StagePlan private constructor(
             }
         }
 
-        fun matches(source: String, plan: StagePlan?) = plan != null &&
+        fun matches(source: String, plan: FunctionParts?) = plan is StagePlan &&
             sourceHash == ForgeIntake.checklistRef(source) && planHash == ForgeIntake.checklistRef(plan.code)
     }
 
@@ -300,7 +305,8 @@ internal class StagePlan private constructor(
         // Для допуска сравниваем весь файл с планом.
         fun looksStaged(source: String): Boolean {
             val entry = source.lineSequence().first()
-            return entry.startsWith("fun transform(") && "= finish(" in entry && "prepare(" in entry
+            return (entry.startsWith("fun transform(") && "= finish(" in entry && "prepare(" in entry) ||
+                (entry == "fun transform(n: Int): Int {" && source.lineSequence().drop(1).firstOrNull()?.startsWith("    val v") == true)
         }
 
         fun module(goal: String, minimumParts: Int = 2): StagePlan? {

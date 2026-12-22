@@ -195,8 +195,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
                 return Reply(KotlinModule.LIMIT)
             }
         } else FirstDraft.preset(text) ?: when {
-            !repair -> FunctionGraph.parse(text)?.examples() ?: IntChain.longExamples(text)
-            draft?.stagedFile == true -> IntChain.longExamples(text)
+            !repair || draft?.stagedFile == true -> FunctionGraph.parse(text)?.examples() ?: IntChain.longExamples(text)
             else -> null
         }
         if (sample != null) {
