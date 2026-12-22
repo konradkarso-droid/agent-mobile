@@ -122,6 +122,33 @@ def consistent_steps(helpers, steps, singles, effects, inputs, left):
     return True
 
 
+def review_fork(ahead, singles, effects, functions, sources, baseline, expected, public):
+    """Другие функции не входят в уравнение развилки. Их проверка остаётся обязательной."""
+    if len(ahead) != 3 or len(public) != len(baseline):
+        return None
+    target = ahead[1][1]["function"]
+    indices = [i for i, row in enumerate(public) if row[0] == target]
+    if len(indices) == len(public):
+        return fork(ahead, singles, effects, functions, sources, baseline, expected, public)
+    if len(indices) < 2:
+        return None
+    for i, row in enumerate(public):
+        if row[0] != target:
+            for values in (baseline, *effects.values()):
+                if type(values[i]) is not type(expected[i]) or values[i] != expected[i]:
+                    return None
+
+    def select(rows):
+        return [rows[i] for i in indices]
+
+    # Только прогноз. Исполнитель по-прежнему получает весь открытый набор.
+    review = fork(ahead, singles, {key: select(row) for key, row in effects.items()},
+                  functions, sources, select(baseline), select(expected), select(public))
+    if review and review["witness"] is not None:
+        review["witness"] = indices[review["witness"] - 1] + 1
+    return review
+
+
 def fork(ahead, singles, effects, functions, sources, baseline, expected, public):
     if len(ahead) != 3 or not singles or singles[-1][0] != ahead[1]:
         return None
@@ -290,7 +317,10 @@ def question(public, baseline, function, roles, adjustment=(1, 0), *, steps=None
         # Один вход влияет на оба операнда. Сохраняем обе версии до
         # независимого примера, не подсказываем неверную точку проверки.
         return None
-    for (name, args, goal), before in zip(public, baseline, strict=True):
+    # Сначала пробуем соседей ошибочных строк. Остальные входы
+    # остаются запасными и не могут быть предложены повторно.
+    rows = sorted(zip(public, baseline, strict=True), key=lambda row: row[0][2] == row[1])
+    for (name, args, goal), before in rows:
         if name != function or len(args) != 3 or not all(map(int32, args)):
             continue
         # Меняем только внешний операнд. Номер в исходной сигнатуре

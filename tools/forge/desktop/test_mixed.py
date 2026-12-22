@@ -2718,11 +2718,57 @@ class TransferAuditTest(unittest.TestCase):
                 self.assertEqual(reviews[0]["question"], dict(function="drawing", inputs=[12,3,13],
                                                               predicted_single=52, predicted_pair=49))
         before, after = (report["cascade"][key] for key in ("without_review", "with_review"))
+        self.assertEqual(report["cascade"]["passing_row"], after)
         self.assertEqual(before["trials"], [3,4])
         self.assertEqual(after["trials"], [4,3])
         self.assertTrue(before["changed"])
         self.assertFalse(after["changed"])
         self.assertEqual((before["next_decision"], after["next_decision"]), ("refuted", "supported"))
+
+    def test_passing_row_cannot_disable_the_review_in_any_position(self):
+        import compare_lessons as c
+        for position in range(3):
+            with self.subTest(position=position), tempfile.TemporaryDirectory() as work, \
+                    patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=c.simulate) as invoke:
+                root = Path(work)
+                (root / ".stand").mkdir()
+                for i in range(2):
+                    c.run(root, root, f"source{i}", [(12+i,3,2), (24+i,4,3), (11+i,2,3)], "teach")
+                book, = (root / ".stand").glob("forge-lessons-*.json")
+                original = book.read_bytes()
+                rows = [(12,3,12), (6,2,6)]
+                rows.insert(position, (0,1,0))
+                invoke.reset_mock()
+                first = c.run(root, root, "drawing", rows + [(18,3,4)], "consult", "scale")
+                self.assertEqual(first["status"], "needs_example")
+                self.assertEqual(first["corrections"][0]["question"]["inputs"], [12,3,13])
+                for call in invoke.call_args_list:
+                    self.assertEqual([list(row) for row in rows], [x for _, x in call.args[2]["tests"]])
+                self.assertEqual(book.read_bytes(), original)
+                second = c.run(root, root, "invoice", [(18,3,4), (20,4,2), (14,2,3)], "consult")
+                self.assertEqual((second["status"], second["lesson_decision"], second["trials"]),
+                                 ("verified", "supported", 3))
+
+    def test_passing_dependency_still_participates_in_every_real_probe(self):
+        import compare_lessons as c
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"):
+            root = Path(work)
+            (root / ".stand").mkdir()
+            def invoke(boundary, language, payload, parse):
+                if "box" not in payload["program"]["app.py"]:
+                    return c.simulate(boundary, language, payload, parse)
+                self.assertEqual(["area", [0,1]], payload["tests"][0])
+                return [0] + c.simulate(boundary, language, dict(payload, tests=payload["tests"][1:]), parse)
+            with patch("mixed.invoke", invoke):
+                for i in range(2):
+                    c.run(root, root, f"source{i}", [(12+i,3,2), (24+i,4,3), (11+i,2,3)], "teach")
+                files = {"amounts.py": "def area(a: int, b: int) -> int: return a // b",
+                         "app.py": "from amounts import area\ndef box(a: int, b: int, c: int) -> int: return area(a, b) - c"}
+                public = [["area",[0,1],0],["box",[12,3,12],48],["box",[6,2,6],18]]
+                report = c.run_project(root, root, "box", files, public, [["box",[18,3,4],24]], "consult")
+                self.assertEqual(report["status"], "needs_example", report)
+                self.assertEqual(report["corrections"][0]["remaining"], 2)
+                self.assertNotIn("lesson_write", report)
 
     def test_local_result_requires_one_unchanged_binding(self):
         import self_correction as sc

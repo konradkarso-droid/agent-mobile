@@ -219,14 +219,15 @@ def fingerprint(fields):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+def calls(fn):
+    return [s["name"] for s in fn["sites"] if s["kind"] == "call"]
+
+
 def pair_shape(scope, group, functions):
     """Два связанных узла из разбора PSI или AST. Учитываем направление
     вызова, сигнатуры, порядок операций и место замен. Без имён и строк.
     По этому описанию нельзя проверить аргументы и порядок вычисления.
     """
-    def calls(fn):
-        return [s["name"] for s in fn["sites"] if s["kind"] == "call"]
-
     def profile(fn, key, name):
         sites = fn["sites"]
         slot = next(i for i, site in enumerate(sites) if site["kind"] == "edit" and
@@ -671,8 +672,22 @@ class RepairBoards:
         # Чужая подсказка нужна только там, где срочность или лимит
         # сами не дали бы раннюю пробу. На исправленной копии граф устарел.
         consult = lessons is not None and not (used or high_cost or speculate)
+        # Два сбоя уже дают повод для прогноза пары. Верная строка
+        # не снимает спор и остаётся обязательной для обеих копий.
         reviewable = (corrections is not None and not (used or speculate or high_cost)
-                      and len(self.failed) == len(self.expected))
+                      and self.expected is not None and len(self.failed) >= 2)
+        if reviewable and len(ahead) == 3 and len(self.failed) < len(public):
+            # Верная отдельная проверка зависимости отодвигает её за обе
+            # замены родителя. Вернём её перед развилкой, пока версии открыты.
+            outer, rival, child = ahead
+            name = child[1]["function"]
+            target = outer[1]["function"]
+            if (outer[0] == rival[0] and outer[1]["old"] == "-" and outer[1]["new"] == "+"
+                    and rival[1]["new"] == "*" and name != target
+                    and calls(functions[target][1]) == [name]
+                    and all(public[i][0] == target for i in self.failed)
+                    and any(row[0] == name for row in public)):
+                ahead = [child, outer, rival]
         window = self_correction.window(ahead, functions) if reviewable else []
         reviewable = bool(window)
         early = None
@@ -682,8 +697,13 @@ class RepairBoards:
         # Обычный порядок сохраняем целиком. При промахе на прежнем месте
         # прочитаем ответ из кэша и передадим наблюдение доске Б как обычно.
         offer = None
-        if cloud and not (used or high_cost or speculate or reviewable) and len(ahead) >= 2:
+        # На трёх заменах при частичном сбое подсказку пары можно
+        # сохранить до сверки. Одиночный ход не должен обойти эту сверку.
+        reserve_pair = reviewable and len(ahead) == 3 and len(self.failed) < len(public)
+        if cloud and not (used or high_cost or speculate) and len(ahead) >= 2 and (not reviewable or reserve_pair):
             offer = cloud.offer()
+            if reserve_pair and offer and offer["count"] != 2:
+                offer = None
             if offer and offer["count"] == 1:
                 for move in ahead[1:]:
                     if cloud.pattern([move[1]]) == offer["pattern"]:
@@ -712,8 +732,8 @@ class RepairBoards:
                      if a[1]["function"] != b[1]["function"] and left & right]
             review = None
             if reviewable and can_predict():
-                review = self_correction.fork(window, self.singles, self.effects, functions,
-                                              self.sources, self.baseline, self.expected, public)
+                review = self_correction.review_fork(window, self.singles, self.effects, functions,
+                                                     self.sources, self.baseline, self.expected, public)
             # Точная память знает код, но не требования нового заказа.
             # При ничьей до выбора по памяти нужны пробы обеих досок.
             resolve_tie = review and review["reason"] == "ambiguous"
@@ -1010,7 +1030,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
-        plan = fingerprint([plan, "open-alternative-roles-3"])
+        plan = fingerprint([plan, "open-alternative-roles-4"])
     dialogue = clarify is not None or approve is not None
     if dialogue:
         if not (callable(clarify) and callable(approve)) or on_question is not None:

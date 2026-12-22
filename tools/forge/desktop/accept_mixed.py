@@ -675,6 +675,7 @@ class WholeProjectTest(unittest.TestCase):
                         self.assertEqual(reviews[0]["question"]["inputs"], [12,3,13])
                 before = report["cascade"]["without_review"]
                 after = report["cascade"]["with_review"]
+                self.assertEqual(report["cascade"]["passing_row"], after)
                 self.assertEqual(before["status"], ["control_failed", "verified"])
                 self.assertEqual(after["status"], ["needs_example", "verified"])
                 self.assertTrue(before["refuted"] and before["changed"])
