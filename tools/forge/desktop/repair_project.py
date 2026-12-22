@@ -185,6 +185,32 @@ def fingerprint(fields):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+def pair_shape(scope, group, functions):
+    """Два связанных узла из разбора PSI или AST. Учитываем направление
+    вызова, сигнатуры, порядок операций и место замен. Без имён и строк.
+    По этому описанию нельзя проверить аргументы и порядок вычисления.
+    """
+    def calls(fn):
+        return [s["name"] for s in fn["sites"] if s["kind"] == "call"]
+
+    def profile(fn, key, name):
+        sites = fn["sites"]
+        slot = next(i for i, site in enumerate(sites) if site["kind"] == "edit" and
+                    (site["line"], site["column"]) == key[1:])
+        return ("." in name, fn["parameters"], fn["signature"], slot,
+                [site.get("op", "call") for site in sites])
+
+    for (caller, outer), (callee, inner) in (group, group[::-1]):
+        parent = functions[outer["function"]][1]
+        child = functions[inner["function"]][1]
+        if calls(parent) == [inner["function"]] and not calls(child):
+            shape = fingerprint(["structure-1", scope, caller[0] == callee[0],
+                                 profile(parent, caller, outer["function"]),
+                                 profile(child, callee, inner["function"])])
+            return shape, fingerprint([shape, outer["new"], inner["new"]])
+    return None
+
+
 class PairHistory:
     """Подсказки порядка для F33. Никаких исходников, путей или примеров в журнале.
     Повреждение памяти отключает ускорение. Подсказка не заменяет проверку в Sandbox.
@@ -196,8 +222,12 @@ class PairHistory:
     def __init__(self, stand, manifest, project_name, language):
         self.home = stand / ".stand"
         self.scope = fingerprint(["pair-1", str(manifest.resolve()), project_name, language])
-        self.known = []
-        self.learn = []
+        self.known = {}
+        self.transfers = {}
+        self.shape_trials = 0
+        self.conflicts = set()
+        self.withdraw = set()
+        self.learn = {}
         self.forget = set()
         self.early = 0
         self.available = False
@@ -220,16 +250,53 @@ class PairHistory:
         try:
             raw = project.read_file(fd, self.FILE, 8192)
         except FileNotFoundError:
-            return []
+            return {}
         rows = json.loads(raw)
-        if (type(rows) is not list or len(rows) > self.LIMIT or
-                not all(isinstance(row, str) and re.fullmatch("[a-f0-9]{64}", row) for row in rows)):
+        if type(rows) is not list or len(rows) > self.LIMIT:
             raise ValueError("Повреждена история пар")
-        return rows
+        records = {}
+        for row in rows:
+            # Прежняя строка пригодна только для точного сравнения.
+            fields = [row] if isinstance(row, str) else row
+            if (type(fields) is not list or len(fields) not in (1, 3) or
+                    not all(isinstance(k, str) and re.fullmatch("[a-f0-9]{64}", k) for k in fields)
+                    or fields[0] in records):
+                raise ValueError("Повреждена запись пары")
+            records[fields[0]] = tuple(fields[1:]) or None
+        return records
+
+    def prefer(self, key, group, functions, used):
+        if key in self.known:
+            return key not in self.forget
+        # После принятой правки старый статический разбор непригоден
+        # для переноса. Точное сравнение с новой копией остаётся доступно.
+        if used:
+            return False
+        pattern = pair_shape(self.scope, group, functions)
+        if not pattern:
+            return False
+        shape, change = pattern
+        votes = {item[1] for item in self.known.values() if item and item[0] == shape}
+        if len(votes) > 1:
+            self.conflicts.add(shape)
+        if votes != {change}:
+            return False
+        self.transfers[key] = shape
+        return True
+
+    def reject(self, key):
+        if key in self.known:
+            self.forget.add(key)
+        elif key in self.transfers:
+            # Отвергнут перенос, исходный проверенный случай остаётся точным.
+            self.withdraw.add(self.transfers[key])
+
+    def counts(self):
+        return dict(early_pairs=self.early, shape_trials=self.shape_trials, shape_conflicts=len(self.conflicts))
 
     def key(self, group, sources):
-        # Изменение любой из двух частей гасит подсказку. Соседний файл
-        # может измениться, поэтому без новых одиночных проб подсказка молчит.
+        # Точный ключ меняется при любой правке одного из двух файлов.
+        # Для переноса по форме есть отдельная, более слабая проверка.
         return fingerprint([self.scope, sorted(
             (key, edit["function"], edit["old"], edit["new"], hashlib.sha256(sources[key[0]]).hexdigest())
             for key, edit in group)])
@@ -237,20 +304,25 @@ class PairHistory:
     def save(self, verified, guard):
         if not self.available:
             return "unavailable"
-        add = self.learn if verified else []
-        if not add and not self.forget:
+        add = self.learn if verified else {}
+        if not add and not self.forget and not self.withdraw:
             return "unchanged"
         try:
             fd = self.directory()
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 recent = self.load(fd)
-                rows = list(dict.fromkeys(add + [k for k in recent if k not in self.forget]))[:self.LIMIT]
-                if rows == recent:
+                kept = {k: v for k, v in recent.items() if k not in self.forget and k not in add}
+                rows = dict(list((add | kept).items())[:self.LIMIT])
+                for key, pattern in rows.items():
+                    if pattern and pattern[0] in self.withdraw:
+                        rows[key] = None
+                if list(rows.items()) == list(recent.items()):
                     return "unchanged"
                 guard()
                 tmp = "." + uuid.uuid4().hex
-                run_order.publish(fd, tmp, json.dumps(rows).encode())
+                data = [key if not pattern else [key, *pattern] for key, pattern in rows.items()]
+                run_order.publish(fd, tmp, json.dumps(data).encode())
                 try:
                     os.replace(tmp, self.FILE, src_dir_fd=fd, dst_dir_fd=fd)
                 except OSError:
@@ -302,7 +374,7 @@ class RepairBoards:
                 if not common or a[1]["function"] == b[1]["function"]:
                     continue
                 key = self.history.key((a, b), self.sources)
-                if key in self.history.known and key not in self.history.forget:
+                if self.history.prefer(key, (a, b), functions, used):
                     # Одна ранняя проба на снимок, в пределах общего лимита.
                     self.early_key = key
                     early = a, b
@@ -387,8 +459,11 @@ def archive(name, files, original, sources, public, report):
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
     if report.get("early_pairs"):
-        note.append(f'По опыту доска Б получила ход раньше. Таких проб — {report["early_pairs"]}. '
+        note.append(f'По опыту доска Б получила ход раньше. Таких проб — {report["early_pairs"]}, '
+                    f'из них по сходству связанных функций — {report["shape_trials"]}. '
                     'Одиночные правки и общий пример проверены заново.')
+    if report.get("shape_conflicts"):
+        note.append("Похожие функции раньше требовали разных правок. Для них остался обычный порядок.")
     if report["pair_trials"]:
         note.append(f'Доска Б проверяла пары правок. Число проб — {report["pair_trials"]}.')
     prev_pair = None
@@ -497,14 +572,16 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     pair_key = history.key(group, current)
                     if pair_key == boards.early_key:
                         history.early += 1
+                        if pair_key in history.transfers:
+                            history.shape_trials += 1
                 proposal = edited(original, changes + [item for _, item in group])
                 outcome = check(proposal, public, trial=True)
                 if outcome is None:
                     continue
                 remaining, values = outcome
-                if pair_key and pair_key in history.known and (
+                if pair_key and (
                         remaining - failed or (failed - remaining).isdisjoint(common)):
-                    history.forget.add(pair_key)
+                    history.reject(pair_key)
                 if remaining - failed:
                     if attempt is not None:
                         rejected.remember(attempt, current, remaining - failed)
@@ -520,7 +597,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     if fixed.isdisjoint(common):
                         continue
                     shared = min(fixed & common)
-                    history.learn.append(pair_key)
+                    history.learn[pair_key] = None if used else pair_shape(history.scope, group, functions)
                 for key, candidate in group:
                     function = candidate["function"]
                     if common is None:
@@ -544,9 +621,10 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         # Закрытый набор не участвует в подборе. После отказа не ищем другой вариант.
         if check(current, control)[0]:
             # Выбор закрыт. В память не попадает ни вход, ни ожидаемое значение.
-            history.forget.update(set(history.learn).intersection(history.known))
+            for key in history.learn:
+                history.reject(key)
             raise Stop("control_failed")
-        report["early_pairs"] = history.early
+        report.update(history.counts())
         report["pair_history_available"] = history.available
         report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
         data = archive(name, files, original, current, public, report)
@@ -558,15 +636,15 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             run_order.publish(fd, "result.zip", data)
         finally:
             os.close(fd)
-        if history.learn or history.forget:
+        if history.learn or history.forget or history.withdraw:
             history.save(verified=True, guard=guard)
         return report
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
         if report["pair_trials"]:
             result["pair_trials"] = report["pair_trials"]
-            result["early_pairs"] = history.early
-            if history.forget and str(stop) in ("control_failed", "no_progress", "limit"):
+            result.update(history.counts())
+            if (history.forget or history.withdraw) and str(stop) in ("control_failed", "no_progress", "limit"):
                 history.save(verified=False, guard=guard)
         return result
     except FileExistsError:

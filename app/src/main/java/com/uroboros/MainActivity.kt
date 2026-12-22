@@ -4432,7 +4432,7 @@ class MainActivity : AppCompatActivity() {
             }
             val input = try {
                 withContext(Dispatchers.IO) {
-                    forge.prepare(id, readSelected(), task, question)
+                    forge.prepare(id, readSelected(), task, question, selected?.toString())
                 }
             } catch (e: CancellationException) {
                 throw e

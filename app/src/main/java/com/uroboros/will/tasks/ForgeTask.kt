@@ -89,8 +89,13 @@ internal class ForgeTask(
     @Volatile private var job: Job? = null
 
     /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
-    fun prepare(id: String, selected: String? = null, task: String? = null, question: StagePlan.Question? = null) =
-        ForgeAdmission.read(id, selected, task, graph, asset, fragments(), probeOrder(), question)
+    fun prepare(id: String, selected: String? = null, task: String? = null,
+                question: StagePlan.Question? = null, document: String? = null): ForgeAdmission.Input {
+        val history = probeOrder()
+        val order = if (id == ForgeAdmission.REPAIR_ORDER && !document.isNullOrBlank())
+            history?.forDocument(document) else history
+        return ForgeAdmission.read(id, selected, task, graph, asset, fragments(), order, question)
+    }
 
     private fun refuse(reason: String): Boolean {
         mutableObservation.value = Observation(phase = Phase.STOPPED, reason = reason,

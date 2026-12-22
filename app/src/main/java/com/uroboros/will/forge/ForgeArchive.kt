@@ -22,7 +22,8 @@ internal class ForgeArchive private constructor(val dir: File) {
     private var count = 0
     private var moduleHash: String? = null
     private var forecastHash: String? = null
-    private var pendingPair: Pair<String, Boolean>? = null
+    private data class PairProbe(val scope: String, val shape: String?, val bothRefuted: Boolean)
+    private var pendingPair: PairProbe? = null
     private var pendingHit: ProbeOrder.Hit? = null
 
     /** Восстанавливаем очередь только из кратких показаний в локальном
@@ -38,6 +39,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 .sortedByDescending { it.name }.take(ProbeOrder.HISTORY)
             val hits = mutableListOf<ProbeOrder.Hit>()
             val pairs = mutableMapOf<String, Boolean>()
+            val shapes = mutableMapOf<String, MutableSet<Boolean>>()
             for (dir in recent) {
                 if (!allowed()) return
                 try {
@@ -50,7 +52,11 @@ internal class ForgeArchive private constructor(val dir: File) {
                         if (pair.optString("run") == dir.name && bothRefuted != null &&
                             pairScope.matches(scope) && successfulRepair(row, minimum = 2)) {
                             // Более свежая проверка может отменить старый совет.
-                            pairs.putIfAbsent(scope, bothRefuted)
+                            if (pairs.putIfAbsent(scope, bothRefuted) == null) {
+                                val shape = pair.opt("shape") as? String
+                                if (shape != null && pairScope.matches(shape))
+                                    shapes.getOrPut(shape) { mutableSetOf() }.add(bothRefuted)
+                            }
                         }
                     }
                     val hit = row.optJSONObject("probe") ?: continue
@@ -62,7 +68,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                     // Пропуск одного повреждённого отчёта не блокирует ремонт.
                 }
             }
-            if (allowed()) order = ProbeOrder(hits, pairs)
+            if (allowed()) order = ProbeOrder(hits, pairs, shapes)
         }
     }
 
@@ -96,7 +102,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
                 pendingPair = input.stageRepair?.let { patch ->
-                    patch.pairScope?.let { scope -> scope to requireNotNull(patch.boards).bothRefuted }
+                    patch.pairScope?.let { scope -> PairProbe(scope, patch.pairShape, requireNotNull(patch.boards).bothRefuted) }
                 }
                 pendingHit = input.question?.takeIf { it.confirmed(input) }?.hit
                 write("order.md", input.designMd)
@@ -326,8 +332,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.put("controlForecast", checked?.control?.verdict ?: "INVALID")
             checked?.describe() ?: "Зеркало ремонта · запись повреждена, нет сверки"
         }
-        pendingPair?.takeIf { successfulRepair(row, minimum = 2) }?.let { (scope, bothRefuted) ->
-            row.put("pairProbe", JSONObject().put("run", dir.name).put("scope", scope).put("bothRefuted", bothRefuted))
+        pendingPair?.takeIf { successfulRepair(row, minimum = 2) }?.let { pair ->
+            row.put("pairProbe", JSONObject().put("run", dir.name).put("scope", pair.scope)
+                .put("shape", pair.shape).put("bothRefuted", pair.bothRefuted))
         }
         pendingHit?.takeIf { successfulRepair(row) }?.let {
             row.put("probe", JSONObject().put("run", dir.name).put("scope", it.scope.plan)

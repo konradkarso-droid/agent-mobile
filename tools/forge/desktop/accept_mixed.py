@@ -517,7 +517,15 @@ class WholeProjectTest(unittest.TestCase):
             for index, (tests, control) in enumerate((
                 ([[12, 3, 2], [24, 4, 3]], [11, 2, 3]),
                 ([[10, 4, 2], [15, 2, 3]], [9, 3, 1]),
+                ([[18, 3, 4], [20, 4, 2]], [14, 2, 3]),
             )):
+                if index == 2:
+                    # Оба текста изменились. Старое точное совпадение исключено.
+                    for file in ("area.py", "box.py"):
+                        path = src / file
+                        path.write_text(path.read_text().replace("area(", "base_size(")
+                                        .replace("import area", "import base_size"))
+                    before = project.read_snapshot(args[0])
                 out = root / str(index)
                 out.mkdir()
                 for path, rows in zip(args[1:], (tests, [control])):
@@ -525,13 +533,16 @@ class WholeProjectTest(unittest.TestCase):
                 plan = repair_project.repair(*args)
                 result = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out)
                 self.assertEqual("verified", result["status"], result)
-                self.assertEqual((4-index, 1, index), (result["trials"], result["pair_trials"], result["early_pairs"]))
+                self.assertEqual((4, 3, 3)[index], result["trials"])
+                self.assertEqual((1, int(index > 0), int(index == 2)),
+                                 (result["pair_trials"], result["early_pairs"], result["shape_trials"]))
                 self.assertEqual(before, project.read_snapshot(args[0]))
                 with zipfile.ZipFile(out / "result.zip") as z:
                     self.assertEqual(result, json.loads(z.read("receipt.json")))
                     self.assertIn(b"a * b", z.read("project/area.py"))
-                    self.assertIn(b"area(a, b) + c", z.read("project/box.py"))
-                print("F33 Python trials", result["trials"], "early", result["early_pairs"], flush=True)
+                    call = b"base_size" if index == 2 else b"area"
+                    self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
+                print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
     def test_pair_across_files_in_sandbox(self):
         import repair_project
