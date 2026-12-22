@@ -233,7 +233,7 @@ class ForgeWiring internal constructor(
         val finished = checkNotNull(latest)
         val note = if (lesson == null) null else withContext(Dispatchers.IO) { lesson.publish() }
         val timing = pace?.let { withContext(Dispatchers.IO) {
-            it.finish(finished.compiled && finished.stop == null && finished.refused.isEmpty(), input.estimate)
+            it.finish(finished.compiled && finished.stop == null && finished.refused.isEmpty(), input.estimate, finished.stop)
         } }
         val final = finished.copy(pace = timing,
             learning = if (note == null) finished.learning else "${finished.learning} · $note")

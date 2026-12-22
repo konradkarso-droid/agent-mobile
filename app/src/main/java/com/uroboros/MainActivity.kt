@@ -186,6 +186,7 @@ import com.uroboros.will.tasks.KotlinCodingTask
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.tasks.ChatTaskPlan
 import com.uroboros.will.forge.ForgeAdmission
+import com.uroboros.will.forge.ForgeChoice
 import com.uroboros.will.forge.StagePlan
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeLayout
@@ -4410,10 +4411,23 @@ class MainActivity : AppCompatActivity() {
                 if (choices.isEmpty()) {
                     journal.showDocumentReply(text, "Не удалось найти заказы в этой сборке. Кузница не запущена.", null)
                 } else {
+                    val report = withContext(Dispatchers.IO) { forge.assess(text, choices) }
+                    if (blocked() || !presenceLock.isUnlocked) return@launch
+                    val first = report.first
+                    val ordered = choices.sortedBy { it != first }
+                    val detail = first?.let { report.details[it] }
+                    journal.showDocumentReply(text, listOfNotNull(report.reason, detail,
+                        "Сборку не запускал.").joinToString("\n"), null)
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("Какой заказ проверить для сборки?")
-                        .setItems(choices.map { if (it == ForgeAdmission.TASK_ORDER) "Новая задача Kotlin" else it }
-                            .toTypedArray()) { _, index -> confirmForge(text, choices[index]) }
+                        .setItems(ordered.map { item ->
+                            val label = when (item) {
+                                ForgeAdmission.TASK_ORDER -> "Новая задача Kotlin"
+                                first -> "Предлагаю · $item"
+                                else -> item
+                            }
+                            listOfNotNull(label, report.details[item]).joinToString("\n")
+                        }.toTypedArray()) { _, index -> confirmForge(text, ordered[index]) }
                         .setNegativeButton("Отмена", null).show()
                 }
                 return@launch
@@ -4469,7 +4483,7 @@ class MainActivity : AppCompatActivity() {
                 appendLine("$label ${input.intake.orderSha?.take(12)} · ${input.source}")
                 appendLine(input.material)
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
-                input.estimate?.let { appendLine(it.line) }
+                input.estimate?.let { appendLine(ForgeChoice.plan(text, it)) }
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
                 if (repairing) {

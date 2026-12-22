@@ -178,4 +178,30 @@ class ForgeTaskTest {
         assertTrue(complete.report!!.compiled)
         assertEquals(2, calls)
     }
+
+    @Test fun comparisonReadsOnlyBundledOrdersAndCannotStartWork() = runBlocking {
+        var allowed = true
+        var reads = 0
+        val local = "forge-core"
+        assets["$local.md"] = File(root, "docs/orders/$local.md").readText()
+        assets["$local.kt"] = File(root, "tools/forge/fixtures/forge-counterexamples.kt").readText()
+        val task = ForgeTask(this, safety, { allowed }, { reads++; assets.getValue(it) },
+            graph = { error("Не читать граф") }, estimate = { input ->
+                val key = input.intake.orderId
+                ForgeAdmission.Estimate("оценка $key", if (key == local) 70000L else 5000L,
+                    "m", key, false, 3, 3)
+            }) { _, _, _ -> error("Сравнение не запускает сборку") }
+        val choices = listOf("forge-linked", "forge-absent", id, local, ForgeAdmission.TASK_ORDER)
+        val report = task.assess("Запусти Кузницу для TextFold", choices)
+        assertEquals(local, report.first)
+        assertEquals("оценка $local", report.details[local])
+        assertTrue(report.details.getValue("forge-linked").contains("граф"))
+        assertTrue(report.details.getValue("forge-absent").contains("постановку"))
+        assertEquals(id, task.assess("Запусти Кузницу, есть 1 минута", choices).first)
+        assertEquals(ForgeTask.Phase.IDLE, task.observation.value.phase)
+        val before = reads
+        allowed = false
+        assertNull(task.assess("Запусти Кузницу", choices).first)
+        assertEquals(before, reads)
+    }
 }
