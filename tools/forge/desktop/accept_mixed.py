@@ -539,6 +539,31 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_project_lessons_in_sandbox(self):
+        import compare_lessons
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            stand = Path(os.environ["FORGE_STAND"])
+
+            def run(name, rows, role, kind="pair"):
+                r = compare_lessons.run(root, stand, name, rows, role, kind)
+                self.assertEqual("verified", r["status"], r)
+                if role == "teach":
+                    self.assertEqual("saved", r["lesson_write"])
+                return r
+
+            run("delivery", [(12, 3, 2), (24, 4, 3), (11, 2, 3)], "teach")
+            run("price", [(10, 4, 2), (15, 2, 3), (9, 3, 1)], "teach")
+            fresh = [(18, 3, 4), (20, 4, 2), (14, 2, 3)]
+            before = run("invoice", fresh, None)
+            after = run("invoice", fresh, "consult")
+            self.assertEqual((4, 3), (before["trials"], after["trials"]))
+            self.assertEqual(before["result"], after["result"])
+            self.assertEqual("lesson", after["relays"][0]["reason"])
+            other = run("reversed_charge", [(4, 2, -4), (5, 2, -6), (9, 3, 2)], "consult", "reverse")
+            self.assertEqual((3, []), (other["trials"], other["relays"]))
+            print("P05 transfer", before["trials"], after["trials"], "reverse", other["trials"], flush=True)
+
     def test_pair_priority_in_sandbox(self):
         import repair_project
         with tempfile.TemporaryDirectory() as work:

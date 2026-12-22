@@ -20,6 +20,7 @@ import integer_ops
 import mixed
 import operand_mirror
 import project
+import project_lessons
 import run_order
 
 # Одна проба проверяет весь открытый набор. Две финальные проверки вне бюджета поиска.
@@ -612,7 +613,22 @@ class RepairBoards:
                 winner = group
         return winner
 
-    def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS):
+    def lesson_pattern(self, section, group, functions):
+        """Вызывать только для целочисленного прогноза по всем ошибкам.
+        У одинакового графа вызов может стоять с другой стороны вычитания.
+        Сверяем также, сколько замен приближает ответ к цели. В отпечаток
+        не входят числа из программы или примеров.
+        """
+        pattern = pair_shape(section, group, functions)
+        if not pattern:
+            return None
+        shape, change = pattern
+        effects = [self.effects[key, edit["new"]] for key, edit in group]
+        closer = {sum(abs(row[i] - self.expected[i]) < abs(self.baseline[i] - self.expected[i])
+                      for row in effects) for i in self.failed}
+        return fingerprint([shape, sorted(closer)]), change
+
+    def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS, lessons=None):
         # Смотрим не дальше остатка бюджета. Одиночные кандидаты могут
         # впоследствии отпасть по истории отказов, это лишь прогноз очереди.
         singles = iter(candidates(functions, self.routes, self.failed, used))
@@ -620,6 +636,9 @@ class RepairBoards:
         pressure = len(ahead) >= budget
         speculate = not high_cost and (urgent or pressure)
         known = self.history and self.history.known
+        # Чужая подсказка нужна только там, где срочность или лимит
+        # сами не дали бы раннюю пробу. На исправленной копии граф устарел.
+        consult = lessons is not None and not (used or high_cost or speculate)
         early = None
         pending = []
 
@@ -634,7 +653,7 @@ class RepairBoards:
             yield (move,), None
             if early is not None or len(self.singles) == count:
                 continue
-            if not known and not speculate:
+            if not known and not speculate and not consult:
                 continue
             b, right = self.singles[-1]
             pairs = [((a, b), left & right) for a, left in self.singles[:-1]
@@ -646,11 +665,12 @@ class RepairBoards:
                         self.early_key = key
                         early = group
                         break
-            if early is None and speculate and can_predict():
-                early = self.predicted_pair(pairs)
-                if early:
+            if early is None and (speculate or consult) and can_predict():
+                candidate = self.predicted_pair(pairs)
+                if candidate and (speculate or lessons.prefer(self.lesson_pattern(lessons.section, candidate, functions))):
+                    early = candidate
                     common = self.failed
-                    self.relay = "urgent" if urgent else "budget"
+                    self.relay = "lesson" if consult else ("urgent" if urgent else "budget")
             if early:
                 # Одна ранняя проба на неизменный снимок. При опровержении
                 # прогноза возвращаем ход А. На штатном месте пара прочитает
@@ -782,6 +802,7 @@ def archive(name, files, original, sources, public, report):
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
     for item in report.get("relays", []):
         reason = {"urgent": "срочность", "budget": "риск исчерпать попытки",
+                  "lesson": "опыт других проектов и местный прогноз",
                   "coverage": "прогноз по всем ошибкам"}[item["reason"]]
         outcome = "подтвердился" if item["matched"] else "не подтвердился"
         note.append(f'Доска Б получила пару раньше. Причина — {reason}. '
@@ -857,14 +878,20 @@ def observe(boundary, language, sources, suite):
 
 
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
-           urgent=False, high_cost=False):
+           urgent=False, high_cost=False, teach=None, consult=None):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
     if type(urgent) is not bool or type(high_cost) is not bool:
         raise ValueError("Нужны признаки срочности и высокой цены ошибки")
     name, files, original, revision, public, control, snapshot = read(*paths)
-    plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
     language = next(iter(files.values()))
+    if teach is not None and consult is not None:
+        raise ValueError("Разделите источник опыта и проверку его переноса")
+    role = "teach" if teach is not None else "consult" if consult is not None else None
+    plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
+    if role:
+        section = project_lessons.scope(teach if teach is not None else consult, language)
+        plan = fingerprint([plan, role, section])
     if confirm is not None and plan != confirm:
         return dict(status="stale")
     functions, routes = analyze(language, original, public + control)
@@ -872,16 +899,41 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     report = dict(status="planned", revision=revision, language=language, files=len(files),
                   functions=len(functions), tests=len(public), controls=len(control), trials=0, pair_trials=0)
     report.update(urgent=urgent, high_cost=high_cost, relays=[])
+    if role:
+        report["lesson_mode"] = role
     if confirm is None:
         return dict(report, plan=plan)
     if stand is None or out is None or out.resolve().is_relative_to(manifest.parent.resolve()):
         raise ValueError("Нужны стенд и отдельный каталог выдачи")
 
+    lessons = None
+    learned = None
+
     def guard():
-        if not allowed():
+        if not allowed() or (lessons and not lessons.valid()):
             raise Stop("revoked")
         if read(*paths)[-1] != snapshot:
             raise Stop("stale")
+
+    def finish(result):
+        # Успех записываем только после выдачи. Идентификатор урока
+        # остаётся у стенда, в архиве программы его нет.
+        if not lessons:
+            return result
+        passed = role == "teach" and result["status"] == "verified" and learned is not None
+        if role == "teach" and not passed:
+            result["lesson_write"] = "not_applicable"
+        # Отказ контроля относится к уроку, только если именно его пара
+        # прошла открытый набор. Ошибка исполнения оставляет прогноз без оценки.
+        refuted = lessons.matched is False or (lessons.matched and result["status"] == "control_failed")
+        if passed or (refuted and result["status"] in ("verified", "control_failed", "no_progress", "limit")):
+            try:
+                result["lesson_write"] = lessons.record(learned if passed else lessons.selected, passed, guard)
+                if lessons.record_id:
+                    result["lesson_id"] = lessons.record_id
+            except Stop:
+                result["lesson_write"] = "revoked"
+        return result
 
     def check(sources, suite, *, trial=False):
         guard()
@@ -902,6 +954,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         boundary = mixed.checked_boundary(stand)
         if boundary is None:
             raise Stop("blocked")
+        if role:
+            lessons = project_lessons.Lessons(stand, section, manifest, original)
         history = PairHistory(stand, manifest, name, language)
         changes, used = [], set()
         report.update(chain_trials=0, omission_trials=0)
@@ -944,7 +998,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     if "mirror" in move[1]:
                         yield (move,), None
                 yield from boards.moves(functions, used, urgent=urgent, high_cost=high_cost,
-                                        budget=TRIALS - report["trials"])
+                                        budget=TRIALS - report["trials"],
+                                        lessons=lessons if role == "consult" else None)
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -957,6 +1012,10 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     if rejected.blocked(attempt, current):
                         continue
                 trial, outcome = probe(group)
+                if boards.relay == "lesson":
+                    guard()
+                    if outcome is not None:
+                        lessons.matched = not outcome[0]
                 if boards.relay:
                     report["relays"].append(dict(reason=boards.relay, trial=trial, examples=len(failed),
                                                  matched=outcome is not None and not outcome[0]))
@@ -1009,6 +1068,11 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                             continue
                     else:
                         history.learn[pair_key] = None if used else pair_shape(history.scope, group, functions)
+                        # Для межпроектного опыта годится одна пара, которая
+                        # объяснила весь сбой на исходном снимке без иных правок.
+                        if (role == "teach" and not used and not remaining
+                                and boards.predicted_pair([(group, common)])):
+                            learned = boards.lesson_pattern(section, group, functions)
                     shared = min(witnesses)
                 for key, candidate in group:
                     function = candidate["function"]
@@ -1045,6 +1109,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             for key in history.learn:
                 history.reject(key)
             raise Stop("control_failed")
+        if role == "consult":
+            report["lesson_decision"] = "high_cost" if high_cost else lessons.reason
         report.update(history.counts())
         report["pair_history_available"] = history.available
         report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
@@ -1059,7 +1125,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             os.close(fd)
         if history.learn or history.forget or history.withdraw:
             history.save(verified=True, guard=guard)
-        return report
+        return finish(report)
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
         if report["relays"] and str(stop) not in ("stale", "revoked"):
@@ -1071,7 +1137,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             result.update(history.counts())
             if (history.forget or history.withdraw) and str(stop) in ("control_failed", "no_progress", "limit"):
                 history.save(verified=False, guard=guard)
-        return result
+        return finish(result)
     except FileExistsError:
         return dict(status="exists")
     except subprocess.TimeoutExpired:
@@ -1087,6 +1153,9 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--urgent", action="store_true", help="Разрешить раннюю пробу пары при срочном заказе")
     parser.add_argument("--high-cost", action="store_true", help="Высокая цена ошибки, оставить прежний порядок")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--teach", help="Поделиться проверенной подсказкой в указанной группе")
+    group.add_argument("--consult", help="Свериться с указанной группой и учитывать опровержения")
     try:
         result = repair(**vars(parser.parse_args()))
     except (ValueError, OSError, RecursionError, RuntimeError):
