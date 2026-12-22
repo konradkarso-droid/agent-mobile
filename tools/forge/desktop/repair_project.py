@@ -23,6 +23,7 @@ import operand_mirror
 import project
 import project_lessons
 import run_order
+import self_correction
 
 # Одна проба проверяет весь открытый набор. Две финальные проверки вне бюджета поиска.
 TRIALS = 16
@@ -373,6 +374,7 @@ class RepairBoards:
         self.history = history
         self.sources = sources
         self.early_key = None
+        self.alternative = None
         self.relay = None
         self.disputed = False
         self.routes = routes
@@ -653,7 +655,7 @@ class RepairBoards:
                       for row in effects) for i in self.failed}
         return fingerprint([shape, sorted(closer)]), change
 
-    def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS, lessons=None):
+    def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS, lessons=None, corrections=None):
         # Смотрим не дальше остатка бюджета. Одиночные кандидаты могут
         # впоследствии отпасть по истории отказов, это лишь прогноз очереди.
         singles = iter(candidates(functions, self.routes, self.failed, used))
@@ -664,6 +666,8 @@ class RepairBoards:
         # Чужая подсказка нужна только там, где срочность или лимит
         # сами не дали бы раннюю пробу. На исправленной копии граф устарел.
         consult = lessons is not None and not (used or high_cost or speculate)
+        reviewable = (corrections is not None and not (used or speculate or high_cost)
+                      and len(ahead) == 3 and len(self.failed) == len(self.expected))
         early = None
         pending = []
 
@@ -678,7 +682,7 @@ class RepairBoards:
             yield (move,), None
             if early is not None or len(self.singles) == count:
                 continue
-            if not known and not speculate and not consult:
+            if not known and not speculate and not consult and not reviewable:
                 continue
             b, right = self.singles[-1]
             pairs = [((a, b), left & right) for a, left in self.singles[:-1]
@@ -690,12 +694,31 @@ class RepairBoards:
                         self.early_key = key
                         early = group
                         break
-            if early is None and (speculate or consult) and can_predict():
+            # Короткая развилка на исходном снимке. Точная местная память,
+            # срочность, дефицит проб и высокая цена ошибки сохраняют приоритет.
+            review = None
+            if early is None and reviewable and can_predict():
+                review = self_correction.fork(ahead, self.singles, self.effects, functions,
+                                              self.sources, self.baseline, self.expected)
+            if review and review["reason"] != "keep_pair":
+                # При ничьей доска Б сохраняет пару, пока А проверяет одиночную
+                # замену. Совпадения прогнозов для остановки недостаточно.
+                if review["reason"] == "ambiguous":
+                    self.alternative = (tuple(ahead[:2]), ahead[2])
+                corrections.append(review)
+                continue
+            if early is None and (speculate or consult or review) and can_predict():
                 candidate = self.predicted_pair(pairs)
-                if candidate and (speculate or lessons.prefer(self.lesson_pattern(lessons.section, candidate, functions))):
+                supported = candidate and consult and lessons.prefer(
+                    self.lesson_pattern(lessons.section, candidate, functions))
+                local = review and (not consult or lessons.reason == "insufficient")
+                if candidate and (speculate or supported or local):
+                    if review:
+                        corrections.append(review)
                     early = candidate
                     common = self.failed
-                    self.relay = "lesson" if consult else ("urgent" if urgent else "budget")
+                    self.relay = ("lesson" if supported else "alternative" if review else
+                                  "urgent" if urgent else "budget")
             if early:
                 # Одна ранняя проба на неизменный снимок. При опровержении
                 # прогноза возвращаем ход А. На штатном месте пара прочитает
@@ -827,8 +850,14 @@ def archive(name, files, original, sources, public, report):
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
+    for review in report.get("corrections", []):
+        if review["reason"] == "ambiguous":
+            note.append("Прогнозы совпали, но открытая проверка не подтвердила оба решения.")
+        else:
+            choice = "пару правок" if review["reason"] == "keep_pair" else "одну правку"
+            note.append(f'Открытый пример № {review["witness"]} различает прогнозы. Сначала проверил {choice}.')
     for item in report.get("relays", []):
-        reason = {"urgent": "срочность", "budget": "риск исчерпать попытки",
+        reason = {"alternative": "риск частичной правки", "urgent": "срочность", "budget": "риск исчерпать попытки",
                   "lesson": "опыт других проектов и местный прогноз",
                   "coverage": "прогноз по всем ошибкам"}[item["reason"]]
         outcome = "подтвердился" if item["matched"] else "не подтвердился"
@@ -905,7 +934,7 @@ def observe(boundary, language, sources, suite):
 
 
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
-           urgent=False, high_cost=False, teach=None, consult=None):
+           urgent=False, high_cost=False, teach=None, consult=None, self_correct=True):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
     if type(urgent) is not bool or type(high_cost) is not bool:
@@ -915,7 +944,11 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     if teach is not None and consult is not None:
         raise ValueError("Разделите источник опыта и проверку его переноса")
     role = "teach" if teach is not None else "consult" if consult is not None else None
+    if type(self_correct) is not bool:
+        raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
+    if self_correct and language == "python" and role != "teach":
+        plan = fingerprint([plan, "open-alternative-1"])
     if role:
         section = project_lessons.scope(teach if teach is not None else consult, language)
         plan = fingerprint([plan, role, section])
@@ -926,6 +959,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     report = dict(status="planned", revision=revision, language=language, files=len(files),
                   functions=len(functions), tests=len(public), controls=len(control), trials=0, pair_trials=0)
     report.update(urgent=urgent, high_cost=high_cost, relays=[])
+    corrections = [] if self_correct and language == "python" and role != "teach" else None
+    if corrections is not None:
+        report["corrections"] = corrections
     if role:
         report["lesson_mode"] = role
     if confirm is None:
@@ -1026,7 +1062,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         yield (move,), None
                 yield from boards.moves(functions, used, urgent=urgent, high_cost=high_cost,
                                         budget=TRIALS - report["trials"],
-                                        lessons=lessons if role == "consult" else None)
+                                        lessons=lessons if role == "consult" else None, corrections=corrections)
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -1059,6 +1095,16 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 if outcome is None:
                     continue
                 remaining, values = outcome
+                if not remaining and boards.alternative and group == (boards.alternative[1],):
+                    rival, single = boards.alternative
+                    rival_trial, rival_outcome = probe(rival)
+                    guard()
+                    if rival_outcome is not None and not rival_outcome[0]:
+                        # Нельзя выбирать решение по закрытому контролю. Обе
+                        # проверки проведены в одном бюджете на исходной копии.
+                        corrections[-1].update(trials=[trial, rival_trial], question=self_correction.question(
+                            public, baseline, single[1]["function"]))
+                        raise Stop("needs_example")
                 if pair_key and (
                         remaining - failed or (failed - remaining).isdisjoint(common)):
                     history.reject(pair_key)
@@ -1155,6 +1201,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return finish(report)
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
+        if corrections and str(stop) not in ("stale", "revoked"):
+            result["corrections"] = corrections
         if report["relays"] and str(stop) not in ("stale", "revoked"):
             result["relays"] = report["relays"]
         if report.get("chain_trials"):

@@ -13,7 +13,7 @@ from unittest.mock import patch
 import repair_project
 
 
-def run(root, stand, name, cases, role, kind="pair"):
+def run(root, stand, name, cases, role, kind="pair", *, self_correct=True):
     inner = name + "_base"
     body = f"c - {inner}(a, b)" if kind == "reverse" else f"{inner}(a, b) - c"
     files = {"amounts.py": f"def {inner}(a: int, b: int) -> int: return a // b",
@@ -23,10 +23,10 @@ def run(root, stand, name, cases, role, kind="pair"):
         answer = {"scale": (a//b)*c, "healthy": a//b-c, "pair": a*b+c, "unreachable": a*b+c+1,
                   "reverse": c*(a//b), "multiply": a*b*c}[kind]
         examples.append([name, [a, b, c], answer])
-    return run_project(root, stand, name, files, examples[:-1], examples[-1:], role)
+    return run_project(root, stand, name, files, examples[:-1], examples[-1:], role, self_correct=self_correct)
 
 
-def run_project(root, stand, name, files, public, control, role, *, reference=None):
+def run_project(root, stand, name, files, public, control, role, *, reference=None, self_correct=True):
     # Разные каталоги исключают срабатывание точной местной памяти.
     folder = name + "_" + (role or "plain")
     src = root / folder
@@ -41,6 +41,7 @@ def run_project(root, stand, name, files, public, control, role, *, reference=No
         path.write_text(json.dumps(data))
     original = {p: p.read_bytes() for p in [*src.iterdir(), *args[1:]]}
     options = {role: root.name} if role else {}
+    options["self_correct"] = self_correct
     plan = repair_project.repair(*args, **options)
     report = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out, **options)
     if any(path.read_bytes() != content for path, content in original.items()):
