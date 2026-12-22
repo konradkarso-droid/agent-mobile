@@ -887,6 +887,138 @@ class ProjectRepairTest(unittest.TestCase):
             self.assertEqual(case["prior_trials"], case["careful_trials"])
             self.assertEqual(0, case["urgent_lost"])
 
+    def lesson_case(self, name, *, copy=None, values=None, status="verified", **options):
+        src = self.root / name
+        shutil.copytree(self.args[0].parent, src)
+        for file in ("amounts.py", "app.py"):
+            p = src / file
+            p.write_text(p.read_text().replace("area", copy or name))
+        args = (src / "project.json", *self.args[1:])
+        plan = self.repair(*args, **options)
+        out = self.root / (name + "_out")
+        out.mkdir()
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=values or self.cold):
+            report = self.repair(*args, stand=self.root, out=out, confirm=plan["plan"], **options)
+        self.assertEqual(status, report["status"], report)
+        self.assertEqual(status == "verified", (out / "result.zip").exists())
+        return report
+
+    def sources(self):
+        import project_lessons as lessons
+        self.pair_fixture()
+        self.book = lessons.Book(self.root, lessons.scope("local", "python"))
+        a = self.lesson_case("former", teach="local")
+        self.assertEqual(a["lesson_write"], "saved")
+        self.lesson_case("second", teach="local")
+        return a["lesson_id"]
+
+    def test_lessons_scoped_opt_in_and_revocable(self):
+        import project_lessons as lessons
+        import zipfile
+        first = self.sources()
+        for name, options in (("plain", {}), ("outside", dict(consult="other")),
+                              ("careful", dict(consult="local", high_cost=True))):
+            self.assertEqual(self.lesson_case(name, **options)["relays"], [])
+        self.assertEqual(lessons.Book(self.root, lessons.scope("local", "kotlin")).access(), [])
+        answer = self.lesson_case("target", values=self.warm, consult="local")
+        self.assertEqual(answer["relays"], [dict(reason="lesson", trial=3, examples=2, matched=True)])
+        self.assertEqual(answer["trials"], 3)
+        self.assertEqual(len(self.book.access()), 2)
+        with zipfile.ZipFile(self.root / "target_out/result.zip") as z:
+            self.assertNotIn(b"former", z.read("project/amounts.py"))
+            self.assertNotIn(first.encode(), z.read("receipt.json"))
+        raw = (self.book.home / self.book.file).read_text()
+        for marker in ("amounts", "target", "local", "former", "volume", str(self.root)):
+            self.assertNotIn(marker, raw)
+        self.assertEqual(self.book.access(forget=first), "forgotten")
+        self.assertEqual(self.book.access(forget=first), "absent")
+        self.assertEqual(self.lesson_case("later", consult="local")["lesson_decision"], "insufficient")
+
+    def test_lessons_need_different_sources_and_current_permission(self):
+        self.pair_fixture()
+        self.lesson_case("before", teach="local")
+        self.lesson_case("copied", copy="before", teach="local")
+        r = self.lesson_case("after", consult="local")
+        self.assertEqual("insufficient", r["lesson_decision"])
+        self.attempt([], "stale", consult="local")
+        plan = self.repair(*self.args, teach="local")
+        self.attempt([], "stale", consult="local", confirm=plan["plan"])
+        self.attempt([], "stale", teach="other", confirm=plan["plan"])
+        with self.assertRaises(ValueError):
+            self.repair(*self.args, teach="local", consult="local")
+        with self.assertRaises(ValueError):
+            self.repair(*self.args, teach="../other")
+
+    def test_lesson_cannot_be_its_own_witness_or_cross_high_cost(self):
+        self.sources()
+        self.assertEqual("insufficient", self.lesson_case(
+            "clone", copy="former", consult="local")["lesson_decision"])
+        r = self.lesson_case("fast", values=self.warm, consult="local", urgent=True)
+        self.assertEqual(r["relays"][0]["reason"], "urgent")
+        self.assertEqual(self.lesson_case("safe", consult="local", high_cost=True)["lesson_decision"], "high_cost")
+
+    def test_lesson_refutation_blocks_transfer_and_does_not_destroy_sources(self):
+        self.sources()
+        r = self.lesson_case("veto", values=self.warm[:-1] + [[24]], status="control_failed", consult="local")
+        self.assertEqual(r["lesson_write"], "refuted")
+        self.assertEqual("refuted", self.lesson_case("another", consult="local")["lesson_decision"])
+        self.assertEqual([True, True, False], [row[-1] for row in self.book.access()])
+        self.book.access(forget=r["lesson_id"])
+        self.assertEqual("supported", self.lesson_case("again", consult="local", values=self.warm)["lesson_decision"])
+
+    def test_lesson_open_refutation_and_conflicting_votes(self):
+        self.sources()
+        # Неудачная пара возвращает ход одиночной правке. Её успех не должен
+        # подкрепить опровергнутую подсказку.
+        replies = self.singles[:3] + [[2, 3]] + self.success
+        report = self.lesson_case("shift", consult="local", values=replies)
+        self.assertEqual("refuted", report["lesson_write"])
+        self.assertFalse(report["relays"][0]["matched"])
+        self.book.access(forget=report["lesson_id"])
+        row = self.book.access()[0]
+        self.book.access(add=["a"*64, "b"*64, row[2], "c"*64, True], guard=lambda: None)
+        self.assertEqual("conflict", self.lesson_case("later", consult="local")["lesson_decision"])
+
+    def test_lesson_ignores_reversed_effects_even_with_exact_numeric_prediction(self):
+        self.sources()
+        # Действие вычитания поменяло сторону. Сумма сдвигов всё ещё
+        # предсказывает цель, но оба одиночных хода от неё удаляют.
+        (self.args[0].parent / "app.py").write_text(
+            "from amounts import area\ndef volume(a, b, c): return c - area(a, b)")
+        self.args[1].write_text('[["volume",[4,2,-4],-8],["volume",[5,2,-6],-12]]')
+        self.args[2].write_text('[["volume",[9,3,2],6]]')
+        values = [[-6, -8], [-12, -16], [-2, -4], [-8, -12], [-8, -12], [6]]
+        r = self.lesson_case("turn", consult="local", values=values)
+        self.assertEqual((3, [], "insufficient"), (r["trials"], r["relays"], r["lesson_decision"]))
+
+    def test_lesson_revoked_while_probing_prevents_issue(self):
+        first = self.sources()
+        responses = iter(self.warm)
+        def withdraw(*args):
+            value = next(responses)
+            if value == self.success[0]:
+                self.book.access(forget=first)
+            return value
+        self.lesson_case("losing", values=withdraw, status="revoked", consult="local")
+        self.assertEqual(len(self.book.access()), 1)
+
+    def test_no_lesson_before_full_result_or_after_environment_failure(self):
+        import project_lessons as lessons
+        self.pair_fixture()
+        book = lessons.Book(self.root, lessons.scope("local", "python"))
+        self.lesson_case("veto", values=self.cold[:-1] + [[24]], status="control_failed", teach="local")
+        self.assertFalse((book.home / book.file).exists())
+        self.lesson_case("source_one", teach="local")
+        self.lesson_case("source_two", teach="local")
+        self.lesson_case("failed", values=self.warm[:3] + [dict(status="failed")], status="failed", consult="local")
+        alternative = self.warm[:3] + [dict(status="compile_error")] + self.success[:-1] + [[24]]
+        self.lesson_case("unrelated", values=alternative, status="control_failed", consult="local")
+        self.assertEqual(len(book.access()), 2)
+        (book.home / book.file).write_text("broken")
+        self.assertEqual("unavailable", self.lesson_case("newone", consult="local")["lesson_decision"])
+        self.assertEqual("unavailable", self.lesson_case("newtwo", teach="local")["lesson_write"])
+        self.assertEqual("broken", (book.home / book.file).read_text())
+
     def train(self):
         out = self.root / "first"
         out.mkdir()
