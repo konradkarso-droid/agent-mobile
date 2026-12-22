@@ -4485,10 +4485,10 @@ class MainActivity : AppCompatActivity() {
                             appendLine("Проверил входов ${question.spent / 2} $order.")
                             if (question.hit != null) appendLine("После успешной проверки учту номер полезной пробы.")
                         }
-                        if (patch.changes.isEmpty()) appendLine("Обе части совпали. Проверю файл без правок.")
+                        if (patch.changes.isEmpty()) appendLine("Все части совпали. Проверю файл без правок.")
                         else {
                             appendLine(patch.diagnosis())
-                            appendLine(if (patch.changes.size == 2) "Заменю оба выражения в одной копии."
+                            appendLine(if (patch.changes.size > 1) "Внесу все правки в одну копию. Число правок — ${patch.changes.size}."
                                 else "Заменю одно выражение в копии.")
                             appendLine(patch.diff)
                         }

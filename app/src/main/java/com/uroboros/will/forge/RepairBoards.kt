@@ -99,6 +99,66 @@ internal object RepairBoards {
         return Joint(left?.plus(1), right?.plus(1), compensation, evaluations, preferred)
     }
 
+    data class Chain(val singles: List<Int?>, val omissions: List<Int?>, val evaluations: Int)
+
+    /** А пробует по одной замене в исходнике, Б возвращает по одному старому
+     * выражению в исправленную цепочку. Всего 2N вариантов. Для тройки из
+     * библиотеки это все непустые собственные подмножества. Более длинные
+     * цепочки допустимы только при заданных владельцем промежуточных шагах. */
+    fun <T : Any> chain(
+        rows: List<Pair<T, T>>, original: List<(T) -> T?>, planned: List<(T) -> T>,
+        changed: List<Int>, witnesses: List<Int>, explicit: Boolean,
+    ): Chain {
+        require(original.size == planned.size && changed.size >= 3 && (explicit || changed.size == 3))
+        require(changed == changed.distinct().sorted() && changed.all { it in original.indices })
+        require(witnesses.size == changed.size && witnesses.all { it in rows.indices })
+        var evaluations = 0
+        fun trace(ops: List<(T) -> T?>) = rows.mapIndexed { i, row ->
+            ops.runningFold(row.first) { value, op ->
+                evaluations++
+                requireNotNull(op(value)) { "Не удалось проверить цепочку на примере №${i + 1}." }
+            }
+        }
+        val before = trace(original)
+        val after = trace(planned)
+        require(rows.indices.all { after[it].last() == rows[it].second })
+        val failure = rows.indices.firstOrNull { before[it].last() != rows[it].second }
+        fun refute(step: Int, first: Int, omit: Boolean): Int? {
+            val traces = if (omit) after else before
+            val base = if (omit) planned else original
+            val replacement = if (omit) original[step] else planned[step]
+            // Повторно считаем только изменившийся участок. Неопределённый
+            // результат не служит доказательством отказа на этом входе.
+            fun wrong(i: Int): Boolean {
+                val path = traces[i]
+                evaluations++
+                var value = replacement(path[step]) ?: return false
+                for (j in step + 1 until base.size) {
+                    if (value == path[j]) return path.last() != rows[i].second
+                    evaluations++
+                    value = base[j](value) ?: return false
+                }
+                return value != rows[i].second
+            }
+            return if (wrong(first)) first + 1 else rows.indices.firstOrNull { it != first && wrong(it) }?.plus(1)
+        }
+        val singles = mutableListOf<Int?>()
+        val omissions = mutableListOf<Int?>()
+        var start = failure ?: witnesses.first()
+        for (i in changed.indices) {
+            singles += refute(changed[i], start, false)
+            val j = changed.lastIndex - i
+            val veto = refute(changed[j], witnesses[j], true)
+            omissions += veto
+            // Передаём А контрпример от противоположного конца цепочки.
+            start = veto?.minus(1) ?: failure ?: witnesses[i]
+        }
+        require(explicit || (failure != null && null !in singles && null !in omissions)) {
+            "Примеры не подтверждают необходимость трёх правок. Уточните порядок действий или добавьте пример."
+        }
+        return Chain(singles, omissions.reversed(), evaluations)
+    }
+
     /** null означает, что применим прежний поиск одной замены. Вход first
      * получен при проверке оригинала. Стоимость — одно вычисление на одном
      * открытом примере. Компиляции и независимый контроль остаются у ForgeRun. */

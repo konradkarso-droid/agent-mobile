@@ -23,6 +23,63 @@ class RepairBoardsTest {
     private val root = listOf(File("."), File("..")).first { File(it, "CHECKLIST.md").isFile }
     private val both = listOf(Case("", ""), Case("Ёж", "еж"), Case("Ë", "е"))
 
+    @Test fun chainsMatchIndependentReplayOnOneHundredThousandInputs() {
+        val rng = java.util.Random(421)
+        var variants = 0
+        var evaluations = 0
+        var full = 0
+        repeat(10_000) {
+            val n = 3 + rng.nextInt(9)
+            val chosen = (0 until n).filter { it < 3 || rng.nextBoolean() }
+            val planned = List<(Int) -> Int>(n) {
+                val k = rng.nextInt(21) - 10
+                val op: (Int) -> Int = when (rng.nextInt(3)) {
+                    0 -> { x -> x * k }
+                    1 -> { x -> x + k }
+                    else -> { x -> x.coerceIn(k, k + 10) }
+                }
+                op
+            }
+            val original = planned.mapIndexed { i, op ->
+                val delta = rng.nextInt(19) + 1
+                if (i in chosen) { x: Int -> op(x) + delta } else op
+            }
+            val rows = List(10) {
+                val x = rng.nextInt()
+                x to planned.fold(x) { v, op -> op(v) }
+            }
+            val result = RepairBoards.chain(rows, original, planned, chosen, chosen.map { 0 }, true)
+            evaluations += result.evaluations
+            for ((i, step) in chosen.withIndex()) for (omit in listOf(false, true)) {
+                variants++
+                val reported = if (omit) result.omissions[i] else result.singles[i]
+                val failed = rows.indices.filter { r ->
+                    var value = rows[r].first
+                    for (j in planned.indices) {
+                        value = if ((j == step) xor omit) planned[j](value) else original[j](value)
+                        full++
+                    }
+                    value != rows[r].second
+                }
+                if (reported == null) assertTrue(failed.isEmpty()) else assertTrue(reported - 1 in failed)
+            }
+        }
+        println("Chains rows=100000 variants=$variants full=$full cached=$evaluations")
+        assertTrue(evaluations < full)
+    }
+
+    @Test fun threeInferredStepsMustDefeatEveryShorterCombination() {
+        val planned = List<(Int) -> Int>(3) { { n -> n + 1 } }
+        fun check(vararg offsets: Int) = RepairBoards.chain(listOf(0 to 3),
+            offsets.map { k -> { n: Int -> n + k } }, planned, listOf(0, 1, 2), listOf(0, 0, 0), false)
+        val result = check(0, 0, 0)
+        assertEquals(List(3) { 1 }, result.singles)
+        assertEquals(List(3) { 1 }, result.omissions)
+        assertThrows(IllegalArgumentException::class.java) { check(0, 2, 0) }
+        assertThrows(IllegalArgumentException::class.java) { check(1, 0, 0) }
+        assertThrows(IllegalArgumentException::class.java) { check(0, 0, 3) }
+    }
+
     @Test fun oneWinnerStopsBothAndOnlyQuestionsMove() {
         val single = RepairBoards.trial(code, both.take(2), 1)!!
         assertEquals(Stop.MATCH, single.stop)

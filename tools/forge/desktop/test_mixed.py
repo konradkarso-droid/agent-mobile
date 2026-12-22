@@ -360,6 +360,79 @@ class ProjectRepairTest(unittest.TestCase):
         self.both = [72, 288, 7]
         return [self.before, self.area, self.volume]
 
+    def triple(self):
+        self.connected()
+        (self.args[0].parent / "app.py").write_text(
+            "from amounts import area\ndef volume(a, b, c): return area(a, b) // c\n"
+            "def cost(a, b, c, d): return volume(a, b, c) // d")
+        self.args[1].write_text('[["cost",[120,2,3,4],2880],["cost",[240,3,4,2],5760],["cost",[7,1,1,1],7]]')
+        self.args[2].write_text('[["cost",[144,3,2,4],3456]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        self.all_three = [2880, 5760, 7]
+        # Оригинал, три одиночные пробы, пара, тройка. Первая отмена уже в кэше.
+        return [[5, 10, 7], [20, 90, 7], [45, 160, 7], [80, 40, 7],
+                [180, 1440, 7], self.all_three, [320, 360, 7], [720, 640, 7]]
+
+    def test_chain_keeps_one_witness_and_reuses_prefix(self):
+        import zipfile
+        values = self.triple()
+        before = project.read_snapshot(self.args[0])
+        report, run = self.attempt(values + [self.all_three, [3456]], "verified")
+        self.assertEqual((7, 1, 1, 2), tuple(report[k] for k in
+                         ("trials", "pair_trials", "chain_trials", "omission_trials")))
+        self.assertEqual(10, run.call_count)
+        self.assertEqual([("area", 5, 1), ("volume", 5, 1), ("cost", 5, 1)],
+                         [(c["function"], c["chain_trial"], c["witness"]) for c in report["changes"]])
+        self.assertFalse(any("pair" in c for c in report["changes"]))
+        self.assertEqual(before, project.read_snapshot(self.args[0]))
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertIn("при отмене", z.read("repair.txt").decode().lower())
+            self.assertNotIn(b"//", z.read("project/app.py"))
+
+    def test_chain_control_veto_and_no_extra_budget(self):
+        values = self.triple()
+        self.attempt(values + [self.all_three, [1]], "control_failed")
+        with patch("repair_project.TRIALS", 6):
+            report, run = self.attempt(values[:-1], "limit")
+            self.assertEqual(6, report["trials"])
+            self.assertEqual(7, run.call_count)
+
+    def test_forecast_saves_the_last_omission_but_never_skips_it(self):
+        import compare_chains
+        for additive in (True, False):
+            for n, result in [(7, "verified"), (8, "limit")]:
+                fixture = compare_chains.fixture(n, additive)
+                factors = [2] * n
+                expected = compare_chains.value(factors, set(range(n)), additive)
+                control = [([3] * n, 3 * n if additive else 9 ** n)]
+                self.assertEqual((result, 16), compare_chains.play(
+                    fixture, factors, expected, control, True, additive))
+
+    def test_shorter_predictions_keep_their_turn(self):
+        import compare_chains
+        # Восемь одиночных проб. Если отдать ход длинной цепочке раньше
+        # восьмой пары, проверка нужной пары уже не поместится в бюджет.
+        for additive in (True, False):
+            fixture = compare_chains.fixture(8, additive)
+            factors = [10, 11, 12, 14, 15, 16, 17, 18] if additive else [2, 3, 2, 2, 2, 2, 2, 2]
+            if not additive:
+                factors[2] = 3
+            expected = compare_chains.value(factors, {1, 2}, additive)
+            old, new = [compare_chains.play(fixture, factors, expected, [], mode, additive)
+                        for mode in (False, True)]
+            self.assertEqual(("verified", 16), old)
+            self.assertEqual(old, new)
+
+    def test_chain_requires_same_error_on_each_omission(self):
+        import repair_project
+        probe = iter([({0, 1}, []), ({0}, []), ({1}, [])])
+        self.assertFalse(repair_project.RepairBoards.necessary((1, 2, 3), {0, 1}, lambda _: next(probe)))
+        values = self.triple()
+        # Неизменившийся ответ пары не даёт хода тройке.
+        report, run = self.attempt(values[:4] + [values[0]] * 3, "no_progress")
+        self.assertEqual(6, report["trials"])
+        self.assertEqual(7, run.call_count)
+
     def pair_fixture(self):
         import repair_project
         self.connected()

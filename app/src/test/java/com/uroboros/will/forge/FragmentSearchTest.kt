@@ -1142,13 +1142,58 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertNull(result.stop)
         assertEquals(correct, result.draft)
         val third = old.replace("n * 3", "n * 4")
-        assertThrows(IllegalArgumentException::class.java) { input(request, code = third) }
+        val triple = input(request, code = third)
+        assertEquals(3, triple.stageRepair!!.changes.size)
+        assertNull(triple.stageRepair!!.pairScope)
+        assertNotNull(triple.stageRepair!!.chain)
+        val repaired = wiring.runArchived(folder.root, triple, { true }) {}
+        assertNull(repaired.stop)
+        assertEquals(2, repaired.attempts)
+        assertEquals(correct, repaired.draft)
+        val hidden = old.replace("0, 100", "0, 101")
+        assertThrows(IllegalArgumentException::class.java) { input("$nine Примеры: 3 → 60, 0 → 24. Контроль: -7 → 4", code = hidden) }
 
         val zero = nine.replace("удваивает результат", "умножает результат на 0")
         val masked = ForgeDialogue().receive(zero, true)!!.task!!
         val good = input(masked).stages!!.code
         val faulty = good.replace("n * 3", "n * 4")
         assertEquals("stage2", input(masked, code = faulty).stageRepair!!.changes.single().helper)
+    }
+
+    @Test fun longRepairReplaysEveryChangeAndVetoesBadControl() = runBlocking<Unit> {
+        val request = "$nine Примеры: 3 → 60, 0 → 24. Контроль: -7 → 4"
+        val correct = input(request).stages!!.code
+        val old = correct.replace(" + 3)", " + 2)").replace(" + 5)", " + 6)").replace("n * 3", "n * 4")
+        val run = wiring.runArchived(folder.root, input(request, code = old), { true }) {}
+        assertNull(run.stop)
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        ZipInputStream(entry.exportZip().inputStream()).use { zip ->
+            assertEquals("report.json", zip.nextEntry.name)
+            val receipt = JSONObject(zip.readBytes().decodeToString())
+            assertEquals(3, receipt.getInt("chainChanges"))
+            assertFalse(receipt.has("jointRepair"))
+        }
+        val meta = File(entry.dir, "run.json")
+        val saved = JSONObject(meta.readText())
+        meta.writeText(saved.put("chainChanges", 4).toString())
+        assertFalse(entry.canExport())
+        saved.remove("chainChanges")
+        meta.writeText(saved.toString())
+        assertFalse(entry.canExport())
+        val bad = input(request.replace("-7 → 4", "-7 → 5"), code = old)
+        assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, bad, { true }) {}.stop)
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
+    @Test fun repairsAllElevenPartsOfExplicitPlan() {
+        val goal = "Напиши функцию, которая " + List(IntChain.limit) { "прибавляет 1" }.joinToString(", ")
+        val request = ForgeDialogue().receive(goal, true)!!.task!!
+        val correct = input(request).stages!!.code
+        val patch = input(request, code = correct.replace(" + 1)", " + 2)")).stageRepair!!
+        assertEquals(11, patch.changes.size)
+        assertEquals(correct, patch.fixed)
+        assertTrue(patch.chain!!.omissions.all { it != null })
     }
 
     @Test fun longestChainDoesNotNeedDeepExpressionsOrASecondAttempt() = runBlocking<Unit> {

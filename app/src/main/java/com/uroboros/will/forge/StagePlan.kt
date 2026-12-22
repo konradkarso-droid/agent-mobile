@@ -80,7 +80,8 @@ internal class StagePlan private constructor(
 
     class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
                  val pairScope: String? = null, val pairShape: String? = null,
-                 val advice: ProbeOrder.Advice = ProbeOrder.Advice.NONE) {
+                 val advice: ProbeOrder.Advice = ProbeOrder.Advice.NONE,
+                 val chain: RepairBoards.Chain? = null) {
         val compensated get() = boards?.compensated
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
@@ -98,6 +99,11 @@ internal class StagePlan private constructor(
                 if (it.firstFailed != null && it.secondFailed != null) {
                     append("А не прошла пример №${it.firstFailed}, Б — №${it.secondFailed}. ")
                 }
+            }
+            chain?.let {
+                append("Из ${changes.size} одиночных замен доска А опровергла ${it.singles.count { n -> n != null }}. ")
+                append("Доска Б по очереди отменяла замены. Ошибка вернулась в ${it.omissions.count { n -> n != null }} случаях. ")
+                if (null in it.omissions) append("Остальные замены подтверждены только на промежуточных шагах плана. ")
             }
             compensated?.let { append("На примере №$it ошибки компенсируют друг друга. ") }
         }
@@ -221,7 +227,6 @@ internal class StagePlan private constructor(
             "Изменена форма файла или порядок вызовов Кузницы."
         }
         val changed = positions.filter { lines[it] != expected[it] }
-        require(changed.size <= 2) { "За один ремонт можно изменить не более двух частей." }
         val samples = requireNotNull(examples(spec, false))
         val changes = mutableListOf<Change>()
         val fixed = lines.toMutableList()
@@ -243,7 +248,7 @@ internal class StagePlan private constructor(
             val example = result.firstIndex?.plus(1)
             if (example == null) {
                 require(changed.size == 1) {
-                    "Для $helper нет отдельного примера ошибки. Оставлю обе функции без изменений."
+                    "Для $helper нет отдельного примера ошибки. Оставлю файл без изменений."
                 }
                 continue
             }
@@ -259,6 +264,20 @@ internal class StagePlan private constructor(
             throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
         }
         val copy = fixed.joinToString(newline) + source.substring(body.length)
+        if (changes.size > 2) {
+            val old = positions.map { lines[it].removePrefix("private ") }
+            val steps = changed.map { positions.indexOf(it) }
+            val witnesses = changes.map { it.example - 1 }
+            val chain = when (spec) {
+                is IntExamples.Spec -> RepairBoards.chain(spec.examples.map { it.input to it.expected },
+                    old.map { requireNotNull(IntExamples.operation(it)) }, parts.map { requireNotNull(it.intOperation) },
+                    steps, witnesses, explicitSteps)
+                is StringExamples.Spec -> RepairBoards.chain(spec.examples.map { it.input to it.expected },
+                    old.map { requireNotNull(StringExamples.parse(it)) }, parts.map { requireNotNull(it.textOperation) },
+                    steps, witnesses, explicitSteps)
+            }
+            return Repair(this, copy, changes, chain = chain)
+        }
         if (changes.size != 2) return Repair(this, copy, changes)
         val context = revision?.let { rev -> order.document?.let { "$rev/$it" } }
         val scope = (context ?: revision)?.let {
