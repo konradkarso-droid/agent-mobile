@@ -137,11 +137,19 @@ internal class StagePlan private constructor(
         private val sourceHash: String, private val planHash: String,
         val hit: ProbeOrder.Hit? = null, val reordered: Boolean = false,
         val transferred: Boolean = false,
+        val unresolved: String? = null,
     ) : IllegalArgumentException("Для ремонта нужен ещё один открытый пример.") {
         fun confirmed(request: ForgeAdmission.Input): Boolean {
             val repair = request.stageRepair ?: return false
             val plan = repair.plan as? StagePlan ?: return false
-            val change = repair.changes.singleOrNull() ?: return false
+            val change = if (unresolved == null) {
+                repair.changes.singleOrNull() ?: return false
+            } else {
+                if (hit != null || repair.changes.size < 2) return false
+                // Единственное новое свидетельство нужно именно для этой части.
+                repair.changes.singleOrNull { it.example == request.exampleCount }
+                    ?.takeIf { it.helper == unresolved } ?: return false
+            }
             if (change.example != request.exampleCount || !matches(request.initialDraft, repair.plan)) return false
             val revision = request.intake.orderSha ?: return false
             val line = plan.positions[plan.names.indexOf(change.helper)]
@@ -165,7 +173,8 @@ internal class StagePlan private constructor(
     // Два прогноза полного результата на вход. Расхождение в середине, которое
     // скроет вторая функция, не позволяет владельцу выбрать по конечному ответу.
     private fun distinguish(source: String, lines: List<String>, spec: TaskExamples, budget: Int,
-                            order: ProbeOrder, scope: CodePrototype.ProbeKey?): Question? {
+                            order: ProbeOrder, scope: CodePrototype.ProbeKey?,
+                            unresolved: String? = null): Question? {
         require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         if (budget < 2 || spec.count + spec.controlCount >= 12) return null
         val old = positions.map { lines[it].removePrefix("private ") }
@@ -185,7 +194,8 @@ internal class StagePlan private constructor(
                 val hit = if (scope != null && id >= 0) ProbeOrder.Hit(scope, id,
                     if (prior != null && x != prior) standard.indexOf(prior) else -1) else null
                 return Question(format(x), format(before), format(after), spent,
-                    ForgeIntake.checklistRef(source), ForgeIntake.checklistRef(code), hit, prior != null, choice?.transferred == true)
+                    ForgeIntake.checklistRef(source), ForgeIntake.checklistRef(code), hit, prior != null,
+                    choice?.transferred == true, unresolved)
             }
             return null
         }
@@ -265,22 +275,29 @@ internal class StagePlan private constructor(
             }
             val helper = names[index]
             val example = result.firstIndex?.plus(1)
-            if (example == null) {
-                require(changed.size == 1) {
-                    "Для $helper нет отдельного примера ошибки. Оставлю файл без изменений."
-                }
-                continue
-            }
+            if (example == null) continue
             changes += Change(helper, example, "Функция $helper, строка ${i + 1}\n- ${lines[i]}\n+ ${expected[i]}")
             fixed[i] = expected[i]
         }
         require(total(spec, false)?.matched == spec.count) { "Порядок действий расходится с примерами." }
         if (changed.isEmpty()) return Repair(this, source, emptyList())
-        if (changes.isEmpty()) {
-            val index = changed.single()
-            val scope = revision?.let { CodePrototype.probeKey(it, index, code, lines[index]) }
-            distinguish(source, lines, spec, probeBudget, order, scope)?.let { throw it }
-            throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
+        if (changes.size < changed.size) {
+            val unknown = changed.filter { fixed[it] != expected[it] }
+            require(unknown.size == 1) {
+                "Для нескольких частей нет отдельных примеров ошибки. Уточните задачу. Файл не изменён."
+            }
+            val index = unknown.single()
+            // Обе версии уже включают правки с открытыми свидетельствами.
+            // Проверяем только оставшуюся разницу по конечному ответу. Опыт
+            // одиночной правки к промежуточной копии не относится.
+            val unresolved = if (changes.isEmpty()) null else names[positions.indexOf(index)]
+            val scope = if (unresolved != null) null else revision?.let {
+                CodePrototype.probeKey(it, index, code, lines[index])
+            }
+            distinguish(source, fixed, spec, probeBudget, order, scope, unresolved)?.let { throw it }
+            val reason = if (unresolved == null) "На доступных входах ошибку не подтвердил."
+                else "Для $unresolved нет отдельного примера ошибки."
+            throw IllegalArgumentException("$reason Нужен другой открытый пример.")
         }
         val copy = fixed.joinToString(newline) + source.substring(body.length)
         if (changes.size > 2) {

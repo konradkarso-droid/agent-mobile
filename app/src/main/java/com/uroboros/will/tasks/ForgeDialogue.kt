@@ -59,7 +59,9 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         draft = Draft(next, selected, question = question)
         val input = if (spec is StringExamples.Spec) "из ${question.input}? Ответь в кавычках, сохрани пробелы."
             else "для числа ${question.input}?"
-        return Reply("На открытых примерах файл и план дают одинаковый результат. Что должно получиться $input")
+        val reason = if (question.unresolved == null) "На открытых примерах файл и план дают одинаковый результат."
+            else "Остальные правки подтверждены примерами. Нужно проверить ещё одну часть, ${question.unresolved}."
+        return Reply("$reason Что должно получиться $input")
     }
 
     private fun answerStage(previous: Draft, question: StagePlan.Question, phrase: String, folded: String): Reply? {
@@ -67,7 +69,9 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         val answer = if (question.input.startsWith('«')) stringAnswer(phrase) else number(folded)
         return when (answer) {
             null -> null
-            question.original -> Reply("Такой ответ уже даёт исходная функция. Копию менять не буду.")
+            question.original -> if (question.unresolved == null)
+                Reply("Такой ответ уже даёт исходная функция. Копию менять не буду.")
+            else Reply("Такой ответ даёт копия без правки ${question.unresolved}. Уточни задачу. Ремонт не запускал.")
             question.proposed -> Reply("Добавил ответ к открытым примерам. Перед ремонтом проверь правку.",
                 previous.goal, previous.selected, question)
             else -> Reply("Ни один вариант не даёт такого ответа. Уточни задачу. Ремонт не запускал.")

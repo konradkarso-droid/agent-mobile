@@ -67,7 +67,7 @@ internal object ForgeAdmission {
             if (intake.orderId != REPAIR_ORDER) null else spec?.let {
                 if (FileRepair.read(initialDraft, it) != null) null
                 else FunctionPlan.repair(initialDraft, it, search,
-                    probeBudget = ForgeCore.Profile.MOBILE.budget - (search?.spent ?: 0),
+                    probeBudget = if (question == null) ForgeCore.Profile.MOBILE.budget - (search?.spent ?: 0) else 0,
                     order = probeOrder ?: ProbeOrder(), revision = intake.orderSha)
             }
         }
