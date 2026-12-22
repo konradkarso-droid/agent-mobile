@@ -48,6 +48,8 @@ internal class KotlinModule private constructor(
         val shared = (plan as? FunctionGraph)?.order?.flatMap { it.inputs }
             ?.groupingBy { it }?.eachCount()?.entries?.firstOrNull { it.value > 1 }?.key
         val why = when {
+            plan is FunctionGraph && plan.order.count { it is FunctionGraph.Merge } > 1 ->
+                "Ветви используют вход n или результат указанного шага. Каждое слияние вычисляется один раз."
             shared != null -> {
                 val value = if (shared == 0) "входное число n" else "значение v$shared"
                 "Обе ветви получают $value. Каждая вычисляется независимо от результата другой."

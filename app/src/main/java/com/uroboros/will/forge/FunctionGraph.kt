@@ -213,6 +213,35 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         )
         private val spaces = Regex("""\s+""")
 
+        // Новая пара начинается после полного слияния. Ссылка на сумму
+        // после выбора максимума неоднозначна, её нельзя молча заменить на vN.
+        private val nextFork = Regex("""(?:, |[.] )(?:затем|потом|после этого) """)
+        private val branches = Regex(
+            """((?:к|из) [а-яё ]+?) ((?:прибав|добав|выч)[^,]+?)(?:, (?:а )?| и )((?:к|из) [а-яё ]+?) ((?:прибав|добав|выч)[^,]+?)(?:, (?:а |и )?| и )(.+)"""
+        )
+
+        private fun reference(direction: String, previous: Merge, second: Boolean): Int? {
+            val input = when (direction) {
+                "к результату", "из результата" -> !second
+                "к тому же результату", "из того же результата" -> second
+                "к сумме", "из суммы" -> !second && previous.join == Join.SUM
+                "к той же сумме", "из той же суммы" -> second && previous.join == Join.SUM
+                "к разности", "из разности" -> !second && previous.join == Join.DIFFERENCE
+                "к той же разности", "из той же разности" -> second && previous.join == Join.DIFFERENCE
+                "к исходному числу", "из исходного числа" -> return if (second) 0 else null
+                else -> false
+            }
+            return previous.id.takeIf { input }
+        }
+
+        private fun combine(finish: String): Join? = when (finish) {
+            "складывает значения", "складывает оба значения", "складывает результаты", "сложи результаты" -> Join.SUM
+            "из первого вычитает второе", "вычитает второе из первого" -> Join.DIFFERENCE
+            "выбирает большее", "возвращает большее", "выбери большее" -> Join.MAX
+            "выбирает меньшее", "возвращает меньшее", "выбери меньшее" -> Join.MIN
+            else -> null
+        }
+
         fun parse(goal: String): FunctionGraph? {
             val text = goal.trim().lowercase().removeSuffix(".").removeSuffix("!").replace(spaces, " ")
             if ("тому же результату" !in text && "того же результата" !in text) return null
@@ -227,14 +256,19 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
             }
             val a = branch(directionA, left) ?: return null
             val b = branch(directionB, right) ?: return null
-            val join = when (finish) {
-                "складывает значения", "складывает оба значения", "складывает результаты", "сложи результаты" -> Join.SUM
-                "из первого вычитает второе", "вычитает второе из первого" -> Join.DIFFERENCE
-                "выбирает большее", "возвращает большее", "выбери большее" -> Join.MAX
-                "выбирает меньшее", "возвращает меньшее", "выбери меньшее" -> Join.MIN
-                else -> return null
+            val steps = nextFork.split(finish)
+            var last = Merge(4, 2, 3, combine(steps.first()) ?: return null)
+            val nodes = mutableListOf<Node>(Part(1, 0, common), Part(2, 1, a), Part(3, 1, b), last)
+            for (step in steps.drop(1)) {
+                if (nodes.size + 3 > ForgeCore.Profile.MOBILE.budget) return null
+                val (first, x, second, y, end) = branches.matchEntire(step)?.destructured ?: return null
+                val i = last.id
+                nodes += Part(i + 1, reference(first, last, false) ?: return null, branch(first, x) ?: return null)
+                nodes += Part(i + 2, reference(second, last, true) ?: return null, branch(second, y) ?: return null)
+                last = Merge(i + 3, i + 1, i + 2, combine(end) ?: return null)
+                nodes += last
             }
-            return build(listOf(Part(1, 0, common), Part(2, 1, a), Part(3, 1, b), Merge(4, 2, 3, join)), 4)
+            return build(nodes, last.id)
         }
     }
 }

@@ -373,6 +373,98 @@ class ProjectRepairTest(unittest.TestCase):
         return [[60, 20], [240, 180], [6, 5], [24000, 8000], [26, 45],
                 self.complete, [96000, 72000], [216000, 32000]]
 
+    def nested(self):
+        args = self.args
+        code = ("def left(a: int, b: int) -> int: return a // b\n"
+                "def right(c: int, d: int) -> int: return c // d\n"
+                "def inner(a: int, b: int, c: int, d: int) -> int: return left(a,b) // right(c,d)\n"
+                "def other(e: int, f: int) -> int: return e // f\n"
+                "def total(a: int, b: int, c: int, d: int, e: int, f: int) -> int: return inner(a,b,c,d) // other(e,f)")
+        (args[0].parent / "amounts.py").write_text(code)
+        args[0].write_text(json.dumps(dict(project="nested", languages=["python"], files=["amounts.py"])))
+        args[1].write_text('[["total",[24000,2,60,3,12,2],207360000],["total",[12000,3,40,2,12,3],103680000]]')
+        args[2].write_text('[["total",[144,3,2,2,4,2],13824]]')
+        self.options["confirm"] = self.repair(*args)["plan"]
+        # Ответы стенда для пяти одиночных проб, общей пробы и пяти отмен.
+        def answers(mask):
+            def op(i, x, y):
+                return x * y if mask & (1 << i) else x // y
+            return [op(4, op(2, op(0, a, b), op(1, c, d)), op(3, e, f))
+                    for _, (a, b, c, d, e, f), _ in json.loads(args[1].read_text())]
+        return [answers(i) for i in [0, 1, 2, 4, 8, 16, 31, 15, 23, 27, 29, 30, 31]]
+
+    def test_nested_repairs_need_every_omission(self):
+        import zipfile
+        values = self.nested()
+        before = project.read_snapshot(self.args[0])
+        with patch("repair_project.TRIALS", 10):
+            self.attempt(values[:-2], "limit")
+        self.attempt(values + [[0]], "control_failed")
+        report, run = self.attempt(values + [[13824]], "verified")
+        self.assertEqual(14, run.call_count)
+        self.assertEqual(11, report["trials"])
+        self.assertEqual(5, report["omission_trials"])
+        self.assertEqual([["inner", "total"]] * 5, [c["joins"] for c in report["changes"]])
+        self.assertEqual(before, project.read_snapshot(self.args[0]))
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertIn("inner → total", z.read("repair.txt").decode())
+            self.assertNotIn(b"//", z.read("project/amounts.py"))
+
+    def test_simple_fork_before_coincidental_cross_level_match(self):
+        import compare_chains
+        import compare_nested
+        # Вместо первой и второй функций можно было бы взять четвёртую
+        # и пятую. На открытом входе такая подмена осталась бы незаметной.
+        controls = [([int(i == j) for j in range(5)], 1 if i < 3 else -1) for i in range(5)]
+        status, _ = compare_chains.play(compare_nested.fixture(False), [3, 5, 7, 3, 5],
+                                        7, controls, True, True)
+        self.assertEqual("verified", status)
+
+    def test_shared_inner_result_and_all_six_positions(self):
+        import compare_chains
+        import compare_nested
+        factors = [6, 10, 14, 11, 13, 17]
+        controls = [([int(i == j) for j in range(6)], 1) for i in range(6)]
+        self.assertEqual(("verified", 13), compare_chains.play(
+            compare_nested.fixture(True), factors, sum(factors), controls, True, True))
+
+    def test_nested_needs_common_row_and_real_calls(self):
+        import compare_nested
+        import repair_project as repair
+        functions, routes = compare_nested.fixture(True)
+        boards = repair.RepairBoards(routes * 2, {0, 1}, [0, 0], expected=[6, 6])
+        for move in repair.candidates(functions, routes, {0}, set()):
+            boards.observe(move, [1, 0] if int(move[1]["function"]) < 3 else [0, 1])
+        boards.index_forks(functions)
+        self.assertTrue(boards.nested)
+        self.assertFalse(list(boards.nested_moves()))
+        functions["5"][1]["sites"][-1]["name"] = "3"
+        other = repair.RepairBoards(routes, {0}, [0], expected=[6])
+        for move in repair.candidates(functions, routes, {0}, set()):
+            other.observe(move, [1])
+        other.index_forks(functions)
+        self.assertFalse(other.nested)
+
+    def test_fresh_copy_after_inner_fork_then_outer_repair(self):
+        import zipfile
+        values = self.fork()
+        folder = self.args[0].parent
+        with (folder / "app.py").open("a") as out:
+            out.write("\ndef cost(a, b, c, d, e): return total(a,b,c,d) // e")
+        self.args[1].write_text('[["total",[2400,2,60,3],864000],["cost",[1200,3,40,2,2],576000]]')
+        self.args[2].write_text('[["cost",[144,3,2,2,2],3456]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        first = [[a, b // 2] for a, b in values]
+        first.insert(4, [60, 40])
+        final = [864000, 576000]
+        self.attempt(first + [[0, 576000]], "no_progress")
+        self.attempt(first + [final, final, [0]], "control_failed")
+        report, run = self.attempt(first + [final, final, [3456]], "verified")
+        self.assertEqual(["left", "right", "total", "cost"], [c["function"] for c in report["changes"]])
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            for path in ("app.py", "amounts.py"):
+                self.assertEqual((folder / path).read_bytes().replace(b"//", b"*"), z.read("project/" + path))
+
     def test_two_branches_and_merge_share_one_failure(self):
         import zipfile
         values = self.fork()

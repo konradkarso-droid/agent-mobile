@@ -39,6 +39,69 @@ class FunctionGraphTest {
     private fun repair(source: String, request: String = task()) =
         ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, source, request, null, ::asset)
 
+    private val nested = goal.dropLast(1) + ", затем к сумме прибавляет 5, " +
+        "из исходного числа вычитает 2 и складывает оба значения."
+
+    @Test fun nestedRepairPreservesBothLevelsAndChecksEverySubset() = runBlocking<Unit> {
+        val request = task(nested)
+        assertTrue("3 → 20" in request && "0 → 5" in request && "-7 → -30" in request)
+        val correct = input(request).stages!!.code
+        assertTrue("part5(v4)" in correct && "part6(n)" in correct && "part7(v5, v6)" in correct)
+        val edits = listOf("n * 2" to "n * 3", "n + 3" to "n + 4", "n - 1" to "n - 2",
+            "part4(a: Int, b: Int): Int = a + b" to "part4(a: Int, b: Int): Int = a - b",
+            "n + 5" to "n + 6", "n - 2" to "n - 3",
+            "part7(a: Int, b: Int): Int = a + b" to "part7(a: Int, b: Int): Int = a - b")
+        var damaged = correct
+        for (mask in 1 until (1 shl edits.size)) {
+            damaged = correct
+            for (i in edits.indices.reversed()) if (mask and (1 shl i) != 0)
+                damaged = damaged.replace(edits[i].first, edits[i].second)
+            val patch = repair(damaged, request).stageRepair!!
+            assertEquals(Integer.bitCount(mask), patch.changes.size)
+            assertEquals(correct, patch.fixed)
+        }
+        val result = wiring.runArchived(folder.root, repair(damaged, request), { true }) {}
+        assertNull(result.stop)
+        assertEquals(listOf(damaged, correct), calls)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+        assertTrue(runCatching { repair(damaged.replace("part6(n)", "part6(v4)"), request) }.isFailure)
+    }
+
+    @Test fun consecutiveMergesRequireExplicitSources() {
+        val shared = nested.replace("исходного числа", "той же суммы")
+        assertTrue("3 → 31" in task(shared))
+        val third = shared + " Потом к результату добавляет 2, из того же результата вычитает 3 и выбирает меньшее."
+        val request = task(third)
+        assertTrue("3 → 28" in request)
+        assertEquals(10, input(request).stages!!.count)
+        val difference = nested.replaceFirst("складывает оба значения", "вычитает второе из первого")
+            .replace("к сумме", "к разности")
+        assertTrue("3 → 10" in task(difference))
+        for (bad in listOf(shared.replaceFirst("складывает оба значения", "выбирает большее"),
+            shared.replace("той же суммы", "суммы"), nested.replace("исходного числа", "него"),
+            nested + " Потом округли.", goal.dropLast(1) + nested.substring(goal.length - 1).dropLast(1).repeat(16)))
+            assertNull(FunctionGraph.parse(bad))
+    }
+
+    @Test fun nestedModuleDescribesInputsWithoutAssumingOneSharedSource() {
+        val goal = nested.replace("Напиши функцию, которая", "Собери модуль Kotlin, который")
+        val module = input(task(goal)).module!!
+        assertEquals(7, module.count)
+        assertTrue("Каждое слияние вычисляется один раз" in module.code)
+        assertTrue("part6(n)" in module.code)
+    }
+
+    @Test fun brokenOuterControlWithholdsTheWholeCopy() = runBlocking {
+        val request = task(nested)
+        val code = input(request).stages!!.code
+        val old = code.replace("a + b", "a - b")
+        val bad = repair(old, request.replace("-7 → -30", "-7 → -29"))
+        val result = wiring.runArchived(folder.root, bad, { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, result.stop)
+        assertEquals(listOf(old, code), calls)
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
     @Test fun dialogueRepairsBothBranchesAndJoinInOneCopy() = runBlocking<Unit> {
         val chat = ForgeDialogue()
         val correct = input(task()).stages!!.code.replace("\n", "\r\n") + "\r\n"
