@@ -126,7 +126,8 @@ internal class ForgeArchive private constructor(val dir: File) {
                             val patch = input.stageRepair
                             if (patch != null) {
                                 put("stageRepair", true)
-                                if (patch.changes.size == 2) put("jointRepair", true)
+                                if (patch.boards != null) put("jointRepair", true)
+                                if (patch.plan is FunctionGraph) put("forkChanges", patch.changes.size)
                                 if (patch.chain != null) put("chainChanges", patch.changes.size)
                             } else if (input.searchRepair) {
                                 put("searchRepair", true)
@@ -479,8 +480,11 @@ internal class ForgeArchive private constructor(val dir: File) {
                 row.optString("compilation") != "SUCCEEDED" || row.optBoolean("stringRepair")) return null
             val search = ExampleSearch.from(spec, repair = true, fragments = fragments(meta))
             if ((search?.composition != null) != meta.has("fragments")) return null
-            val patch = StagePlan.from(spec, search)?.repair(original, spec) ?: return null
-            if (meta.optBoolean("jointRepair") != (patch.changes.size == 2)) return null
+            val patch = FunctionPlan.repair(original, spec, search) ?: return null
+            if (meta.optBoolean("jointRepair") != (patch.boards != null)) return null
+            if (patch.plan is FunctionGraph) {
+                if (meta.opt("forkChanges") != patch.changes.size) return null
+            } else if (meta.has("forkChanges")) return null
             if (patch.chain != null) {
                 if (meta.opt("chainChanges") != patch.changes.size) return null
             } else if (meta.has("chainChanges")) return null
@@ -621,7 +625,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 true
             } else if (meta.has("fragments") || meta.has("stages")) verifiedComposition(meta, row, code)
             else if (meta.optString("origin") == "CORE" && meta.optString("orderId") == ForgeAdmission.TASK_ORDER &&
-                (StagePlan.looksStaged(code) || code.startsWith("fun transform(n: Int): Int {\n    val v"))) false
+                StagePlan.looksStaged(code)) false
             else row.getString("state") == "FINISHED" && row.optInt("lastTested") > 0
         } catch (_: Exception) { false }
     }
@@ -651,6 +655,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             if (meta.optBoolean("stageRepair")) {
                 receipt.put("stageRepair", true)
                 if (meta.optBoolean("jointRepair")) receipt.put("jointRepair", true)
+                if (meta.has("forkChanges")) receipt.put("forkChanges", meta.getInt("forkChanges"))
                 if (meta.has("chainChanges")) receipt.put("chainChanges", meta.getInt("chainChanges"))
             }
             if (meta.optBoolean("searchRepair")) receipt.put("searchComparisons", row.getInt("searchComparisons"))

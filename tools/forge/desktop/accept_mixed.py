@@ -544,6 +544,30 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
                 print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
+    def test_two_branches_and_merge_in_sandbox(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            code = ("def left(a: int, b: int) -> int: return a // b\n"
+                    "def right(c: int, d: int) -> int: return c // d\n"
+                    "def total(a: int, b: int, c: int, d: int) -> int: return left(a,b) // right(c,d)")
+            (src / "amounts.py").write_text(code)
+            args = src / "project.json", root / "tests.json", root / "controls.json"
+            args[0].write_text(json.dumps(dict(project="fork", languages=["python"], files=["amounts.py"])))
+            args[1].write_text('[["total",[2400,2,60,3],864000],["total",[1200,3,40,2],288000]]')
+            args[2].write_text('[["total",[144,3,2,2],1728]]')
+            plan = repair_project.repair(*args)
+            answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                           confirm=plan["plan"], out=root)
+            self.assertEqual("verified", answer["status"], answer)
+            self.assertEqual(7, answer["trials"])
+            self.assertEqual(["total"] * 3, [c["join"] for c in answer["changes"]])
+            self.assertEqual(code, (src / "amounts.py").read_text())
+            with zipfile.ZipFile(root / "result.zip") as z:
+                self.assertEqual(code.replace("//", "*"), z.read("project/amounts.py").decode())
+
     def test_three_related_changes_in_sandbox(self):
         import repair_project
         with tempfile.TemporaryDirectory() as work:

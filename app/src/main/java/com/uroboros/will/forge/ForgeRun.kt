@@ -147,9 +147,9 @@ object ForgeRun {
         val stageRepair = if (fileRepair && selected == null && spec != null) {
             if (!beforeCompile()) return finish(Stop.COOLING, "нет допуска к проверке частей")
             val search = ExampleSearch.from(spec, repair = true, fragments = fragments)
-            val split = StagePlan.from(spec, search) ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             try {
-                split.repair(initialDraft, spec, preferSeparate = preferSeparate)
+                FunctionPlan.repair(initialDraft, spec, search, preferSeparate = preferSeparate)
+                    ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             } catch (e: IllegalArgumentException) {
                 return finish(Stop.SAMPLES, e.message)
             }
@@ -248,7 +248,7 @@ object ForgeRun {
                 check.failures.firstOrNull()
             } else null
             if (stageRepair != null) {
-                if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка цепочки не прошла")
+                if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка частей не прошла")
                 if (report.attempts == 1 && stageRepair.changes.isNotEmpty()) {
                     report = report.copy(samples = report.samples +
                         stageRepair.diagnosis() + if (stageRepair.changes.size > 1)

@@ -360,6 +360,76 @@ class ProjectRepairTest(unittest.TestCase):
         self.both = [72, 288, 7]
         return [self.before, self.area, self.volume]
 
+    def fork(self):
+        folder = self.args[0].parent
+        (folder / "amounts.py").write_text("def left(a, b): return a // b\ndef right(c, d): return c // d")
+        (folder / "app.py").write_text(
+            "from amounts import left, right\ndef total(a, b, c, d): return left(a,b) // right(c,d)")
+        self.args[1].write_text('[["total",[2400,2,60,3],864000],["total",[1200,3,40,2],288000]]')
+        self.args[2].write_text('[["total",[144,3,2,2],1728]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        # Общий исходник, три одиночные замены, обе ветви, слияние, две отмены.
+        self.complete = [864000, 288000]
+        return [[60, 20], [240, 180], [6, 5], [24000, 8000], [26, 45],
+                self.complete, [96000, 72000], [216000, 32000]]
+
+    def test_two_branches_and_merge_share_one_failure(self):
+        import zipfile
+        values = self.fork()
+        before = project.read_snapshot(self.args[0])
+        report, run = self.attempt(values + [self.complete, [1728]], "verified")
+        self.assertEqual(7, report["trials"])
+        self.assertEqual(10, run.call_count)
+        self.assertEqual(["left", "right", "total"], [c["function"] for c in report["changes"]])
+        self.assertTrue(all(c["join"] == "total" and c["witness"] == 1 for c in report["changes"]))
+        self.assertEqual(before, project.read_snapshot(self.args[0]))
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertIn("ветви сходятся в total", z.read("repair.txt").decode())
+
+    def test_fork_cannot_publish_after_veto_or_insufficient_budget(self):
+        values = self.fork()
+        self.attempt(values + [self.complete, [0]], "control_failed")
+        with patch("repair_project.TRIALS", 6):
+            self.attempt(values[:-1], "limit")
+
+    def test_shared_source_and_all_four_positions(self):
+        import compare_forks
+        import compare_chains
+        # Разные комбинации дают разные ответы. На контроле каждая позиция
+        # должна отдельно давать нужный знак, включая исправного соседа.
+        for target in ({0, 1, 2}, {0, 1, 3}, {0, 2, 3}, {1, 2, 3}, {0, 1, 2, 3}):
+            factors = [2, 5, 11, 23]
+            controls = []
+            for i in range(4):
+                xs = [0] * 4
+                xs[i] = 2 if i == 0 else 1
+                controls.append((xs, xs[i] if i in target else -xs[i]))
+            expected = sum(x if i in target else -x for i, x in enumerate(factors))
+            status, trials = compare_chains.play(compare_forks.fork(), factors, expected, controls, True, True)
+            self.assertEqual("verified", status, target)
+            self.assertLessEqual(trials, 16)
+
+    def test_fork_needs_real_join_and_observations_on_same_row(self):
+        import compare_forks
+        import repair_project as repair
+        functions, routes = compare_forks.fork()
+        boards = repair.RepairBoards(routes, {0}, [0])
+        moves = [((str(i), 1, i), dict(function=str(i), new="+=")) for i in range(4)]
+        for move in moves:
+            boards.observe(move, [1])
+        boards.index_forks(functions)
+        self.assertEqual("3", boards.fork_join(moves[1:], 0))
+        self.assertFalse(boards.fork_moves(moves[1:3], set()))
+        del routes[0]["3"]
+        self.assertIsNone(boards.fork_join(moves[1:], 0))
+        # Повторный вызов той же функции не образует две разные ветви.
+        functions["3"][1]["sites"][-1]["name"] = "2"
+        other = repair.RepairBoards(routes, {0}, [0])
+        for move in moves:
+            other.observe(move, [1])
+        other.index_forks(functions)
+        self.assertFalse(other.forks)
+
     def triple(self):
         self.connected()
         (self.args[0].parent / "app.py").write_text(

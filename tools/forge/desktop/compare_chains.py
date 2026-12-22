@@ -30,10 +30,10 @@ def value(factors, edits, additive):
     return x
 
 
-def play(fixture, factors, expected, controls, chains, additive):
+def play(fixture, factors, expected, controls, chains, additive, board=repair.RepairBoards):
     functions, routes = fixture
     before = value(factors, set(), additive)
-    boards = repair.RepairBoards(routes, {0}, [before], expected=[expected] if chains else None)
+    boards = board(routes, {0}, [before], expected=[expected] if chains else None)
     cache = {}
 
     def probe(group):

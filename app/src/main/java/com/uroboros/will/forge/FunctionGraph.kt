@@ -10,6 +10,16 @@ internal sealed interface FunctionPlan {
         check(code, spec, false)?.matched == spec.count
 
     companion object {
+        // Допуск, повтор перед компиляцией и выдача читают один план.
+        fun repair(source: String, spec: TaskExamples, search: ExampleSearch.Result?,
+                   probeBudget: Int = 0, order: ProbeOrder = ProbeOrder(),
+                   revision: String? = null, preferSeparate: Boolean = false): StagePlan.Repair? =
+            when (val plan = from(spec, search)) {
+                is StagePlan -> plan.repair(source, spec, probeBudget, order, revision, preferSeparate)
+                is FunctionGraph -> plan.repair(source, spec)
+                else -> null
+            }
+
         fun from(spec: TaskExamples, search: ExampleSearch.Result?): FunctionPlan? =
             when {
                 KotlinModule.requested(spec.goal) ->
@@ -40,15 +50,15 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         abstract val function: String
         abstract val label: String
         abstract fun expected(values: Map<Int, Int>): Int
-        abstract fun verifier(): (Map<Int, Int>) -> Int?
+        abstract fun verifier(text: String = function): (Map<Int, Int>) -> Int?
     }
 
     class Part(id: Int, private val input: Int, val chain: IntChain) : Node(id, listOf(input)) {
         override val function = "fun part$id(n: Int): Int = " + chain.expression("n")
         override val label = chain.description
         override fun expected(values: Map<Int, Int>) = chain.apply(values.getValue(input))
-        override fun verifier(): (Map<Int, Int>) -> Int? {
-            val read = requireNotNull(IntExamples.operation(function))
+        override fun verifier(text: String): (Map<Int, Int>) -> Int? {
+            val read = requireNotNull(IntExamples.operation(text)) { "Не удалось разобрать выражение part$id." }
             return { read(it.getValue(input)) }
         }
     }
@@ -58,8 +68,8 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         override val function = "fun part$id(a: Int, b: Int): Int = " + join.expression
         override val label = join.label
         override fun expected(values: Map<Int, Int>) = join.apply(values.getValue(left), values.getValue(right))
-        override fun verifier(): (Map<Int, Int>) -> Int? {
-            val read = requireNotNull(binaryOperation(function))
+        override fun verifier(text: String): (Map<Int, Int>) -> Int? {
+            val read = requireNotNull(binaryOperation(text)) { "Неизвестный способ объединения ветвей в part$id." }
             return { read(it.getValue(left), it.getValue(right)) }
         }
     }
@@ -96,6 +106,67 @@ internal class FunctionGraph private constructor(val order: List<Node>) : Functi
         if (source != code || spec !is IntExamples.Spec) return null
         val checks = order.map { it.verifier() }
         return spec.check(hidden) { evaluate(it, checks) }
+    }
+
+    /** Для явного плана F23. На доске А каждую часть проверяем на
+     * правильном входе. Ошибка общего узла не должна сделать виноватыми
+     * обе ветви. На Б по очереди отменяем правки и доходим до выхода.
+     * Минимум, максимум или разность могут скрыть сбой. */
+    fun repair(source: String, spec: TaskExamples): StagePlan.Repair {
+        require(spec is IntExamples.Spec && matchesOpen(spec)) {
+            "Для ветвей нужны два открытых примера по заданию и отдельный контроль."
+        }
+        val newline = if ("\r\n" in source) "\r\n" else "\n"
+        val body = source.removeSuffix(newline)
+        val lines = body.split(newline)
+        val expected = code.lines()
+        val firstHelper = entry.lines().size + 1
+        val positions = order.indices.map { firstHelper + 2 * it }
+        require(lines.size == expected.size && lines.indices.all { i ->
+            '\r' !in lines[i] && '\n' !in lines[i] && if (i in positions)
+                lines[i].startsWith(expected[i].substringBefore(" = ") + " = ")
+            else lines[i] == expected[i]
+        }) { "Изменены связи ветвей, сигнатуры или форма файла Кузницы." }
+        val changed = order.indices.filter { lines[positions[it]] != expected[positions[it]] }
+        if (changed.isEmpty()) return StagePlan.Repair(this, source, emptyList())
+        val old = order.mapIndexed { i, node ->
+            node.verifier(lines[positions[i]].removePrefix("private "))
+        }
+        val witnesses = IntArray(count)
+        val traces = spec.examples.mapIndexed { row, example ->
+            val values = mutableMapOf(0 to example.input)
+            for ((i, node) in order.withIndex()) {
+                val value = node.expected(values)
+                val before = requireNotNull(old[i](values)) { "Не удалось проверить part${node.id}." }
+                if (before != value && witnesses[i] == 0) witnesses[i] = row + 1
+                values[node.id] = value
+            }
+            values
+        }
+        val changes = changed.map { i ->
+            val line = positions[i]
+            val name = "part${order[i].id}"
+            require(witnesses[i] != 0) { "Для $name нет отдельного примера ошибки. Оставлю файл без изменений." }
+            StagePlan.Change(name, witnesses[i], "Функция $name, строка ${line + 1}\n- ${lines[line]}\n+ ${expected[line]}")
+        }
+        val masked = changed.asReversed().filter { i ->
+            // Сначала берём свидетельство доски А. Повторно считаем лишь
+            // потомков, для которых действительно изменились входы.
+            fun wrong(row: Int): Boolean {
+                val trace = traces[row]
+                val values = trace.toMutableMap()
+                values[order[i].id] = requireNotNull(old[i](trace))
+                for (j in i + 1 until count) {
+                    val node = order[j]
+                    if (node.inputs.any { values[it] != trace[it] }) values[node.id] = node.expected(values)
+                }
+                return values[order.last().id] != spec.examples[row].expected
+            }
+            val first = witnesses[i] - 1
+            !wrong(first) && traces.indices.none { it != first && wrong(it) }
+        }.map { "part${order[it].id}" }
+        val copy = expected.joinToString(newline) + source.substring(body.length)
+        return StagePlan.Repair(this, copy, changes, masked = masked)
     }
 
     fun examples(): FirstDraft.Preset {
