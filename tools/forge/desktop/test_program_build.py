@@ -290,6 +290,36 @@ class ProgramTest(unittest.TestCase):
                 signatures.add(tuple(outputs))
             self.assertEqual(len(signatures), len(rules))
 
+    def test_replan_covers_a_boundary_without_merging_previously_distinct_rules(self):
+        self.delivery()
+        rows = self.job["examples"] = [[[35,3,5,7],35], [[7,4,9,2],18], [[5,11,3,7],21]]
+        before = build.infer(4, rows, True, revisit=False)["question"]
+        trees = build.reconcile(4, rows, True)
+        with patch("mixed.checked_boundary", return_value=None) as boundary:
+            first = self.submit()["question"]
+            self.assertNotEqual(first, before)
+            for a in trees:
+                for b in trees:
+                    if build.value(a, before["inputs"]) != build.value(b, before["inputs"]):
+                        self.assertNotEqual(build.value(a, first["inputs"]), build.value(b, first["inputs"]))
+            tree = build.Branch(("*", 2, 3), 0, 1, "+", "<")
+            def answer(q):
+                return [q["inputs"], build.value(tree, q["inputs"])]
+            second = self.submit(answer(first))["question"]
+            self.assertEqual(self.submit()["question"], second)
+            boundary.assert_not_called()
+            self.assertEqual(self.submit(answer(second))["reason"], "awaiting_resume")
+            boundary.assert_called_once()
+            self.assertEqual(set(build.witnesses(tree, rows + [answer(first), answer(second)])),
+                             set(build.GAPS.values()))
+
+        self.out = self.root / "previous"
+        with patch.object(build, "replan", side_effect=lambda *args: args[-1]):
+            self.assertEqual(self.submit()["question"], before)
+        self.assertEqual(self.submit()["question"], before)
+        other = self.submit(answer(before))["question"]
+        self.assertEqual(self.submit(answer(other))["reason"], "question_limit")
+
     def test_threshold_question_distinguishes_strict_and_inclusive(self):
         self.delivery()
         self.job["examples"].append([[10, 5, 0, 50], 50])
