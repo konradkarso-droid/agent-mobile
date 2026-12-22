@@ -134,6 +134,14 @@ def comparison(tag):
     return op == "eq", int(left), None if right == "empty" else int(right)
 
 
+def label_pair(values):
+    names = [base64.b64decode(value, validate=True).decode() for value in values]
+    if len(names) != 2 or len(set(names)) != 2 or any(
+            not n or not n.isprintable() or len(n) > 96 for n in names):
+        raise ValueError("Некорректные имена параметров")
+    return names
+
+
 def parse_results(raw, paths, *, choices=False, trace=None):
     # На каждый вход обязателен заголовок и ровно заявленное число функций.
     rows = iter(raw.decode("ascii").splitlines())
@@ -146,6 +154,9 @@ def parse_results(raw, paths, *, choices=False, trace=None):
         for _ in range(count):
             fields = next(rows).split("\t")
             sites = parse_sites(fields.pop()) if trace else None
+            labels = None
+            if trace == "--repair" and path.endswith(".kt") and len(fields) == 5 and fields[-1].startswith("params:"):
+                labels = label_pair(fields.pop().split(":")[1:])
             tag = fields.pop() if choices else "-"
             line, params, encoded, types = fields
             name = base64.b64decode(encoded, validate=True).decode()
@@ -156,6 +167,10 @@ def parse_results(raw, paths, *, choices=False, trace=None):
                                           or not all(t in interface_check.TYPES for t in signature)):
                 raise ValueError("Повреждённая сигнатура")
             fn = dict(line=int(line), name=name, parameters=int(params), signature=signature)
+            if labels is not None:
+                if fn["parameters"] != 2:
+                    raise ValueError("Число имён не совпадает с объявлением")
+                fn["parameter_names"] = labels
             if sites is not None:
                 fn["sites"] = sites
             if tag != "-":
@@ -284,12 +299,18 @@ def parse_sites(raw):
             if not name or len(name) > 96 or not name.isprintable():
                 raise ValueError("Некорректное имя вызова")
             site["name"] = name
-        elif kind == "edit" and len(label) in (2, 4) and label[0].isdigit():
+        elif kind == "edit" and len(label) >= 2 and label[0].isdigit():
             site.update(column=int(label[0]), op=label[1])
-            if len(label) == 4:
-                if label[1:3] != ["-", "args"] or len(label[3]) != 3 or set(label[3]) - set("012"):
+            if len(label) > 2:
+                if label[1] != "-" or (len(label), label[2]) not in ((4, "args"), (6, "named")):
+                    raise ValueError("Неизвестная форма вызова")
+                if len(label[3]) != 3 or set(label[3]) - set("012"):
                     raise ValueError("Повреждены позиции аргументов")
-                site["roles"] = list(map(int, label[3]))
+                if label[2] == "named":
+                    site["named"] = label_pair(label[4:])
+                    site["written"] = list(map(int, label[3]))
+                else:
+                    site["roles"] = list(map(int, label[3]))
         elif label or kind not in ("dynamic", "branch", "loop", "raise", "return"):
             raise ValueError("Неизвестный тип позиции")
         sites.append(site)

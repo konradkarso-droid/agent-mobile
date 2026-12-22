@@ -64,7 +64,8 @@ private class Calls(
     val top: Set<String>,
     val methods: Map<String, Set<String>>,
     val owner: String?,
-    val fields: Set<String> = emptySet()
+    val fields: Set<String> = emptySet(),
+    val namedTarget: KtCallExpression? = null
 ) {
     val receivers = mutableMapOf<String, String>()
 
@@ -89,8 +90,30 @@ private class Calls(
     fun arguments(call: KtCallExpression, locals: Set<String>): Boolean =
         call.calleeExpression is KtNameReferenceExpression && call.typeArguments.isEmpty() &&
             call.lambdaArguments.isEmpty() && call.valueArguments.all {
-                !it.isNamed() && !it.isSpread && allowed(it.getArgumentExpression(), locals, this)
+                (!it.isNamed() || call === namedTarget) && !it.isSpread && allowed(it.getArgumentExpression(), locals, this)
             }
+}
+
+// Именованная передача только для прямого вызова двух числовых параметров.
+// Допуск относится к одному узлу PSI. Все аргументы всё равно проходят allowed.
+private fun namedTarget(fn: KtNamedFunction, declarations: Map<String, KtNamedFunction>): KtCallExpression? {
+    fun inputs(f: KtNamedFunction, count: Int): Set<String>? {
+        if (f.typeReference?.text != "Int" || f.valueParameters.size != count ||
+            f.valueParameters.any { it.typeReference?.text != "Int" || it.hasDefaultValue() }) return null
+        return f.valueParameters.mapNotNull { it.name }.toSet().takeIf { it.size == count }
+    }
+    val body = fn.bodyExpression as? KtBinaryExpression ?: return null
+    if (body.operationReference.text !in setOf("-", "+", "*")) return null
+    val locals = inputs(fn, 3) ?: return null
+    if ((body.right as? KtNameReferenceExpression)?.text !in locals) return null
+    val call = body.left as? KtCallExpression ?: return null
+    val name = call.calleeExpression?.text ?: return null
+    if (name in locals || call.valueArguments.size != 2) return null
+    val target = declarations[name] ?: return null
+    val expected = inputs(target, 2) ?: return null
+    if (call.valueArguments.map { it.getArgumentName()?.asName?.asString() ?: return null }.toSet() != expected ||
+        call.valueArguments.any { (it.getArgumentExpression() as? KtNameReferenceExpression)?.text !in locals }) return null
+    return call
 }
 
 private fun validParameter(p: KtParameter, allowArray: Boolean = false) =
@@ -189,8 +212,10 @@ private fun admitProject(sources: List<File>): Boolean {
             if (members.size != cls.declarations.size) return false
             methods[name] = members
         }
+        val byName = functions.associateBy { requireNotNull(it.name) }
         for (f in functions) {
-            if (!validFunction(f, emptySet(), Calls(names, methods, null))) return false
+            val calls = Calls(names, methods, null, namedTarget = namedTarget(f, byName))
+            if (!validFunction(f, emptySet(), calls)) return false
         }
         for (cls in classes) {
             val fields = cls.primaryConstructorParameters.mapNotNull { it.name }.toSet()

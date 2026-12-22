@@ -73,7 +73,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = fingerprint(["F33-v10", str(manifest.resolve()), revision, public, control])
+    digest = fingerprint(["F33-v11", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 

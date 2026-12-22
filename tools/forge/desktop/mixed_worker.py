@@ -245,6 +245,43 @@ class ScalarChecks(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
+def named_inputs(fn, count):
+    """Только явные целочисленные параметры обычной функции верхнего уровня."""
+    a = fn.args
+    if (len(a.args) != count or a.posonlyargs or a.kwonlyargs or a.vararg or a.kwarg or a.defaults
+            or fn.decorator_list or not isinstance(fn.returns, ast.Name) or fn.returns.id != "int"):
+        return None
+    names = [arg.arg for arg in a.args]
+    if len(set(names)) == count and int_parameters(fn) == set(names):
+        return names
+    return None
+
+
+def bind_named(fn, targets):
+    # Перестановка допустима только для чтения двух входных переменных.
+    # Вычисляемые аргументы могли бы зависеть от порядка вычисления.
+    if len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return):
+        return
+    expr = fn.body[0].value
+    if not (isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Sub, ast.Add, ast.Mult))
+            and isinstance(expr.left, ast.Call) and expr.left.keywords):
+        return
+    call = expr.left
+    inputs = named_inputs(fn, 3)
+    if (not inputs or not isinstance(expr.right, ast.Name) or expr.right.id not in inputs
+            or not isinstance(call.func, ast.Name) or call.func.id in inputs
+            or call.args or len(call.keywords) != 2):
+        return
+    order = targets.get(call.func.id)
+    values = {k.arg: k.value for k in call.keywords}
+    if (not order or set(values) != set(order)
+            or not all(isinstance(v, ast.Name) and v.id in inputs for v in values.values())):
+        return
+    # Снимок не изменяется. Обычная проверка тела и типов остаётся обязательной.
+    call.args = [values[name] for name in order]
+    call.keywords = []
+
+
 def validate_body(fn, owner, classes, symbols):
     args = parameters(fn, arrays=owner is None)
     if owner and len(fn.body) == 1 and isinstance(fn.body[0], ast.AugAssign):
@@ -350,6 +387,8 @@ def python_project(program, tests):
             symbols[item.name] = scope
             body.append(item)
         tree.body = body
+    targets = {fn.name: named_inputs(fn, 2) for _, tree in modules.values()
+               for fn in tree.body if isinstance(fn, ast.FunctionDef)}
     for scope, tree in modules.values():
         for item in tree.body:
             if isinstance(item, ast.ClassDef):
@@ -357,6 +396,7 @@ def python_project(program, tests):
                     if fn.name != "__init__":
                         validate_body(fn, item.name, classes, symbols)
             else:
+                bind_named(item, targets)
                 validate_body(item, None, classes, symbols)
     for scope, tree in modules.values():
         exec(compile(tree, "part.py", "exec"), scope)
