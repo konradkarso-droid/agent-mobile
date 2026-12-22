@@ -26,6 +26,41 @@ class ExpenseProjectTest {
         return entries
     }
 
+    @Test fun shortRequestNeedsPurposeBeforePreparingEitherApk() {
+        val chat = ForgeDialogue()
+        fun say(phrase: String) = ChatTaskPlan.receiveForge(chat, phrase, ChatTaskPlan.forgeBuildRequest(phrase))
+        val start = "Сделай мне программу"
+        for (detail in listOf("Для учёта расходов на Android без интернета",
+            "Учитывать расходы на телефоне с диаграммой", "Учёт трат без диаграммы")) {
+            chat.askGoal("content://old")
+            val prompt = requireNotNull(say(start))
+            assertTrue(prompt.message.contains("Что должна делать"))
+            assertNull(prompt.project)
+            assertNull(prompt.selected)
+            assertNull(prompt.task)
+            assertTrue(chat.active)
+            val reply = requireNotNull(say(detail))
+            assertFalse(chat.active)
+            assertNull(reply.task)
+            assertNull(reply.selected)
+            val project = requireNotNull(reply.project)
+            val chart = "с диаграммой" in detail
+            assertEquals(chart, project.chart)
+            val req = ExpenseApk.request(project, null, ::read)
+            assertEquals(if (chart) "diagram" else "simple", req.arguments.last())
+            assertFalse(req.arguments.any { detail in it || start in it })
+        }
+        assertNotNull(say("Создай программу для учёта расходов")!!.project)
+        for (line in listOf("отмена", "Как дела?", "Для заметок", "Для учёта расходов на компьютере",
+            "Для учёта расходов на Python", "Для учёта расходов https://example.org")) {
+            say(start)
+            assertNull(line, say(line)?.project)
+            chat.clear()
+        }
+        for (line in listOf("Сделай программу тренировок", "Сделай мне программу?", "Не делай мне программу",
+            "«Сделай мне программу»", "Сделай программу передач")) assertFalse(line, ChatTaskPlan.forgeBuildRequest(line))
+    }
+
     @Test fun conversationalTrialReachesTheSameOfflineProjectBeforeGeneralPlanning() {
         val order = "Сделай мне приложение для учёта расходов на Android с диаграммой и возможностью работать без интернета."
         val direct = requireNotNull(reply(order))
