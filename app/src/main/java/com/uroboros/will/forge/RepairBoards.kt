@@ -27,6 +27,69 @@ internal object RepairBoards {
         }
     }
 
+    /** Две одиночные правки одной цепочки. Номера относятся только к открытым
+     * входам. Успех на всех входах ещё не доказывает правильность одной правки. */
+    data class Joint(val firstFailed: Int?, val secondFailed: Int?, val compensated: Int?, val evaluations: Int)
+
+    fun <T : Any> linked(
+        rows: List<Pair<T, T>>, original: List<(T) -> T?>, planned: List<(T) -> T>,
+        first: Int, second: Int, explicit: Boolean,
+    ): Joint {
+        require(first in original.indices && second in original.indices && first < second)
+        require(original.size == planned.size)
+        var evaluations = 0
+        // Для каждой строки сохраняем значения до и после каждого шага. Если
+        // после замены вернулись в ту же точку, оставшийся путь уже известен.
+        val traces = rows.mapIndexed { i, row ->
+            original.runningFold(row.first) { value, op ->
+                evaluations++
+                requireNotNull(op(value)) { "Исходную цепочку нельзя проверить на примере №${i + 1}." }
+            }
+        }
+        val failed = rows.indices.filter { traces[it].last() != rows[it].second }
+        fun wrong(i: Int, step: Int): Boolean {
+            val trace = traces[i]
+            evaluations++
+            var value = planned[step](trace[step])
+            for (j in step + 1 until original.size) {
+                if (value == trace[j]) return trace.last() != rows[i].second
+                evaluations++
+                // Неопределённый ответ не доказывает расхождение.
+                value = original[j](value) ?: return false
+            }
+            return value != rows[i].second
+        }
+
+        // А держит ход до первого опровержения. Б начинает с этого же
+        // примера. Каждая доска должна получить собственный результат.
+        val a = failed.firstOrNull { wrong(it, first) }
+        val b = if (a != null && wrong(a, second)) a
+                else failed.firstOrNull { it != a && wrong(it, second) }
+
+        // На верных ответах проверяем, не скрывают ли две ошибки друг друга.
+        // Для явного плана сохраняем первое такое место даже при двух отказах.
+        var left = a
+        var right = b
+        var compensation: Int? = null
+        for (i in rows.indices) {
+            if (traces[i].last() != rows[i].second) continue
+            val losesLeft = wrong(i, first)
+            if (losesLeft && left == null) left = i
+            if (!losesLeft && right != null) continue
+            if (wrong(i, second)) {
+                if (right == null) right = i
+                if (losesLeft) {
+                    compensation = i + 1
+                    break
+                }
+            }
+        }
+        require(explicit || (failed.isNotEmpty() && left != null && right != null)) {
+            "Примеры не подтверждают необходимость обеих правок. Уточните порядок действий или добавьте пример."
+        }
+        return Joint(left?.plus(1), right?.plus(1), compensation, evaluations)
+    }
+
     /** null означает, что применим прежний поиск одной замены. Вход first
      * получен при проверке оригинала. Стоимость — одно вычисление на одном
      * открытом примере. Компиляции и независимый контроль остаются у ForgeRun. */

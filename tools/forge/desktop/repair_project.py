@@ -4,6 +4,7 @@ import argparse
 import difflib
 import hashlib
 import io
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -60,7 +61,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = hashlib.sha256(json.dumps(["F33-v3", revision, public, control]).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps(["F33-v4", revision, public, control]).encode()).hexdigest()
     return name, files, sources, revision, public, control, digest
 
 
@@ -178,6 +179,45 @@ def candidates(functions, paths, failed, used):
                                 old=site["op"], new=new)
 
 
+class RepairBoards:
+    """Наблюдения относятся только к текущей копии. После любой принятой
+    правки обе доски начинают заново с оставшихся расхождений.
+    """
+
+    def __init__(self, routes, failed, baseline):
+        self.routes = routes
+        self.failed = failed
+        self.baseline = baseline
+        self.singles = []
+
+    def observe(self, move, values):
+        # Одиночная замена сохранила набор ошибок, но могла изменить сам
+        # неверный ответ. Передаём Б номера таких входов на ветке функции.
+        name = move[1]["function"]
+        affected = {i for i in self.failed if name in self.routes[i]
+                    and different(values[i], self.baseline[i])}
+        if affected:
+            self.singles.append((move, affected))
+
+    def moves(self, functions, used):
+        # А сохраняет прежний порядок. При первом улучшении перебор прекращается.
+        for move in candidates(functions, self.routes, self.failed, used):
+            yield (move,), None
+        # Б использует остаток бюджета. Из не более чем TRIALS наблюдений
+        # раньше проверяем пары с большим числом общих контрпримеров.
+        pairs = []
+        for (a, left), (b, right) in combinations(self.singles, 2):
+            common = left & right
+            if common and a[1]["function"] != b[1]["function"]:
+                pairs.append(((a, b), common))
+        yield from sorted(pairs, key=lambda pair: -len(pair[1]))
+
+
+def different(a, b):
+    # В Python True == 1, но это разные ответы программы.
+    return type(a) is not type(b) or a != b
+
+
 class Rejections:
     """Отказы только этого заказа. Повтор исключает конкретный открытый пример,
     на котором правка сломала работавшую ветку. Ошибки среды сюда не попадают.
@@ -242,7 +282,15 @@ def archive(name, files, original, sources, public, report):
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
+    if report["pair_trials"]:
+        note.append(f'Доска Б проверяла пары правок. Число проб — {report["pair_trials"]}.')
+    prev_pair = None
     for c in report["changes"]:
+        if "pair" in c and c["pair"] != prev_pair:
+            prev_pair = c["pair"]
+            note.append(f'Проба № {prev_pair}. По отдельности следующие две правки меняли ответ '
+                        f'на примере № {c["witness"]}, но ошибка оставалась. '
+                        'Вместе они исправили примеры № ' + ", ".join(map(str, c["fixed"])) + ".")
         if "operation" in c:
             op = integer_ops.lookup(report["language"], c["new"])
             note.append("Операция — " + op.meaning + ".")
@@ -251,8 +299,9 @@ def archive(name, files, original, sources, public, report):
             note.append(f'Пример различия языков для Int при {a} {c["new"]} {b} — '
                         f'Kotlin даст {pair["kotlin"]}, Python даст {pair["python"]}.')
         note.append("Путь по коду — " + " → ".join(c["chain"]) + ".")
-        note.append(f'{c["path"]}, строка {c["line"]}, {c["function"]} — {c["old"]} → {c["new"]}. '
-                    'Теперь проходят примеры № ' + ", ".join(map(str, c["fixed"])) + ".")
+        note.append(f'{c["path"]}, строка {c["line"]}, {c["function"]} — {c["old"]} → {c["new"]}.')
+        if "pair" not in c:
+            note.append("Теперь проходят примеры № " + ", ".join(map(str, c["fixed"])) + ".")
     note.append(f'Повторно прошли все {len(public)} открытых и {report["controls"]} контрольных примеров.')
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
@@ -281,7 +330,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     functions, routes = analyze(language, original, public + control)
     routes = routes[:len(public)]  # Даже имена входов контроля не влияют на порядок проб.
     report = dict(status="planned", revision=revision, language=language, files=len(files),
-                  functions=len(functions), tests=len(public), controls=len(control), trials=0)
+                  functions=len(functions), tests=len(public), controls=len(control), trials=0, pair_trials=0)
     if confirm is None:
         return dict(report, plan=plan)
     if stand is None or out is None or out.resolve().is_relative_to(manifest.parent.resolve()):
@@ -302,8 +351,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             if trial and values["status"] in ("compile_error", "unsupported"):
                 return None
             raise Stop(values["status"])
-        return {i for i, (_, _, expected) in enumerate(suite)
-                if type(values[i]) is not type(expected) or values[i] != expected}
+        wrong = {i for i, (_, _, expected) in enumerate(suite) if different(values[i], expected)}
+        return wrong, values
 
     def numbers(indices):
         return [i+1 for i in sorted(indices)]
@@ -316,42 +365,68 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             raise Stop("blocked")
         changes, used = [], set()
         current = original
-        failed = check(original, public)
+        failed, baseline = check(original, public)
         report["failed_before"] = numbers(failed)
         if not failed:
             raise Stop("no_failure")
         guard()
         report["focus"] = focus(language, original, functions, routes, failed)
         while failed:
-            for key, candidate in candidates(functions, routes, failed, used):
-                attempt = (*key, candidate["new"])
-                if rejected.blocked(attempt, current):
-                    continue
+            boards = RepairBoards(routes, failed, baseline)
+            for group, common in boards.moves(functions, used):
+                attempt = None
+                if common is None:
+                    key, candidate = group[0]
+                    attempt = (*key, candidate["new"])
+                    if rejected.blocked(attempt, current):
+                        continue
                 if report["trials"] >= TRIALS:
                     raise Stop("limit")
                 report["trials"] += 1
-                proposal = edited(original, changes + [candidate])
-                remaining = check(proposal, public, trial=True)
-                if remaining is not None and remaining - failed:
-                    rejected.remember(attempt, current, remaining - failed)
-                # Нельзя обменять одну старую ошибку на новую, даже при росте балла.
-                if remaining is not None and remaining < failed:
-                    used.add(key)
-                    fixed = failed - remaining
+                if common is not None:
+                    report["pair_trials"] += 1
+                proposal = edited(original, changes + [item for _, item in group])
+                outcome = check(proposal, public, trial=True)
+                if outcome is None:
+                    continue
+                remaining, values = outcome
+                if remaining - failed:
+                    if attempt is not None:
+                        rejected.remember(attempt, current, remaining - failed)
+                    continue
+                fixed = failed - remaining
+                if not fixed:
+                    if common is None:
+                        boards.observe(group[0], values)
+                    continue
+                # Пара обязана исправить общий контрпример. Совпадения балла
+                # или одного лишь пути в статическом графе недостаточно.
+                if common is not None:
+                    if fixed.isdisjoint(common):
+                        continue
+                    shared = min(fixed & common)
+                for key, candidate in group:
                     name = candidate["function"]
-                    paths_fixed = [routes[i] for i in fixed if name in routes[i]]
-                    if not paths_fixed:
-                        raise Stop("unexplained")
-                    route = max(paths_fixed, key=lambda p: p[name])
-                    changes.append(dict(candidate, fixed=numbers(fixed), chain=witness(functions, route, name)))
-                    current, failed = proposal, remaining
-                    break
+                    if common is None:
+                        possible = [i for i in sorted(fixed) if name in routes[i]]
+                        if not possible:
+                            raise Stop("unexplained")
+                        i = max(possible, key=lambda i: routes[i][name])
+                    else:
+                        i = shared
+                    change = dict(candidate, fixed=numbers(fixed), chain=witness(functions, routes[i], name))
+                    if common is not None:
+                        change.update(pair=report["trials"], witness=i+1)
+                    changes.append(change)
+                    used.add(key)
+                current, failed, baseline = proposal, remaining, values
+                break
             else:
                 raise Stop("no_progress")
-        if check(current, public):
+        if check(current, public)[0]:
             raise Stop("unstable")
         # Закрытый набор не участвует в подборе. После отказа не ищем другой вариант.
-        if check(current, control):
+        if check(current, control)[0]:
             raise Stop("control_failed")
         report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
         data = archive(name, files, original, current, public, report)
@@ -365,7 +440,10 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             os.close(fd)
         return report
     except Stop as stop:
-        return dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
+        result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
+        if report["pair_trials"]:
+            result["pair_trials"] = report["pair_trials"]
+        return result
     except FileExistsError:
         return dict(status="exists")
     except subprocess.TimeoutExpired:

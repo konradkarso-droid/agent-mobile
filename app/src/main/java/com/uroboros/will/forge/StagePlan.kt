@@ -78,10 +78,17 @@ internal class StagePlan private constructor(
 
     data class Change(val helper: String, val example: Int, val diff: String)
 
-    class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val compensated: Int? = null) {
+    class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null) {
+        val compensated get() = boards?.compensated
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
             for (change in changes) append("Расхождение в ${change.helper} на примере №${change.example}. ")
+            boards?.let {
+                append("Доски А и Б проверили одиночные замены за ${it.evaluations} шагов. ")
+                if (it.firstFailed != null && it.secondFailed != null) {
+                    append("А не прошла пример №${it.firstFailed}, Б — №${it.secondFailed}. ")
+                }
+            }
             compensated?.let { append("На примере №$it ошибки компенсируют друг друга. ") }
         }
 
@@ -172,43 +179,17 @@ internal class StagePlan private constructor(
     /** Сравниваем исходную цепочку и обе одиночные замены. Если порядок
      * действий выведен только из примеров, иной способ разбиения допустим,
      * пока итог не опровергнут хотя бы на одном открытом входе. */
-    private fun jointCheck(lines: List<String>, changed: List<Int>, spec: TaskExamples): Int? {
+    private fun jointCheck(lines: List<String>, changed: List<Int>, spec: TaskExamples): RepairBoards.Joint {
         val old = positions.map { lines[it].removePrefix("private ") }
-        fun <T : Any> inspect(rows: List<Pair<T, T>>, original: List<(T) -> T?>,
-                              planned: List<(T) -> T>): Int? {
-            fun replace(line: Int) = original.toMutableList().apply {
-                val index = positions.indexOf(line)
-                this[index] = planned[index]
-            }
-            val first = replace(changed.first())
-            val second = replace(changed.last())
-            var originalFailed = false
-            var firstFailed = false
-            var secondFailed = false
-            var compensated: Int? = null
-            for ((i, row) in rows.withIndex()) {
-                val (x, expected) = row
-                val actual = requireNotNull(applyAll(original, x)) {
-                    "Исходную цепочку нельзя проверить на примере №${i + 1}."
-                }
-                val withFirst = applyAll(first, x)
-                val withSecond = applyAll(second, x)
-                if (actual != expected) originalFailed = true
-                if (withFirst != expected) firstFailed = true
-                if (withSecond != expected) secondFailed = true
-                if (actual == expected && withFirst != null && withSecond != null &&
-                    withFirst != expected && withSecond != expected && compensated == null) compensated = i + 1
-            }
-            require(explicitSteps || (originalFailed && firstFailed && secondFailed)) {
-                "Примеры не подтверждают необходимость обеих правок. Уточните порядок действий или добавьте пример."
-            }
-            return compensated
-        }
+        val first = positions.indexOf(changed.first())
+        val second = positions.indexOf(changed.last())
         return when (spec) {
-            is IntExamples.Spec -> inspect(spec.examples.map { it.input to it.expected },
-                old.map { requireNotNull(IntExamples.operation(it)) }, parts.map { requireNotNull(it.intOperation) })
-            is StringExamples.Spec -> inspect(spec.examples.map { it.input to it.expected },
-                old.map { requireNotNull(StringExamples.parse(it)) }, parts.map { requireNotNull(it.textOperation) })
+            is IntExamples.Spec -> RepairBoards.linked(spec.examples.map { it.input to it.expected },
+                old.map { requireNotNull(IntExamples.operation(it)) }, parts.map { requireNotNull(it.intOperation) },
+                first, second, explicitSteps)
+            is StringExamples.Spec -> RepairBoards.linked(spec.examples.map { it.input to it.expected },
+                old.map { requireNotNull(StringExamples.parse(it)) }, parts.map { requireNotNull(it.textOperation) },
+                first, second, explicitSteps)
         }
     }
 
@@ -265,8 +246,8 @@ internal class StagePlan private constructor(
             distinguish(source, lines, spec, probeBudget, order, scope)?.let { throw it }
             throw IllegalArgumentException("На доступных входах ошибку не подтвердил. Нужен другой открытый пример.")
         }
-        val compensated = if (changes.size == 2) jointCheck(lines, changed, spec) else null
-        return Repair(this, fixed.joinToString(newline) + source.substring(body.length), changes, compensated)
+        val boards = if (changes.size == 2) jointCheck(lines, changed, spec) else null
+        return Repair(this, fixed.joinToString(newline) + source.substring(body.length), changes, boards)
     }
 
     companion object {

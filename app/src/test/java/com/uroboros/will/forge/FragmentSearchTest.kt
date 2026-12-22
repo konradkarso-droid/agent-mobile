@@ -793,6 +793,8 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val patch = approved.stageRepair!!
         assertEquals(listOf("prepare", "finish"), patch.changes.map { it.helper })
         assertNull(patch.compensated)
+        assertNotNull(patch.boards)
+        assertTrue("Доски А и Б" in patch.diagnosis())
         val calls = mutableListOf<String>()
         val compiler = ForgeWiring({ calls += it; ok }, { _, _ -> error("модель") })
         val result = compiler.runArchived(folder.root, approved, { true }) {}
@@ -846,6 +848,7 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val old = correct.replace("0, 10", "0, 8").replace("n + 3", "n + 4")
         val wrong = input(request.replace("-7 → 22", "-7 → 23"), code = old)
         assertEquals(listOf(4, 1), wrong.stageRepair!!.changes.map { it.example })
+        assertEquals(input(request, code = old).stageRepair!!.boards, wrong.stageRepair!!.boards)
         assertEquals(input(request, code = old).stageRepair!!.fixed, wrong.stageRepair!!.fixed)
         val failed = wiring.runArchived(folder.root, wrong, { true }) {}
         assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
