@@ -6,6 +6,7 @@ import com.uroboros.project.RepairStudy
 import com.uroboros.safety.SafetyZone
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.forge.ForgeWiring
+import com.uroboros.will.forge.ForgePace
 import com.uroboros.will.forge.FragmentBook
 import com.uroboros.will.forge.ForgeArchive
 import com.uroboros.will.forge.CodePrototype
@@ -178,7 +179,24 @@ object ProcessObjects {
             watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null
         val project = ProjectReader({ app.assets.open("project.graph.gz") }, projectMemory,
             { app.assets.open("project.tokens.gz") }, { app.assets.open("project.routes.gz") }, ::canStudy)
+        // Даже краткое подключение питания между частями прерывает
+        // замер разряда. Используем действующую подписку на показания.
+        val powerBreaks = java.util.concurrent.atomic.AtomicLong()
         val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), inference(forgeWriter)).apply {
+            newPace = { kind ->
+                val epoch = powerBreaks.get()
+                val history by lazy { app.getSharedPreferences("forge_pace", Context.MODE_PRIVATE) }
+                ForgePace(kind,
+                    model = { if (llmEngine.isLoaded) llmEngine.loadFingerprint else "no-model" },
+                    clock = android.os.SystemClock::elapsedRealtime,
+                    battery = { watchdog.power.value.takeIf {
+                        it.percentKnown && !it.charging && epoch == powerBreaks.get()
+                    }?.percent },
+                    reserve = DeviceSafetyWatchdog.START_RUN_MIN_PERCENT,
+                    read = { history.getString("runs", "[]").orEmpty() },
+                    save = { check(history.edit().putString("runs", it).commit()) },
+                )
+            }
             newStudy = { RepairStudy(projectMemory, ::canStudy) }
             observeRepair = { instruction, material ->
                 if (!llmEngine.isLoaded) CodePrototype.Draft(null, reason = "модель не загружена")
@@ -221,7 +239,8 @@ object ProcessObjects {
             app.assets.open("project.graph.gz").use(com.uroboros.project.GraphSnapshot::read).also {
                 check(canStudy()) { "Допуск отозван при чтении графа" }
             }
-        }, fragments = { fragments.entries }, probeOrder = { questions.order }) { request, cooled, observe ->
+        }, fragments = { fragments.entries }, probeOrder = { questions.order },
+            estimate = forgeWiring::estimate) { request, cooled, observe ->
             val result = forgeWiring.runArchived(app.filesDir, request, cooled, observe)
             if (result.stop == null && canStudy() &&
                 (request.question?.hit != null || request.stageRepair?.boards != null)) {
@@ -243,6 +262,7 @@ object ProcessObjects {
         processScope.launch {
             combine(watchdog.zone, watchdog.power) { zone, power -> zone to power }
                 .collect { (zone, power) ->
+                    if (power.charging || !power.percentKnown) powerBreaks.incrementAndGet()
                     home.onZone(zone, power, System.currentTimeMillis())
                     tasks.recover()
                 }

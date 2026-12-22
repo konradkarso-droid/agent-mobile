@@ -231,6 +231,33 @@ class KotlinModuleTest {
     private fun large(n: Int = 17) =
         "Собери модуль Kotlin в $n файлах, который удваивает число" + ", прибавляет 1".repeat(n - 2)
 
+    @Test fun estimateAtApprovalThenAfterEachVerifiedGroup() = runBlocking {
+        val approved = input(task(large(44)))
+        var now = 0L
+        var history = "[]"
+        val proof = "a".repeat(64) + ":" + "b".repeat(64)
+        val wiring = compiler().apply {
+            newPace = { kind -> ForgePace(kind, { "m" }, { now }, { 70 }, 30,
+                { history }, { history = it }) }
+            compileStage = { slot, _, _ ->
+                now += 2000
+                CompileResult.Success(if (slot == 0) "LINKED" else "BUILT $proof")
+            }
+        }
+        repeat(3) { wiring.runArchived(folder.root, approved, { true }) {} }
+        val plan = requireNotNull(wiring.estimate(approved))
+        assertEquals(8000L, plan.millis)
+        now += 60000
+        val reports = mutableListOf<String>()
+        val result = wiring.runArchived(folder.root, approved.withEstimate(plan), { true }) {
+            it.pace?.let(reports::add)
+        }
+        for (seconds in listOf(6, 4, 2)) assertTrue(reports.toString(),
+            reports.any { it.contains("Осталось примерно $seconds с") })
+        assertTrue(result.pace.orEmpty().contains("ошибка 0 с"))
+        assertTrue(result.compiled)
+    }
+
     @Test fun allGroupsMustFeedOneFinalEntry() = runBlocking {
         val approved = input(task(large(44)))
         val module = requireNotNull(approved.module)

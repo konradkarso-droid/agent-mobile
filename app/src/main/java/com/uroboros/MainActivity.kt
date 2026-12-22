@@ -4469,6 +4469,7 @@ class MainActivity : AppCompatActivity() {
                 appendLine("$label ${input.intake.orderSha?.take(12)} · ${input.source}")
                 appendLine(input.material)
                 appendLine("Порядок: " + input.plan.joinToString(" → "))
+                input.estimate?.let { appendLine(it.line) }
                 if (input.pending.isNotEmpty()) appendLine("Открытая приёмка: " + input.pending.joinToString())
                 ForgeIntake.warnings(input.intake).forEach { appendLine(it) }
                 if (repairing) {
@@ -4651,6 +4652,8 @@ class MainActivity : AppCompatActivity() {
             state.nextStep()?.let { appendLine(it) }
             if (report != null) {
                 report.learning?.let { appendLine("Опыт ремонта: $it") }
+                report.pace?.takeIf { state.thermal != ForgeTask.Thermal.WAITING &&
+                    (state.phase != ForgeTask.Phase.STOPPED || report.stop != null) }?.let { appendLine(it) }
                 report.mirror?.let { appendLine(it) }
                 report.samples.forEach { appendLine("Проверка · $it") }
                 appendLine("План: " + report.plan.joinToString(" → ").ifEmpty { "не получен" })

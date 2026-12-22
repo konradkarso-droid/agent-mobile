@@ -131,4 +131,39 @@ class TaskTrajectoryTest {
         TaskTrajectory.inherit(row, next)
         assertTrue(TaskTrajectory.summary(next).contains("вытеснено без факта 1 · факт без записи 1"))
     }
+
+    @Test fun firstDeviationSurvivesLaterSuccessButNotAmendmentOrModelChange() {
+        val previous = row("previous")
+        TaskTrajectory.prepare(previous, "m")
+        val prior = TaskTrajectory.begin(previous, 0, "web", "COMFORT", true, "m")
+        TaskTrajectory.finish(previous, prior, confirmed, "COMFORT", "m")
+        val task = row()
+        TaskTrajectory.inherit(previous, task)
+        TaskTrajectory.prepare(task, "m")
+        val first = TaskTrajectory.begin(task, 0, "web", "COMFORT", true, "m")
+        TaskTrajectory.finish(task, first, missing, "COMFORT", "m")
+        val second = TaskTrajectory.begin(task, 1, "web", "COMFORT", true, "m")
+        TaskTrajectory.finish(task, second, confirmed, "COMFORT", "m")
+        val restored = JSONObject(task.toString())
+        assertTrue(TaskTrajectory.summary(restored).contains("Первое расхождение в окне · шаг 1"))
+        assertTrue(TaskTrajectory.compact(restored).contains("Первое расхождение"))
+        trace(restored).getJSONObject(1).put("modelIdAfter", "other")
+        assertFalse(TaskTrajectory.summary(restored).contains("Первое расхождение"))
+        task.put("version", 1)
+        assertFalse(TaskTrajectory.summary(task).contains("Первое расхождение"))
+        assertFalse(TaskTrajectory.compact(task).contains("Последняя точка"))
+    }
+
+    @Test fun deliveryNeedsAllStepsAndDoesNotMeanReadOrExported() {
+        val task = row().put("state", "done")
+        assertTrue(TaskTrajectory.summary(task).contains("не все результаты"))
+        task.put("results", JSONArray(listOf("один", "два")))
+        assertTrue(TaskTrajectory.summary(task).contains("ответ сохранён"))
+        task.put("format", "txt")
+        assertTrue(TaskTrajectory.summary(task).contains("сохранение владельцем не проверено"))
+        task.put("bot", 7).put("state", "sending")
+        assertTrue(TaskTrajectory.compact(task).contains("подтверждения Telegram нет"))
+        task.put("state", "done")
+        assertTrue(TaskTrajectory.compact(task).contains("прочтение неизвестно"))
+    }
 }

@@ -32,11 +32,21 @@ class ForgeWiring internal constructor(
             compileStage = compiler::compileStage
         }
 
+    internal var newPace: ((String) -> ForgePace)? = null
+    private fun pace(input: ForgeAdmission.Input) = newPace?.let { create ->
+        val count = input.module?.files?.size ?: (input.compileDependencies.size + 1)
+        create("${input.intake.orderId}/$count/${input.localFirst}/${input.participants.isNotEmpty()}")
+    }
+
+    // План получает отдельный снимок. Время чтения и ожидания согласия
+    // не становится временем работы, отмена диалога не создаёт образец.
+    internal fun estimate(input: ForgeAdmission.Input) = pace(input)?.estimate()
+
     internal var compileStage: (suspend (Int, List<String>, List<String>) -> CompileResult)? = null
 
     /** Каждая часть получает отдельный допуск. Успех промежуточного шага
      * никогда не закрывает попытку. Общий вход компилируем при каждом заказе. */
-    private suspend fun staged(module: KotlinModule, cooled: suspend () -> Boolean,
+    private suspend fun staged(module: KotlinModule, pace: ForgePace?, cooled: suspend () -> Boolean,
                                progress: (String) -> Unit): CompileResult {
         val build = compileStage ?: return CompileResult.Unavailable("нет сборки по частям")
         val proofs = mutableListOf<String>()
@@ -54,6 +64,7 @@ class ForgeWiring internal constructor(
             }
             if (!KotlinModule.receipt.matches(proof)) return CompileResult.Unavailable("неверный отпечаток части")
             proofs += proof
+            pace?.part(reply.startsWith("REUSED "))
             progress("Часть ${i + 1}/$count · $action")
         }
         if (!cooled()) return CompileResult.Denied("нет допуска к сборке общего входа")
@@ -86,11 +97,14 @@ class ForgeWiring internal constructor(
         val revision = input.intake.orderSha?.takeIf {
             it.isNotBlank() && input.intake.orderId == ShortlistStudy.ORDER
         }
+        val pace = withContext(Dispatchers.IO) { pace(input) }
+        suspend fun admit() = pace?.admit(cooled) ?: cooled()
         val archive = withContext(Dispatchers.IO) { ForgeArchive.begin(files, input) }
         val lesson = if (input.stages == null && input.stageRepair == null && input.participants.isEmpty()) ExampleLesson.open(archive.dir, input) else null
         val progress = mutableListOf<String>()
-        fun progressReport(report: ForgeRun.ForgeReport) = if (progress.isEmpty()) report
-            else report.copy(samples = report.samples + progress)
+        fun progressReport(report: ForgeRun.ForgeReport) = report.copy(
+            samples = report.samples + progress, pace = pace?.line,
+        )
         var latest: ForgeRun.ForgeReport? = null
         var capture: CodePrototype.Draft? = null
         var refusal: String? = null
@@ -125,13 +139,14 @@ class ForgeWiring internal constructor(
                 }
                 attempt
             }
-            prediction?.let { expected ->
-                latest?.let { onReport(it.copy(mirror = expected.describe())) }
+            pace?.compile(n)
+            if (pace != null || prediction != null) latest?.let {
+                onReport(progressReport(it).copy(mirror = prediction?.describe() ?: it.mirror))
             }
             // Пауза записи могла изменить физический допуск.
             val result = when {
-                !cooled() -> CompileResult.Denied("допуск отозван после записи")
-                module != null && module.groups.isNotEmpty() -> staged(module, cooled) { step ->
+                !admit() -> CompileResult.Denied("допуск отозван после записи")
+                module != null && module.groups.isNotEmpty() -> staged(module, pace, ::admit) { step ->
                     progress += step
                     latest?.let { onReport(progressReport(it)) }
                 }
@@ -170,7 +185,7 @@ class ForgeWiring internal constructor(
         var state = "INTERRUPTED"
         try {
             val result = recording.run(input.designMd, input.auditMapJson, input.newFiles,
-                input.compileDraft, input.material, cooled, { latest = it; onReport(progressReport(it)) }, stagedOrder = true,
+                input.compileDraft, input.material, ::admit, { latest = it; onReport(progressReport(it)) }, stagedOrder = true,
                 textFoldStudy = input.intake.orderId == Counterexamples.ORDER,
                 coreOrder = ForgeRun.LocalOrder.from(input.intake.orderId),
                 task = input.task, author = if (input.task == null) null else { system, message ->
@@ -216,10 +231,14 @@ class ForgeWiring internal constructor(
             }
         }
         val finished = checkNotNull(latest)
-        if (lesson == null) return finished.also { if (it.mirror != null) onReport(it) }
-        val note = withContext(Dispatchers.IO) { lesson.publish() }
-        val final = if (note == null) finished else finished.copy(learning = "${finished.learning} · $note")
-        return final.also(onReport)
+        val note = if (lesson == null) null else withContext(Dispatchers.IO) { lesson.publish() }
+        val timing = pace?.let { withContext(Dispatchers.IO) {
+            it.finish(finished.compiled && finished.stop == null && finished.refused.isEmpty(), input.estimate)
+        } }
+        val final = finished.copy(pace = timing,
+            learning = if (note == null) finished.learning else "${finished.learning} · $note")
+        if (lesson != null || final.mirror != null || timing != null) onReport(final)
+        return final
     }
 
     suspend fun run(
