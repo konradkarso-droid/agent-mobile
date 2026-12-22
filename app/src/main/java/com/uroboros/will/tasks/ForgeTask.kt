@@ -89,7 +89,7 @@ internal class ForgeTask(
         }
     }
 
-    val dialogue = ForgeDialogue(fragments)
+    val dialogue: ForgeDialogue = ForgeDialogue(fragments)
     private val mutableObservation = MutableStateFlow(Observation())
     val observation: StateFlow<Observation> = mutableObservation
     @Volatile private var job: Job? = null

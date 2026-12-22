@@ -146,6 +146,42 @@ class ProjectGraphTest {
         assertTrue(inspect("state: Another").isEmpty())
         assertTrue(inspect(duplicate=true).isEmpty())
     }
+    @Test fun localNameKeepsAnUnambiguousFieldPathOnlyInsideItsBlock() {
+        val members = KotlinTree.read("Types.kt", """
+            class Reader { fun ask() = 1 }
+            class Task(val dialogue: Reader)
+            class Held(val task: Task)
+        """.trimIndent())
+        fun inspect(body: String, parameters: String = ""): List<ProjectGraph.Link> {
+            val ui = KotlinTree.read("Screen.kt", """
+                class Screen(val state: Held) {
+                    fun show($parameters) {
+                        $body
+                    }
+                }
+            """.trimIndent())
+            val sources = listOf(members, ui)
+            assertTrue(sources.toString(), sources.all { it.errors.isEmpty() })
+            val nodes = KotlinTree.bind(sources.map { with(KotlinTree) { it.fileNode() } },
+                sources.flatMap { it.fields })
+            val graph = GraphSnapshot.read(bytes(ProjectGraph("sample", "1", nodes)).inputStream())
+            return graph.impact(graph.find("Reader.ask").single(), 1).steps
+        }
+        val call = "task.dialogue.ask()"
+        val trace = inspect("val task = state.task\nrun { $call }").single().site.via!!
+        assertTrue("state → Held" in trace && "task → Task" in trace && "dialogue → Reader" in trace)
+        assertEquals(trace, inspect("val q = state.task.dialogue\nq.ask()").single().site.via)
+        assertTrue(inspect("val task = state.task\n$call", "state: Other").isEmpty())
+        assertTrue(inspect("val task = state.task\nrun { val task = other()\n$call }").isEmpty())
+        assertTrue(inspect("run { val task = state.task }\n$call").isEmpty())
+        assertTrue(inspect("$call\nval task = state.task").isEmpty())
+        assertTrue(inspect("var task = state.task\n$call").isEmpty())
+        assertTrue(inspect("val task = state.task()\n$call").isEmpty())
+        assertTrue(inspect("val task = state.missing\n$call").isEmpty())
+        assertTrue(inspect("val it = state.task\nitems.forEach { it.dialogue.ask() }").isEmpty())
+        assertTrue(inspect("val task = state.task\nitems.forEach { task -> $call }").isEmpty())
+    }
+
     @Test fun originAndQuestionMatter() {
         assertNull(ProjectGraph.question("Где зеркало в ванной?"))
         assertEquals(listOf("MirrorChecker.check"), ProjectGraph.question("Где в твоём коде зеркало сверяет прогноз?"))
