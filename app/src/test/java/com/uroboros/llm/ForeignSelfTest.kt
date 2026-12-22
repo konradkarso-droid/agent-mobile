@@ -66,6 +66,32 @@ class ForeignSelfTest {
     }
 
     @Test
+    fun `в смешанной реплике важна направленность даже при перестановке слов`() {
+        val check = ForeignSelf.checker("Я строю тебе Кузницу.", emptyList(), semantic = null)
+        assertEquals("Я тебе строю Кузницу.", check("Я тебе строю Кузницу."))
+        assertNull(check("Ты строишь мне Кузницу."))
+        assertNull(check("Я тоже строю тебе Кузницу."))
+        assertNull(check("Я не строю тебе Кузницу."))
+        assertNull(check("Я строю тебе мастерскую."))
+        assertNull(check("«Я строю тебе Кузницу»."))
+        assertNull(check("Я строю тебе Кузницу, а ты мне помогаешь."))
+        assertNull(check("Я строю твою Кузницу."))
+        assertNull(check("Я строю тебе Кузницу вместе с Иваном."))
+    }
+
+    @Test
+    fun `вопрос с двумя лицами и ответ обращены в разные стороны`() {
+        val check = ForeignSelf.checker("Ты прислал мне новый отчёт?", emptyList(), semantic = null)
+        assertEquals("Ты мне прислал новый отчёт.", check("Ты мне прислал новый отчёт."))
+        assertNull(check("Я прислал тебе новый отчёт."))
+        val unclear = ForeignSelf.checker("Я прислал тебе новый отчёт. Ты прислал мне новый отчёт.",
+            emptyList(), semantic = null)
+        assertNull(unclear("Я прислал тебе новый отчёт."))
+        val question = ForeignSelf.checker("Я прислал тебе новый отчёт?", emptyList(), semantic = null)
+        assertNull(question("Я прислал тебе новый отчёт."))
+    }
+
+    @Test
     fun `перефраз о собеседнике проверяется по настоящим векторам`() {
         val assets = listOf(File("src/main/assets"), File("app/src/main/assets")).first { it.isDirectory }
         val dictionary = File(assets, "lemma_forms.txt").useLines { LemmaDictionary.read(it) }
