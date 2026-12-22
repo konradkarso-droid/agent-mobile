@@ -1785,11 +1785,24 @@ class LinkedCheckTest(unittest.TestCase):
         repair = self.linked.repair
         files = self.linked.fragments(self.linked.self_check.snapshot())
         files["integer_ops.py"] = files["integer_ops.py"].replace(" is int ", " is not int ")
-        sources = {k: v.encode() for k, v in files.items()}
-        functions, paths = repair.analyze("python", sources, self.linked.PUBLIC)
+        for module in ("integer_ops", "z_integer_ops"):
+            sources = {k.replace("integer_ops", module): v.replace("integer_ops", module).encode()
+                       for k, v in files.items()}
+            for suite in (self.linked.PUBLIC, self.linked.PUBLIC[:-1]):
+                functions, paths = repair.analyze("python", sources, suite)
+                repair.focus("python", sources, functions, paths, {0, 1})
+                for order in permutations(range(len(paths))):
+                    failed = {order.index(0), order.index(1)}
+                    moves = repair.candidates(functions, [paths[i] for i in order], failed, set())
+                    edit = next(moves)[1]
+                    self.assertEqual((edit["function"], edit["old"], edit["new"]), ("int32", "is not", "is"))
+
+    def test_equal_branches_share_the_first_round_even_if_name_is_last(self):
+        repair = self.linked.repair
+        files = self.linked.fragments(self.linked.self_check.snapshot())
+        sources = {k: v.replace("int32", "z_number").encode() for k, v in files.items()}
+        functions, paths = repair.analyze("python", sources, self.linked.PUBLIC[:-1])
         repair.focus("python", sources, functions, paths, {0, 1})
-        for order in permutations(range(len(paths))):
-            failed = {order.index(0), order.index(1)}
-            moves = repair.candidates(functions, [paths[i] for i in order], failed, set())
-            edit = next(moves)[1]
-            self.assertEqual((edit["function"], edit["old"], edit["new"]), ("int32", "is not", "is"))
+        moves = repair.candidates(functions, paths, {0, 1}, set())
+        order = [next(moves)[1]["function"] for _ in range(4)]
+        self.assertEqual(order, ["z_number", "scalar", "z_number", "scalar"])
