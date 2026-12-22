@@ -254,6 +254,63 @@ fun callResult() = Book().save()
         self.assertEqual("save", graph["A.kt"]["functions"][0]["name"])
         self.assertEqual("dynamic", graph["C.kt"]["functions"][0]["sites"][0]["kind"])
 
+    def test_lambda_layer_rechecks_outer_sites_and_keeps_its_own_slots(self):
+        self.kt.write_text("""object Box {
+    fun part() = 1
+    fun run() {
+        part()
+        collect { Box.part(); collect { part() } }
+        part()
+    }
+    fun nested() = collect { part -> part() }
+}
+""")
+        self.py.write_text("""def part(): return 1
+def run():
+    part()
+    collect(lambda: (part(), collect(lambda: part())))
+    part()
+def nested(): return collect(lambda part: part())
+""")
+        self.manifest.write_text(json.dumps(self.config))
+        for lang in ("python", "kotlin"):
+            with self.subTest(lang=lang):
+                base = project.zoom(self.manifest, "part", language=lang, cloud=True)
+                view = project.zoom(self.manifest, "part", language=lang, cloud=True, lambdas=True,
+                                    key=base["function"]["key"], revision=base["revision"])
+                nested = view.pop("lambdas")
+                self.assertEqual(base, view)
+                self.assertEqual("matched", nested["status"])
+                self.assertEqual([1, 3], [edge["slot"] for edge in base["incoming"]])
+                self.assertEqual([1, 3], [edge["slot"] for edge in nested["incoming"]])
+                self.assertEqual([1, 2], [edge["site"]["depth"] for edge in nested["incoming"]])
+                self.assertTrue(all(e["target"] == base["function"] for e in nested["incoming"]))
+                source = nested["incoming"][0]["origin"]
+                self.assertTrue(source["name"].endswith("run"))
+                caller = project.zoom(self.manifest, source["name"], language=lang, cloud=True,
+                                      lambdas=True, key=source["key"], revision=base["revision"])
+                self.assertEqual(nested["incoming"][1], caller["lambdas"]["outgoing"][2])
+                self.assertFalse(caller["executed"])
+
+    def test_lambda_layer_mismatch_withholds_links_and_handles_overflow(self):
+        self.manifest.write_text(json.dumps(dict(self.config, languages=["python"], files=["B.py"])))
+        self.py.write_text("def f(): return (lambda: (" + "f()," * 80 + "), f())")
+        view = project.zoom(self.manifest, "f", cloud=True, lambdas=True)
+        self.assertEqual(1, len(view["outgoing"]))
+        self.assertEqual("incomplete", view["lambdas"]["status"])
+        self.assertEqual(64, len(view["lambdas"]["outgoing"]))
+        raw = b"0\t1\n1\t0\tZg==\t-\t1:call:Zg==\t\t1:1:call:Zg==\n"
+        rows = project.parse_results(raw, ["B.py"], trace="--layers")
+        with patch("project.inspect_language", return_value=rows):
+            view = project.zoom(self.manifest, "f", cloud=True, lambdas=True)
+            self.assertEqual("mismatch", view["lambdas"]["status"])
+            self.assertNotIn("incoming", view["lambdas"])
+            self.assertEqual(1, len(view["incoming"]))
+        with self.assertRaises(ValueError):
+            project.zoom(self.manifest, "f", lambdas=True)
+        with self.assertRaises(ValueError):
+            project.parse_sites("0:1:dynamic", nested=True)
+
     def test_cloud_bounds_and_same_line_overloads(self):
         self.kt.write_text("fun f(x: Int) = x; fun f(x: String) = x\nfun test() = f(1)")
         self.manifest.write_text(json.dumps(dict(self.config, languages=["kotlin"], files=["A.kt"])))

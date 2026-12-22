@@ -153,8 +153,11 @@ def parse_results(raw, paths, *, choices=False, trace=None):
         functions = []
         for _ in range(count):
             fields = next(rows).split("\t")
+            if trace == "--layers":
+                nested = parse_sites(fields.pop(), nested=True)
+                outer = parse_sites(fields.pop())
             sites = parse_sites(fields.pop()) if trace else None
-            is_object = trace == "--cloud" and len(fields) == 5 and fields[-1] == "object"
+            is_object = trace in ("--cloud", "--layers") and len(fields) == 5 and fields[-1] == "object"
             if is_object:
                 fields.pop()
             labels = None
@@ -170,6 +173,8 @@ def parse_results(raw, paths, *, choices=False, trace=None):
                                           or not all(t in interface_check.TYPES for t in signature)):
                 raise ValueError("Повреждённая сигнатура")
             fn = dict(line=int(line), name=name, parameters=int(params), signature=signature)
+            if trace == "--layers":
+                fn["lambda_sites"] = nested if outer == sites else None
             if is_object:
                 fn["owner_kind"] = "object"
             if labels is not None:
@@ -292,9 +297,13 @@ def inspect_snapshot(project, files, snapshot, spec, *, choices=False):
     return result
 
 
-def parse_sites(raw):
+def parse_sites(raw, *, nested=False):
     sites = []
     for row in raw.split(";") if raw else []:
+        if nested:
+            depth, row = row.split(":", 1)
+            if not depth.isdigit() or int(depth) < 1:
+                raise ValueError("Повреждена глубина лямбды")
         number, kind, *label = row.split(":")
         if not number.isdigit() or int(number) < 1 or len(sites) >= 65:
             raise ValueError("Некорректная позиция")
@@ -318,6 +327,10 @@ def parse_sites(raw):
                     site["roles"] = list(map(int, label[3]))
         elif label or kind not in ("dynamic", "branch", "loop", "raise", "return"):
             raise ValueError("Неизвестный тип позиции")
+        if nested:
+            if kind not in ("call", "qualified", "dynamic", "member"):
+                raise ValueError("Ожидался вызов внутри лямбды")
+            site["depth"] = int(depth)
         sites.append(site)
     return sites
 
@@ -329,7 +342,7 @@ def declaration_key(revision, address, ordinal):
     return hashlib.sha256(data).hexdigest()
 
 
-def function_cloud(result, root, fn, by_name, files):
+def function_cloud(result, root, fn, by_name, files, *, layer="sites"):
     """Как Clouds, собираем по запросу и сохраняем, от кого пришло каждое упоминание."""
     language = root["language"]
     partial = any(files[row["path"]] == language for row in result["incomplete"])
@@ -340,7 +353,9 @@ def function_cloud(result, root, fn, by_name, files):
             continue
         for origin, body in group:
             own = origin == root
-            sites = body["sites"]
+            sites = body[layer]
+            if sites is None:
+                return dict(status="mismatch", limited=True)
             if len(sites) > 64:
                 limited = True
             for slot, site in enumerate(sites[:64], 1):
@@ -371,12 +386,18 @@ def function_cloud(result, root, fn, by_name, files):
                             limited = True
                 if own:
                     outgoing.append(edge)
+    if layer == "lambda_sites":
+        return dict(status="incomplete" if partial or limited else "matched",
+                    incoming=incoming, outgoing=outgoing, limited=limited)
     return dict(result, status="located", function=root, parameters=fn["parameters"],
                 signature=fn["signature"], outgoing=outgoing, incoming=incoming, limited=limited)
 
 
-def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None, cloud=False, key=None):
+def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None, cloud=False, key=None,
+         lambdas=False):
     """Ветка вызовов, отдельное объявление или его облако в одной редакции. Без запуска."""
+    if lambdas and not cloud:
+        raise ValueError("Для приближения к лямбдам выберите облако")
     detail = path is not None
     if detail != (line is not None) or (detail and not revision):
         raise ValueError("Для уточнения нужны путь, строка и редакция")
@@ -399,7 +420,8 @@ def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None
         group = {p: sources[p] for p in files if files[p] == lang and (cloud or not detail or p == path)}
         if not group:
             continue
-        rows = inspect_language(lang, group, trace="--cloud" if cloud and lang == "kotlin" else trace)
+        mode = "--cloud" if cloud and lang == "kotlin" else trace
+        rows = inspect_language(lang, group, trace="--layers" if lambdas else mode)
         for p, row in rows.items():
             if row["status"] != "parsed":
                 incomplete.append(dict(path=p, status=row["status"]))
@@ -422,6 +444,8 @@ def zoom(manifest, symbol, *, language=None, path=None, line=None, revision=None
                     matches=[addr for addr, _ in roots[:12]], limited=len(roots) > 12)
     root, fn = roots[0]
     if cloud:
+        if lambdas:
+            result["lambdas"] = function_cloud(result, root, fn, by_name, files, layer="lambda_sites")
         return function_cloud(result, root, fn, by_name, files)
     if detail:
         return dict(result, status="located", function=root, parameters=fn["parameters"],
@@ -466,15 +490,19 @@ def main():
     parser.add_argument("--line", type=int)
     parser.add_argument("--revision")
     parser.add_argument("--cloud", action="store_true", help="Связи одного объявления внутри снимка")
+    parser.add_argument("--lambdas", action="store_true", help="Сверить карту и показать вызовы в лямбдах")
     parser.add_argument("--key", help="Ключ объявления из облака той же редакции")
     args = parser.parse_args()
+    if args.lambdas and not args.cloud:
+        parser.error("--lambdas требует --cloud")
     if args.branch and args.contract or not args.branch and (args.cloud or any(
             x is not None for x in (args.language, args.path, args.line, args.revision, args.key))):
         parser.error("Ветка требует --branch и разбирается отдельно от --contract")
     try:
         if args.branch:
             report = zoom(args.manifest, args.branch, language=args.language,
-                          path=args.path, line=args.line, revision=args.revision, cloud=args.cloud, key=args.key)
+                          path=args.path, line=args.line, revision=args.revision, cloud=args.cloud, key=args.key,
+                          lambdas=args.lambdas)
         else:
             report = inspect_project(args.manifest, args.contract)
     except (OSError, ValueError, RecursionError) as e:

@@ -132,14 +132,22 @@ def bindings_for(fn, owner):
     return bindings
 
 
-def locations(fn, detail, edits=None, bindings=None):
+def locations(fn, detail, edits=None, bindings=None, nested=None):
     """Имена вызовов и места решений. Не импортируем проект и не вычисляем аргументы."""
     result = []
-    stack = list(reversed(fn.body))
+    stack = [(node, 0, frozenset()) for node in reversed(fn.body)]
     intrinsics = set()
-    while stack and len(result) <= 64:
-        node = stack.pop()
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+    while stack and (len(result) <= 64 or nested is not None and len(nested) <= 64):
+        node, depth, shadowed = stack.pop()
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if isinstance(node, ast.Lambda):
+            # Выражения по умолчанию вычисляются вне тела лямбды.
+            if nested is not None and len(nested) <= 64:
+                args = node.args
+                local = {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs,
+                                         args.vararg, args.kwarg) if a is not None}
+                stack.append((node.body, depth + 1, shadowed | local))
             continue
         tag = None
         # Только в графе ремонта и только внутри проверки типа.
@@ -167,7 +175,7 @@ def locations(fn, detail, edits=None, bindings=None):
                     and arg.func.id == "map" and len(arg.args) == 2 and not arg.keywords
                     and all(isinstance(item, ast.Name) for item in arg.args)):
                 name = arg.args[0].id
-                if len(name) <= 96:
+                if len(name) <= 96 and not shadowed.intersection((name, "all", "map")):
                     intrinsics.update((node, arg))
                     tag = "call:" + base64.b64encode(name.encode()).decode()
         if isinstance(node, ast.Call) and node not in intrinsics:
@@ -179,6 +187,10 @@ def locations(fn, detail, edits=None, bindings=None):
                     owner = receiver_name(node.func.value, bindings)
                     direct = True
                     name = f"{owner}.{name}" if owner else None
+                if depth and ((isinstance(node.func, ast.Name) and name in shadowed)
+                              or (isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
+                                  and node.func.value.id in shadowed)):
+                    name = None
                 if name and len(name) <= 96:
                     tag = ("call:" if direct else "member:") + base64.b64encode(name.encode()).decode()
         elif detail:
@@ -190,9 +202,11 @@ def locations(fn, detail, edits=None, bindings=None):
                 tag = "raise"
             elif isinstance(node, ast.Return):
                 tag = "return"
-        if tag:
+        if tag and depth and len(nested) <= 64:
+            nested.append(f"{depth}:{node.lineno}:{tag}")
+        elif tag and not depth and len(result) <= 64:
             result.append(f"{node.lineno}:{tag}")
-        stack.extend(reversed(list(ast.iter_child_nodes(node))))
+        stack.extend((child, depth, shadowed) for child in reversed(list(ast.iter_child_nodes(node))))
     if edits:
         lines, tokens = edits
         start = fn.body[0]
@@ -223,7 +237,7 @@ def main():
             print("1\t0")
             continue
         edits = operators(source, tree) if sys.argv[1:] == ["--repair"] else None
-        graph = sys.argv[1:] in (["--graph"], ["--repair"])
+        graph = sys.argv[1:] in (["--graph"], ["--repair"], ["--layers"])
         owners = {fn: cls.name for cls in tree.body if isinstance(cls, ast.ClassDef)
                   for fn in cls.body if isinstance(fn, ast.FunctionDef)} if graph else {}
         module = set(tree.body)
@@ -242,8 +256,12 @@ def main():
             if sys.argv[1:] == ["--choices"]:
                 eligible = types in ("text,text,text", "text,text,boolean") and len(tree.body) == 1
                 fields.append(comparison_shape(fn, types == "text,text,boolean") if eligible else "-")
-            if sys.argv[1:] in (["--detail"], ["--trace"], ["--graph"], ["--repair"]):
+            if sys.argv[1:] in (["--detail"], ["--trace"], ["--graph"], ["--repair"], ["--layers"]):
                 fields.append(locations(fn, sys.argv[1] == "--detail", edits, bindings_for(fn, owner) if graph else None))
+            if sys.argv[1:] == ["--layers"]:
+                nested = []
+                fields.append(locations(fn, False, bindings=bindings_for(fn, owner), nested=nested))
+                fields.append(";".join(nested))
             print("\t".join(fields))
 
 

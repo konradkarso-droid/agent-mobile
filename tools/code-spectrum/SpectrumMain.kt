@@ -278,7 +278,8 @@ private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String
 }
 
 private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?,
-                      graph: Boolean, owner: KtClassOrObject?, fileNames: Set<String>?): String {
+                      graph: Boolean, owner: KtClassOrObject?, fileNames: Set<String>?,
+                      nested: MutableList<String>? = null): String {
     val result = mutableListOf<String>()
     val body = fn.bodyExpression ?: return ""
     val bindings = mutableMapOf<String, String>()
@@ -299,9 +300,23 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
     } else emptySet()
     val methods = owner?.declarations?.filterIsInstance<KtNamedFunction>()?.map { it.name }.orEmpty()
     body.accept(object : KtTreeVisitorVoid() {
+        // Обход с увеличением повторяет прямые связи. У лямбд собственный
+        // предел и номера мест, чтобы ни одна из прежних координат не сдвинулась.
+        private val scopes = mutableListOf<Set<String>>()
+
         override fun visitElement(element: com.intellij.psi.PsiElement) {
-            if (result.size > 64 || element is KtNamedFunction || element is KtClassOrObject ||
-                element is KtLambdaExpression) return
+            if (element is KtNamedFunction || element is KtClassOrObject) return
+            if (result.size > 64 && (nested == null || nested.size > 64)) return
+            if (element is KtLambdaExpression) {
+                if (nested == null || nested.size > 64) return
+                val names = element.valueParameters.mapNotNull { it.name }.toMutableSet()
+                if (!element.functionLiteral.hasParameterSpecification()) names.add("it")
+                element.bodyExpression?.statements?.filterIsInstance<KtProperty>()?.mapNotNullTo(names) { it.name }
+                scopes.add(names)
+                super.visitElement(element)
+                scopes.removeAt(scopes.lastIndex)
+                return
+            }
             // В правку идут узлы PSI. Тот же текст в строке или комментарии не подходит.
             if (repairText != null) {
                 val op: KtExpression? = when (element) {
@@ -327,6 +342,8 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
                     val target = when {
                         name == null -> null
                         !graph -> name
+                        parent == null && scopes.any { name in it } -> null
+                        scopes.isNotEmpty() && receiver is KtThisExpression -> null
                         parent == null -> if (owner != null && name in methods) "${owner.name}.$name" else name
                         parent !is KtDotQualifiedExpression -> null
                         receiver is KtThisExpression -> owner?.name?.let { "$it.$name" }
@@ -334,6 +351,7 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
                             val ref = receiver.getReferencedName()
                             val bound = bindings[receiver.text]
                             when {
+                                scopes.any { ref in it } -> null
                                 bound != null -> "$bound.$name"
                                 fileNames != null && ref !in shadowed && ref !in fileNames -> {
                                     qualified = true
@@ -361,8 +379,14 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
                 is KtLoopExpression -> "loop"
                 else -> null
             }
-            if (tag != null && (detail || ':' in tag || tag == "dynamic"))
-                result.add("${lines.at(element.textOffset)}:$tag")
+            if (tag != null && (detail || ':' in tag || tag == "dynamic")) {
+                val site = "${lines.at(element.textOffset)}:$tag"
+                if (scopes.isEmpty()) {
+                    if (result.size <= 64) result.add(site)
+                } else if (nested != null && nested.size <= 64) {
+                    nested.add("${scopes.size}:$site")
+                }
+            }
             super.visitElement(element)
         }
     })
@@ -382,7 +406,7 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
         val functions = if (errors == 0) PsiTreeUtil.findChildrenOfType(file, KtNamedFunction::class.java)
             .filter { it.name != null } else emptyList()
         val lines = Lines(text)
-        val cloud = trace == "--cloud"
+        val cloud = trace == "--cloud" || trace == "--layers"
         val graph = cloud || trace == "--graph" || trace == "--repair"
         val fileNames: Set<String>? = if (cloud) buildSet {
             file.importDirectives.mapNotNullTo(this) { it.aliasName }
@@ -412,7 +436,12 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
                 else -> ""
             }
             val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" }, graph, owner, fileNames)
-            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$labels$sites")
+            val layers = if (trace == "--layers") {
+                val nested = mutableListOf<String>()
+                val outer = locations(fn, lines, false, null, graph, owner, fileNames, nested)
+                "\t$outer\t" + nested.joinToString(";")
+            } else ""
+            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$labels$sites$layers")
         }
     }
 }
@@ -424,7 +453,7 @@ fun main(args: Array<String>) {
         }
     }
     val choices = args.contentEquals(arrayOf("--inventory", "--choices"))
-    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--graph", "--repair", "--cloud") }
+    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--graph", "--repair", "--cloud", "--layers") }
     if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices || trace != null) {
         val disposable = Disposer.newDisposable()
         try {
