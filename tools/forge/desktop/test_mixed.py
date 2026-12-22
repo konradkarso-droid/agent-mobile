@@ -360,6 +360,101 @@ class ProjectRepairTest(unittest.TestCase):
         self.both = [72, 288, 7]
         return [self.before, self.area, self.volume]
 
+    def pair_fixture(self):
+        import repair_project
+        self.connected()
+        (self.root / ".stand").mkdir()
+        (self.args[0].parent / "app.py").write_text(
+            "from amounts import area\ndef volume(a, b, c): return area(a, b) - c")
+        self.args[1].write_text('[["volume",[12,3,2],38],["volume",[24,4,3],99]]')
+        self.args[2].write_text('[["volume",[11,2,3],25]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        self.history = self.root / ".stand" / repair_project.PairHistory.FILE
+        self.singles = [[2, 3], [34, 93], [6, 9], [8, 18]]
+        self.success = [[38, 99], [38, 99], [25]]
+        self.cold = self.singles + self.success
+        self.warm = self.singles[:3] + self.success
+
+    def train(self):
+        out = self.root / "first"
+        out.mkdir()
+        report, _ = self.attempt(self.cold, "verified", out=out)
+        self.assertEqual((4, 0), (report["trials"], report["early_pairs"]))
+        keys = json.loads(self.history.read_text())
+        self.assertEqual(1, len(keys))
+        self.assertRegex(keys[0], "^[a-f0-9]{64}$")
+        self.assertEqual(0o600, self.history.stat().st_mode & 0o777)
+
+    def test_pair_priority_is_earned_and_rechecked_on_fresh_inputs(self):
+        self.pair_fixture()
+        self.train()
+        self.args[1].write_text('[["volume",[10,4,2],42],["volume",[15,2,3],33]]')
+        self.args[2].write_text('[["volume",[9,3,1],28]]')
+        report, run = self.attempt([[0, 4], [38, 27], [4, 10], [42, 33], [42, 33], [28]],
+                                   "verified", confirm=self.repair(*self.args)["plan"])
+        self.assertEqual((3, 1), (report["trials"], report["early_pairs"]))
+        self.assertEqual([2, 2, 2, 2, 2, 1], [len(c.args[2]["tests"]) for c in run.call_args_list])
+        self.assertIn("area(a, b) + c", run.call_args_list[3].args[2]["program"]["app.py"])
+        self.assertIn("a * b", run.call_args_list[3].args[2]["program"]["amounts.py"])
+
+    def test_pair_priority_needs_both_observations_and_has_no_extra_budget(self):
+        self.pair_fixture()
+        self.train()
+        old = self.history.read_bytes()
+        with patch("repair_project.TRIALS", 2):
+            report, _ = self.attempt(self.singles[:3], "limit")
+            self.assertEqual(2, report["trials"])
+        self.attempt(self.singles[:3] + [dict(status="failed")], "failed")
+        report, _ = self.attempt([[2, 3], [34, 3], [2, 9], [2, 3]], "no_progress")
+        self.assertEqual(0, report.get("pair_trials", 0))
+        self.assertEqual(old, self.history.read_bytes())
+        self.attempt(self.warm[:-1] + [[24]], "control_failed")
+        self.assertEqual([], json.loads(self.history.read_text()))
+
+    def test_lost_pair_plays_once_then_returns_initiative(self):
+        self.pair_fixture()
+        self.train()
+        # Новое требование a*b*c опровергает прежнюю пару a*b+c.
+        self.args[1].write_text('[["volume",[12,3,2],72],["volume",[24,4,3],288]]')
+        self.args[2].write_text('[["volume",[11,2,3],66]]')
+        previous = json.loads(self.history.read_text())
+        report, run = self.attempt(self.singles[:3] + [[38, 99], [8, 18], [72, 288], [72, 288], [66]],
+                                   "verified", confirm=self.repair(*self.args)["plan"])
+        self.assertEqual((5, 2, 1), (report["trials"], report["pair_trials"], report["early_pairs"]))
+        self.assertEqual(5, len({json.dumps(c.args[2]["program"]) for c in run.call_args_list[1:6]}))
+        self.assertFalse(set(previous).intersection(json.loads(self.history.read_text())))
+
+    def test_unpublished_or_unverified_pair_does_not_teach(self):
+        self.pair_fixture()
+        self.attempt(self.cold[:-1] + [[24]], "control_failed")
+        self.assertFalse(self.history.exists())
+        out = self.root / "occupied"
+        out.mkdir()
+        (out / "result.zip").write_bytes(b"old")
+        self.attempt(self.cold, "exists", out=out)
+        self.assertFalse(self.history.exists())
+        self.history.symlink_to(self.args[2])
+        report, _ = self.attempt(self.cold, "verified")
+        self.assertFalse(report["pair_history_available"])
+        self.assertTrue(self.history.is_symlink())
+        self.assertEqual(25, json.loads(self.args[2].read_text())[0][2])
+
+    def test_pair_never_crosses_project_or_changed_function(self):
+        self.pair_fixture()
+        self.train()
+        other = self.root / "other"
+        shutil.copytree(self.args[0].parent, other)
+        manifest = self.args[0]
+        self.args = (other / manifest.name, *self.args[1:])
+        self.attempt([], "stale")
+        report, _ = self.attempt(self.cold, "verified", confirm=self.repair(*self.args)["plan"], out=self.sample)
+        self.assertEqual(0, report["early_pairs"])
+        self.args = (manifest, *self.args[1:])
+        src = manifest.parent / "amounts.py"
+        src.write_text(src.read_text() + "\n")
+        report, _ = self.attempt(self.cold, "verified", confirm=self.repair(*self.args)["plan"])
+        self.assertEqual(0, report["early_pairs"])
+
     def test_only_shared_effects_rank_pairs_and_only_until_next_copy(self):
         import repair_project as repair
         routes = [{"a": 0, "b": 1, "c": 2}, {"a": 0, "b": 1}, {"c": 0}]

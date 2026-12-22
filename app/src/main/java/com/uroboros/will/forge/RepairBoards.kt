@@ -29,11 +29,15 @@ internal object RepairBoards {
 
     /** Две одиночные правки одной цепочки. Номера относятся только к открытым
      * входам. Успех на всех входах ещё не доказывает правильность одной правки. */
-    data class Joint(val firstFailed: Int?, val secondFailed: Int?, val compensated: Int?, val evaluations: Int)
+    data class Joint(val firstFailed: Int?, val secondFailed: Int?, val compensated: Int?,
+                     val evaluations: Int, val preferred: Boolean = false) {
+        val bothRefuted get() = firstFailed != null && secondFailed != null
+    }
 
     fun <T : Any> linked(
         rows: List<Pair<T, T>>, original: List<(T) -> T?>, planned: List<(T) -> T>,
         first: Int, second: Int, explicit: Boolean,
+        witnesses: Pair<Int, Int>? = null, preferSeparate: Boolean = false,
     ): Joint {
         require(first in original.indices && second in original.indices && first < second)
         require(original.size == planned.size)
@@ -60,11 +64,16 @@ internal object RepairBoards {
             return value != rows[i].second
         }
 
-        // А держит ход до первого опровержения. Б начинает с этого же
-        // примера. Каждая доска должна получить собственный результат.
-        val a = failed.firstOrNull { wrong(it, first) }
-        val b = if (a != null && wrong(a, second)) a
-                else failed.firstOrNull { it != a && wrong(it, second) }
+        // После замены первой части уязвимой остаётся вторая и наоборот.
+        // Номера берём из текущей задачи. Опыт выбирает лишь порядок проб.
+        val distinct = witnesses?.takeIf { (x, y) -> x != y && x in failed && y in failed }
+        val preferred = preferSeparate && distinct != null
+        fun refute(step: Int, start: Int?): Int? {
+            if (start != null && wrong(start, step)) return start
+            return failed.firstOrNull { it != start && wrong(it, step) }
+        }
+        val a = refute(first, distinct?.second.takeIf { preferred })
+        val b = refute(second, if (preferred) distinct?.first else a)
 
         // На верных ответах проверяем, не скрывают ли две ошибки друг друга.
         // Для явного плана сохраняем первое такое место даже при двух отказах.
@@ -87,7 +96,7 @@ internal object RepairBoards {
         require(explicit || (failed.isNotEmpty() && left != null && right != null)) {
             "Примеры не подтверждают необходимость обеих правок. Уточните порядок действий или добавьте пример."
         }
-        return Joint(left?.plus(1), right?.plus(1), compensation, evaluations)
+        return Joint(left?.plus(1), right?.plus(1), compensation, evaluations, preferred)
     }
 
     /** null означает, что применим прежний поиск одной замены. Вход first

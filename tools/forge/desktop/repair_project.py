@@ -2,6 +2,7 @@
 
 import argparse
 import difflib
+import fcntl
 import hashlib
 import io
 from itertools import combinations
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import uuid
 import zipfile
 
 import integer_ops
@@ -61,7 +63,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = hashlib.sha256(json.dumps(["F33-v4", revision, public, control]).encode()).hexdigest()
+    digest = fingerprint(["F33-v5", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 
@@ -179,12 +181,97 @@ def candidates(functions, paths, failed, used):
                                 old=site["op"], new=new)
 
 
+def fingerprint(fields):
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+class PairHistory:
+    """Подсказки порядка для F33. Никаких исходников, путей или примеров в журнале.
+    Повреждение памяти отключает ускорение. Подсказка не заменяет проверку в Sandbox.
+    """
+
+    FILE = "forge-pairs-v1.json"
+    LIMIT = 24  # Объявленный предел, как у истории проб на телефоне.
+
+    def __init__(self, stand, manifest, project_name, language):
+        self.home = stand / ".stand"
+        self.scope = fingerprint(["pair-1", str(manifest.resolve()), project_name, language])
+        self.known = []
+        self.learn = []
+        self.forget = set()
+        self.early = 0
+        self.available = False
+        try:
+            if self.home.resolve().is_relative_to(manifest.parent.resolve()):
+                return
+            fd = self.directory()
+            try:
+                self.known = self.load(fd)
+                self.available = True
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, RecursionError, RuntimeError):
+            pass
+
+    def directory(self):
+        return os.open(self.home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+    def load(self, fd):
+        try:
+            raw = project.read_file(fd, self.FILE, 8192)
+        except FileNotFoundError:
+            return []
+        rows = json.loads(raw)
+        if (type(rows) is not list or len(rows) > self.LIMIT or
+                not all(isinstance(row, str) and re.fullmatch("[a-f0-9]{64}", row) for row in rows)):
+            raise ValueError("Повреждена история пар")
+        return rows
+
+    def key(self, group, sources):
+        # Изменение любой из двух частей гасит подсказку. Соседний файл
+        # может измениться, поэтому без новых одиночных проб подсказка молчит.
+        return fingerprint([self.scope, sorted(
+            (key, edit["function"], edit["old"], edit["new"], hashlib.sha256(sources[key[0]]).hexdigest())
+            for key, edit in group)])
+
+    def save(self, verified, guard):
+        if not self.available:
+            return "unavailable"
+        add = self.learn if verified else []
+        if not add and not self.forget:
+            return "unchanged"
+        try:
+            fd = self.directory()
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                recent = self.load(fd)
+                rows = list(dict.fromkeys(add + [k for k in recent if k not in self.forget]))[:self.LIMIT]
+                if rows == recent:
+                    return "unchanged"
+                guard()
+                tmp = "." + uuid.uuid4().hex
+                run_order.publish(fd, tmp, json.dumps(rows).encode())
+                try:
+                    os.replace(tmp, self.FILE, src_dir_fd=fd, dst_dir_fd=fd)
+                except OSError:
+                    os.unlink(tmp, dir_fd=fd)
+                    raise
+                return "updated"
+            finally:
+                os.close(fd)
+        except (OSError, ValueError, RecursionError, RuntimeError, Stop):
+            return "unavailable"
+
+
 class RepairBoards:
     """Наблюдения относятся только к текущей копии. После любой принятой
     правки обе доски начинают заново с оставшихся расхождений.
     """
 
-    def __init__(self, routes, failed, baseline):
+    def __init__(self, routes, failed, baseline, history=None, sources=None):
+        self.history = history
+        self.sources = sources
+        self.early_key = None
         self.routes = routes
         self.failed = failed
         self.baseline = baseline
@@ -200,15 +287,32 @@ class RepairBoards:
             self.singles.append((move, affected))
 
     def moves(self, functions, used):
-        # А сохраняет прежний порядок. При первом улучшении перебор прекращается.
+        # Сохраняем порядок одиночных проб А. Как только два проверенных
+        # варианта повлияли на одну ошибку, Б может узнать прежнюю пару.
+        early = None
         for move in candidates(functions, self.routes, self.failed, used):
+            count = len(self.singles)
             yield (move,), None
-        # Б использует остаток бюджета. Из не более чем TRIALS наблюдений
-        # раньше проверяем пары с большим числом общих контрпримеров.
+            if (not self.history or not self.history.known or early is not None
+                    or len(self.singles) == count):
+                continue
+            b, right = self.singles[-1]
+            for a, left in self.singles[:-1]:
+                common = left & right
+                if not common or a[1]["function"] == b[1]["function"]:
+                    continue
+                key = self.history.key((a, b), self.sources)
+                if key in self.history.known and key not in self.history.forget:
+                    # Одна ранняя проба на снимок, в пределах общего лимита.
+                    self.early_key = key
+                    early = a, b
+                    yield early, common
+                    break
+
         pairs = []
         for (a, left), (b, right) in combinations(self.singles, 2):
             common = left & right
-            if common and a[1]["function"] != b[1]["function"]:
+            if common and (a, b) != early and a[1]["function"] != b[1]["function"]:
                 pairs.append(((a, b), common))
         yield from sorted(pairs, key=lambda pair: -len(pair[1]))
 
@@ -282,6 +386,9 @@ def archive(name, files, original, sources, public, report):
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
+    if report.get("early_pairs"):
+        note.append(f'По опыту доска Б получила ход раньше. Таких проб — {report["early_pairs"]}. '
+                    'Одиночные правки и общий пример проверены заново.')
     if report["pair_trials"]:
         note.append(f'Доска Б проверяла пары правок. Число проб — {report["pair_trials"]}.')
     prev_pair = None
@@ -363,6 +470,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         boundary = mixed.checked_boundary(stand)
         if boundary is None:
             raise Stop("blocked")
+        history = PairHistory(stand, manifest, name, language)
         changes, used = [], set()
         current = original
         failed, baseline = check(original, public)
@@ -372,7 +480,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         guard()
         report["focus"] = focus(language, original, functions, routes, failed)
         while failed:
-            boards = RepairBoards(routes, failed, baseline)
+            boards = RepairBoards(routes, failed, baseline, history, current)
             for group, common in boards.moves(functions, used):
                 attempt = None
                 if common is None:
@@ -383,13 +491,20 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 if report["trials"] >= TRIALS:
                     raise Stop("limit")
                 report["trials"] += 1
+                pair_key = None
                 if common is not None:
                     report["pair_trials"] += 1
+                    pair_key = history.key(group, current)
+                    if pair_key == boards.early_key:
+                        history.early += 1
                 proposal = edited(original, changes + [item for _, item in group])
                 outcome = check(proposal, public, trial=True)
                 if outcome is None:
                     continue
                 remaining, values = outcome
+                if pair_key and pair_key in history.known and (
+                        remaining - failed or (failed - remaining).isdisjoint(common)):
+                    history.forget.add(pair_key)
                 if remaining - failed:
                     if attempt is not None:
                         rejected.remember(attempt, current, remaining - failed)
@@ -405,16 +520,17 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     if fixed.isdisjoint(common):
                         continue
                     shared = min(fixed & common)
+                    history.learn.append(pair_key)
                 for key, candidate in group:
-                    name = candidate["function"]
+                    function = candidate["function"]
                     if common is None:
-                        possible = [i for i in sorted(fixed) if name in routes[i]]
+                        possible = [i for i in sorted(fixed) if function in routes[i]]
                         if not possible:
                             raise Stop("unexplained")
-                        i = max(possible, key=lambda i: routes[i][name])
+                        i = max(possible, key=lambda i: routes[i][function])
                     else:
                         i = shared
-                    change = dict(candidate, fixed=numbers(fixed), chain=witness(functions, routes[i], name))
+                    change = dict(candidate, fixed=numbers(fixed), chain=witness(functions, routes[i], function))
                     if common is not None:
                         change.update(pair=report["trials"], witness=i+1)
                     changes.append(change)
@@ -427,7 +543,11 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             raise Stop("unstable")
         # Закрытый набор не участвует в подборе. После отказа не ищем другой вариант.
         if check(current, control)[0]:
+            # Выбор закрыт. В память не попадает ни вход, ни ожидаемое значение.
+            history.forget.update(set(history.learn).intersection(history.known))
             raise Stop("control_failed")
+        report["early_pairs"] = history.early
+        report["pair_history_available"] = history.available
         report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
         data = archive(name, files, original, current, public, report)
         guard()
@@ -438,11 +558,16 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             run_order.publish(fd, "result.zip", data)
         finally:
             os.close(fd)
+        if history.learn or history.forget:
+            history.save(verified=True, guard=guard)
         return report
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
         if report["pair_trials"]:
             result["pair_trials"] = report["pair_trials"]
+            result["early_pairs"] = history.early
+            if history.forget and str(stop) in ("control_failed", "no_progress", "limit"):
+                history.save(verified=False, guard=guard)
         return result
     except FileExistsError:
         return dict(status="exists")

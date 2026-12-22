@@ -107,6 +107,7 @@ object ForgeRun {
         fileRepair: Boolean = false,
         preferLocal: Boolean = false,
         fragments: List<ForgeFragment> = emptyList(),
+        preferSeparate: Boolean = false,
         compileModule: (suspend (String, List<String>) -> String?)? = null,
     ): ForgeReport {
         require((task == null) == (author == null))
@@ -148,7 +149,7 @@ object ForgeRun {
             val search = ExampleSearch.from(spec, repair = true, fragments = fragments)
             val split = StagePlan.from(spec, search) ?: return finish(Stop.SAMPLES, FileRepair.FORM)
             try {
-                split.repair(initialDraft, spec)
+                split.repair(initialDraft, spec, preferSeparate = preferSeparate)
             } catch (e: IllegalArgumentException) {
                 return finish(Stop.SAMPLES, e.message)
             }

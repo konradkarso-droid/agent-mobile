@@ -785,6 +785,70 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(ForgeArchive.history(folder.root).single { it.isFileRepair }.canExport())
     }
 
+    @Test fun sharedRefutationCanGuideSeparateNewExamples() = runBlocking {
+        val goal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
+            "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат."
+        val first = "$goal Примеры: 5 → 26, 0 → 8. Контроль: 3 → 18"
+        val old = input(first).stages!!.code.replace("0, 10", "0, 8").replace("4, 20", "5, 12")
+        val request = input(first, code = old)
+        val boards = request.stageRepair!!.boards!!
+        assertEquals(1, boards.firstFailed)
+        assertEquals(1, boards.secondFailed)
+        assertNull(wiring.runArchived(folder.root, request, { true }) {}.stop)
+        val history = ForgeArchive.ProbeHistory()
+        history.refresh(folder.root) { true }
+        val text = "$goal Примеры: -2 → 8, 8 → 26. Контроль: 2 → 14"
+        val next = ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, old, text, null, ::asset, emptyList(), history.order)
+        val fresh = next.stageRepair!!.boards!!
+        assertTrue(fresh.preferred)
+        assertEquals(1, fresh.firstFailed)
+        assertEquals(2, fresh.secondFailed)
+    }
+
+    @Test fun pairedHistoryOnlyChoosesFreshWitnessesAfterSuccessfulControl() = runBlocking {
+        val goal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
+            "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат."
+        val request = "$goal Примеры: 0 → 8, 5 → 26. Контроль: 3 → 18"
+        val correct = input(request).stages!!.code
+        val old = correct.replace("0, 10", "0, 8").replace("4, 20", "5, 20")
+        val history = ForgeArchive.ProbeHistory()
+        fun read(text: String, source: String = old) = ForgeAdmission.read(
+            ForgeAdmission.REPAIR_ORDER, source, text, null, ::asset, emptyList(), history.order)
+        val first = read(request)
+        val patch = first.stageRepair!!
+        assertEquals(listOf(2, 1), patch.changes.map { it.example })
+        assertTrue(patch.boards!!.bothRefuted)
+        assertFalse(patch.boards!!.preferred)
+        val bad = read(request.replace("3 → 18", "3 → 19"))
+        assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, bad, { true }) {}.stop)
+        history.refresh(folder.root) { true }
+        assertFalse(history.order.bothRefuted(patch.pairScope))
+        assertNull(wiring.runArchived(folder.root, first, { true }) {}.stop)
+        history.refresh(folder.root) { false }
+        assertFalse(history.order.bothRefuted(patch.pairScope))
+        history.refresh(folder.root) { true }
+        assertTrue(history.order.bothRefuted(patch.pairScope))
+        val next = "$goal Примеры: 8 → 26, -2 → 8. Контроль: 2 → 14"
+        val cold = input(next, code = old).stageRepair!!
+        val warm = read(next)
+        val replay = warm.stageRepair!!
+        assertTrue(replay.boards!!.preferred)
+        assertTrue(replay.boards!!.evaluations < cold.boards!!.evaluations)
+        assertEquals(2, replay.boards!!.firstFailed)
+        assertEquals(1, replay.boards!!.secondFailed)
+        assertEquals(cold.fixed, replay.fixed)
+        assertFalse(read(next, old.replace("0, 8", "0, 7")).stageRepair!!.boards!!.preferred)
+        val result = wiring.runArchived(folder.root, warm, { true }) {}
+        assertNull(result.stop)
+        assertEquals(correct, result.draft)
+        assertEquals(1, result.controlMatches)
+        assertEquals(2, ForgeArchive.history(folder.root).count { it.canExport() })
+        val probes = folder.root.walk().filter { it.name == "report.json" }
+            .mapNotNull { JSONObject(it.readText()).optJSONObject("pairProbe") }.toList()
+        assertEquals(2, probes.size)
+        assertTrue(probes.all { it.keys().asSequence().toSet() == setOf("run", "scope", "bothRefuted") })
+    }
+
     @Test fun twoIndependentErrorsOneCopyAndReplayBothChanges() = runBlocking {
         val request = repairRequest()
         val correct = input(request).stages!!.code.replace("\n", "\r\n") + "\r\n"
