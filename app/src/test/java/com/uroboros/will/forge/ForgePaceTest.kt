@@ -120,4 +120,56 @@ class ForgePaceTest {
         assertTrue(pace().estimate().line.contains("7 с → 2 с"))
         assertFalse(pace("other").estimate().line.contains("Медианная ошибка"))
     }
+
+    @Test fun refusalsAndOldSuccessOnlyDataDoNotBiasOdds() {
+        repeat(3) { example() }
+        val old = JSONArray(data)
+        for (i in 0 until old.length()) old.getJSONObject(i).remove("success")
+        data = old.toString()
+        assertNull(pace().estimate().rate)
+        assertEquals(20000L, pace().estimate().millis)
+        val before = data
+        for (stop in listOf(ForgeRun.Stop.COMPILER, ForgeRun.Stop.GATES, ForgeRun.Stop.COOLING,
+            ForgeRun.Stop.NO_DIAGNOSTICS, null)) {
+            val run = pace()
+            now += 900
+            run.finish(false, stop = stop)
+        }
+        assertEquals(before, data)
+        example()
+        repeat(2) {
+            val run = pace()
+            now += 100000
+            run.finish(false, stop = ForgeRun.Stop.SAMPLES)
+        }
+        val estimate = pace().estimate()
+        assertEquals(1, estimate.successes)
+        assertEquals(3, estimate.trials)
+        assertEquals(1.0 / 3, estimate.rate!!, 0.00001)
+        assertEquals(20000L, estimate.millis)
+        assertNull(pace("other").estimate().rate)
+        model = "B"
+        assertNull(pace().estimate().rate)
+    }
+
+    @Test fun twoBoundedWindowsKeepTimingSeparateFromFailures() {
+        repeat(35) { example() }
+        repeat(50) {
+            val run = pace()
+            now += 1000
+            run.finish(false, stop = ForgeRun.Stop.LIMIT)
+        }
+        assertEquals(64, JSONArray(data).length())
+        val estimate = pace().estimate()
+        assertEquals(32, estimate.trials)
+        assertEquals(0, estimate.successes)
+        assertEquals(20000L, estimate.millis)
+        level = 32
+        assertEquals(true, pace().estimate().reserveRisk)
+        level = null
+        assertNull(pace().estimate().reserveRisk)
+        repeat(33) { example() }
+        assertEquals(32, JSONArray(data).length())
+        assertEquals(32, pace().estimate().successes)
+    }
 }

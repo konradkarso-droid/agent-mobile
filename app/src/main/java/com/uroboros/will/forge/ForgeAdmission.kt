@@ -24,7 +24,14 @@ internal object ForgeAdmission {
     data class Dependency(val path: String, val text: String)
 
     /** Оценка до подтверждения. Не задаёт ни состав заказа, ни допуск. */
-    data class Estimate(val line: String, val millis: Long?, val model: String?, val kind: String)
+    data class Estimate(
+        val line: String, val millis: Long?, val model: String?, val kind: String,
+        val reserveRisk: Boolean? = null, val successes: Int = 0, val trials: Int = 0,
+    ) {
+        // Тот же минимальный объём опыта, что и у оценки времени.
+        val rate get() = if (trials >= MIN) successes.toDouble() / trials else null
+        companion object { const val MIN = 3 }
+    }
 
     data class Input(
         val intake: ForgeIntake.Record,

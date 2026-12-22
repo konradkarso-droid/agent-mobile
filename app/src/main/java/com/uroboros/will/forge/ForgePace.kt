@@ -10,7 +10,7 @@ import org.json.JSONObject
  * на сборку с нуля. Оставшееся время берём от той же точки в прошлых
  * прогонах, поэтому время генерации не умножается на число файлов.
  *
- * Сохраняются только вид работы, размер модуля, отпечаток загрузки, этапы,
+ * Сохраняются только вид работы, размер модуля, отпечаток загрузки, исход, этапы,
  * длительности и расход в процентных пунктах. Другие приложения тоже
  * расходуют заряд. Это ориентир по телефону целиком, не допуск сторожа.
  */
@@ -27,7 +27,7 @@ internal class ForgePace(
     // Для медианы берём три близких по уже затраченному времени прогона.
     private companion object {
         const val WINDOW = 32
-        const val MIN = 3
+        const val MIN = ForgeAdmission.Estimate.MIN
     }
 
     private val history = try { JSONArray(read()) } catch (_: Exception) { null }
@@ -41,6 +41,7 @@ internal class ForgePace(
     private var unplugged = true
     private var lastCharge = 100
     private var initial: Long? = null
+    private var reserveRisk: Boolean? = null
     var line = ""
         private set
 
@@ -54,7 +55,18 @@ internal class ForgePace(
             val medians = errors.chunked(MIN).map { time(it.sorted()[MIN / 2]) }
             "\nМедианная ошибка двух последних троек прогнозов · ${medians.first()} → ${medians.last()}"
         }
-        return ForgeAdmission.Estimate(line + trend, initial, identity, kind)
+        // До появления учёта отказов оставались одни успехи.
+        // Эти старые измерения пригодны только для оценки времени.
+        val outcomes = if (!valid) emptyList() else history?.let { rows ->
+            (maxOf(0, rows.length() - WINDOW) until rows.length()).mapNotNull { i ->
+                val row = rows.optJSONObject(i) ?: return@mapNotNull null
+                if (row.optString("kind") == kind && row.optString("model") == identity)
+                    row.opt("success") as? Boolean else null
+            }
+        }.orEmpty()
+        val count = outcomes.count { it }
+        val record = if (outcomes.isEmpty()) "" else " · успешных прогонов $count/${outcomes.size}"
+        return ForgeAdmission.Estimate(line + record + trend, initial, identity, kind, reserveRisk, count, outcomes.size)
     }
 
     /** Ожидание допуска в длительность не входит. Разряд во время паузы
@@ -91,7 +103,7 @@ internal class ForgePace(
 
     private fun examples(): List<Example> {
         val rows = history ?: return emptyList()
-        return (maxOf(0, rows.length() - WINDOW) until rows.length()).mapNotNull { i ->
+        return (0 until rows.length()).mapNotNull { i ->
             val item = rows.optJSONObject(i) ?: return@mapNotNull null
             if (item.optString("kind") != kind || item.optString("model") != identity) return@mapNotNull null
             val point = item.optJSONObject("points")?.optJSONObject(path) ?: return@mapNotNull null
@@ -129,6 +141,8 @@ internal class ForgePace(
                 val remaining = nearest.map { it.left }.sorted()[MIN / 2]
                 if (step.isEmpty()) initial = remaining
                 val costs = past.mapNotNull { it.cost }
+                if (step.isEmpty() && level != null && costs.size >= MIN && costs.any { it > 0 })
+                    reserveRisk = level - costs.max() <= reserve
                 val risk = when {
                     level == null -> "нет непрерывного замера на батарее"
                     costs.size < MIN || costs.all { it == 0 } -> "расход заряда пока неизвестен"
@@ -141,28 +155,47 @@ internal class ForgePace(
         }
     }
 
-    fun finish(success: Boolean, plan: ForgeAdmission.Estimate? = null): String {
+    fun finish(success: Boolean, plan: ForgeAdmission.Estimate? = null, stop: ForgeRun.Stop? = null): String {
         val duration = elapsed()
         val end = charge()
         val fact = if (valid) "Затрачено ${time(duration)} без ожидания допуска" else "Замер несопоставим"
-        if (!success || !valid || duration <= 0L) return "$fact · в опыт не вошло"
+        if (!valid || duration <= 0L) return "$fact · в опыт не вошло"
+        val rows = history ?: return "$fact · история не прочиталась"
+        val row = JSONObject().put("kind", kind).put("model", identity).put("success", success)
+        if (!success) {
+            // Отказ среды, нехватка допуска и отмена ничего не говорят о решении.
+            if (stop !in setOf(ForgeRun.Stop.SAMPLES, ForgeRun.Stop.GENERATION,
+                    ForgeRun.Stop.LIMIT, ForgeRun.Stop.REPAIR_STOPPED)) return "$fact · в опыт не вошло"
+            return store(rows, row, "$fact · учтён только неуспех прогона")
+        }
         val expected = plan?.takeIf { it.kind == kind && it.model == identity }?.millis?.takeIf { it > 0 }
         val forecast = expected?.let {
             " · по плану ${time(it)} · ошибка ${time(abs(it - duration))}"
         }.orEmpty()
-        val rows = history ?: return "$fact · история не прочиталась"
         for (key in points.keys()) {
             val point = points.getJSONObject(key)
             val level = point.remove("level") as? Int
             if (end != null && level != null) point.put("cost", level - end)
         }
-        while (rows.length() >= WINDOW) rows.remove(0)
-        rows.put(JSONObject().put("kind", kind).put("model", identity).put("ms", duration).put("points", points).put("planned", expected))
+        return store(rows, row.put("ms", duration).put("points", points).put("planned", expected), fact + forecast)
+    }
+
+    // Два окна в одной записи. Отказы не вытесняют последние успешные
+    // измерения времени. Для доли успехов берутся последние WINDOW исходов.
+    private fun store(rows: JSONArray, row: JSONObject, result: String): String {
+        rows.put(row)
+        var successes = 0
+        val cutoff = rows.length() - WINDOW
+        for (i in rows.length() - 1 downTo 0) {
+            val timed = rows.optJSONObject(i)?.has("ms") == true
+            if (timed) successes++
+            if (i < cutoff && (!timed || successes > WINDOW)) rows.remove(i)
+        }
         return try {
             save(rows.toString())
-            fact + forecast
+            result
         } catch (_: Exception) {
-            "$fact$forecast · замер не сохранён"
+            "Замер не сохранён"
         }
     }
 }

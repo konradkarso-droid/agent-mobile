@@ -9,6 +9,9 @@ import com.uroboros.will.StepTest
 import com.uroboros.will.ToteEngine
 import com.uroboros.will.ToteResult
 import com.uroboros.will.forge.ForgeAdmission
+import com.uroboros.will.forge.ForgeChoice
+import com.uroboros.will.forge.Counterexamples
+import com.uroboros.will.forge.LinkedChange
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.ForgeFragment
@@ -72,14 +75,16 @@ internal class ForgeTask(
             Phase.IDLE -> "Сборка не началась."
             Phase.RUNNING -> if (thermal == Thermal.WAITING) "Жду, пока телефон остынет."
                 else listOfNotNull("Работаю над задачей в Кузнице.", report?.pace).joinToString("\n")
-            Phase.STOPPED -> "${nextStep()} Подробности на экране Кузницы."
+            Phase.STOPPED -> listOfNotNull("${nextStep()} Подробности на экране Кузницы.",
+                report?.pace?.takeIf { report.stop != null }).joinToString("\n")
             Phase.FINISHED -> {
                 val checked = report?.takeIf { it.compiled && it.draftTested && it.stop == null &&
                     it.exampleCount > 0 && it.exampleMatches == it.exampleCount &&
                     it.controlCount > 0 && it.controlMatches == it.controlCount }
                 val counts = checked?.let { "Результат совпал с примерами (${it.exampleMatches}/${it.exampleCount}) " +
                     "и отдельной проверкой (${it.controlMatches}/${it.controlCount}). " }.orEmpty()
-                "Код собран. ${counts}Код не запускал. Результат в архиве Кузницы."
+                listOfNotNull("Код собран. ${counts}Код не запускал. Результат в архиве Кузницы.",
+                    report?.pace).joinToString("\n")
             }
         }
     }
@@ -97,6 +102,51 @@ internal class ForgeTask(
             history?.forDocument(document) else history
         val input = ForgeAdmission.read(id, selected, task, graph, asset, fragments(), order, question)
         return input.withEstimate(estimate?.invoke(input))
+    }
+
+    /** Сравнение на IO, без открытия графа и частных файлов. Явный
+     * заказ идёт сразу в prepare. Здесь нет согласия и нет запуска. */
+    fun assess(text: String, choices: List<String>): ForgeChoice.Report {
+        val notes = mutableMapOf<String, String>()
+        fun paused() = ForgeChoice.Report(null, "Сравнение приостановлено по условиям устройства.", emptyMap())
+        fun ready() = safeToWork() && watchdog.zone.value == SafetyZone.COMFORT && job?.isCompleted != false
+        if (!ready()) return paused()
+        val inputs = mutableMapOf<String, String>()
+        val candidates = choices.distinct().mapNotNull { id ->
+            if (!ready()) return paused()
+            when (id) {
+                ForgeAdmission.TASK_ORDER, ForgeAdmission.FILE_ORDER, ForgeAdmission.REPAIR_ORDER -> return@mapNotNull null
+                LinkedChange.ORDER -> {
+                    notes[id] = "Для оценки нужен граф проекта"
+                    return@mapNotNull null
+                }
+            }
+            try {
+                val input = ForgeAdmission.read(id) { name -> inputs.getOrPut(name) { asset(name) } }
+                val time = estimate?.invoke(input)
+                val local = ForgeRun.LocalOrder.from(id) != null
+                if (time == null || time.model.isNullOrBlank()) {
+                    notes[id] = "Прогноз недоступен"
+                    return@mapNotNull null
+                }
+                if (!local && input.dependencies.isEmpty() && time.model == "no-model") {
+                    notes[id] = "Для ремонта может потребоваться модель"
+                    return@mapNotNull null
+                }
+                val names = (input.dependencies.map { it.path } + input.source).map {
+                    it.substringAfterLast('/').removeSuffix(".kt").lowercase()
+                }.toSet()
+                ForgeChoice.Candidate(id, names, local || id == Counterexamples.ORDER, time)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notes[id] = "Не удалось проверить постановку"
+                null
+            }
+        }
+        if (!ready()) return paused()
+        val report = ForgeChoice.assess(text, candidates)
+        return report.copy(details = report.details + notes)
     }
 
     private fun refuse(reason: String): Boolean {
