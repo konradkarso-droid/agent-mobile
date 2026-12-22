@@ -79,13 +79,21 @@ internal class StagePlan private constructor(
     data class Change(val helper: String, val example: Int, val diff: String)
 
     class Repair(val plan: StagePlan, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
-                 val pairScope: String? = null) {
+                 val pairScope: String? = null, val pairShape: String? = null,
+                 val advice: ProbeOrder.Advice = ProbeOrder.Advice.NONE) {
         val compensated get() = boards?.compensated
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
             for (change in changes) append("Расхождение в ${change.helper} на примере №${change.example}. ")
             boards?.let {
-                if (it.preferred) append("По опыту доски начали с разных примеров. ")
+                when {
+                    it.preferred && advice == ProbeOrder.Advice.SHAPE ->
+                        append("По сходству операций в этом файле доски начали с разных примеров. ")
+                    it.preferred -> append("По опыту доски начали с разных примеров. ")
+                    advice == ProbeOrder.Advice.CONFLICT -> append("Прошлые проверки расходятся. Сохранил обычный порядок. ")
+                    advice == ProbeOrder.Advice.REFUTED -> append("Раньше обе ошибки не подтвердились. Сохранил обычный порядок. ")
+                    advice != ProbeOrder.Advice.NONE -> append("Нет двух разных ошибочных входов для подсказки. ")
+                }
                 append("Доски А и Б проверили одиночные замены за ${it.evaluations} шагов. ")
                 if (it.firstFailed != null && it.secondFailed != null) {
                     append("А не прошла пример №${it.firstFailed}, Б — №${it.secondFailed}. ")
@@ -252,13 +260,15 @@ internal class StagePlan private constructor(
         }
         val copy = fixed.joinToString(newline) + source.substring(body.length)
         if (changes.size != 2) return Repair(this, copy, changes)
-        // У отдельного файла нет идентификатора проекта. Не переносим опыт
-        // по похожим именам или форме выражения на другую пару текстов.
-        val scope = revision?.let {
+        val context = revision?.let { rev -> order.document?.let { "$rev/$it" } }
+        val scope = (context ?: revision)?.let {
             ForgeIntake.checklistRef("pair-1/$it/" + ForgeIntake.checklistRef(source) + "/" + ForgeIntake.checklistRef(copy))
         }
-        val boards = jointCheck(lines, changed, spec, changes, preferSeparate || order.bothRefuted(scope))
-        return Repair(this, copy, changes, boards, scope)
+        val shape = context?.let { CodePrototype.pairShape(it, lines, fixed) }
+        val advice = order.advice(scope, shape)
+        val prefer = preferSeparate || advice == ProbeOrder.Advice.EXACT || advice == ProbeOrder.Advice.SHAPE
+        val boards = jointCheck(lines, changed, spec, changes, prefer)
+        return Repair(this, copy, changes, boards, scope, shape, advice)
     }
 
     companion object {

@@ -805,6 +805,113 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertEquals(2, fresh.secondFailed)
     }
 
+    @Test fun transferUsesNewExamplesInTheSameDocumentOnly() = runBlocking {
+        val goal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
+            "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат."
+        val first = "$goal Примеры: 0 → 8, 5 → 26. Контроль: 3 → 18"
+        val next = "$goal Примеры: 8 → 26, -2 → 8. Контроль: 2 → 14"
+        val correct = input(first).stages!!.code
+        val document = "content://local/folder/selected.kt"
+        fun old(limit: Int) = correct.replace("0, 10", "0, $limit").replace("4, 20", "5, 20")
+        val history = ForgeArchive.ProbeHistory()
+        fun read(task: String, limit: Int, uri: String = document) = ForgeAdmission.read(
+            ForgeAdmission.REPAIR_ORDER, old(limit), task, null, ::asset, emptyList(), history.order.forDocument(uri))
+        val prior = read(first, 8)
+        val before = read(next, 7).stageRepair!!
+        assertFalse(before.boards!!.preferred)
+        assertNull(wiring.runArchived(folder.root, prior, { true }) {}.stop)
+        history.refresh(folder.root) { true }
+        val again = read(next, 8).stageRepair!!
+        assertEquals(ProbeOrder.Advice.EXACT, again.advice)
+        val request = read(next, 7)
+        val transfer = request.stageRepair!!
+        assertNotEquals(again.pairScope, transfer.pairScope)
+        assertEquals(ProbeOrder.Advice.SHAPE, transfer.advice)
+        assertTrue("По сходству операций" in transfer.diagnosis())
+        assertEquals(2, transfer.boards!!.firstFailed)
+        assertEquals(1, transfer.boards!!.secondFailed)
+        assertTrue(transfer.boards!!.evaluations < before.boards!!.evaluations)
+        assertEquals(before.fixed, transfer.fixed)
+        assertFalse(read(next, 7, "content://local/other/selected.kt").stageRepair!!.boards!!.preferred)
+        assertFalse(read(next, 11).stageRepair!!.boards!!.preferred)
+        assertNull(input(next, code = old(7)).stageRepair!!.pairShape)
+        val wrong = read(next.replace("2 → 14", "2 → 15"), 7)
+        assertTrue(wrong.stageRepair!!.boards!!.preferred)
+        assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, wrong, { true }) {}.stop)
+        history.refresh(folder.root) { true }
+        assertEquals(ProbeOrder.Advice.SHAPE, read(next, 7).stageRepair!!.advice)
+        val report = wiring.runArchived(folder.root, request, { true }) {}
+        assertNull(report.stop)
+        assertEquals(correct, report.draft)
+        assertEquals(1, report.controlMatches)
+        assertEquals(2, ForgeArchive.history(folder.root).count { it.canExport() })
+        val probes = folder.root.walk().filter { it.name == "report.json" }
+            .mapNotNull { JSONObject(it.readText()).optJSONObject("pairProbe") }.toList()
+        assertEquals(2, probes.size)
+        assertTrue(probes.all { it.getString("shape") == transfer.pairShape && !it.toString().contains(document) })
+    }
+
+    @Test fun shapeCannotOutvoteExactRefusalOrMixDifferentChanges() {
+        val order = ProbeOrder(pairs = mapOf("old" to false, "same" to true),
+            shapes = mapOf("shared" to setOf(true), "mixed" to setOf(true, false)))
+        assertEquals(ProbeOrder.Advice.REFUTED, order.advice("old", "shared"))
+        assertEquals(ProbeOrder.Advice.EXACT, order.advice("same", "mixed"))
+        assertEquals(ProbeOrder.Advice.CONFLICT, order.advice("new", "mixed"))
+        fun shape(old: String, new: String, scope: String = "same") =
+            CodePrototype.pairShape(scope, listOf(old), listOf(new))
+        val a = shape("n * 8", "n * 10")
+        assertEquals(a, shape("n * 7", "n * 11"))
+        assertNotEquals(a, shape("n * 7", "n * 11", "other"))
+        assertNotEquals(a, shape("n * -8", "n * 10"))
+        assertNotEquals(a, shape("n + 8", "n + 10"))
+        assertNotEquals(a, shape("n * 0", "n * 10"))
+        assertNotEquals(shape("replace('a','b')", "replace('b','b')"),
+            shape("replace('a','b')", "replace('a','b')"))
+    }
+
+    @Test fun compareShapeWithExactLookupAcrossChangedBounds() = runBlocking {
+        // Меняем сразу исходник, требование и порядок входов. Это одна
+        // семья задач. Полный цикл компиляции в число шагов не входит.
+        val doc = "content://local/limits.kt"
+        fun request(cap: Int, reverse: Boolean): String {
+            val cases = listOf("-2 → 8", "9 → ${(cap + 3) * 2}")
+            val examples = (if (reverse) cases.reversed() else cases).joinToString(", ")
+            return "Напиши функцию, которая удваивает число, ограничивает результат от 0 до $cap, " +
+                "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат. " +
+                "Примеры: $examples. Контроль: 2 → 14"
+        }
+        fun candidate(cap: Int, wrong: Int, reverse: Boolean, order: ProbeOrder): ForgeAdmission.Input {
+            val text = request(cap, reverse)
+            val original = input(text).stages!!.code.replace("0, $cap", "0, $wrong").replace("4, 20", "5, 20")
+            return ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, original, text, null, ::asset,
+                emptyList(), order.forDocument(doc))
+        }
+        val empty = ProbeOrder()
+        val prior = candidate(10, 8, false, empty)
+        assertNull(wiring.runArchived(folder.root, prior, { true }) {}.stop)
+        val history = ForgeArchive.ProbeHistory()
+        history.refresh(folder.root) { true }
+        val exact = ProbeOrder(pairs = mapOf(prior.stageRepair!!.pairScope!! to true))
+        var previous = 0
+        var transferred = 0
+        var count = 0
+        for (cap in 11..16) for (wrong in 6..9) for (reverse in listOf(false, true)) {
+            val cold = candidate(cap, wrong, reverse, exact).stageRepair!!
+            val request = candidate(cap, wrong, reverse, history.order)
+            val warm = request.stageRepair!!
+            assertFalse(cold.boards!!.preferred)
+            assertEquals(ProbeOrder.Advice.SHAPE, warm.advice)
+            assertTrue(warm.boards!!.preferred)
+            assertEquals(cold.fixed, warm.fixed)
+            assertEquals(1, warm.check(warm.fixed, request.spec!!, true)!!.matched)
+            previous += cold.boards!!.evaluations
+            transferred += warm.boards!!.evaluations
+            count++
+        }
+        println("Changed bounds trials=$count exact=$previous shape=$transferred")
+        assertTrue(transferred < previous)
+    }
+
     @Test fun pairedHistoryOnlyChoosesFreshWitnessesAfterSuccessfulControl() = runBlocking {
         val goal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
             "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат."

@@ -56,6 +56,29 @@ internal object CodePrototype {
         return ProbeKey(whole, fragment)
     }
 
+    /** Только после разбора обеих цепочек. Оставляем порядок операций,
+     * места правок, равенство и порядок чисел во всём исходнике и копии.
+     * Ноль и единицы меняют действие умножения. Для символов важны
+     * повторяемость и категория, например регистр или пробел. */
+    fun pairShape(scope: String, source: List<String>, target: List<String>): String {
+        val both = (source + target).joinToString("\n")
+        val numbers = pairLiteral.findAll(both).mapNotNull { it.value.toIntOrNull() }
+            .distinct().sorted().withIndex().associate { it.value to it.index }
+        val chars = mutableMapOf<String, Int>()
+        val pattern = pairLiteral.replace(both) { match ->
+            val literal = match.value
+            val n = literal.toIntOrNull()
+            when {
+                literal.startsWith("'") -> "'#${literal[1].category}/${chars.getOrPut(literal) { chars.size }}'"
+                n == null || n in -1..1 -> literal
+                else -> (if (n < 0) "-#" else "#") + numbers.getValue(n)
+            }
+        }
+        return ForgeIntake.checklistRef("pair-shape-1/$scope/$pattern")
+    }
+
+    private val pairLiteral = Regex("""'[^'\\]'|(?<![\p{L}0-9_])-?[0-9]+""")
+
     fun quantize(mean: FloatArray): ByteArray? {
         if (mean.size !in 1..MAX_WIDTH || mean.any { !it.isFinite() }) return null
         val peak = mean.maxOf { abs(it) }

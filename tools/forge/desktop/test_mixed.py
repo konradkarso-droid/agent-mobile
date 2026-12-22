@@ -382,7 +382,9 @@ class ProjectRepairTest(unittest.TestCase):
         self.assertEqual((4, 0), (report["trials"], report["early_pairs"]))
         keys = json.loads(self.history.read_text())
         self.assertEqual(1, len(keys))
-        self.assertRegex(keys[0], "^[a-f0-9]{64}$")
+        self.assertEqual(3, len(keys[0]))
+        for field in keys[0]:
+            self.assertRegex(field, "^[a-f0-9]{64}$")
         self.assertEqual(0o600, self.history.stat().st_mode & 0o777)
 
     def test_pair_priority_is_earned_and_rechecked_on_fresh_inputs(self):
@@ -422,7 +424,7 @@ class ProjectRepairTest(unittest.TestCase):
                                    "verified", confirm=self.repair(*self.args)["plan"])
         self.assertEqual((5, 2, 1), (report["trials"], report["pair_trials"], report["early_pairs"]))
         self.assertEqual(5, len({json.dumps(c.args[2]["program"]) for c in run.call_args_list[1:6]}))
-        self.assertFalse(set(previous).intersection(json.loads(self.history.read_text())))
+        self.assertNotIn(previous[0], json.loads(self.history.read_text()))
 
     def test_unpublished_or_unverified_pair_does_not_teach(self):
         self.pair_fixture()
@@ -451,9 +453,92 @@ class ProjectRepairTest(unittest.TestCase):
         self.assertEqual(0, report["early_pairs"])
         self.args = (manifest, *self.args[1:])
         src = manifest.parent / "amounts.py"
-        src.write_text(src.read_text() + "\n")
+        src.write_text(src.read_text().replace("//", "%"))
         report, _ = self.attempt(self.cold, "verified", confirm=self.repair(*self.args)["plan"])
         self.assertEqual(0, report["early_pairs"])
+
+    def rename_pair(self):
+        for file in ("amounts.py", "app.py"):
+            src = self.args[0].parent / file
+            src.write_text(src.read_text().replace("area", "base_size"))
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+
+    def test_shape_after_rename_and_legacy_exact_priority(self):
+        self.pair_fixture()
+        self.train()
+        data = self.history.read_bytes()
+        first = json.loads(data)[0][0]
+        self.history.write_text(json.dumps([first]))
+        report, _ = self.attempt(self.warm, "verified", out=self.sample)
+        self.assertEqual((1, 0), (report["early_pairs"], report["shape_trials"]))
+        self.rename_pair()
+        self.history.write_text(json.dumps([first]))
+        other = self.root / "cold"
+        other.mkdir()
+        cold, _ = self.attempt(self.cold, "verified", out=other)
+        self.history.write_bytes(data)
+        warm, run = self.attempt(self.warm, "verified")
+        self.assertEqual((4, 3, 1), (cold["trials"], warm["trials"], warm["shape_trials"]))
+        self.assertEqual(cold["result"], warm["result"])
+        self.assertEqual([2, 2, 2, 2, 2, 1], [len(c.args[2]["tests"]) for c in run.call_args_list])
+        self.assertEqual("base_size", warm["changes"][0]["function"])
+
+    def test_kotlin_pair_shape_uses_call_direction_and_parameter_count(self):
+        import repair_project as repair
+        def shapes(name, extra="", second=""):
+            text = (f"fun {name}(a: Int, b: Int{extra}): Int = a / b\n"
+                    f"fun volume(a: Int, b: Int, c: Int): Int = {name}(a, b{second}) - c")
+            part = project.inspect_language("kotlin", {"Box.kt": text.encode()}, trace="--repair")["Box.kt"]
+            functions = {fn["name"]: ("Box.kt", fn) for fn in part["functions"]}
+            moves = list(repair.candidates(functions, [{"volume": 0, name: 1}], {0}, set()))
+            group = tuple(moves[:2])
+            shape = repair.pair_shape("project", group, functions)
+            self.assertIsNotNone(shape)
+            self.assertEqual(shape, repair.pair_shape("project", group[::-1], functions))
+            self.assertNotEqual(shape, repair.pair_shape("other", group, functions))
+            functions["volume"][1]["sites"] = [s for s in functions["volume"][1]["sites"] if s["kind"] == "edit"]
+            self.assertIsNone(repair.pair_shape("project", group, functions))
+            return shape
+        previous = shapes("area")
+        self.assertEqual(previous, shapes("baseSize"))
+        self.assertNotEqual(previous, shapes("baseSize", ", d: Int", ", c"))
+
+    def test_refuted_transfer_preserves_original_exact_observation(self):
+        self.pair_fixture()
+        self.train()
+        data = self.history.read_bytes()
+        self.rename_pair()
+        self.attempt(self.warm[:3] + [dict(status="failed")], "failed")
+        self.assertEqual(data, self.history.read_bytes())
+        self.attempt(self.warm[:-1] + [[24]], "control_failed")
+        self.assertEqual([json.loads(data)[0][0]], json.loads(self.history.read_text()))
+        report, _ = self.attempt(self.cold, "verified")
+        self.assertEqual(0, report["early_pairs"])
+
+    def test_same_shape_different_goal_tries_once_and_falls_back(self):
+        self.pair_fixture()
+        self.train()
+        previous = json.loads(self.history.read_text())[0][0]
+        self.rename_pair()
+        self.args[1].write_text('[["volume",[12,3,2],72],["volume",[24,4,3],288]]')
+        self.args[2].write_text('[["volume",[11,2,3],66]]')
+        report, _ = self.attempt(self.singles[:3] + [[38, 99], [8, 18], [72, 288], [72, 288], [66]],
+                                 "verified", confirm=self.repair(*self.args)["plan"])
+        self.assertEqual((5, 2, 1), (report["trials"], report["pair_trials"], report["shape_trials"]))
+        self.assertIn(previous, json.loads(self.history.read_text()))
+
+    def test_inconsistent_shapes_and_damaged_records_give_no_priority(self):
+        self.pair_fixture()
+        self.train()
+        old = json.loads(self.history.read_text())[0]
+        self.rename_pair()
+        self.history.write_text(json.dumps([old, ["a"*64, old[1], "b"*64]]))
+        report, _ = self.attempt(self.cold, "verified", out=self.sample)
+        self.assertEqual((1, 0), (report["shape_conflicts"], report["shape_trials"]))
+        self.history.write_text(json.dumps([old, [old[0], old[1]]]))
+        report, _ = self.attempt(self.cold, "verified")
+        self.assertFalse(report["pair_history_available"])
+        self.assertEqual(0, report["shape_trials"])
 
     def test_only_shared_effects_rank_pairs_and_only_until_next_copy(self):
         import repair_project as repair

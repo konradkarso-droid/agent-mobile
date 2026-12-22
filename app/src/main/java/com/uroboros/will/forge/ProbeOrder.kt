@@ -5,7 +5,26 @@ package com.uroboros.will.forge
 internal class ProbeOrder(
     private val recent: List<Hit> = emptyList(),
     private val pairs: Map<String, Boolean> = emptyMap(),
+    private val shapes: Map<String, Set<Boolean>> = emptyMap(),
+    val document: String? = null,
 ) {
+    // Только выбранный документ. Имя файла и сходство текста не дают
+    // права переносить наблюдения из другой папки или другого проекта.
+    fun forDocument(uri: String) = ProbeOrder(recent, pairs, shapes, ForgeIntake.checklistRef(uri))
+
+    enum class Advice { NONE, EXACT, SHAPE, CONFLICT, REFUTED }
+
+    fun advice(scope: String?, shape: String?): Advice {
+        if (scope == null) return Advice.NONE
+        pairs[scope]?.let { return if (it) Advice.EXACT else Advice.REFUTED }
+        val votes = shape?.let { shapes[it] } ?: return Advice.NONE
+        return when (votes.singleOrNull()) {
+            true -> Advice.SHAPE
+            false -> Advice.REFUTED
+            null -> Advice.CONFLICT
+        }
+    }
+
     fun bothRefuted(scope: String?) = scope != null && pairs[scope] == true
 
     data class Hit(val scope: CodePrototype.ProbeKey, val winner: Int, val missed: Int = -1)
