@@ -497,6 +497,20 @@ class ProjectMirrorTest(unittest.TestCase):
                         self.assertEqual(len(result["checks"]), 4)
 
 
+class SelfCheckTest(unittest.TestCase):
+    def test_repair_own_functions_in_sandbox(self):
+        import self_check
+        before = self_check.snapshot()
+        plan = self_check.check()
+        report = self_check.check(stand=Path(os.environ["FORGE_STAND"]), confirm=plan["plan"])
+        self.assertEqual("restored", report["status"], report)
+        self.assertEqual(["int32", "different"], report["restored"])
+        self.assertEqual([1, 6, 7], report["failed_before"])
+        self.assertTrue(report["unchanged"])
+        self.assertEqual(before, self_check.snapshot())
+        print("F33 self-check", report["restored"], "trials", report["trials"], flush=True)
+
+
 class WholeProjectTest(unittest.TestCase):
     def scenario(self, language):
         import repair_project

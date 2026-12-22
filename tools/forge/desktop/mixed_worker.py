@@ -127,6 +127,59 @@ def loop_action(loop, arrays, receivers, args):
     return loop.body[0]
 
 
+def same_kind(left, right):
+    return type(left) is type(right)
+
+
+class ScalarChecks(ast.NodeTransformer):
+    """Только сравнение типов прямых параметров. В коде проекта нет
+    встроенной функции type и возможности получить объект типа.
+    """
+
+    def __init__(self, fn, args):
+        self.args = args
+        self.bound = set(args) | {n.id for n in ast.walk(fn)
+                                  if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        self.checks = set()
+
+    def operand(self, node):
+        if (not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name)
+                or node.func.id != "type" or node.keywords or len(node.args) != 1
+                or not isinstance(node.args[0], ast.Name) or node.args[0].id not in self.args):
+            raise ValueError()
+        return node.args[0]
+
+    def visit_Compare(self, node):
+        if not any(isinstance(op, (ast.Is, ast.IsNot)) for op in node.ops):
+            return self.generic_visit(node)
+        if len(node.ops) != 1 or "type" in self.bound:
+            raise ValueError()
+        left = self.operand(node.left)
+        right = node.comparators[0]
+        samples = {"int": 0, "bool": False, "str": ""}
+        if isinstance(right, ast.Name) and right.id in samples and right.id not in self.bound:
+            right = ast.Constant(samples[right.id])
+        else:
+            right = self.operand(right)
+        # Разрешаем только созданные здесь узлы. Одноимённый вызов из
+        # исходника будет отклонён общей проверкой имён.
+        name = ast.Name("__forge_same_kind", ast.Load())
+        call = ast.Call(name, [left, right], [])
+        self.checks.update((name, call))
+        result = ast.UnaryOp(ast.Not(), call) if isinstance(node.ops[0], ast.IsNot) else call
+        return ast.fix_missing_locations(ast.copy_location(result, node))
+
+    def visit_BinOp(self, node):
+        # Границы целых задают степенью двойки. Произвольные степени
+        # и показатели из входных данных по-прежнему недопустимы.
+        if (isinstance(node.op, ast.Pow) and isinstance(node.left, ast.Constant)
+                and type(node.left.value) is int and node.left.value == 2
+                and isinstance(node.right, ast.Constant) and type(node.right.value) is int
+                and 0 <= node.right.value <= 31):
+            return ast.copy_location(ast.Constant(1 << node.right.value), node)
+        return self.generic_visit(node)
+
+
 def validate_body(fn, owner, classes, symbols):
     args = parameters(fn, arrays=owner is None)
     if owner and len(fn.body) == 1 and isinstance(fn.body[0], ast.AugAssign):
@@ -153,6 +206,13 @@ def validate_body(fn, owner, classes, symbols):
     if len(loops) > 1:
         raise ValueError()
     permitted = set()
+    if owner is None:
+        checks = ScalarChecks(fn, args)
+        for stmt in fn.body:
+            checks.visit(stmt)
+        if checks.checks and ("type" in symbols or "__forge_same_kind" in checks.bound):
+            raise ValueError()
+        permitted.update(checks.checks)
     for loop in loops:
         permitted.update((loop, loop_action(loop, arrays, receivers, args)))
     calls = set()
@@ -204,7 +264,8 @@ def python_project(program, tests):
         if module in modules or not all(p.isidentifier() for p in path[:-3].split("/")):
             raise ValueError()
         scope = {"__builtins__": {"__build_class__": __build_class__}, "__name__": module,
-                 "str": str, "bool": bool, "int": int, "list": list}
+                 "str": str, "bool": bool, "int": int, "list": list,
+                 "__forge_same_kind": same_kind}
         tree = ast.parse(text)
         modules[module] = scope, tree
         body = []
