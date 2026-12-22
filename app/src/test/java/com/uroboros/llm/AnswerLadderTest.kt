@@ -179,6 +179,20 @@ class AnswerLadderTest {
     }
 
     @Test
+    fun `при двух участниках проверка меняет направление через обычную повторную попытку`() {
+        val sentence = "Я строю тебе Кузницу."
+        val correct = "Ты строишь мне Кузницу."
+        val engine = FakeEngine(Reply("Я тебе строю Кузницу."), Reply(correct))
+        val result = run(engine, FakeRibbon(speaker = sentence), question = sentence, damage = null)
+        assertTrue(result.intercept?.cause is AnswerLadder.Cause.Appropriated)
+        assertEquals(correct, result.kept)
+        assertEquals(2, engine.calls.size)
+        val clean = FakeEngine(Reply(correct))
+        assertEquals(correct, run(clean, FakeRibbon(speaker = sentence), question = sentence, damage = null).kept)
+        assertEquals(1, clean.calls.size)
+    }
+
+    @Test
     fun `путаницу лиц нельзя отправить запасным ответом`() {
         val sentence = "У тебя в памяти сохранилась последняя запись."
         val engine = FakeEngine(Reply(sentence), Reply(sentence), Reply("$sentence\n$sentence\n$sentence"))
