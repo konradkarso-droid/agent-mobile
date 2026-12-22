@@ -434,6 +434,14 @@ class OrderAcceptance(unittest.TestCase):
             name, files = project.selection(z.read("project.json"))
             self.assertEqual(report["revision"], project.describe(name, files, {k:z.read(k) for k in files})[1])
 
+    def test_cancel_pending_program(self):
+        order = "conditional.json"
+        self.submit(order, code=2)
+        cancelled = self.submit(order, "--interactive", reply="отмена\n")
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(self.submit(order, code=1)["status"], "closed")
+        self.assertFalse(self.archive.exists())
+
     def test_program_threshold_in_sandbox(self):
         order = "conditional.json"
         original = (self.orders / order).read_bytes()
@@ -445,7 +453,16 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(a*b, d)
         self.assertNotEqual(c, 0)
         self.assertFalse(self.archive.exists())
-        report = self.submit(order, "--answer", json.dumps([q["inputs"], a*b]))
+        conflict = self.submit(order, "--answer", json.dumps([q["inputs"], -1234567]), code=1)
+        self.assertEqual(conflict["reason"], "no_rule")
+        self.assertEqual(conflict["retry"]["question"], q)
+        self.assertEqual(self.submit(order, code=2), first)
+        self.assertFalse(self.archive.exists())
+        with patch.dict(os.environ, FORGE_STAND=str(self.root / "unavailable")):
+            blocked = self.submit(order, "--answer", json.dumps([q["inputs"], a*b]), code=1)
+            self.assertEqual(blocked["reason"], "awaiting_resume")
+        self.assertEqual(self.submit(order, code=1), blocked)
+        report = self.submit(order, "--resume")
         self.assertEqual((self.orders / order).read_bytes(), original)
         self.assertEqual(report["status"], "passed")
         self.assertEqual(report["boundary"], dict(below=1, equal=5, above=2))

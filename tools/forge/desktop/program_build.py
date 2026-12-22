@@ -120,7 +120,12 @@ def fits(tree, args, goal):
     # Встречная проверка от цели к первому входу. Умножение на ноль
     # снимает ограничение с другой стороны только при нулевой цели.
     if isinstance(tree, Branch):
-        tree = tree.select(args)
+        # Проверяем границу независимо от прямого выбора Branch.select.
+        gap = value(tree.base, args) - args[tree.threshold]
+        adjust = (tree.comparison in ("<", "<=") if gap < 0 else
+                  tree.comparison in (">", ">=") if gap > 0 else
+                  tree.comparison in ("<=", ">="))
+        tree = (tree.op, tree.base, tree.adjustment) if adjust else tree.base
     while type(tree) is not int:
         op, tree, right = tree
         known = value(right, args)
@@ -157,10 +162,51 @@ def witnesses(tree, examples):
     return seen
 
 
+def reconcile(size, examples, conditional):
+    """А считает от входа, Б проверяет от цели. Только открытые строки."""
+    def agrees(tree, row):
+        args, wanted = examples[row]
+        forward = value(tree, args) == wanted
+        if forward != fits(tree, args, wanted):
+            return None
+        return forward
+
+    rejected = []
+    matches = []
+    for tree in rules(size, conditional):
+        for row in range(len(examples)):
+            result = agrees(tree, row)
+            if result is None:
+                return dict(status="stopped", reason="board_disagreement", row=row + 1)
+            if not result:
+                rejected.append((tree, row))
+                break
+        else:
+            matches.append(tree)
+    if matches:
+        return matches
+
+    # Тупик. Проверяем предположение, что достаточно уточнить одну строку.
+    # До первого отказа обе доски уже согласны. Второй отказ исключает
+    # эту гипотезу. Нельзя удалять пример или назначать ответ за владельца.
+    revisions = Counter()
+    for tree, first in rejected:
+        for row in range(first + 1, len(examples)):
+            result = agrees(tree, row)
+            if result is None:
+                return dict(status="stopped", reason="board_disagreement", row=row + 1)
+            if not result:
+                break
+        else:
+            revisions[first + 1] += 1
+    return dict(status="stopped", reason="no_rule",
+                review=[dict(row=i, variants=count) for i, count in sorted(revisions.items())])
+
+
 def infer(size, examples, conditional=False):
-    matches = [t for t in rules(size, conditional) if all(fits(t, x, y) for x, y in examples)]
-    if not matches:
-        return dict(status="stopped", reason="no_rule")
+    matches = reconcile(size, examples, conditional)
+    if isinstance(matches, dict):
+        return matches
     if len(matches) == 1:
         tree = matches[0]
         if isinstance(tree, Branch):
@@ -307,7 +353,11 @@ def evaluate(stand, job, answers):
     if isinstance(tree, dict):
         return tree, None
     programs = {lang: sources(tree, size, lang) for lang in LANGUAGES}
-    boundary = mixed.checked_boundary(stand)
+    try:
+        boundary = mixed.checked_boundary(stand)
+    except FileNotFoundError:
+        # Стенд ещё не установлен. Запуск без проверенной границы запрещён.
+        boundary = None
     if boundary is None:
         return dict(status="blocked"), None
     scores = {}
