@@ -284,8 +284,12 @@ def parse_sites(raw):
             if not name or len(name) > 96 or not name.isprintable():
                 raise ValueError("Некорректное имя вызова")
             site["name"] = name
-        elif kind == "edit" and len(label) == 2 and label[0].isdigit():
+        elif kind == "edit" and len(label) in (2, 4) and label[0].isdigit():
             site.update(column=int(label[0]), op=label[1])
+            if len(label) == 4:
+                if label[1:3] != ["-", "args"] or len(label[3]) != 3 or set(label[3]) - set("012"):
+                    raise ValueError("Повреждены позиции аргументов")
+                site["roles"] = list(map(int, label[3]))
         elif label or kind not in ("dynamic", "branch", "loop", "raise", "return"):
             raise ValueError("Неизвестный тип позиции")
         sites.append(site)

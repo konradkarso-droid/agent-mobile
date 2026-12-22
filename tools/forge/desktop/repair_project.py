@@ -659,7 +659,7 @@ class RepairBoards:
         return fingerprint([shape, sorted(closer)]), change
 
     def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS,
-              lessons=None, corrections=None, evidence_functions=()):
+              lessons=None, corrections=None, public=()):
         # Смотрим не дальше остатка бюджета. Одиночные кандидаты могут
         # впоследствии отпасть по истории отказов, это лишь прогноз очереди.
         singles = iter(candidates(functions, self.routes, self.failed, used))
@@ -694,11 +694,10 @@ class RepairBoards:
             review = None
             if reviewable and can_predict():
                 review = self_correction.fork(ahead, self.singles, self.effects, functions,
-                                              self.sources, self.baseline, self.expected)
+                                              self.sources, self.baseline, self.expected, public)
             # Точная память знает код, но не требования нового заказа.
-            # При ничьей с новым источником нужны пробы обеих досок.
-            resolve_tie = (review and review["reason"] == "ambiguous"
-                           and ahead[2][1]["function"] in evidence_functions)
+            # При ничьей до выбора по памяти нужны пробы обеих досок.
+            resolve_tie = review and review["reason"] == "ambiguous"
             if known and not resolve_tie:
                 for group, common in pairs:
                     key = self.history.key(group, self.sources)
@@ -965,15 +964,15 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     if type(self_correct) is not bool:
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
-    if self_correct and language == "python" and role != "teach":
-        plan = fingerprint([plan, "open-alternative-1"])
+    if self_correct and role != "teach":
+        plan = fingerprint([plan, "open-alternative-roles-2"])
     dialogue = clarify is not None or approve is not None
     if dialogue:
         if not (callable(clarify) and callable(approve)) or on_question is not None:
             raise ValueError("Для диалога нужны обработчики вопроса и подтверждения")
         plan = fingerprint([plan, "F33-dialogue-1"])
-    if (evidence or dialogue) and (not self_correct or language != "python" or role == "teach" or high_cost or urgent):
-        raise ValueError("Открытые источники доступны для обычной самопроверки Python")
+    if (evidence or dialogue) and (not self_correct or role == "teach" or high_cost or urgent):
+        raise ValueError("Открытые источники доступны для обычной самопроверки Python и Kotlin")
     evidence = tuple(evidence)
     try:
         supplied = open_evidence.snapshot(manifest, files, evidence)
@@ -994,7 +993,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     report = dict(status="planned", revision=revision, language=language, files=len(files),
                   functions=len(functions), tests=len(public), controls=len(control), trials=0, pair_trials=0)
     report.update(urgent=urgent, high_cost=high_cost, relays=[])
-    corrections = [] if self_correct and language == "python" and role != "teach" else None
+    corrections = [] if self_correct and role != "teach" else None
     if supplied or dialogue:
         report["evidence_files"] = len(supplied)
         report["evidence_trials"] = 0
@@ -1187,7 +1186,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 yield from boards.moves(functions, used, urgent=urgent, high_cost=high_cost,
                                         budget=TRIALS - report["trials"],
                                         lessons=lessons if role == "consult" else None,
-                                        corrections=corrections, evidence_functions=examples)
+                                        corrections=corrections, public=public)
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -1228,7 +1227,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         function = single[1]["function"]
                         review = corrections[-1]
                         review.update(trials=[trial, rival_trial],
-                                      question=self_correction.question(public, baseline, function))
+                                      question=self_correction.question(public, baseline, function, review["roles"]))
                         public = public + resolve(review, group, rival, function)
                         report["tests"] = len(public)
                         if review["selected"] == "pair":
