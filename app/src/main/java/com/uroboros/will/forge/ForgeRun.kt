@@ -251,8 +251,8 @@ object ForgeRun {
                 if (log != null) return finish(Stop.REPAIR_STOPPED, "Сборка цепочки не прошла")
                 if (report.attempts == 1 && stageRepair.changes.isNotEmpty()) {
                     report = report.copy(samples = report.samples +
-                        stageRepair.diagnosis() + if (stageRepair.changes.size == 2)
-                            "Обе замены проверены отдельно. Соберу одну копию."
+                        stageRepair.diagnosis() + if (stageRepair.changes.size > 1)
+                            "Каждая замена проверена отдельно. Соберу одну копию."
                         else "Замена проверена отдельно, остальные части сохранены.")
                     onReport(report)
                     candidate = stageRepair.fixed

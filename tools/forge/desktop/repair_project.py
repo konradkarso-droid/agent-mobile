@@ -7,6 +7,7 @@ import hashlib
 import io
 from itertools import combinations
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -63,7 +64,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = fingerprint(["F33-v5", str(manifest.resolve()), revision, public, control])
+    digest = fingerprint(["F33-v6", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 
@@ -340,7 +341,7 @@ class RepairBoards:
     правки обе доски начинают заново с оставшихся расхождений.
     """
 
-    def __init__(self, routes, failed, baseline, history=None, sources=None):
+    def __init__(self, routes, failed, baseline, history=None, sources=None, expected=None):
         self.history = history
         self.sources = sources
         self.early_key = None
@@ -348,6 +349,9 @@ class RepairBoards:
         self.failed = failed
         self.baseline = baseline
         self.singles = []
+        self.expected = expected
+        self.effects = {}
+        self.feedback = None
 
     def observe(self, move, values):
         # Одиночная замена сохранила набор ошибок, но могла изменить сам
@@ -357,11 +361,101 @@ class RepairBoards:
                     and different(values[i], self.baseline[i])}
         if affected:
             self.singles.append((move, affected))
+            if self.expected is not None:
+                self.effects[move[0], move[1]["new"]] = values
+
+    def forecast(self, group, i, expected):
+        # Два дешёвых предположения о сочетании наблюдаемых эффектов.
+        # Без округления и деления. Ни одно не служит доказательством.
+        x = self.baseline[i]
+        values = [self.effects[key, edit["new"]][i] for key, edit in group]
+        modes = set()
+        if all(type(v) is int for v in (x, expected, *values)):
+            if sum(v - x for v in values) == expected - x:
+                modes.add("add")
+            if x and math.prod(values) == expected * x ** (len(values) - 1):
+                modes.add("multiply")
+        return modes
+
+    def plausible(self, group, common):
+        return self.expected is not None and any(self.forecast(group, i, self.expected[i]) for i in common)
+
+    def observe_group(self, values):
+        # Только когда ни один пример не исправлен и нет новых ошибок.
+        self.feedback = values
+
+    def continuations(self, group, common, functions):
+        """От глубокой функции к вызывающей. Только прямой вызов,
+        одна замена на функцию и общий вход для всех одиночных проб.
+        """
+        def parent(outer, inner):
+            return [site["name"] for site in functions[outer][1]["sites"]
+                    if site["kind"] == "call"] == [inner]
+
+        names = [edit["function"] for _, edit in group]
+        if not parent(names[1], names[0]):
+            return
+        while True:
+            choices = []
+            for move, affected in self.singles:
+                name = move[1]["function"]
+                if name in names or not parent(name, names[-1]):
+                    continue
+                shared = {i for i in common & affected
+                          if self.routes[i][name] + len(names) == self.routes[i][names[0]]}
+                if shared:
+                    choices.append((move, shared))
+            if not choices:
+                return
+            move, common = max(choices, key=lambda item: len(item[1]))
+            names.append(move[1]["function"])
+            group = (*group, move)
+            yield group, common
+
+    def extend(self, group, common, functions):
+        previous = self.baseline
+        while self.feedback is not None:
+            active = {i for i in common if different(self.feedback[i], previous[i])
+                      and different(self.feedback[i], self.baseline[i])}
+            if not active:
+                return
+            choices = self.continuations(group, active, functions)
+            choice = next(choices, None)
+            if choice is None:
+                return
+            # Если прогноз уже сбылся на паре, отдаём ход кратчайшей
+            # цепочке с прогнозом цели по тому же правилу на том же входе.
+            # При промахе действует обычная проверка в пределах тех же 16 проб.
+            if len(group) == 2 and self.expected is not None:
+                modes = {i: self.forecast(group, i, self.feedback[i]) for i in active}
+                for proposal, shared in (choice, *choices):
+                    if any(modes[i] & self.forecast(proposal, i, self.expected[i]) for i in shared):
+                        choice = proposal, shared
+                        break
+            previous = self.feedback
+            group, common = choice
+            self.feedback = None
+            yield group, common
+
+    @staticmethod
+    def necessary(group, fixed, probe):
+        # По очереди отменяем правки. Прежняя проба той же копии бесплатна.
+        # Нужен хотя бы один общий вход, где КАЖДАЯ отмена вернула ошибку.
+        witnesses = set(fixed)
+        for i in reversed(range(len(group))):
+            outcome = probe(group[:i] + group[i+1:])
+            if outcome is None:
+                return set()
+            witnesses &= outcome[0]
+            if not witnesses:
+                break
+        return witnesses
 
     def moves(self, functions, used):
         # Сохраняем порядок одиночных проб А. Как только два проверенных
         # варианта повлияли на одну ошибку, Б может узнать прежнюю пару.
         early = None
+        pending = []
         for move in candidates(functions, self.routes, self.failed, used):
             count = len(self.singles)
             yield (move,), None
@@ -378,7 +472,10 @@ class RepairBoards:
                     # Одна ранняя проба на снимок, в пределах общего лимита.
                     self.early_key = key
                     early = a, b
+                    self.feedback = None
                     yield early, common
+                    if self.feedback is not None:
+                        pending.append((early, common, self.feedback))
                     break
 
         pairs = []
@@ -386,7 +483,20 @@ class RepairBoards:
             common = left & right
             if common and (a, b) != early and a[1]["function"] != b[1]["function"]:
                 pairs.append(((a, b), common))
-        yield from sorted(pairs, key=lambda pair: -len(pair[1]))
+        pairs.sort(key=lambda pair: -len(pair[1]))
+        # Не тратим бюджет на удлинение, пока в прежней очереди есть пара
+        # с прогнозом совпадения. После отказа возвращаем ход цепочкам.
+        last = max((i for i, pair in enumerate(pairs) if self.plausible(*pair)), default=-1)
+        for i, (group, common) in enumerate(pairs):
+            self.feedback = None
+            yield group, common
+            if self.feedback is not None:
+                pending.append((group, common, self.feedback))
+            if i >= last:
+                for seed, shared, values in pending:
+                    self.feedback = values
+                    yield from self.extend(seed, shared, functions)
+                pending.clear()
 
 
 def different(a, b):
@@ -466,8 +576,15 @@ def archive(name, files, original, sources, public, report):
         note.append("Похожие функции раньше требовали разных правок. Для них остался обычный порядок.")
     if report["pair_trials"]:
         note.append(f'Доска Б проверяла пары правок. Число проб — {report["pair_trials"]}.')
+    if report.get("chain_trials"):
+        note.append(f'Проб с тремя и более правками — {report["chain_trials"]}. '
+                    f'Дополнительных проб с отменой — {report["omission_trials"]}.')
     prev_pair = None
     for c in report["changes"]:
+        if "chain_trial" in c and c["chain_trial"] != prev_pair:
+            prev_pair = c["chain_trial"]
+            note.append(f'Проба № {prev_pair}. При отмене каждой из следующих правок '
+                        f'снова расходится пример № {c["witness"]}.')
         if "pair" in c and c["pair"] != prev_pair:
             prev_pair = c["pair"]
             note.append(f'Проба № {prev_pair}. По отдельности следующие две правки меняли ответ '
@@ -547,6 +664,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             raise Stop("blocked")
         history = PairHistory(stand, manifest, name, language)
         changes, used = [], set()
+        report.update(chain_trials=0, omission_trials=0)
         current = original
         failed, baseline = check(original, public)
         report["failed_before"] = numbers(failed)
@@ -555,7 +673,26 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         guard()
         report["focus"] = focus(language, original, functions, routes, failed)
         while failed:
-            boards = RepairBoards(routes, failed, baseline, history, current)
+            boards = RepairBoards(routes, failed, baseline, history, current, [row[2] for row in public])
+            cache = {}
+
+            def probe(group, omission=False):
+                # Снимок и открытый набор неизменны только до принятия правки.
+                key = tuple(sorted((site, edit["new"]) for site, edit in group))
+                if key not in cache:
+                    if report["trials"] >= TRIALS:
+                        raise Stop("limit")
+                    report["trials"] += 1
+                    if omission:
+                        report["omission_trials"] += 1
+                    elif len(group) == 2:
+                        report["pair_trials"] += 1
+                    elif len(group) > 2:
+                        report["chain_trials"] += 1
+                    proposal = edited(original, changes + [item for _, item in group])
+                    cache[key] = report["trials"], check(proposal, public, trial=True)
+                return cache[key]
+
             for group, common in boards.moves(functions, used):
                 attempt = None
                 if common is None:
@@ -563,19 +700,14 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     attempt = (*key, candidate["new"])
                     if rejected.blocked(attempt, current):
                         continue
-                if report["trials"] >= TRIALS:
-                    raise Stop("limit")
-                report["trials"] += 1
+                trial, outcome = probe(group)
                 pair_key = None
-                if common is not None:
-                    report["pair_trials"] += 1
+                if len(group) == 2:
                     pair_key = history.key(group, current)
                     if pair_key == boards.early_key:
                         history.early += 1
                         if pair_key in history.transfers:
                             history.shape_trials += 1
-                proposal = edited(original, changes + [item for _, item in group])
-                outcome = check(proposal, public, trial=True)
                 if outcome is None:
                     continue
                 remaining, values = outcome
@@ -590,14 +722,22 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 if not fixed:
                     if common is None:
                         boards.observe(group[0], values)
+                    else:
+                        boards.observe_group(values)
                     continue
-                # Пара обязана исправить общий контрпример. Совпадения балла
+                # Группа обязана исправить общий контрпример. Совпадения балла
                 # или одного лишь пути в статическом графе недостаточно.
                 if common is not None:
                     if fixed.isdisjoint(common):
                         continue
-                    shared = min(fixed & common)
-                    history.learn[pair_key] = None if used else pair_shape(history.scope, group, functions)
+                    witnesses = fixed & common
+                    if len(group) > 2:
+                        witnesses = boards.necessary(group, witnesses, lambda g: probe(g, omission=True)[1])
+                        if not witnesses:
+                            continue
+                    else:
+                        history.learn[pair_key] = None if used else pair_shape(history.scope, group, functions)
+                    shared = min(witnesses)
                 for key, candidate in group:
                     function = candidate["function"]
                     if common is None:
@@ -608,11 +748,13 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     else:
                         i = shared
                     change = dict(candidate, fixed=numbers(fixed), chain=witness(functions, routes[i], function))
-                    if common is not None:
-                        change.update(pair=report["trials"], witness=i+1)
+                    if len(group) > 2:
+                        change.update(chain_trial=trial, witness=i+1)
+                    elif common is not None:
+                        change.update(pair=trial, witness=i+1)
                     changes.append(change)
                     used.add(key)
-                current, failed, baseline = proposal, remaining, values
+                current, failed, baseline = edited(original, changes), remaining, values
                 break
             else:
                 raise Stop("no_progress")
@@ -641,6 +783,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return report
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
+        if report.get("chain_trials"):
+            result.update(chain_trials=report["chain_trials"], omission_trials=report["omission_trials"])
         if report["pair_trials"]:
             result["pair_trials"] = report["pair_trials"]
             result.update(history.counts())

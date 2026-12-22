@@ -544,6 +544,30 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
                 print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
+    def test_three_related_changes_in_sandbox(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            code = ("def area(a: int, b: int) -> int: return a // b\n"
+                    "def volume(a: int, b: int, c: int) -> int: return area(a, b) // c\n"
+                    "def cost(a: int, b: int, c: int, d: int) -> int: return volume(a, b, c) // d")
+            (src / "box.py").write_text(code)
+            args = src / "project.json", root / "tests.json", root / "controls.json"
+            args[0].write_text(json.dumps(dict(project="box", languages=["python"], files=["box.py"])))
+            args[1].write_text('[["cost",[120,2,3,4],2880],["cost",[240,3,4,2],5760],["cost",[7,1,1,1],7]]')
+            args[2].write_text('[["cost",[144,3,2,4],3456]]')
+            plan = repair_project.repair(*args)
+            answer = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                           confirm=plan["plan"], out=root)
+            self.assertEqual("verified", answer["status"], answer)
+            self.assertEqual(7, answer["trials"])
+            self.assertEqual(3, len(answer["changes"]))
+            self.assertEqual(code, (src / "box.py").read_text())
+            with zipfile.ZipFile(root / "result.zip") as z:
+                self.assertEqual(code.replace("//", "*"), z.read("project/box.py").decode())
+
     def test_pair_across_files_in_sandbox(self):
         import repair_project
         projects = {

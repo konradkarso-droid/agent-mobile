@@ -127,6 +127,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                             if (patch != null) {
                                 put("stageRepair", true)
                                 if (patch.changes.size == 2) put("jointRepair", true)
+                                if (patch.chain != null) put("chainChanges", patch.changes.size)
                             } else if (input.searchRepair) {
                                 put("searchRepair", true)
                                 if (input.spec is IntExamples.Spec) put("counterexampleRelay", true)
@@ -480,6 +481,9 @@ internal class ForgeArchive private constructor(val dir: File) {
             if ((search?.composition != null) != meta.has("fragments")) return null
             val patch = StagePlan.from(spec, search)?.repair(original, spec) ?: return null
             if (meta.optBoolean("jointRepair") != (patch.changes.size == 2)) return null
+            if (patch.chain != null) {
+                if (meta.opt("chainChanges") != patch.changes.size) return null
+            } else if (meta.has("chainChanges")) return null
             if (patch.check(code, spec, false)?.matched != spec.count ||
                 patch.check(code, spec, true)?.matched != spec.controlCount) return null
             return patch.diff
@@ -647,6 +651,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             if (meta.optBoolean("stageRepair")) {
                 receipt.put("stageRepair", true)
                 if (meta.optBoolean("jointRepair")) receipt.put("jointRepair", true)
+                if (meta.has("chainChanges")) receipt.put("chainChanges", meta.getInt("chainChanges"))
             }
             if (meta.optBoolean("searchRepair")) receipt.put("searchComparisons", row.getInt("searchComparisons"))
         }
