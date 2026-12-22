@@ -719,6 +719,43 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual(before, {p: p.read_bytes() for p in src.iterdir()})
             print("F33 dialogue verified 4 + 2", flush=True)
 
+    def test_dependency_evidence_in_sandbox(self):
+        import repair_project
+        import transfer_audit
+        stand = Path(os.environ["FORGE_STAND"])
+        for language, case, expected, choice in (("python", "area_plus", 36, "pair"),
+                                                 ("kotlin", "scale", 4, "single")):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                src = root / "src"
+                src.mkdir()
+                data = dict(transfer_audit.targets(language))[case]
+                files = data["files"]
+                for name, text in files.items():
+                    binding = "val " if language == "kotlin" else ""
+                    text = text.replace("amount = drawing_base(a, b)",
+                                        "first = drawing_base(a, b)\n    " + binding + "amount = first")
+                    (src / name).write_text(text)
+                paths = src / "project.json", root / "open.json", root / "closed.json"
+                paths[0].write_text(json.dumps(dict(project=data["name"], languages=[language], files=list(files))))
+                paths[1].write_text(json.dumps(data["public"]))
+                paths[2].write_text(json.dumps(data["control"]))
+                (src / "rule.md").write_text(f"drawing_base(12, 3) → {expected}")
+                original = project.read_snapshot(paths[0])
+                options = dict(evidence=["rule.md"])
+                plan = repair_project.repair(*paths, **options)
+                report = repair_project.repair(*paths, stand=stand, confirm=plan["plan"], out=root, **options)
+                self.assertEqual(report["status"], "verified", report)
+                review, = report["corrections"]
+                self.assertIsNone(review["roles"])
+                self.assertEqual((review["remaining"], review["function"], review["selected"]),
+                                 (1, "drawing_base", choice))
+                self.assertEqual((report["trials"], report["evidence_trials"]), (6, 2))
+                self.assertEqual(project.read_snapshot(paths[0]), original)
+                with zipfile.ZipFile(root / "result.zip") as archive:
+                    self.assertEqual(json.loads(archive.read("tests.json")),
+                                     data["public"] + [["drawing_base", [12,3], expected]])
+
     def test_open_alternatives_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]), self_correct=True)

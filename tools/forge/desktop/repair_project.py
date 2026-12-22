@@ -1004,7 +1004,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
-        plan = fingerprint([plan, "open-alternative-roles-2"])
+        plan = fingerprint([plan, "open-alternative-roles-3"])
     dialogue = clarify is not None or approve is not None
     if dialogue:
         if not (callable(clarify) and callable(approve)) or on_question is not None:
@@ -1159,23 +1159,28 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return dict(row=row, source="подтверждённое уточнение", number=len(public)+1, conflict=False)
 
     def resolve(review, single_group, pair_group, function):
-        # На входе оба варианта уже прошли открытые примеры. Новые строки
-        # проверяем целиком. Не отбираем только удобные для нашей версии.
-        entries = list(examples.get(function, {}).values())
+        # На исходных примерах осталось две версии. Проверяем и саму
+        # предпосылку пары — допустима ли замена внутри зависимости.
+        # Обе копии получают одни и те же требования за две общие пробы.
+        review["remaining"] = 2
+        child = pair_group[0][1]["function"]
+        entries = [entry for name in (function, child)
+                   for entry in examples.get(name, {}).values()
+                   if len(entry["row"][1]) == functions[name][1]["parameters"]]
         if not entries and dialogue and review["question"] is not None:
             entries.append(clarify_once(function, review["question"]))
         review["examples"] = len(entries)
 
-        def ask(reason, question):
+        def ask(reason, question, target=function):
             guard()
-            report["agent_question"] = open_evidence.ask(function, question, reason)
+            report["agent_question"] = open_evidence.ask(target, question, reason)
             raise Stop("needs_example")
 
         if not entries:
             ask("missing", review["question"])
         conflict = next((entry for entry in entries if entry["conflict"]), None)
         if conflict:
-            ask("conflict", dict(inputs=conflict["row"][1]))
+            ask("conflict", dict(inputs=conflict["row"][1]), conflict["row"][0])
         extra = [entry["row"] for entry in entries]
         if len(public) + len(extra) > 64:
             raise Stop("example_limit")
@@ -1189,14 +1194,26 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             wrong, _ = check(candidate, extra)
             guard()
             results.append(wrong)
-        if results[0] and results[1]:
+        review["remaining"] = sum(not wrong for wrong in results)
+        if review["remaining"] == 0:
+            # Если обе версии опровергнуты одним примером зависимости,
+            # уточнение нужно именно в ней. Иначе спор касается всей задачи.
+            common = sorted(results[0] & results[1])
+            for i in common:
+                if extra[i][0] == child:
+                    ask("neither", dict(inputs=extra[i][1]), child)
             ask("neither", None)
-        if not any(results):
-            ask("tie", review["question"])
+        if review["remaining"] == 2:
+            # Если обе версии уже совпали на предложенном входе,
+            # повторный вопрос о нём не различит их.
+            question = review["question"]
+            if question and any(row[:2] == [function, question["inputs"]] for row in extra):
+                question = None
+            ask("tie", question)
         # Известен независимый пример, на котором проигравший ошибся.
         witness = entries[min(results[0] or results[1])]
         review.update(selected="pair" if results[0] else "single",
-                      source=witness["source"], number=witness["number"])
+                      source=witness["source"], number=witness["number"], function=witness["row"][0])
         return extra
 
     rejected = Rejections(functions, routes)

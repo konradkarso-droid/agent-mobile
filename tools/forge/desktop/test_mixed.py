@@ -1164,6 +1164,68 @@ class ProjectRepairTest(unittest.TestCase):
             self.assertEqual(repair_project.exchange({}), {"answer": -7})
             self.assertIsNone(repair_project.exchange({}))
 
+    def test_unknown_roles_keep_both_versions_without_inventing_a_question(self):
+        self.dialogue_fixture()
+        src = self.parent / "app.py"
+        for depth in (2, 8):
+            lines = ["from amounts import area", "def volume(a,b,c):", "    v0 = area(a,b)"]
+            lines.extend(f"    v{i} = v{i-1}" for i in range(1, depth))
+            src.write_text("\n".join(lines + [f"    return v{depth-1} - c"]))
+            plan = self.repair(*self.args, clarify=self.options["clarify"], approve=self.options["approve"])
+            report, run = self.attempt(self.draw, "needs_example", confirm=plan["plan"])
+            review, = report["corrections"]
+            self.assertEqual((review["roles"], review["remaining"], review["trials"]), (None, 2, [3,4]))
+            self.assertIsNone(report["agent_question"]["inputs"])
+            self.assertEqual(run.call_count, 5)
+            self.assertEqual(self.events, [])
+            self.assertFalse(self.history.exists())
+            # Один прогноз ничью не доказывает.
+            r, _ = self.attempt(self.draw[:-1] + [[0,18], [48,18], [25]], "verified",
+                                confirm=plan["plan"])
+            self.assertNotIn("agent_question", r)
+            (self.root / "result.zip").unlink()
+
+    def test_dependency_can_resolve_a_tie_without_argument_roles(self):
+        self.evidence_fixture({"manual.md": "area(12, 3) → 36", "test.py": "assert area(12,3) == 36"})
+        src = self.parent / "app.py"
+        src.write_text("from amounts import area\ndef volume(a,b,c):\n    x = area(a,b)\n    y = x\n    return y - c")
+        plan = self.repair(*self.args, evidence=self.options["evidence"])
+        report, run = self.attempt(self.draw + [[4], [36], [48,18,36], [25]], "verified", confirm=plan["plan"])
+        review, = report["corrections"]
+        self.assertIsNone(review["roles"])
+        self.assertEqual((review["remaining"], review["selected"], review["function"]), (1, "pair", "area"))
+        self.assertEqual((report["trials"], report["evidence_trials"]), (6, 2))
+        for call in run.call_args_list[5:7]:
+            self.assertEqual(call.args[2]["tests"], [["area", [12,3]]])
+        self.assertEqual(run.call_args.args[2]["tests"], [["volume",[11,2,3]]])
+        self.assertFalse(self.history.exists())
+
+    def test_dependency_can_refute_both_without_control_or_learning(self):
+        self.evidence_fixture({"req.json": '[["area",[12,3],7]]'})
+        report, run = self.attempt(self.draw + [[4],[36]], "needs_example")
+        self.assertEqual(report["corrections"][0]["remaining"], 0)
+        q = report["agent_question"]
+        self.assertEqual((q["function"], q["inputs"], q["reason"]), ("area", [12,3], "neither"))
+        self.assertEqual(run.call_count, 7)
+        self.assertFalse(self.history.exists())
+        self.args[2].write_text('[["area",[12,3],36]]')
+        with self.assertRaisesRegex(ValueError, "контролем"):
+            self.repair(*self.args, evidence=self.options["evidence"])
+
+    def test_conflicting_dependency_examples_ask_about_the_dependency(self):
+        self.evidence_fixture({"rule.txt":"area(12,3) = 4", "test.py":"assert area(12,3) == 36"})
+        report, run = self.attempt(self.draw, "needs_example")
+        q = report["agent_question"]
+        self.assertEqual((q["reason"], q["function"], q["inputs"]), ("conflict", "area", [12,3]))
+        self.assertEqual(run.call_count, 5)
+
+    def test_dependency_and_caller_must_agree_on_one_version(self):
+        self.evidence_fixture({"rule.txt":"area(12,3) = 4\nvolume(12,3,13) = 49"})
+        report, _ = self.attempt(self.draw + [[52,4], [49,36]], "needs_example")
+        self.assertEqual(report["corrections"][0]["remaining"], 0)
+        self.assertEqual(report["agent_question"]["reason"], "neither")
+        self.assertIsNone(report["agent_question"]["inputs"])
+
     def test_literal_test_and_document_choose_pair_without_restarting(self):
         import zipfile
         self.evidence_fixture({"manual.md": "Расчёт\n`volume(12, 3, 13) → 49`",
@@ -1233,6 +1295,8 @@ class ProjectRepairTest(unittest.TestCase):
         for values, reason in (([[52], [49]], "neither"), ([[50], [50]], "tie")):
             r, calls = self.attempt(self.draw + values, "needs_example")
             self.assertEqual(r["agent_question"]["reason"], reason)
+            self.assertIsNone(r["agent_question"]["inputs"])
+            self.assertEqual(r["corrections"][0]["remaining"], 2 if reason == "tie" else 0)
             self.assertEqual(calls.call_count, 7)
         self.attempt(self.draw + [dict(status="failed")], "failed")
         with patch("repair_project.TRIALS", 5):

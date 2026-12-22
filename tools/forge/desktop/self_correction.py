@@ -142,6 +142,10 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
     review = compare_open(baseline, effects[first, child["new"]], effects[second, "+"], expected)
     if review is None:
         return None
+    if len(public) != len(baseline) or any(
+            name != parent["function"] or len(args) != 3 or not all(map(int32, args))
+            for name, args, _ in public):
+        return None
     helpers = calls[1:]
     if second[0].endswith(".kt"):
         site = edits[0]
@@ -151,10 +155,25 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
         tail = site.get("tail")
     else:
         shape = python_shape(sources[second[0]], parent["function"], child["function"], sources[first[0]], helpers)
-        if shape is None:
+        roles, tail = shape or (None, None)
+    if roles is None:
+        # Измерения могут предупредить о ничьей и без точной привязки
+        # аргументов. Разрешаем только сверить две имеющиеся правки.
+        # Ни выбор победителя, ни прогноз нового входа отсюда не следуют.
+        if review["reason"] != "ambiguous" or helpers or len(edits) != 1 or tail is not None:
             return None
-        roles, tail = shape
-    if roles is None or len(edits) != 1 + int(tail is not None):
+        call, = (s for s in parent_sites if s["kind"] == "call")
+        if call["line"] >= edits[0]["line"]:
+            return None
+        # Один и тот же вход должен объяснять вычитаемое на всех строках.
+        # Совпадение совместимо с передачей через переменные, но не
+        # устанавливает, как переданы остальные параметры.
+        plus = effects[second, "+"]
+        if any(all(after - before == 2 * args[k] for (_, args, _), before, after in
+                   zip(public, baseline, plus, strict=True)) for k in range(3)):
+            return dict(review, roles=None)
+        return None
+    if len(edits) != 1 + int(tail is not None):
         return None
     # В графе родитель идёт первым, вычисление начинается с внутреннего вызова.
     steps = []
@@ -171,12 +190,8 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
         return None
     # При замене минуса плюсом разность двух измерений должна
     # равняться удвоенному внешнему операнду каждой открытой строки.
-    if len(public) != len(baseline):
-        return None
     inputs, left = [], []
-    for (name, args, _), before, plus in zip(public, baseline, effects[second, "+"], strict=True):
-        if name != parent["function"] or len(args) != 3 or not all(map(int32, args)):
-            return None
+    for (_, args, _), before, plus in zip(public, baseline, effects[second, "+"], strict=True):
         operand = adjusted(args[roles[2]], steps)
         if operand is None or plus - before != 2 * operand or not int32(before + operand):
             return None
@@ -267,6 +282,8 @@ def question(public, baseline, function, roles, adjustment=(1, 0), *, steps=None
     """Ищем соседний вход по открытым измерениям. Проверяемый ответ
     должен прийти извне. Предсказания досок не попадают в набор проверки.
     """
+    if roles is None:
+        return None
     left, right, outside = roles
     steps = steps or [adjustment]
     if outside in (left, right):
