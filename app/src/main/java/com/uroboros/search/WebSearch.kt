@@ -51,6 +51,8 @@ internal data class SearchEntry(
     val count: Int = 0,
     val refresh: Boolean = false,
     val result: SearchResult? = null,
+    // Граница запуска, известная до работы. Старым записям её не приписываем.
+    val notBefore: Long? = null,
 )
 
 internal data class SearchResult(val hits: List<SearchHit>, val detail: String?, val answer: String?) {
@@ -204,6 +206,7 @@ internal class WebSearch(
         onAccepted: () -> Unit = {},
         refresh: Boolean = false,
         resume: Boolean = false,
+        notBefore: Long? = null,
         operation: (suspend () -> SearchPage)? = null,
     ): SearchReply {
         val phrase = query.trim()
@@ -216,7 +219,8 @@ internal class WebSearch(
             return SearchReply(if (duplicate) "" else SearchStatus.BUSY.label, duplicate)
         }
         try {
-            val entry = SearchEntry(UUID.randomUUID().toString(), requestId, phrase, channel, now(), SearchStatus.SEARCHING, refresh = refresh)
+            val entry = SearchEntry(UUID.randomUUID().toString(), requestId, phrase, channel, now(), SearchStatus.SEARCHING,
+                refresh = refresh, notBefore = notBefore)
             val previous = snapshot()
             val existing = previous.entries.firstOrNull { it.channel == channel && it.requestId == requestId }
             if (existing != null) {

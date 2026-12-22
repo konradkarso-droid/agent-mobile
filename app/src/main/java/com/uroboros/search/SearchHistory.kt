@@ -26,6 +26,7 @@ internal class JsonSearchHistory(
                 status = SearchStatus.valueOf(row.getString("status")),
                 count = row.getInt("count"),
                 refresh = row.optBoolean("refresh"),
+                notBefore = (row.opt("notBefore") as? Number)?.toLong(),
                 result = row.optJSONObject("result")?.let(::readResult),
             )
         }
@@ -43,6 +44,7 @@ internal class JsonSearchHistory(
                 .put("status", entry.status.name)
                 .put("count", entry.count)
                 .put("refresh", entry.refresh)
+            entry.notBefore?.let { row.put("notBefore", it) }
             entry.result?.let { row.put("result", writeResult(it)) }
             rows.put(row)
         }

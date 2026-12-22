@@ -994,8 +994,9 @@ class MainActivity : AppCompatActivity() {
         try {
             val now = System.currentTimeMillis()
             val snapshot = deskView.snapshot(now)
+            val alert = processObjects.search.deferredProgress()?.attention
             if (generation != deskGeneration) return
-            deskLine = Desk.meter(snapshot.projection)
+            deskLine = listOfNotNull(Desk.meter(snapshot.projection), alert).joinToString("\n")
             if (deskOffer != null) return
             if (!suggest) {
                 deskReason = "Предложение · жду нового хода без встречного вопроса"
@@ -2188,7 +2189,8 @@ class MainActivity : AppCompatActivity() {
                 // Доска — сразу за выводами: собирается и из них, и тоже без
                 // кнопок — пункты не хранятся, вычёркивать нечего (см. Desk).
                 val desk = runCatching { deskView.section() }.getOrElse { "ДОСКА\nне собралась — ${it.javaClass.simpleName}" }
-                section(listOf(desk, boardLine).filter { it.isNotBlank() }.joinToString("\n"), headed = true)
+                val progress = processObjects.search.deferredProgress()?.line
+                section(listOfNotNull(desk, progress, boardLine).filter { it.isNotBlank() }.joinToString("\n"), headed = true)
                 // Облака — после выводов: считаются из записей при открытии
                 // раздела, в модель не идут (см. Clouds).
                 section(cloudsSection(), headed = true)
@@ -3843,7 +3845,9 @@ class MainActivity : AppCompatActivity() {
                 records = records,
                 speed = lastSpeed,
                 // Обещания — строками доски (Desk.forAgent); сбой сборки сказан словами.
-                promises = runCatching { deskView.forAgent() }.getOrElse { listOf("Обещания мне сейчас не видны: доска не собралась.") },
+                promises = runCatching { deskView.forAgent() }
+                    .getOrElse { listOf("Обещания мне сейчас не видны: доска не собралась.") } +
+                    listOfNotNull(processObjects.search.deferredProgress()?.line),
             ),
             GlanceDesk.Trust.OWNER,
         )

@@ -121,7 +121,7 @@ jobs:
         "safety/AndroidSafetySensors.kt":"L2","safety/BodyLine.kt":"L2","safety/DeviceSafetyWatchdog.kt":"L1","safety/HomeEventStore.kt":"L0","safety/HomeEvents.kt":"L2",
         "safety/MemoryPressure.kt":"L2","safety/MemoryWatch.kt":"L2","safety/SafetyZoneSource.kt":"L2","safety/SafetySensors.kt":"L1","safety/StallMeter.kt":"L2",
         "safety/StallWatch.kt":"L2","safety/ThermalStatus.kt":"L2","safety/ZoneWitness.kt":"L2",
-        "search/CrawlTransport.kt":"L2","search/DeferredSearch.kt":"L2","search/GitHubRepository.kt":"L2","search/LinkOpener.kt":"L2",
+        "search/CrawlTransport.kt":"L2","search/DeferredProgress.kt":"L2","search/DeferredSearch.kt":"L2","search/GitHubRepository.kt":"L2","search/LinkOpener.kt":"L2",
         "search/LocalWebIndex.kt":"L2","search/NewsSearch.kt":"L2","search/PageReader.kt":"L2","search/PublicationWindow.kt":"L2",
         "search/RepositoryIndex.kt":"L2","search/SearchCommand.kt":"L2","search/SearchHistory.kt":"L2","search/SearchIntent.kt":"L2",
         "search/SearchPlatform.kt":"L2","search/SearchWords.kt":"L2","search/WebCrawler.kt":"L2","search/WebFeeds.kt":"L2",
