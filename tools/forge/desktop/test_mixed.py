@@ -794,6 +794,99 @@ class ProjectRepairTest(unittest.TestCase):
         self.cold = self.singles + self.success
         self.warm = self.singles[:3] + self.success
 
+    def test_urgent_relay_and_high_cost_are_bound_to_plan(self):
+        self.pair_fixture()
+        urgent = self.repair(*self.args, urgent=True)
+        self.attempt([], "stale", urgent=True)
+        self.attempt([], "stale", urgent=True, high_cost=True, confirm=urgent["plan"])
+        with self.assertRaises(ValueError):
+            self.repair(*self.args, urgent="false")
+        cautious = self.repair(*self.args, urgent=True, high_cost=True)
+        out = self.root / "cautious"
+        out.mkdir()
+        report, _ = self.attempt(self.cold, "verified", urgent=True, high_cost=True,
+                                 confirm=cautious["plan"], out=out)
+        self.assertEqual((4, []), (report["trials"], report["relays"]))
+        # Чужая точная запись не выключает прогноз на этом проекте.
+        self.history.write_text(json.dumps(["b"*64]))
+        result, calls = self.attempt(self.warm, "verified", confirm=urgent["plan"], urgent=True)
+        self.assertEqual(result["relays"], [dict(reason="urgent", trial=3, examples=2, matched=True)])
+        self.assertEqual((3, 0), (result["trials"], result["early_pairs"]))
+        self.assertEqual([2, 2, 2, 2, 2, 1], [len(c.args[2]["tests"]) for c in calls.call_args_list])
+        self.assertEqual(report["result"], result["result"])
+
+    def test_budget_relay_has_no_extra_attempt_and_no_control_hint(self):
+        self.pair_fixture()
+        with patch("repair_project.TRIALS", 2):
+            self.attempt(self.singles[:3], "limit")
+        with patch("repair_project.TRIALS", 3):
+            r, _ = self.attempt(self.warm[:-1] + [[24]], "control_failed")
+            self.assertEqual("budget", r["relays"][0]["reason"])
+            self.assertFalse(self.history.exists())
+            r, _ = self.attempt(self.warm, "verified")
+            self.assertEqual((3, 1), (r["trials"], r["pair_trials"]))
+
+    def test_relay_miss_returns_to_singles_and_reuses_partial_result(self):
+        self.pair_fixture()
+        plan = self.repair(*self.args, urgent=True)
+        # Первое совпадение частичное. Сначала А пробует последнюю замену.
+        # Затем Б получает уже вычисленный ответ, без повторного запуска.
+        replies = self.singles[:3] + [[38, 42], self.singles[-1]]
+        r, calls = self.attempt(replies, "no_progress", urgent=True, confirm=plan["plan"])
+        self.assertEqual(r["relays"], [dict(reason="urgent", trial=3, examples=2, matched=False)])
+        self.assertEqual((4, 1), (r["trials"], r["pair_trials"]))
+        self.assertIn("area(a, b) * c", calls.call_args_list[-1].args[2]["program"]["app.py"])
+        self.assertFalse(self.history.exists())
+
+    def test_relay_after_singles_starts_with_full_prediction(self):
+        self.pair_fixture()
+        # Обе одиночные пробы влияют на весь набор. Лишь последняя
+        # вместе с первой предсказывает ожидаемые ответы.
+        replies = [self.singles[0], self.singles[1], self.singles[-1], self.singles[2]] + self.success
+        report, _ = self.attempt(replies, "verified")
+        self.assertEqual(report["relays"], [dict(reason="coverage", trial=4, examples=2, matched=True)])
+        self.assertEqual(4, report["trials"])
+
+    def test_relay_requires_unique_consistent_effect_on_two_rows(self):
+        import repair_project as repair
+        board = repair.RepairBoards([dict(a=0, b=1, c=2)] * 2, {0, 1}, [2, 3], expected=[38, 99])
+        a, b, c = [(name, dict(function=name, new="+")) for name in "abc"]
+        board.observe(a, [34, 93])
+        board.observe(b, [6, 9])
+        board.observe(c, [6, 9])
+        pair = ((a, b), {0, 1})
+        self.assertIsNone(board.predicted_pair([((a, b), {0})]))
+        self.assertIsNone(board.predicted_pair([pair, ((a, c), {0, 1})]))
+        self.assertTrue(board.disputed)
+        board.expected = [38, 279]  # сложение в первой строке и умножение во второй
+        self.assertIsNone(board.predicted_pair([pair]))
+        board.expected = [38, True]
+        self.assertIsNone(board.predicted_pair([pair]))
+        board.failed = {0}
+        self.assertIsNone(board.predicted_pair([((a, b), {0})]))
+
+    def test_false_prediction_can_use_the_last_slot(self):
+        import compare_chains
+        import compare_relay
+        # В очереди 16 вариантов. На последнем месте достаточная одиночная
+        # правка. Ложная пара на третьем ходу вытесняет её за предел.
+        graph = compare_chains.fixture(16, True)
+        rows = [[1, 2] + [4]*13 + [3], [3, 5] + [9]*13 + [8]]
+        self.assertEqual(("limit", 16, "miss"), compare_relay.play(graph, rows, {15}, trap=True))
+        self.assertEqual(("verified", 16, None), compare_relay.play(
+            graph, rows, {15}, trap=True, urgent=True, high_cost=True))
+
+    def test_relay_experiment_includes_cost_of_wrong_forecasts(self):
+        import compare_relay
+        cases = compare_relay.compare(30)
+        self.assertLess(cases["pair"]["urgent_trials"], cases["pair"]["prior_trials"])
+        self.assertGreater(cases["long"]["normal_verified"], 0)
+        self.assertEqual(30, cases["trap"]["urgent_miss"])
+        self.assertEqual(30, cases["trap"]["urgent_trials"] - cases["trap"]["prior_trials"])
+        for case in cases.values():
+            self.assertEqual(case["prior_trials"], case["careful_trials"])
+            self.assertEqual(0, case["urgent_lost"])
+
     def train(self):
         out = self.root / "first"
         out.mkdir()

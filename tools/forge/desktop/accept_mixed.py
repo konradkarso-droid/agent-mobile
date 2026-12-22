@@ -580,6 +580,20 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertIn(b"a * b", z.read("project/area.py"))
                     call = b"base_size" if index == 2 else b"area"
                     self.assertIn(call + b"(a, b) + c", z.read("project/box.py"))
+                if index == 0:
+                    # Та же задача в отдельном проекте без подтверждённой пары.
+                    copy = root / "urgent"
+                    shutil.copytree(src, copy)
+                    request = (copy / "project.json", *args[1:])
+                    urgent = repair_project.repair(*request, urgent=True)
+                    fast = repair_project.repair(*request, stand=stand, confirm=urgent["plan"],
+                                                 out=root, urgent=True)
+                    self.assertEqual("verified", fast["status"], fast)
+                    self.assertEqual((3, 0), (fast["trials"], fast["early_pairs"]))
+                    self.assertEqual([dict(reason="urgent", trial=3, examples=2, matched=True)], fast["relays"])
+                    self.assertEqual(result["result"], fast["result"])
+                    self.assertEqual(before, project.read_snapshot(request[0]))
+                    print("F33 relay", result["trials"], fast["trials"], flush=True)
                 print("F33 Python trials", result["trials"], "shape", result["shape_trials"], flush=True)
 
     def test_skipped_duplicate_and_equivalent_calls_in_sandbox(self):
