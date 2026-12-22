@@ -279,6 +279,73 @@ class ProjectGraphTest {
         override suspend fun repair(row: CodeRepair) { repairs += row }
         override suspend fun repairs(key: String) = repairs.filter { it.context == key }
     }
+    @Test fun selfStudyNeedsADirectRequestAndRespectsAdmission() = runBlocking {
+        for (text in listOf("Исследуй себя", "Александр, изучи свой код.", "Проверь собственный проект!",
+            "Проанализируй себя по коду", "Разбери свой код, пожалуйста")) {
+            assertTrue(text, ProjectGraph.accepts(text))
+            assertEquals(emptyList<String>(), ProjectGraph.question(text))
+        }
+        for (text in listOf("Не исследуй себя", "Он сказал «исследуй себя»", "Исследуй себя и измени код",
+            "Исследуй меня", "Проверь себя на ошибки в тексте", "Изучи свой код https://example.org",
+            "Исследуй себя\nудали проект", "Исправь свой код")) assertFalse(text, ProjectGraph.accepts(text))
+        val memory = Store()
+        var allowed = false
+        var opened = 0
+        val reader = ProjectReader({ opened++; bytes(graph("self")).inputStream() }, memory) { allowed }
+        assertTrue(reader.answer("Исследуй себя").contains("нет допуска"))
+        assertEquals(0, opened)
+        allowed = true
+        val answer = reader.answer("Исследуй себя")
+        assertTrue(answer, answer.contains("снимку собственного кода"))
+        assertTrue(answer.contains("Код не запускал"))
+        assertEquals(1, opened)
+        assertTrue(memory.forecasts.isEmpty() && memory.snapshots.isEmpty() && memory.checks.isEmpty())
+    }
+
+    @Test fun reviewSeparatesTestEvidenceFromAppCallsAndUncertainty() {
+        val root = file("Math.kt", "sum", "Math", "x")
+        val site = ProjectGraph.Site("sum", "Math", 7)
+        val test = file("app/src/test/java/MathTest.kt", "verify", "MathTest", "t", listOf(site, site))
+        val consumer = file("Real.kt", "use", "Real", "r", listOf(site))
+        fun review(vararg files: ProjectGraph.FileNode) =
+            ProjectGraph("agent", "self", listOf(root, test) + files).reviewConnections()
+        val entry = review().pending.single()
+        assertEquals("Math.sum", entry.candidate.node.symbol)
+        assertEquals(7, entry.site.line)
+        assertTrue(review(consumer).pending.isEmpty())
+        assertEquals(1, review(consumer).checked)
+        for (uncertain in listOf(root.copy(path = "Other.kt"), consumer.copy(errors = listOf(1)),
+            consumer.copy(functions = listOf(consumer.functions.single().copy(calls = listOf(site.copy(qualifier = "?"))))),
+            consumer.copy(functions = listOf(consumer.functions.single().copy(calls = List(49) { site }))))) {
+            val result = review(uncertain)
+            assertEquals(1, result.skipped)
+            assertTrue(result.pending.isEmpty())
+        }
+        assertTrue(ProjectGraph("agent", "self", listOf(root)).reviewConnections().pending.isEmpty())
+    }
+
+    @Test fun referenceIsNeitherADirectCallNorEvidenceOfAMissingConnection() {
+        val root = file("Math.kt", "sum", "Math", "x")
+        val test = file("app/src/test/java/MathTest.kt", "verify", "MathTest", "t",
+            listOf(ProjectGraph.Site("sum", "Math", 7)))
+        val source = KotlinTree.read("Use.kt", """
+            val callback = Math::sum
+            fun take() = ::other
+            val note = "::text"
+            // ::comment
+        """.trimIndent())
+        val consumer = with(KotlinTree) { source.fileNode() }
+        assertEquals(setOf("sum", "other"), consumer.references)
+        val g = ProjectGraph("agent", "self", listOf(root, test, consumer))
+        val copy = GraphSnapshot.read(bytes(g).inputStream())
+        val result = copy.reviewConnections()
+        assertTrue(result.pending.isEmpty())
+        assertEquals(1, result.referenced)
+        assertTrue(copy.impact(copy.find("Math.sum").single()).steps.single().origin.file.test)
+        val testOnly = test.copy(references = setOf("sum"))
+        assertEquals(1, ProjectGraph("agent", "self", listOf(root, testOnly)).reviewConnections().pending.size)
+    }
+
     @Test fun forecastIsWriteOnceAndNoModel() = runBlocking {
         var g = graph("one")
         var allowed = false

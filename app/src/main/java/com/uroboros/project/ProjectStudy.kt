@@ -63,10 +63,26 @@ object ProjectStudy {
     private fun samples(items: Collection<String>) =
         items.take(4).joinToString { it.substringAfterLast('/') }.ifEmpty { "нет" }
 
+    private fun review(graph: ProjectGraph): String = buildString {
+        val result = graph.reviewConnections()
+        appendLine("Проверил связи по снимку собственного кода. Код не запускал.")
+        appendLine("Нашёл прямой вызов из теста у ${result.checked} функций. " +
+            "Пропустил имён из-за неоднозначности, неполного разбора или лимита — ${result.skipped}.")
+        appendLine("Функций без видимого прямого вызова из приложения — ${result.pending.size}. " +
+            "Отдельно отложил ${result.referenced} имён со ссылками через ::.")
+        for (link in result.pending.distinctBy { it.candidate.file.path }.take(3)) {
+            appendLine("• ${link.candidate.title} ← ${link.origin.file.path.substringAfterLast('/')}, строка ${link.site.line}")
+        }
+        append("Граф может пропустить обработчик или внешний вызов. " +
+            "Чтобы подтвердить разрыв, нужно проверить путь из приложения.")
+    }
+
     fun answer(graph: ProjectGraph, question: String, old: Forecast? = null,
                history: List<Set<String>> = emptyList()): Answer {
         val symbols = requireNotNull(ProjectGraph.question(question))
         val meter = graph.summary()
+        if (symbols.isEmpty() && ProjectGraph.selfRequest(question))
+            return Answer("$meter\n" + review(graph))
         if (symbols.isEmpty()) return Answer(meter +
             "\nСпросите, кто вызывает ForgeTask.start, или где в твоём коде зеркало сверяет прогноз.")
         val found = symbols.map { name ->

@@ -10,7 +10,8 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
                    val mentions: Map<String,List<String>> = emptyMap()) {
     data class Site(val name: String, val qualifier: String, val line: Int, val via: String? = null)
     data class FileNode(val path: String, val hash: String, val errors: List<Int>,
-                        val imports: List<String>, val functions: List<Node>) {
+                        val imports: List<String>, val functions: List<Node>,
+                        val references: Set<String> = emptySet()) {
         // Второй проект может быть открыт от корня репозитория или модуля.
         val test = "/$path".let { "/src/test/" in it || "/src/androidTest/" in it }
     }
@@ -119,6 +120,42 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
             consumers(left).intersect(consumers(right)))
     }
 
+    /** Короткая проверка собственного снимка. Считаем только прямые места
+     * вызова из тестов. Обработчики Android и ссылки на функции могут быть
+     * невидимы, поэтому без вызывающего кода предлагаем проверить связь. */
+    internal data class Review(val checked: Int, val skipped: Int, val referenced: Int, val pending: List<Link>)
+
+    internal fun reviewConnections(): Review {
+        var checked = 0
+        var skipped = 0
+        var referenced = 0
+        val names = files.asSequence().filterNot { it.test }.flatMap { it.references }.toHashSet()
+        val pending = mutableListOf<Link>()
+        for ((name, callers) in sites) {
+            val declarations = byName[name] ?: continue
+            if (declarations.none { !it.file.test } || callers.none { it.first.file.test }) continue
+            val target = declarations.singleOrNull()
+            // По каждому имени ровно один короткий обход. Не выбираем
+            // перегрузку и не выдаём обрезанный список за полный.
+            if (target == null || target.node.partial || target.file.errors.isNotEmpty() || callers.size > 48) {
+                skipped++
+                continue
+            }
+            val links = impact(target, depth = 1)
+            if (links.limited || links.uncertain != 0 || links.steps.any {
+                    it.origin.node.partial || it.origin.file.errors.isNotEmpty() }) {
+                skipped++
+                continue
+            }
+            val test = links.steps.firstOrNull { it.origin.file.test } ?: continue
+            checked++
+            if (links.steps.none { !it.origin.file.test }) {
+                if (name in names) referenced++ else pending += test
+            }
+        }
+        return Review(checked, skipped, referenced, pending.sortedBy { it.candidate.id })
+    }
+
     fun summary() = "$project · ${revision.take(12)} · файлов приложения $production, тестовых ${files.size-production}, функций и инициализаторов $count" +
         "\nФайлов с ошибками разбора: ${damaged.size}" + damaged.take(3).joinToString("") {
             " · ${it.path.substringAfterLast('/')}:${it.errors.first()}"
@@ -166,6 +203,14 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
         private val symbol = Regex("""(?<![\p{L}\d_.])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+(?![\p{L}\d_])""")
         private val ask = Regex("""(?i)кто|где|зачем|что|как|сравн|отлич|покаж|завис|связан|вызыва|исследу|затрон|влия|использ""")
         private val self = Regex("""(?i)граф\p{L}* (?:твоего |своего |собственного )?(?:код|проект)|устройств\p{L}* твоего кода""")
+        // Объект исследования и действие нужны вместе. Цитата, запрет,
+        // просьба о правке или о другом человеке остаются обычным сообщением.
+        private val studySelf = Regex(
+            """(?:(?:александр|пожалуйста|давай)[ ,]+){0,2}(?:исследуй|изучи|проанализируй|проверь|разбери)""" +
+            """\s+(?:пожалуйста[, ]+)?(?:себя(?:\s+по\s+коду)?|(?:свой|собственный)\s+(?:код|проект))""" +
+            """(?:[, ]+пожалуйста)?[.!?]*""")
+        internal fun selfRequest(text: String) = text.length <= 160 && '\n' !in text && '\r' !in text &&
+            studySelf.matches(text.trim().lowercase())
         private val analyze = Regex("""(?:разбер[иём]|проанализир|исследу|сравн|покажи структуру)""")
         private val subject = Regex("""kotlin|котлин|функци|фрагмент""")
         private val change = Regex("""(?<!\p{L})(?:исправь|переделай|реализуй|добавь|перепиши|удали|создай|поменяй|измени)(?!\p{L})""")
@@ -215,7 +260,7 @@ class ProjectGraph(val project: String, val revision: String, val files: List<Fi
             }
             return when {
                 symbols.size in 1..2 && ask.containsMatchIn(text.lowercase()) -> symbols
-                symbols.isEmpty() && self.containsMatchIn(text.lowercase()) -> emptyList()
+                symbols.isEmpty() && (selfRequest(text) || self.containsMatchIn(lower)) -> emptyList()
                 else -> null
             }
         }

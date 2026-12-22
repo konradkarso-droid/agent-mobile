@@ -63,7 +63,7 @@ object GraphSnapshot {
             }
         }
 
-    private const val MAGIC = "KOTLIN_GRAPH_2"
+    private const val MAGIC = "KOTLIN_GRAPH_3"
     fun write(graph: ProjectGraph, output: OutputStream) {
         DataOutputStream(GZIPOutputStream(output.buffered())).use { out ->
             fun strings(values: List<String>) { out.writeInt(values.size); values.forEach(out::writeUTF) }
@@ -75,6 +75,7 @@ object GraphSnapshot {
                 out.writeUTF(f.path); out.writeUTF(f.hash)
                 out.writeInt(f.errors.size); f.errors.forEach(out::writeInt)
                 strings(f.imports)
+                strings(f.references.toList())
                 out.writeInt(f.functions.size)
                 for (n in f.functions) {
                     out.writeUTF(n.owner); out.writeUTF(n.name); out.writeInt(n.line); out.writeInt(n.start)
@@ -95,12 +96,16 @@ object GraphSnapshot {
         fun opt() = stream.readUTF().ifEmpty { null }
         require(stream.readUTF() == MAGIC)
         val graph = ProjectGraph(stream.readUTF(), stream.readUTF(), List(count()) {
-            ProjectGraph.FileNode(stream.readUTF(), stream.readUTF(), List(count()) { stream.readInt() },
-                strings(), List(count()) {
+            val path = stream.readUTF()
+            val hash = stream.readUTF()
+            val errors = List(count()) { stream.readInt() }
+            val imports = strings()
+            val references = strings().toSet()
+            ProjectGraph.FileNode(path, hash, errors, imports, List(count()) {
                     ProjectGraph.Node(stream.readUTF(), stream.readUTF(), stream.readInt(), stream.readInt(),
                         strings(), opt(), opt(), opt(), stream.readUTF(), stream.readBoolean(),
                         List(count()) { ProjectGraph.Site(stream.readUTF(), stream.readUTF(), stream.readInt(), opt()) })
-                })
+                }, references)
         }, buildMap {
             repeat(count()) { require(put(stream.readUTF(), strings()) == null) }
         })
