@@ -1,0 +1,118 @@
+package com.uroboros.memory.desk
+
+import com.uroboros.llm.EchoCheck
+import com.uroboros.memory.RiskTrigger
+import com.uroboros.memory.Sentences
+import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.OwnSpeech
+import com.uroboros.memory.nav.PersonForm
+import com.uroboros.memory.nav.Portrait
+import com.uroboros.util.TextFold
+
+/** Опытная реализация только для проверки в копии. */
+object Promises {
+    const val DAYS = @days@
+    const val TERM_MS = DAYS * 86_400_000L
+    const val INFINITIVE_GAP = @gap@
+    const val ASKED_CHARS = @context@
+    const val NO_DICTIONARY = "словарь начальных форм не загружен"
+    const val NO_ARCHIVE = "архив ленты не прочитался"
+    const val NO_CHATS = "лента чатов не прочиталась"
+
+    data class To(val dative: String, val withWhom: String, val where: String, val chat: String,
+                  val chatDative: String = dative, val chatWithWhom: String = withWhom)
+    data class Promise(val sentence: String, val asked: String?, val at: Long, val together: Boolean, val to: To? = null)
+    sealed class Found {
+        data class Ok(val promises: List<Promise>, val undated: Int, val pressureSkipped: Int,
+                      val unread: List<String> = emptyList(), val claimSkipped: Int = 0) : Found()
+        data class Silent(val reason: String) : Found()
+    }
+    enum class Form { NONE, I, WE }
+
+    private val token = Regex("[а-яё]+")
+    private val quotes = Regex("«[^»]*»|„[^“]*“|“[^”]*”|\\\"[^\\\"]*\\\"")
+
+    private fun read(service: Boolean, question: Boolean) = @read@
+
+    fun form(sentence: String, dictionary: LemmaDictionary): Form {
+        if (!read(false, sentence.trimEnd().endsWith('?'))) return Form.NONE
+        val text = TextFold.fold(sentence)
+        val spans = quotes.findAll(text).map { it.range }.toList()
+        val words = token.findAll(text).toList()
+        val forms = words.map { dictionary.analyze(it.value) }
+        fun hasInf(i: Int) = forms.getOrNull(i)?.any { it.partOfSpeech == "INFN" } == true
+        var solo = false
+        var joint = false
+        var invitation = false
+        for (i in words.indices) {
+            val quoted = spans.any { words[i].range.first in it }
+            if (!quoted && words[i].value in setOf("давай", "давайте")) invitation = true
+            val negated = words.getOrNull(i - 1)?.value == "не"
+            val ambiguous = forms[i].any { a ->
+                a.partOfSpeech != "VERB" && a.tags.none { it in PersonForm.PROPER_NAMES }
+            }
+            for (a in forms[i]) {
+                val first = a.partOfSpeech == "VERB" && "1per" in a.tags
+                val future = "futr" in a.tags
+                if (!(@action@)) continue
+                val auxiliary = a.lemma == "быть"
+                val infinitive = hasInf(i - 1) || (i + 1..i + 1 + INFINITIVE_GAP).any { j ->
+                    hasInf(j) && (i + 1 until j).all { k ->
+                        forms[k].any { it.partOfSpeech in setOf("ADVB", "PRCL", "NPRO") }
+                    }
+                }
+                if (@tense@) {
+                    if ("plur" in a.tags) joint = true else solo = true
+                }
+            }
+        }
+        if (@personal@) return Form.I
+        return if (joint) Form.WE else Form.NONE
+    }
+
+    fun asked(promise: String, question: String, dictionary: LemmaDictionary): String? {
+        fun topics(s: String) = RiskTrigger.significantStems(s) + token.findAll(TextFold.fold(s))
+            .flatMap { Portrait.nounLemmas(it.value, dictionary) }.toSet()
+        val wanted = topics(promise)
+        val best = Sentences.split(question).asReversed().maxByOrNull {
+            topics(it).intersect(wanted).size
+        } ?: return null
+        return if (best.length > ASKED_CHARS) best.take(ASKED_CHARS) + "…" else best
+    }
+
+    fun find(turns: List<OwnSpeech.Turn>?, now: Long, dictionary: LemmaDictionary?): Found {
+        if (dictionary == null) return Found.Silent(NO_DICTIONARY)
+        if (turns == null) return Found.Silent(NO_ARCHIVE)
+        val results = mutableListOf<Promise>()
+        var unknown = 0
+        var forced = 0
+        var ungrounded = 0
+        for (turn in turns) {
+            val at = turn.at
+            if (at != null && at < now - TERM_MS) continue
+            val dated = at != null
+            val pressure = OwnSpeech.underPressure(turn)
+            val claimed = turn.claimed
+            for (line in EchoCheck.ownSentences(turn.answer, turn.question, turn.records, minStems = 1)) {
+                if (!read(OwnSpeech.isService(line, turn.serviceBlocks), line.trimEnd().endsWith('?'))) continue
+                val kind = form(line, dictionary)
+                if (kind == Form.NONE) continue
+                when {
+                    @show@ -> results += Promise(line, asked(line, turn.question, dictionary), requireNotNull(at), kind == Form.WE)
+                    pressure -> forced++
+                    claimed -> ungrounded++
+                    !dated -> unknown++
+                }
+            }
+        }
+        return Found.Ok(results.sortedByDescending { it.at }, unknown, forced, claimSkipped = ungrounded)
+    }
+
+    fun merge(screen: Found, chats: Found?): Found {
+        if (screen !is Found.Ok) return screen
+        if (chats !is Found.Ok) return screen.copy(unread = screen.unread + ((chats as? Found.Silent)?.reason ?: NO_CHATS))
+        return Found.Ok((screen.promises + chats.promises).sortedByDescending { it.at },
+            screen.undated + chats.undated, screen.pressureSkipped + chats.pressureSkipped,
+            screen.unread + chats.unread, screen.claimSkipped + chats.claimSkipped)
+    }
+}
