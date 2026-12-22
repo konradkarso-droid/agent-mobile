@@ -1108,6 +1108,60 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(ForgeArchive.history(folder.root).single().canExport())
     }
 
+    @Test fun independentQuestionsMustBothSurviveReadmission() = runBlocking {
+        val plan = input(unclear).stages as StagePlan
+        val old = plan.code.replace("0, 10", "0, 8").replace("n + 3", "n + n * (n - 6) * (n - 8) * (n - 10) + 3")
+        val first = questionFor(unclear, old)
+        val second = first.next()!!
+        assertNotEquals(first.input, second.input)
+        assertNotEquals(first.unresolved, second.unresolved)
+        assertEquals(first.probes * 4, first.spent)
+        assertThrows(IllegalArgumentException::class.java) {
+            plan.repair(old, TaskExamples.parse(unclear)!!, first.spent - 1)
+        }.also { assertFalse(it is StagePlan.Question) }
+        val chat = ForgeDialogue()
+        fun start() {
+            assertFalse(chat.askStage(unclear, "file.kt", first).message.contains(first.proposed))
+            val next = chat.receive(first.proposed, false)!!
+            assertNull(next.task)
+            assertTrue(next.message, next.message.contains(second.input))
+            assertFalse(next.message.contains(second.proposed))
+        }
+        start()
+        assertNull(chat.receive("отмена", false)!!.task)
+        assertFalse(chat.active)
+        start()
+        assertNull(chat.receive(second.original, false)!!.task)
+        assertFalse(chat.active)
+        start()
+        val reply = chat.receive(second.proposed, false)!!
+        fun admit(source: String, q: StagePlan.Question?) = ForgeAdmission.read(
+            ForgeAdmission.REPAIR_ORDER, source, reply.task, null, ::asset, question = q)
+        assertThrows(IllegalArgumentException::class.java) { admit(old, first) }
+        assertThrows(IllegalArgumentException::class.java) { admit(old + "\n", reply.question) }
+        val approved = admit(old, reply.question)
+        assertEquals(setOf(3, 4), approved.stageRepair!!.changes.map { it.example }.toSet())
+        assertEquals(plan.code, wiring.runArchived(folder.root, approved, { true }) {}.draft)
+    }
+
+    @Test fun threeIndependentQuestionsCoverAllEightPlans() {
+        val request = "$nine Примеры: 3 → 60, 0 → 24. Контроль: -7 → 4"
+        val plan = input(request).stages as StagePlan
+        val old = plan.code.replaceFirst("n * 2", "(n + n.coerceIn(0, 3) * (n.coerceIn(0, 3) - 3)) * 2")
+            .replace("0, 100", "0, 90").replace("(n * 2)", "(n.coerceIn(2, 100) * 2)")
+        val first = questionFor(request, old)
+        val probes = generateSequence(first) { it.next() }.toList()
+        assertEquals(setOf("prepare", "stage2", "finish"), probes.map { it.unresolved }.toSet())
+        assertEquals(first.probes * 8, first.spent)
+        val chat = ForgeDialogue()
+        chat.askStage(request, "file.kt", first)
+        val replies = probes.map { chat.receive(it.proposed, false)!! }
+        assertTrue(replies.dropLast(1).all { it.task == null })
+        val result = ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, old, replies.last().task,
+            null, ::asset, question = replies.last().question)
+        assertEquals(3, result.stageRepair!!.changes.size)
+    }
+
     @Test fun twoUnprovedEditsCannotBeConfirmedByOneFinalAnswer() {
         val plan = input(unclear).stages as StagePlan
         val old = plan.code.replace("0, 10", "0, 8").replace("n + 3", "n.coerceIn(0, 8) + 3")

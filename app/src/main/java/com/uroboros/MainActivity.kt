@@ -4501,7 +4501,7 @@ class MainActivity : AppCompatActivity() {
                                 question.reordered -> "с учётом опыта"
                                 else -> "в обычном порядке"
                             }
-                            appendLine("Проверил входов ${question.spent / 2} $order.")
+                            appendLine("Проверил входов ${question.probes} $order.")
                             if (question.hit != null) appendLine("После успешной проверки учту номер полезной пробы.")
                         }
                         if (patch.changes.isEmpty()) appendLine("Все части совпали. Проверю файл без правок.")
