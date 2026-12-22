@@ -1468,6 +1468,48 @@ if False:
             self.draw.insert(5, [-10,-30])
         return src
 
+    def triple_case(self, language, inline):
+        src = self.chain_case(language, False)
+        extra = ("def extra(x: int) -> int: return x + 2" if language == "python"
+                 else "fun extra(x: Int): Int = x + 2")
+        body = src.read_text().replace("shift(fee(b))", "(shift(fee(b)) + 2)" if inline else "extra(shift(fee(b)))")
+        src.write_text(body if inline else extra + "\n" + body)
+        self.args[1].write_text('[["volume",[4,2,2],16],["volume",[6,7,3],36]]')
+        self.args[2].write_text('[["volume",[18,0,3],58]]')
+        self.draw = [[-6,-16], [0,0], [-6,-11], [-2,-12], [-2,-7], [-8,-28], [10,20], [16,36], [16,36]]
+        if not inline:
+            self.draw.insert(2, [-2,-12])
+            self.draw.insert(5, [-10,-30])
+        return src
+
+    def test_three_steps_hold_both_repairs_until_distinguished(self):
+        for language in ("python", "kotlin"):
+            for inline in (True, False):
+                with self.subTest(language=language, inline=inline):
+                    src = self.triple_case(language, inline)
+                    before = src.read_bytes()
+                    opts = dict(clarify=lambda f: dict(request=f["request"], answer=18),
+                                approve=lambda f: dict(request=f["request"], confirm=f["plan"]))
+                    plan = self.repair(*self.args, **opts)
+                    r, run = self.attempt(self.draw + [[20], [18], [16,36,18], [58]], "verified",
+                                          confirm=plan["plan"], **opts)
+                    review, = r["corrections"]
+                    self.assertEqual([[2,0],[1,2],[1,2]], review["steps"])
+                    self.assertEqual([2,4], review["adjustment"])
+                    self.assertEqual([4,3,2], review["question"]["inputs"])
+                    self.assertEqual("pair", review["selected"])
+                    self.assertEqual(10 if inline else 12, r["trials"])
+                    self.assertEqual(1, sum(["volume",[18,0,3]] in c.args[2]["tests"] for c in run.call_args_list))
+                    self.assertEqual(before, src.read_bytes())
+                    (self.root / "result.zip").unlink()
+
+    def test_three_steps_disagree_in_the_middle(self):
+        self.triple_case("python", False)
+        self.draw[4] = [-2,-11]
+        plan = self.repair(*self.args)["plan"]
+        r, _ = self.attempt(self.draw[:-1] + [[16,36], [0]], "control_failed", confirm=plan)
+        self.assertNotIn("corrections", r)
+
     def test_chain_question_after_both_steps_and_cancel(self):
         for language in ("python", "kotlin"):
             for inline in (True, False):
@@ -1538,7 +1580,7 @@ if False:
             body = f"def volume(a,b,c): return area(a,c) - ({expr})"
             self.assertIsNone(sc.python_shape(body.encode(), "volume", "area", None, ["fee"]))
         for suffix in ("tail:+:2", "tail:/:2:via:ZmVl", "tail:+:00:via:ZmVl",
-                       "via:ZmVl:via:ZmVl:via:ZmVl", "tail:+:2:via:ZmVl:via:ZmVl"):
+                       "via:ZmVl:via:ZmVl:via:ZmVl:via:ZmVl", "tail:+:2:via:ZmVl:via:ZmVl:via:ZmVl"):
             with self.assertRaises(ValueError):
                 project.parse_sites("1:edit:4:-:args:021:" + suffix)
 

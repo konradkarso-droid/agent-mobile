@@ -282,8 +282,8 @@ private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String
     val args = call.valueArguments
     if (call.calledName() == null || call.calledName() in names || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
         args.any { it.getSpreadElement() != null }) return ""
-    // Читаем снаружи внутрь. Правый операнд бывает цепочкой из двух
-    // вызовов или вызовом с последующей операцией над целой константой.
+    // Читаем снаружи внутрь. В правой ветви до трёх шагов,
+    // последний из них может быть операцией над целой константой.
     var operand = unwrapped(body.right)
     var suffix = ""
     if (operand is KtBinaryExpression) {
@@ -293,7 +293,7 @@ private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String
         suffix = ":tail:$op:$number"
         operand = unwrapped(operand.left) as? KtCallExpression ?: return ""
     }
-    val limit = if (suffix.isEmpty()) 2 else 1
+    val limit = if (suffix.isEmpty()) 3 else 2
     repeat(limit) {
         val via = operand as? KtCallExpression ?: return@repeat
         val arg = via.valueArguments.singleOrNull() ?: return ""
