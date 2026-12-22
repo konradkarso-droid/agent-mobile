@@ -1689,7 +1689,9 @@ class LessonAuditTest(unittest.TestCase):
             pairs = lesson_audit.audit(stand)["pairs"]
             self.assertEqual(list(home.iterdir()), [memory])
             self.assertEqual(memory.read_bytes(), b"untouched")
-        self.assertEqual(len(pairs), 9)
+        self.assertEqual(len(pairs), 11)
+        self.assertEqual(pairs["mirror"]["outcome"], "gained")
+        self.assertEqual(pairs["partial"]["status"], ["no_progress", "verified"])
         self.assertEqual(pairs["invoice"]["trials"], [4, 3])
         self.assertEqual(pairs["extra"]["trials"], [3, 4])
         self.assertEqual(pairs["ambiguous"]["outcome"], "lost")

@@ -79,7 +79,12 @@ def audit(stand):
         # открытый пример задан до опыта. Контроль в обеих задачах независим.
         shared = [(12, 3, 12), (6, 2, 6)]
         control = [(18, 3, 4)]
-        measure("distinct", shared + [(20, 4, 2)] + control, "scale")
+        # Два возможных задания на одних входах. Пока опровержения нет,
+        # проверяем и случай, где именно подсказка спасает выдачу.
+        separated = shared + [(20, 4, 2)]
+        measure("mirror", shared + control, "pair")
+        measure("partial", separated + control, "pair")
+        measure("distinct", separated + control, "scale")
         measure("ambiguous", shared + control, "scale")
         # Новый проект в той же группе после отказа, без повторного подбора
         # по закрытому ответу предыдущего проекта.

@@ -599,6 +599,10 @@ class WholeProjectTest(unittest.TestCase):
         self.assertEqual(pairs["healthy"]["status"], ["no_failure"] * 2)
         self.assertEqual(pairs["outside"]["status"], ["no_progress"] * 2)
         self.assertEqual(pairs["outside"]["trials"], [5, 5])
+        for name, stop, trials in (("mirror", "control_failed", 3), ("partial", "no_progress", 4)):
+            self.assertEqual(pairs[name]["status"], [stop, "verified"])
+            self.assertEqual(pairs[name]["trials"], [trials, 3])
+            self.assertIs(pairs[name]["open_match"], True)
         lost = pairs["ambiguous"]
         self.assertEqual(lost["status"], ["verified", "control_failed"])
         self.assertEqual(lost["trials"], [3, 3])
