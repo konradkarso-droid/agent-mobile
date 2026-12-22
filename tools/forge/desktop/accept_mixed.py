@@ -993,34 +993,45 @@ class WholeProjectTest(unittest.TestCase):
     def test_compound_coordinates_in_sandbox(self):
         for language in ("python", "kotlin"):
             with self.subTest(language=language):
-                self.check_coordinates(language, "area(a,c)", compound=True)
+                self.check_coordinates(language, "area(a,c)", form="fee")
 
-    def check_coordinates(self, language, call, *, rejected=False, compound=False):
+    def test_two_step_coordinates_in_sandbox(self):
+        for language in ("python", "kotlin"):
+            for form in ("nested", "inline"):
+                with self.subTest(language=language, form=form):
+                    self.check_coordinates(language, "area(a,c)", form=form)
+
+    def check_coordinates(self, language, call, *, rejected=False, form="direct"):
         import repair_project
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             src = root / "src"
             src.mkdir()
-            right = "fee(b)" if compound else "b"
+            right = {"direct": "b", "fee": "fee(b)", "nested": "shift(fee(b))", "inline": "(fee(b) + 2)"}[form]
             if language == "kotlin":
                 child, parent = "Area.kt", "Box.kt"
                 (src / child).write_text("fun area(x: Int, y: Int): Int = x / y")
-                extra = "fun fee(x: Int): Int = x * 2\n" if compound else ""
+                extra = "fun fee(x: Int): Int = x * 2\n" if form != "direct" else ""
+                if form == "nested":
+                    extra += "fun shift(x: Int): Int = x + 2\n"
                 (src / parent).write_text(extra + f"fun volume(a: Int, b: Int, c: Int): Int = {call} - {right}")
             else:
                 child, parent = "area.py", "box.py"
                 (src / child).write_text("def area(x: int, y: int) -> int: return x // y")
-                extra = "def fee(x: int) -> int: return x * 2\n" if compound else ""
+                extra = "def fee(x: int) -> int: return x * 2\n" if form != "direct" else ""
+                if form == "nested":
+                    extra += "def shift(x: int) -> int: return x + 2\n"
                 (src / parent).write_text("from area import area\n" + extra +
                                          f"def volume(a: int, b: int, c: int) -> int: return {call} - {right}")
             paths = src / "project.json", root / "tests.json", root / "controls.json"
             paths[0].write_text(json.dumps(dict(project="box", languages=[language], files=[parent,child])))
-            paths[1].write_text('[["volume",[4,8,2],16],["volume",[6,18,3],36]]')
-            paths[2].write_text('[["volume",[18,4,3],58]]')
-            if compound:
-                paths[1].write_text('[["volume",[4,4,2],16],["volume",[6,9,3],36]]')
-                paths[2].write_text('[["volume",[18,2,3],58]]')
-            sample, answer = ([4,5,2], 18) if compound else ([4,9,2], 17)
+            # Во всех формах правая ветвь на открытых входах даёт 8 и 18,
+            # на независимом контроле 4. Правильное решение здесь задаёт пара.
+            x, y, z, answer, trials = {"direct": (8,18,4,17,6), "fee": (4,9,2,18,8),
+                                       "nested": (3,8,1,18,10), "inline": (3,8,1,18,8)}[form]
+            paths[1].write_text(json.dumps([["volume",[4,x,2],16],["volume",[6,y,3],36]]))
+            paths[2].write_text(json.dumps([["volume",[18,z,3],58]]))
+            sample = [4,x+1,2]
             original = project.read_snapshot(paths[0])
 
             def clarify(frame):
@@ -1044,7 +1055,9 @@ class WholeProjectTest(unittest.TestCase):
             review, = report["corrections"]
             self.assertEqual(review["roles"], [0,2,1])
             self.assertEqual(review["selected"], "pair")
-            self.assertEqual(report["trials"], 8 if compound else 6)
+            self.assertEqual(report["trials"], trials)
+            if form in ("nested", "inline"):
+                self.assertEqual(review["steps"], [[2,0],[1,2]])
             self.assertEqual(project.read_snapshot(paths[0]), original)
             with zipfile.ZipFile(root / "result.zip") as archive:
                 self.assertIn((call + " + " + right).encode(), archive.read("project/" + parent))

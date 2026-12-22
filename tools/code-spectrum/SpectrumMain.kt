@@ -267,22 +267,32 @@ private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String
     val args = call.valueArguments
     if (call.calledName() == null || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
         args.any { it.getSpreadElement() != null }) return ""
-    // Для второй ветви сохраняем также имя вызова. Смысл её единственного
-    // входа сверяется с отдельным объявлением и наблюдениями на стенде.
-    val right = unwrapped(body.right)
-    val via = right as? KtCallExpression
-    val operand = if (via == null) right else {
+    // Читаем снаружи внутрь. Правый операнд бывает цепочкой из двух
+    // вызовов или вызовом с последующей операцией над целой константой.
+    var operand = unwrapped(body.right)
+    var suffix = ""
+    if (operand is KtBinaryExpression) {
+        val op = operand.operationReference.text
+        val number = (unwrapped(operand.right) as? KtConstantExpression)?.text ?: return ""
+        if (op !in setOf("+", "-", "*") || !number.matches(Regex("0|[1-9][0-9]{0,8}"))) return ""
+        suffix = ":tail:$op:$number"
+        operand = unwrapped(operand.left) as? KtCallExpression ?: return ""
+    }
+    val limit = if (suffix.isEmpty()) 2 else 1
+    repeat(limit) {
+        val via = operand as? KtCallExpression ?: return@repeat
         val arg = via.valueArguments.singleOrNull() ?: return ""
+        val name = via.calledName() ?: return ""
         if (via.lambdaArguments.isNotEmpty() || arg.isNamed() || arg.getSpreadElement() != null ||
-            via.calledName() == null) return ""
-        arg.getArgumentExpression()
+            name in names) return ""
+        suffix += ":via:" + Base64.getEncoder().encodeToString(name.toByteArray())
+        operand = unwrapped(arg.getArgumentExpression())
     }
     val positions = (args.map { it.getArgumentExpression() } + operand).map {
         val ref = unwrapped(it) as? KtNameReferenceExpression ?: return ""
         names.indexOf(ref.getReferencedName()).takeIf { i -> i >= 0 } ?: return ""
     }
     val order = positions.joinToString("")
-    val suffix = via?.let { ":via:" + Base64.getEncoder().encodeToString(it.calledName()!!.toByteArray()) } ?: ""
     if (args.none { it.isNamed() }) return ":args:$order$suffix"
     val labels = pairLabels(args.map { it.getArgumentName()?.asName?.asString() ?: return "" }) ?: return ""
     return ":named:$order:$labels$suffix"

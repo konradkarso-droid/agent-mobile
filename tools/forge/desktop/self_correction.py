@@ -40,19 +40,45 @@ def compare_open(baseline, inner, outer, expected):
 
 
 def window(ahead, functions):
-    # На правой ветви может быть свой оператор с двумя заменами. Оба
-    # остаются в очереди. Сравнение досок касается только левой и слияния.
+    # При двух шагах поправки её одиночные пробы могут чередоваться.
+    # Находим вычитание по графу и позиции, не переставляя очередь доски А.
     if len(ahead) == 3:
         return ahead
-    if len(ahead) == 5:
-        child, right, other, parent, last = ahead
-        if (right[0] == other[0] and parent[0] == last[0] and parent[1]["old"] == "-"
-                and functions[right[1]["function"]][1]["parameters"] == 1
-                and functions[parent[1]["function"]][1]["parameters"] == 3
-                and {s.get("name") for s in functions[parent[1]["function"]][1]["sites"]
-                     if s["kind"] == "call"} == {child[1]["function"], right[1]["function"]}):
-            return [child, parent, last]
-    return []
+    if len(ahead) not in (5, 7):
+        return []
+    child = ahead[0]
+    left = child[1]["function"]
+    parents = {edit["function"] for _, edit in ahead if functions[edit["function"]][1]["parameters"] == 3}
+    if len(parents) != 1:
+        return []
+    parent, = parents
+    sites = functions[parent][1]["sites"]
+    calls = [s["name"] for s in sites if s["kind"] == "call"]
+    edits = [s for s in sites if s["kind"] == "edit"]
+    # Одна замена слева, по две на вычитании и на каждом шаге справа.
+    # Вложенный вызов и операция в скобках занимают разные места графа.
+    if ((len(ahead), len(calls), len(edits)) not in ((5,2,1), (7,3,1), (7,2,2))
+            or calls[0] != left or edits[0]["op"] != "-"
+            or any(name not in functions or functions[name][1]["parameters"] != 1 for name in calls[1:])):
+        return []
+    key = functions[parent][0], edits[0]["line"], edits[0]["column"]
+    merge = [move for move in ahead if move[0] == key]
+    return [child, *merge] if len(merge) == 2 else []
+
+
+def linear_step(op, number):
+    if op == "*":
+        return (number, 0)
+    return (1, number if op == "+" else -number)
+
+
+def adjusted(value, steps):
+    # Переполнение на внутреннем шаге нельзя скрыть обратным сдвигом.
+    for scale, offset in steps:
+        value = value * scale + offset
+        if not int32(value):
+            return None
+    return value
 
 
 def adjustment(path, fn, source):
@@ -69,10 +95,27 @@ def adjustment(path, fn, source):
     tail = shape["old"][len(shape["arg"]):].lstrip()
     if fn["sites"][0].get("op") != tail[0]:
         return None
-    number = int(tail[1:])
-    if tail[0] == "*":
-        return (number, 0) if number else None
-    return (1, number if tail[0] == "+" else -number)
+    return linear_step(tail[0], int(tail[1:]))
+
+
+def consistent_steps(helpers, steps, singles, effects, inputs, left):
+    # Замены в вызовах уже проверены доской А. Если итоговая поправка
+    # совпала случайно, её разложение может противоречить этим пробам.
+    for (key, edit), _ in singles:
+        name = edit["function"]
+        if name not in helpers:
+            continue
+        index = helpers.index(name)
+        scale, offset = steps[index]
+        number = scale if edit["old"] == "*" else abs(offset)
+        changed = steps.copy()
+        changed[index] = linear_step(edit["new"], number)
+        values = effects[key, edit["new"]]
+        for x, first, observed in zip(inputs, left, values, strict=True):
+            right = adjusted(x, changed)
+            if right is None or not int32(observed) or first - right != observed:
+                return False
+    return True
 
 
 def fork(ahead, singles, effects, functions, sources, baseline, expected, public):
@@ -87,46 +130,65 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
     parent_sites = functions[parent["function"]][1]["sites"]
     child_sites = functions[child["function"]][1]["sites"]
     calls = [s["name"] for s in parent_sites if s["kind"] == "call"]
-    if (len(child_sites) != 1 or len(parent_sites) not in (2, 3) or len(calls) != len(parent_sites) - 1
-            or calls[0] != child["function"]):
+    edits = [s for s in parent_sites if s["kind"] == "edit"]
+    if (len(child_sites) != 1 or not 1 <= len(calls) <= 3 or calls[0] != child["function"]
+            or not edits or (edits[0]["line"], edits[0]["column"]) != second[1:]):
         return None
-    via = calls[1] if len(calls) == 2 else None
-    scale, offset = 1, 0
-    if via:
-        if via not in functions or via == child["function"]:
-            return None
-        path, fn = functions[via]
-        formula = adjustment(path, fn, sources[path])
-        if formula is None:
-            return None
-        scale, offset = formula
     # Уточняем форму выражения, только если прогноз может изменить ход.
-    # Обычный граф не сообщает, где используется каждый вход.
     review = compare_open(baseline, effects[first, child["new"]], effects[second, "+"], expected)
     if review is None:
         return None
+    helpers = calls[1:]
     if second[0].endswith(".kt"):
-        site = next(s for s in parent_sites if s["kind"] == "edit")
-        if site.get("via") != via:
+        site = edits[0]
+        if [site[k] for k in ("via", "inner") if k in site] != helpers:
             return None
         roles = kotlin_roles(site, functions[child["function"]][1])
+        tail = site.get("tail")
     else:
-        roles = python_roles(sources[second[0]], parent["function"], child["function"], sources[first[0]], via=via)
-    if roles is None:
+        shape = python_shape(sources[second[0]], parent["function"], child["function"], sources[first[0]], helpers)
+        if shape is None:
+            return None
+        roles, tail = shape
+    if roles is None or len(edits) != 1 + int(tail is not None):
+        return None
+    # В графе родитель идёт первым, вычисление начинается с внутреннего вызова.
+    steps = []
+    for via in reversed(helpers):
+        if via not in functions or via == child["function"]:
+            return None
+        path, fn = functions[via]
+        steps.append(adjustment(path, fn, sources[path]))
+    if tail:
+        if len(helpers) != 1 or edits[1]["op"] != tail[0]:
+            return None
+        steps.append(linear_step(*tail))
+    if any(step is None or step[0] == 0 for step in steps):
         return None
     # При замене минуса плюсом разность двух измерений должна
     # равняться удвоенному внешнему операнду каждой открытой строки.
     if len(public) != len(baseline):
         return None
+    inputs, left = [], []
     for (name, args, _), before, plus in zip(public, baseline, effects[second, "+"], strict=True):
-        if (name != parent["function"] or len(args) != 3 or not all(map(int32, args))
-                or not int32(scale * args[roles[2]] + offset)
-                or plus - before != 2 * (scale * args[roles[2]] + offset)):
+        if name != parent["function"] or len(args) != 3 or not all(map(int32, args)):
             return None
+        operand = adjusted(args[roles[2]], steps)
+        if operand is None or plus - before != 2 * operand or not int32(before + operand):
+            return None
+        inputs.append(args[roles[2]])
+        left.append(before + operand)
+    if len(steps) == 2 and not consistent_steps(helpers[::-1], steps, singles, effects, inputs, left):
+        return None
     if review["reason"] == "ambiguous":
         review["roles"] = roles
-        if via:
+        if steps:
+            scale, offset = 1, 0
+            for factor, shift in steps:
+                scale, offset = factor * scale, factor * offset + shift
             review["adjustment"] = [scale, offset]
+            if len(steps) > 1:
+                review["steps"] = [list(step) for step in steps]
     return review
 
 
@@ -141,6 +203,11 @@ def kotlin_roles(site, target):
 
 
 def python_roles(source, name, callee, definition=None, *, via=None):
+    shape = python_shape(source, name, callee, definition, [via] if via else [])
+    return shape[0] if shape else None
+
+
+def python_shape(source, name, callee, definition, helpers):
     tree = ast.parse(source.decode("utf-8-sig"))
     fn = next((f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == name), None)
     if (not fn or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return) or len(fn.args.args) != 3
@@ -154,34 +221,42 @@ def python_roles(source, name, callee, definition=None, *, via=None):
         target = next((f for f in other.body if isinstance(f, ast.FunctionDef) and f.name == callee), None)
         if target:
             bind_named(fn, {callee: named_inputs(target, 2)})
-    if via is not None:
-        if not isinstance(expr, ast.BinOp):
+    if not isinstance(expr, ast.BinOp):
+        return None
+    tail = None
+    side = expr.right
+    if isinstance(side, ast.BinOp):
+        op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*"}.get(type(side.op))
+        if (len(helpers) != 1 or not op or not isinstance(side.right, ast.Constant)
+                or type(side.right.value) is not int or not 0 <= side.right.value < 10**9):
             return None
-        side = expr.right
+        tail = op, side.right.value
+        side = side.left
+    for via in helpers:
         if (not isinstance(side, ast.Call) or not isinstance(side.func, ast.Name)
                 or side.func.id != via or side.keywords or len(side.args) != 1):
             return None
-        expr.right = side.args[0]
+        side = side.args[0]
     names = [a.arg for a in fn.args.args]
-    if not (isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Sub)
+    if not (isinstance(expr.op, ast.Sub)
             and isinstance(expr.left, ast.Call) and isinstance(expr.left.func, ast.Name)
             and expr.left.func.id == callee and not expr.left.keywords
-            and isinstance(expr.right, ast.Name)
+            and isinstance(side, ast.Name)
             and len(expr.left.args) == 2 and all(isinstance(arg, ast.Name) for arg in expr.left.args)
             and len(set(names)) == 3):
         return None
-    refs = [*expr.left.args, expr.right]
-    if all(ref.id in names for ref in refs):
-        return [names.index(ref.id) for ref in refs]
+    refs = [*expr.left.args, side]
+    if not set(helpers).intersection(names) and all(ref.id in names for ref in refs):
+        return [names.index(ref.id) for ref in refs], tail
     return None
 
 
-def question(public, baseline, function, roles, adjustment=(1, 0)):
+def question(public, baseline, function, roles, adjustment=(1, 0), *, steps=None):
     """Ищем соседний вход по открытым измерениям. Проверяемый ответ
     должен прийти извне. Предсказания досок не попадают в набор проверки.
     """
     left, right, outside = roles
-    scale, offset = adjustment
+    steps = steps or [adjustment]
     if outside in (left, right):
         # Один вход влияет на оба операнда. Сохраняем обе версии до
         # независимого примера, не подсказываем неверную точку проверки.
@@ -191,15 +266,22 @@ def question(public, baseline, function, roles, adjustment=(1, 0)):
             continue
         # Меняем только внешний операнд. Номер в исходной сигнатуре
         # остаётся тем же и в вопросе, и при повторной проверке обеих версий.
-        operand = scale * args[outside] + offset
+        operand = adjusted(args[outside], steps)
+        if operand is None:
+            continue
         factor = before + operand
         if not int32(factor) or factor == 1 or factor * operand != goal:
             continue
         for delta in (1, -1):
             sample = args.copy()
             sample[outside] += delta
-            single, pair = goal + factor * scale * delta, goal + scale * delta
-            if (all(map(int32, (sample[outside], operand + scale * delta, single, pair)))
+            if not int32(sample[outside]):
+                continue
+            changed = adjusted(sample[outside], steps)
+            if changed is None or changed == operand:
+                continue
+            single, pair = factor * changed, goal + changed - operand
+            if (int32(single) and int32(pair)
                     and not any(row[:2] == [name, sample] for row in public)):
                 return dict(function=name, inputs=sample, predicted_single=single, predicted_pair=pair)
     return None

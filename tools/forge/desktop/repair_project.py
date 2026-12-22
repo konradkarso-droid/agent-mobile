@@ -672,7 +672,7 @@ class RepairBoards:
         # сами не дали бы раннюю пробу. На исправленной копии граф устарел.
         consult = lessons is not None and not (used or high_cost or speculate)
         reviewable = (corrections is not None and not (used or speculate or high_cost)
-                      and len(ahead) in (3, 5) and len(self.failed) == len(self.expected))
+                      and len(self.failed) == len(self.expected))
         window = self_correction.window(ahead, functions) if reviewable else []
         reviewable = bool(window)
         early = None
@@ -719,7 +719,7 @@ class RepairBoards:
             resolve_tie = review and review["reason"] == "ambiguous"
             # На составной развилке сначала даём обеим доскам увидеть
             # слияние. Ранняя пара из другой ветви может скрыть ничью.
-            if known and not resolve_tie and not (reviewable and len(ahead) == 5):
+            if known and not resolve_tie and not (reviewable and len(ahead) > 3):
                 for group, common in pairs:
                     key = self.history.key(group, self.sources)
                     if self.history.prefer(key, group, functions, used):
@@ -747,7 +747,7 @@ class RepairBoards:
                         offer = None
                         break
             if early is None and (speculate or consult or review) and can_predict():
-                if review and len(ahead) == 5:
+                if review and len(ahead) > 3:
                     pairs = [p for p in pairs if p[0] == tuple(window[:2])]
                 candidate = self.predicted_pair(pairs)
                 supported = candidate and consult and lessons.prefer(
@@ -1302,9 +1302,10 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     if rival_outcome is not None and not rival_outcome[0]:
                         function = single[1]["function"]
                         review = corrections[-1]
-                        review.update(trials=[trial, rival_trial],
-                                      question=self_correction.question(public, baseline, function, review["roles"],
-                                                                           review.get("adjustment", (1, 0))))
+                        review["trials"] = [trial, rival_trial]
+                        review["question"] = self_correction.question(
+                            public, baseline, function, review["roles"],
+                            review.get("adjustment", (1, 0)), steps=review.get("steps"))
                         public = public + resolve(review, group, rival, function)
                         report["tests"] = len(public)
                         if review["selected"] == "pair":
