@@ -4,6 +4,7 @@
 import ast
 
 from integer_ops import int32
+from mixed_worker import bind_named, named_inputs
 
 
 def compare_open(baseline, inner, outer, expected):
@@ -56,9 +57,10 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
     if review is None:
         return None
     if second[0].endswith(".kt"):
-        roles = next((s.get("roles") for s in parent_sites if s["kind"] == "edit"), None)
+        site = next(s for s in parent_sites if s["kind"] == "edit")
+        roles = kotlin_roles(site, functions[child["function"]][1])
     else:
-        roles = python_roles(sources[second[0]], parent["function"], child["function"])
+        roles = python_roles(sources[second[0]], parent["function"], child["function"], sources[first[0]])
     if roles is None:
         return None
     # При замене минуса плюсом разность двух измерений должна
@@ -74,7 +76,17 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected, public
     return review
 
 
-def python_roles(source, name, callee):
+def kotlin_roles(site, target):
+    if "named" not in site:
+        return site.get("roles")
+    formal = target.get("parameter_names")
+    if formal and set(formal) == set(site["named"]):
+        bindings = dict(zip(site["named"], site["written"][:2], strict=True))
+        return [bindings[formal[0]], bindings[formal[1]], site["written"][2]]
+    return None
+
+
+def python_roles(source, name, callee, definition=None):
     tree = ast.parse(source.decode("utf-8-sig"))
     fn = next((f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == name), None)
     if (not fn or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return) or len(fn.args.args) != 3
@@ -82,6 +94,12 @@ def python_roles(source, name, callee):
             or fn.args.kwarg or fn.decorator_list):
         return None
     expr = fn.body[0].value
+    if (definition is not None and isinstance(expr, ast.BinOp) and isinstance(expr.left, ast.Call)
+            and expr.left.keywords):
+        other = tree if definition is source else ast.parse(definition.decode("utf-8-sig"))
+        target = next((f for f in other.body if isinstance(f, ast.FunctionDef) and f.name == callee), None)
+        if target:
+            bind_named(fn, {callee: named_inputs(target, 2)})
     names = [a.arg for a in fn.args.args]
     if not (isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Sub)
             and isinstance(expr.left, ast.Call) and isinstance(expr.left.func, ast.Name)

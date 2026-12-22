@@ -1081,6 +1081,57 @@ if False:
             with self.assertRaises(ValueError):
                 project.parse_sites(raw)
 
+    def test_named_arguments_follow_the_target_across_files(self):
+        import self_correction as sc
+        files = {
+            "Area.kt": b"fun area(x: Int,y: Int): Int = x / y",
+            "Box.kt": b"fun volume(a: Int,b: Int,c: Int): Int = area(y=c, x=a) - b",
+            "Same.kt": b"fun volume(a: Int,b: Int,c: Int): Int = area(y=c, x=a) - c",
+            "Mixed.kt": b"fun volume(a: Int,b: Int,c: Int): Int = area(a, y=c) - b",
+        }
+        report = project.inspect_language("kotlin", files, trace="--repair")
+        def edit(path):
+            return next(s for s in report[path]["functions"][0]["sites"] if s["kind"] == "edit")
+        target = report["Area.kt"]["functions"][0]
+        self.assertEqual(target["parameter_names"], ["x","y"])
+        self.assertEqual(set(edit("Area.kt")), {"kind","op","line","column"})
+        self.assertEqual(edit("Box.kt")["written"], [2,0,1])
+        self.assertEqual(sc.kotlin_roles(edit("Box.kt"), target), [0,2,1])
+        self.assertEqual(sc.kotlin_roles(edit("Same.kt"), target), [0,2,2])
+        self.assertEqual(sc.kotlin_roles(edit("Box.kt"), {"parameter_names":["y","x"]}), [2,0,1])
+        self.assertIsNone(sc.kotlin_roles(edit("Box.kt"), {"parameter_names":["v","w"]}))
+        self.assertIsNone(sc.kotlin_roles(edit("Mixed.kt"), target))
+        for raw in ("1:edit:4:-:named:201:eA==:eA==", "1:edit:5:/:params:@@:eA==",
+                    "1:edit:4:-:named:021:eA==", "1:edit:4:-:params:eA==:eQ=="):
+            with self.assertRaises(ValueError):
+                project.parse_sites(raw)
+
+    def test_python_named_inputs_are_bound_before_the_same_type_checks(self):
+        import ast
+        import self_correction as sc
+        target = b"def area(x: int,y: int) -> int: return x // y"
+        order = mixed_worker.named_inputs(ast.parse(target).body[0], 2)
+        for args, roles in (("x=a,y=c", [0,2,1]), ("y=c,x=a", [0,2,1]), ("x=c,y=a", [2,0,1])):
+            source = f"def volume(a: int,b: int,c: int) -> int: return area({args}) - b"
+            self.assertEqual(sc.python_roles(source.encode(), "volume", "area", target), roles)
+            fn = ast.parse(source).body[0]
+            mixed_worker.bind_named(fn, {"area": order})
+            mixed_worker.validate_body(fn, None, {}, {"area", "volume"})
+            call = fn.body[0].value.left
+            self.assertEqual(call.keywords, [])
+            self.assertEqual([arg.id for arg in call.args], ["abc"[i] for i in roles[:2]])
+        for args in ("x=a,x=c", "bad=c,x=a", "a,y=c", "x=a", "x=a,y=other", "x=a,y=c+1",
+                     "x=a,y=area(a,b)", "**d", "x=a,y=c,z=b"):
+            source = f"def volume(a: int,b: int,c: int) -> int: return area({args}) - b"
+            self.assertIsNone(sc.python_roles(source.encode(), "volume", "area", target))
+            fn = ast.parse(source).body[0]
+            mixed_worker.bind_named(fn, {"area": order})
+            with self.assertRaises(ValueError):
+                mixed_worker.validate_body(fn, None, {}, {"area", "volume"})
+        for signature in ("x, y", "x: int, y: int, /", "x: int, y: int=2", "x: bool,y: int"):
+            fn = ast.parse(f"def area({signature}) -> int: return x // y").body[0]
+            self.assertIsNone(mixed_worker.named_inputs(fn, 2))
+
     def test_kotlin_question_changes_only_the_external_argument(self):
         source = ("fun area(a: Int, b: Int): Int = a / b\n"
                   "fun volume(a: Int, b: Int, c: Int): Int = area(a,c) - b")

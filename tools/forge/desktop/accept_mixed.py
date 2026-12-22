@@ -930,15 +930,35 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertEqual(code.replace("//", "*"), z.read("project/box.py").decode())
 
     def test_kotlin_coordinates_in_sandbox(self):
+        self.check_coordinates("kotlin", "area(a,c)")
+
+    def test_named_coordinates_in_sandbox(self):
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language):
+                self.check_coordinates(language, "area(y=c, x=a)")
+
+    def test_unknown_argument_rejected_in_sandbox(self):
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language):
+                self.check_coordinates(language, "area(missing=c, x=a)", rejected=True)
+
+    def check_coordinates(self, language, call, *, rejected=False):
         import repair_project
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             src = root / "src"
             src.mkdir()
-            (src / "Area.kt").write_text("fun area(x: Int, y: Int): Int = x / y")
-            (src / "Box.kt").write_text("fun volume(a: Int, b: Int, c: Int): Int = area(a,c) - b")
+            if language == "kotlin":
+                child, parent = "Area.kt", "Box.kt"
+                (src / child).write_text("fun area(x: Int, y: Int): Int = x / y")
+                (src / parent).write_text(f"fun volume(a: Int, b: Int, c: Int): Int = {call} - b")
+            else:
+                child, parent = "area.py", "box.py"
+                (src / child).write_text("def area(x: int, y: int) -> int: return x // y")
+                (src / parent).write_text("from area import area\n"
+                                         f"def volume(a: int, b: int, c: int) -> int: return {call} - b")
             paths = src / "project.json", root / "tests.json", root / "controls.json"
-            paths[0].write_text(json.dumps(dict(project="box", languages=["kotlin"], files=["Box.kt","Area.kt"])))
+            paths[0].write_text(json.dumps(dict(project="box", languages=[language], files=[parent,child])))
             paths[1].write_text('[["volume",[4,8,2],16],["volume",[6,18,3],36]]')
             paths[2].write_text('[["volume",[18,4,3],58]]')
             original = project.read_snapshot(paths[0])
@@ -955,6 +975,11 @@ class WholeProjectTest(unittest.TestCase):
             plan = repair_project.repair(*paths, **options)
             report = repair_project.repair(*paths, stand=Path(os.environ["FORGE_STAND"]),
                                            confirm=plan["plan"], out=root, **options)
+            if rejected:
+                self.assertEqual(report["status"], "unsupported", report)
+                self.assertEqual(report["trials"], 0)
+                self.assertFalse((root / "result.zip").exists())
+                return
             self.assertEqual(report["status"], "verified", report)
             review, = report["corrections"]
             self.assertEqual(review["roles"], [0,2,1])
@@ -962,9 +987,9 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual(report["trials"], 6)
             self.assertEqual(project.read_snapshot(paths[0]), original)
             with zipfile.ZipFile(root / "result.zip") as archive:
-                self.assertIn(b"area(a,c) + b", archive.read("project/Box.kt"))
-                self.assertIn(b"x * y", archive.read("project/Area.kt"))
-            print("F33 Kotlin roles 0 2 1 verified 4 + 2", flush=True)
+                self.assertIn((call + " + b").encode(), archive.read("project/" + parent))
+                self.assertIn(b"x * y", archive.read("project/" + child))
+            print("F33", language.capitalize(), "roles 0 2 1 verified 4 + 2", call, flush=True)
 
     def test_pair_across_files_in_sandbox(self):
         import repair_project

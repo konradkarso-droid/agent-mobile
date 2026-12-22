@@ -236,25 +236,45 @@ private fun comparisonShape(fn: KtNamedFunction, predicate: Boolean): String {
 private fun KtExpression?.calledName() =
     ((this as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
 
+// Передаём имена только для связи вызова с объявлением из другого файла.
+// В итоговом отчёте остаются номера входов. Имена не меняют формат строки.
+private fun pairLabels(names: List<String>): String? {
+    if (names.size != 2 || names.distinct().size != 2 || names.any { it.length !in 1..96 }) return null
+    return names.joinToString(":") { Base64.getEncoder().encodeToString(it.toByteArray()) }
+}
+
+// Порядок параметров принадлежит объявлению и не меняет координаты
+// оператора, по которым Зеркало находит тот же участок исходника.
+private fun parameterLabels(fn: KtNamedFunction): String {
+    if (fn.parent !is KtFile || fn.receiverTypeReference != null || fn.valueParameters.size != 2 ||
+        fn.typeReference?.text != "Int" || fn.valueParameters.any {
+            it.typeReference?.text != "Int" || it.isVarArg || it.hasDefaultValue()
+        }) return ""
+    return pairLabels(fn.valueParameters.map { it.name ?: return "" })?.let { "\tparams:$it" } ?: ""
+}
+
 // Уточнение для F33 только в подробном разборе. Три позиции относятся к
 // двум аргументам прямого вызова и правому операнду вычитания. Сохраняем
 // повторы, иначе изменение одного входа можно принять за независимый шаг.
 private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String {
     if (fn.parent !is KtFile || fn.receiverTypeReference != null || fn.hasBlockBody() ||
-        fn.valueParameters.size != 3 || fn.typeReference?.text != "Int" ||
+        fn.typeReference?.text != "Int" ||
         fn.valueParameters.any { it.typeReference?.text != "Int" || it.isVarArg || it.hasDefaultValue() } ||
-        body.operationToken != KtTokens.MINUS || unwrapped(fn.bodyExpression) !== body) return ""
+        unwrapped(fn.bodyExpression) !== body) return ""
+    val names = fn.valueParameters.map { it.name ?: return "" }
+    if (body.operationToken != KtTokens.MINUS || names.size != 3 || names.distinct().size != 3) return ""
     val call = unwrapped(body.left) as? KtCallExpression ?: return ""
     val args = call.valueArguments
     if (call.calledName() == null || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
-        args.any { it.isNamed() || it.getSpreadElement() != null }) return ""
-    val names = fn.valueParameters.map { it.name ?: return "" }
-    if (names.distinct().size != 3) return ""
+        args.any { it.getSpreadElement() != null }) return ""
     val positions = (args.map { it.getArgumentExpression() } + body.right).map {
         val ref = unwrapped(it) as? KtNameReferenceExpression ?: return ""
         names.indexOf(ref.getReferencedName()).takeIf { i -> i >= 0 } ?: return ""
     }
-    return ":args:" + positions.joinToString("")
+    val order = positions.joinToString("")
+    if (args.none { it.isNamed() }) return ":args:$order"
+    val labels = pairLabels(args.map { it.getArgumentName()?.asName?.asString() ?: return "" }) ?: return ""
+    return ":named:$order:$labels"
 }
 
 private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?,
@@ -348,8 +368,9 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
                 "text,text,boolean" -> comparisonShape(fn, true)
                 else -> "-"
             }
+            val labels = if (trace == "--repair") parameterLabels(fn) else ""
             val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" }, graph, owner)
-            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$sites")
+            println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$labels$sites")
         }
     }
 }
