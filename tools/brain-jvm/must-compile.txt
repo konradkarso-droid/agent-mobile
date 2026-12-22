@@ -276,6 +276,7 @@ will/forge/ApplicationPlan.kt
 will/forge/ChecklistGraph.kt
 will/forge/CodePrototype.kt
 will/forge/Counterexamples.kt
+will/forge/DebateRound.kt
 will/forge/ForgeAdmission.kt
 will/forge/ForgeChoice.kt
 will/forge/ForgeCore.kt
