@@ -785,6 +785,26 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(ForgeArchive.history(folder.root).single { it.isFileRepair }.canExport())
     }
 
+    @Test fun sharedRefutationCanGuideSeparateNewExamples() = runBlocking {
+        val goal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
+            "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат."
+        val first = "$goal Примеры: 5 → 26, 0 → 8. Контроль: 3 → 18"
+        val old = input(first).stages!!.code.replace("0, 10", "0, 8").replace("4, 20", "5, 12")
+        val request = input(first, code = old)
+        val boards = request.stageRepair!!.boards!!
+        assertEquals(1, boards.firstFailed)
+        assertEquals(1, boards.secondFailed)
+        assertNull(wiring.runArchived(folder.root, request, { true }) {}.stop)
+        val history = ForgeArchive.ProbeHistory()
+        history.refresh(folder.root) { true }
+        val text = "$goal Примеры: -2 → 8, 8 → 26. Контроль: 2 → 14"
+        val next = ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, old, text, null, ::asset, emptyList(), history.order)
+        val fresh = next.stageRepair!!.boards!!
+        assertTrue(fresh.preferred)
+        assertEquals(1, fresh.firstFailed)
+        assertEquals(2, fresh.secondFailed)
+    }
+
     @Test fun pairedHistoryOnlyChoosesFreshWitnessesAfterSuccessfulControl() = runBlocking {
         val goal = "Напиши функцию, которая удваивает число, ограничивает результат от 0 до 10, " +
             "прибавляет 3, ограничивает результат от 4 до 20 и удваивает результат."
@@ -797,17 +817,17 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val first = read(request)
         val patch = first.stageRepair!!
         assertEquals(listOf(2, 1), patch.changes.map { it.example })
-        assertTrue(patch.boards!!.separate)
+        assertTrue(patch.boards!!.bothRefuted)
         assertFalse(patch.boards!!.preferred)
         val bad = read(request.replace("3 → 18", "3 → 19"))
         assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, bad, { true }) {}.stop)
         history.refresh(folder.root) { true }
-        assertFalse(history.order.separate(patch.pairScope))
+        assertFalse(history.order.bothRefuted(patch.pairScope))
         assertNull(wiring.runArchived(folder.root, first, { true }) {}.stop)
         history.refresh(folder.root) { false }
-        assertFalse(history.order.separate(patch.pairScope))
+        assertFalse(history.order.bothRefuted(patch.pairScope))
         history.refresh(folder.root) { true }
-        assertTrue(history.order.separate(patch.pairScope))
+        assertTrue(history.order.bothRefuted(patch.pairScope))
         val next = "$goal Примеры: 8 → 26, -2 → 8. Контроль: 2 → 14"
         val cold = input(next, code = old).stageRepair!!
         val warm = read(next)
@@ -826,7 +846,7 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val probes = folder.root.walk().filter { it.name == "report.json" }
             .mapNotNull { JSONObject(it.readText()).optJSONObject("pairProbe") }.toList()
         assertEquals(2, probes.size)
-        assertTrue(probes.all { it.keys().asSequence().toSet() == setOf("run", "scope", "separate") })
+        assertTrue(probes.all { it.keys().asSequence().toSet() == setOf("run", "scope", "bothRefuted") })
     }
 
     @Test fun twoIndependentErrorsOneCopyAndReplayBothChanges() = runBlocking {

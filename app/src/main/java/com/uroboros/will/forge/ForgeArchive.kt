@@ -46,11 +46,11 @@ internal class ForgeArchive private constructor(val dir: File) {
                     val row = JSONObject(file.readText())
                     row.optJSONObject("pairProbe")?.let { pair ->
                         val scope = pair.optString("scope")
-                        val separate = pair.opt("separate") as? Boolean
-                        if (pair.optString("run") == dir.name && separate != null &&
+                        val bothRefuted = pair.opt("bothRefuted") as? Boolean
+                        if (pair.optString("run") == dir.name && bothRefuted != null &&
                             pairScope.matches(scope) && successfulRepair(row, minimum = 2)) {
                             // Более свежая проверка может отменить старый совет.
-                            pairs.putIfAbsent(scope, separate)
+                            pairs.putIfAbsent(scope, bothRefuted)
                         }
                     }
                     val hit = row.optJSONObject("probe") ?: continue
@@ -96,7 +96,7 @@ internal class ForgeArchive private constructor(val dir: File) {
             check(run.mkdir()) { "Не удалось создать архив прогона" }
             return ForgeArchive(run).apply {
                 pendingPair = input.stageRepair?.let { patch ->
-                    patch.pairScope?.let { scope -> scope to requireNotNull(patch.boards).separate }
+                    patch.pairScope?.let { scope -> scope to requireNotNull(patch.boards).bothRefuted }
                 }
                 pendingHit = input.question?.takeIf { it.confirmed(input) }?.hit
                 write("order.md", input.designMd)
@@ -326,8 +326,8 @@ internal class ForgeArchive private constructor(val dir: File) {
             row.put("controlForecast", checked?.control?.verdict ?: "INVALID")
             checked?.describe() ?: "Зеркало ремонта · запись повреждена, нет сверки"
         }
-        pendingPair?.takeIf { successfulRepair(row, minimum = 2) }?.let { (scope, separate) ->
-            row.put("pairProbe", JSONObject().put("run", dir.name).put("scope", scope).put("separate", separate))
+        pendingPair?.takeIf { successfulRepair(row, minimum = 2) }?.let { (scope, bothRefuted) ->
+            row.put("pairProbe", JSONObject().put("run", dir.name).put("scope", scope).put("bothRefuted", bothRefuted))
         }
         pendingHit?.takeIf { successfulRepair(row) }?.let {
             row.put("probe", JSONObject().put("run", dir.name).put("scope", it.scope.plan)

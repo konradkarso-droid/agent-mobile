@@ -30,7 +30,9 @@ internal object RepairBoards {
     /** Две одиночные правки одной цепочки. Номера относятся только к открытым
      * входам. Успех на всех входах ещё не доказывает правильность одной правки. */
     data class Joint(val firstFailed: Int?, val secondFailed: Int?, val compensated: Int?,
-                     val evaluations: Int, val preferred: Boolean = false, val separate: Boolean = false)
+                     val evaluations: Int, val preferred: Boolean = false) {
+        val bothRefuted get() = firstFailed != null && secondFailed != null
+    }
 
     fun <T : Any> linked(
         rows: List<Pair<T, T>>, original: List<(T) -> T?>, planned: List<(T) -> T>,
@@ -72,7 +74,6 @@ internal object RepairBoards {
         }
         val a = refute(first, distinct?.second.takeIf { preferred })
         val b = refute(second, if (preferred) distinct?.first else a)
-        val separate = distinct != null && a == distinct.second && b == distinct.first
 
         // На верных ответах проверяем, не скрывают ли две ошибки друг друга.
         // Для явного плана сохраняем первое такое место даже при двух отказах.
@@ -95,7 +96,7 @@ internal object RepairBoards {
         require(explicit || (failed.isNotEmpty() && left != null && right != null)) {
             "Примеры не подтверждают необходимость обеих правок. Уточните порядок действий или добавьте пример."
         }
-        return Joint(left?.plus(1), right?.plus(1), compensation, evaluations, preferred, separate)
+        return Joint(left?.plus(1), right?.plus(1), compensation, evaluations, preferred)
     }
 
     /** null означает, что применим прежний поиск одной замены. Вход first

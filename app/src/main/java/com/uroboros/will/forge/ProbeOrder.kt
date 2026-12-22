@@ -6,7 +6,7 @@ internal class ProbeOrder(
     private val recent: List<Hit> = emptyList(),
     private val pairs: Map<String, Boolean> = emptyMap(),
 ) {
-    fun separate(scope: String?) = scope != null && pairs[scope] == true
+    fun bothRefuted(scope: String?) = scope != null && pairs[scope] == true
 
     data class Hit(val scope: CodePrototype.ProbeKey, val winner: Int, val missed: Int = -1)
     data class Choice<T>(val input: T, val transferred: Boolean)

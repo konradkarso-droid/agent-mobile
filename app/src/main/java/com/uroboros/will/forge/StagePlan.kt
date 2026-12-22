@@ -257,7 +257,7 @@ internal class StagePlan private constructor(
         val scope = revision?.let {
             ForgeIntake.checklistRef("pair-1/$it/" + ForgeIntake.checklistRef(source) + "/" + ForgeIntake.checklistRef(copy))
         }
-        val boards = jointCheck(lines, changed, spec, changes, preferSeparate || order.separate(scope))
+        val boards = jointCheck(lines, changed, spec, changes, preferSeparate || order.bothRefuted(scope))
         return Repair(this, copy, changes, boards, scope)
     }
 

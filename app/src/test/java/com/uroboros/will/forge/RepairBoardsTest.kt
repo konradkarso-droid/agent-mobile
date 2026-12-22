@@ -259,4 +259,53 @@ class RepairBoardsTest {
         println("Both changes visible=$witnessed steps=$fullWitnessed shared=$sharedWitnessed")
         println("Linked trials=$trials inferred=$accepted steps=$standard shared=$shared cheaper=$cheaper")
     }
+
+    /** Измеряем только проверку одиночных замен. Наличие успешного ремонта в истории
+     * предполагаем. Стоимость архива и компиляции сюда не входит. */
+    @Test fun previousRefutationsOnNewInputs() {
+        val ops = listOf<(Int) -> Int>({ it + 1 }, { it - 1 }, { it * 2 }, { it * 0 },
+            { it.coerceIn(0, 10) }, { it.coerceIn(4, 20) }, { it.coerceIn(-7, 1) }, { it.coerceIn(0, 8) })
+        val random = kotlin.random.Random(753)
+        var visible = 0
+        var cheaper = 0
+        var costlier = 0
+        var preferred = 0
+        var total = 0
+        var learned = 0
+        repeat(150_000) {
+            val size = random.nextInt(2, 12)
+            val i = random.nextInt(0, size - 1)
+            val j = random.nextInt(i + 1, size)
+            val plan = List(size) { ops.random(random) }
+            val old = plan.toMutableList()
+            old[i] = ops.filter { it !== plan[i] }.random(random)
+            old[j] = ops.filter { it !== plan[j] }.random(random)
+            fun run(inputs: List<Int>, prefer: Boolean): RepairBoards.Joint? {
+                fun witness(step: Int) = inputs.indices.firstOrNull { index ->
+                    val n = plan.take(step).fold(inputs[index]) { value, op -> op(value) }
+                    old[step](n) != plan[step](n)
+                }
+                val first = witness(i) ?: return null
+                val second = witness(j) ?: return null
+                val rows = inputs.map { x -> x to plan.fold(x) { n, op -> op(n) } }
+                return RepairBoards.linked(rows, old, plan, i, j, true, first to second, prefer)
+            }
+            val pool = (-12..22).shuffled(random)
+            val prior = run(pool.take(6), false) ?: return@repeat
+            val inputs = pool.drop(6).take(6)
+            val cold = run(inputs, false) ?: return@repeat
+            val warm = requireNotNull(run(inputs, prior.bothRefuted))
+            assertEquals(cold.firstFailed == null, warm.firstFailed == null)
+            assertEquals(cold.secondFailed == null, warm.secondFailed == null)
+            assertEquals(cold.compensated, warm.compensated)
+            visible++
+            total += cold.evaluations
+            learned += warm.evaluations
+            if (warm.preferred) preferred++
+            if (warm.evaluations < cold.evaluations) cheaper++
+            if (warm.evaluations > cold.evaluations) costlier++
+        }
+        println("Pair history visible=$visible preferred=$preferred cheaper=$cheaper costlier=$costlier steps=$total learned=$learned")
+        assertTrue(preferred in 1 until visible && cheaper > 0 && learned < total)
+    }
 }
