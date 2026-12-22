@@ -818,6 +818,132 @@ class ProjectRepairTest(unittest.TestCase):
         with zipfile.ZipFile(self.root / "result.zip") as archive:
             self.assertIn("пример № 3", archive.read("repair.txt").decode())
 
+    def evidence_fixture(self, files):
+        self.pair_fixture()
+        self.args[1].write_text('[["volume",[12,3,12],48],["volume",[6,2,6],18]]')
+        self.parent = self.args[0].parent
+        for path, text in files.items():
+            (self.parent / path).write_text(text)
+        self.options["evidence"] = list(files)
+        self.options["confirm"] = self.repair(*self.args, evidence=list(files))["plan"]
+        self.draw = [[-8, -3], [24, 6], [16, 9], [48, 18], [48, 18]]
+
+    def test_literal_test_and_document_choose_pair_without_restarting(self):
+        import zipfile
+        self.evidence_fixture({"manual.md": "Расчёт\n`volume(12, 3, 13) → 49`",
+                               "tests.py": "raise Exception('never run')\ndef test_price():\n    assert volume(20,4,2) == 82"})
+        ask = Mock()
+        report, run = self.attempt(self.draw + [[52, 10], [49, 82], [48, 18, 49, 82], [25]],
+                                   "verified", on_question=ask)
+        ask.assert_not_called()
+        self.assertEqual((report["trials"], report["evidence_trials"], report["tests"]), (6, 2, 4))
+        self.assertEqual(report["corrections"][0]["selected"], "pair")
+        self.assertEqual(len(report["changes"]), 2)
+        self.assertFalse(self.history.exists())
+        self.assertEqual(len(run.call_args_list), 9)
+        for call in run.call_args_list:
+            payload = call.args[2]
+            self.assertEqual(set(payload["program"]), set(json.loads(self.args[0].read_text())["files"]))
+            self.assertTrue(all(len(item) == 2 for item in payload["tests"]))
+        self.assertEqual(run.call_args_list[-1].args[2]["tests"], [["volume", [11, 2, 3]]])
+        with zipfile.ZipFile(self.root / "result.zip") as archive:
+            self.assertIn("manual.md", archive.read("repair.txt").decode())
+            self.assertEqual(json.loads(archive.read("tests.json"))[-1], ["volume", [20, 4, 2], 82])
+            self.assertNotIn(b"never run", archive.read("receipt.json"))
+
+    def test_other_input_selects_single_and_control_remains_a_veto(self):
+        self.evidence_fixture({"spec.json": '{"examples":[["volume",[20,4,2],10]]}'})
+        extra = self.draw + [[10], [82], [48, 18, 10]]
+        failed, calls = self.attempt(extra + [[15]], "control_failed")
+        self.assertEqual(failed["corrections"][0]["selected"], "single")
+        self.assertEqual(calls.call_count, 9)
+        self.assertFalse(self.history.exists())
+        failed, _ = self.attempt(extra[:-1] + [[48, 18, 99]], "unstable")
+        self.assertNotIn("agent_question", failed)
+
+    def test_known_pair_does_not_replace_current_evidence(self):
+        import repair_project
+        self.evidence_fixture({"manual.txt": "volume(12, 3, 13) = 52"})
+        with patch.object(repair_project.PairHistory, "load", return_value={"a"*64: None}), \
+                patch.object(repair_project.PairHistory, "prefer", return_value=True) as prefer:
+            report, _ = self.attempt(self.draw + [[52], [49], [48, 18, 52], [25]], "verified")
+            self.assertEqual(report["corrections"][0]["selected"], "single")
+            prefer.assert_not_called()
+
+    def test_answer_on_both_boards_and_unrelated_evidence_stay_silent(self):
+        self.evidence_fixture({"notes.txt": "volume(12,3,13) = 49"})
+        self.args[1].write_text('[["volume",[12,3,2],38],["volume",[24,4,3],99]]')
+        plan = self.repair(*self.args, evidence=self.options["evidence"])
+        ask = Mock()
+        report, run = self.attempt(self.cold, "verified", confirm=plan["plan"], on_question=ask)
+        ask.assert_not_called()
+        self.assertEqual(report["evidence_trials"], 0)
+        self.assertEqual(run.call_count, len(self.cold))
+
+    def test_conflict_asks_once_without_choosing_by_majority(self):
+        self.evidence_fixture({"spec.json": '[["volume",[20,4,2],10]]',
+                               "doc.txt": "volume(20,4,2) = 82\nvolume(20,4,2) = 82"})
+        ask = Mock()
+        report, calls = self.attempt(self.draw, "needs_example", on_question=ask)
+        ask.assert_called_once_with(report["agent_question"])
+        message = report["agent_question"]
+        self.assertEqual((message["reason"], message["inputs"]), ("conflict", [20, 4, 2]))
+        self.assertNotIn("predicted", str(message))
+        self.assertEqual(calls.call_count, 5)
+        self.assertEqual(report["evidence_trials"], 0)
+
+    def test_extra_evidence_cannot_force_a_winner(self):
+        self.evidence_fixture({"doc.txt": "volume(12, 3, 13) -> 50"})
+        for values, reason in (([[52], [49]], "neither"), ([[50], [50]], "tie")):
+            r, calls = self.attempt(self.draw + values, "needs_example")
+            self.assertEqual(r["agent_question"]["reason"], reason)
+            self.assertEqual(calls.call_count, 7)
+        self.attempt(self.draw + [dict(status="failed")], "failed")
+        with patch("repair_project.TRIALS", 5):
+            self.attempt(self.draw, "limit")
+
+    def test_changed_source_before_and_during_execution(self):
+        self.evidence_fixture({"doc.md": "volume(12,3,13) = 49"})
+        source = self.parent / "doc.md"
+        self.attempt([], "stale", evidence=[])
+        source.write_text("volume(12,3,13) = 52")
+        self.attempt([], "stale")
+        source.write_text("volume(12,3,13) = 49")
+        answers = iter(self.draw)
+        def change(*args):
+            source.unlink()
+            return next(answers)
+        ask = Mock()
+        _, calls = self.attempt(change, "stale", on_question=ask)
+        self.assertEqual(calls.call_count, 1)
+        ask.assert_not_called()
+
+    def test_closed_input_and_paths_cannot_supply_an_answer(self):
+        self.evidence_fixture({})
+        (self.parent / "copy.json").write_text('[["volume",[11,2,3],999]]')
+        (self.parent / "link.json").symlink_to(self.args[2])
+        for path in ("../tests.json", "app.py", "project.json", "link.json", "copy.json", str(self.args[2])):
+            with self.subTest(path=path), self.assertRaises((ValueError, OSError)):
+                self.repair(*self.args, evidence=[path])
+
+    def test_unreachable_assert_and_callback_cannot_change_report(self):
+        self.evidence_fixture({"tests.py": "def test_skip():\n    return\n    assert volume(12,3,13) == 49"})
+        report, _ = self.attempt(self.draw, "needs_example", on_question=lambda q: q["inputs"].clear())
+        self.assertEqual(report["agent_question"]["inputs"], [12, 3, 13])
+
+    def test_no_guess_from_comments_unrelated_or_computed_tests(self):
+        self.evidence_fixture({"tests.py": """# assert volume(12,3,13) == 49
+'assert volume(12,3,13) == 49'
+assert volume(12,3,13) == guess()
+assert volume(12,3,13) == True
+assert another(12,3,13) == 52
+if False:
+    assert volume(12,3,13) == 49
+""", "manual.md": "Не следует писать volume(12,3,13) = 49"})
+        r, _ = self.attempt(self.draw, "needs_example")
+        self.assertEqual(r["agent_question"]["reason"], "missing")
+        self.assertEqual(r["agent_question"]["inputs"], [12, 3, 13])
+
     def test_two_boards_need_a_fresh_example_before_control(self):
         self.pair_fixture()
         public = [["volume", [12, 3, 12], 48], ["volume", [6, 2, 6], 18]]

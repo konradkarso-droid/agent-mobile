@@ -612,6 +612,51 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual(pairs[name]["decision"], "refuted")
             self.assertIsNone(pairs[name]["open_match"])
 
+    def test_open_sources_in_sandbox(self):
+        import repair_project
+        stand = Path(os.environ["FORGE_STAND"])
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            (src / "amounts.py").write_text("def area(a: int, b: int) -> int: return a // b")
+            (src / "app.py").write_text("from amounts import area\n"
+                                        "def volume(a: int, b: int, c: int) -> int: return area(a,b) - c")
+            paths = src / "project.json", root / "open.json", root / "closed.json"
+            paths[0].write_text(json.dumps(dict(project="receipt", languages=["python"], files=["amounts.py", "app.py"])))
+            paths[1].write_text('[["volume",[12,3,12],48],["volume",[6,2,6],18]]')
+            (src / "rule.md").write_text("Пример\nvolume(12, 3, 13) → 52")
+            (src / "test_area.py").write_text("raise Exception('test file is data')\n"
+                                               "def test_volume():\n    assert volume(12, 3, 13) == 49")
+            (src / "requirements.json").write_text('[["volume",[20,4,2],82]]')
+            for label, inputs, answer in (("single", ["rule.md"], 24),
+                                          ("pair", ["test_area.py", "requirements.json"], 58),
+                                          ("conflict", ["rule.md", "test_area.py"], 24)):
+                out = root / label
+                out.mkdir()
+                paths[2].write_text(json.dumps([["volume", [18, 3, 4], answer]]))
+                before = {p: p.read_bytes() for p in src.iterdir()}
+                plan = repair_project.repair(*paths, evidence=inputs)
+                asked = []
+                report = repair_project.repair(*paths, stand=stand, confirm=plan["plan"], out=out,
+                                               evidence=inputs, on_question=asked.append)
+                self.assertEqual(before, {p: p.read_bytes() for p in src.iterdir()})
+                print("F33 evidence", label, report["status"], report["trials"], flush=True)
+                if label == "conflict":
+                    self.assertEqual(report["status"], "needs_example", report)
+                    self.assertEqual([q["reason"] for q in asked], ["conflict"])
+                    self.assertEqual(report["trials"], 4)
+                    self.assertFalse((out / "result.zip").exists())
+                    continue
+                self.assertEqual(report["status"], "verified", report)
+                self.assertEqual(asked, [])
+                self.assertEqual(report["corrections"][0]["selected"], label)
+                self.assertEqual(report["trials"], 6)
+                with zipfile.ZipFile(out / "result.zip") as archive:
+                    self.assertEqual(len(json.loads(archive.read("tests.json"))), 2 + len(inputs))
+                    self.assertNotIn("project/test_area.py", archive.namelist())
+                    self.assertNotIn(b"18, 3, 4", archive.read("tests.json"))
+
     def test_open_alternatives_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]), self_correct=True)
