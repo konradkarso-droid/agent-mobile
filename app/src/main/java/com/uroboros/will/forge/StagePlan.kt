@@ -76,7 +76,7 @@ internal class StagePlan private constructor(
         }
     }
 
-    data class Change(val helper: String, val example: Int, val diff: String)
+    data class Change(val helper: String, val example: Int, val diff: String, val reversedOperands: Boolean = false)
 
     class Repair(val plan: FunctionParts, val fixed: String, val changes: List<Change>, val boards: RepairBoards.Joint? = null,
                  val pairScope: String? = null, val pairShape: String? = null,
@@ -85,7 +85,10 @@ internal class StagePlan private constructor(
         val compensated get() = boards?.compensated
         val diff = changes.takeIf { it.isNotEmpty() }?.joinToString("\n") { it.diff }
         fun diagnosis() = buildString {
-            for (change in changes) append("Расхождение в ${change.helper} на примере №${change.example}. ")
+            for (change in changes) {
+                val issue = if (change.reversedOperands) "Перепутан порядок вычитания" else "Расхождение"
+                append("$issue в ${change.helper} на примере №${change.example}. ")
+            }
             if (plan is FunctionGraph) {
                 append("Доска А проверила входы ветвей, Б по очереди отменила правки. ")
                 if (masked.isNotEmpty()) append("На открытых примерах итог скрывает ошибку в ${masked.joinToString()}. ")

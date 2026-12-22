@@ -17,6 +17,7 @@ import zipfile
 
 import integer_ops
 import mixed
+import operand_mirror
 import project
 import run_order
 
@@ -64,7 +65,7 @@ def read(manifest, tests, controls):
             if key in seen:
                 raise ValueError("Повтор входа")
             seen.add(key)
-    digest = fingerprint(["F33-v8", str(manifest.resolve()), revision, public, control])
+    digest = fingerprint(["F33-v9", str(manifest.resolve()), revision, public, control])
     return name, files, sources, revision, public, control, digest
 
 
@@ -750,6 +751,10 @@ def archive(name, files, original, sources, public, report):
             note.append(f'Проба № {prev_pair}. По отдельности следующие две правки меняли ответ '
                         f'на примере № {c["witness"]}, но ошибка оставалась. '
                         'Вместе они исправили примеры № ' + ", ".join(map(str, c["fixed"])) + ".")
+        if c.get("action") == "swap_operands":
+            note.append("В каком порядке нужны два значения? Открытые примеры подтвердили перестановку.")
+            if "mirror" in c:
+                note.append(f'Порядок подсказала функция {c["mirror"]}. Проверил на копии.')
         if "operation" in c:
             op = integer_ops.lookup(report["language"], c["new"])
             note.append("Операция — " + op.meaning + ".")
@@ -853,7 +858,19 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     cache[key] = report["trials"], check(proposal, public, trial=True)
                 return cache[key]
 
-            for group, common in boards.moves(functions, used):
+            def moves():
+                # С подтверждённым аналогом проверяем порядок сразу.
+                # Без аналога отдаём ему оставшийся бюджет после обычных проб.
+                swaps = list(operand_mirror.proposals(language, current, functions, public, failed, baseline, used))
+                for move in swaps:
+                    if "mirror" in move[1]:
+                        yield (move,), None
+                yield from boards.moves(functions, used)
+                for move in swaps:
+                    if "mirror" not in move[1]:
+                        yield (move,), None
+
+            for group, common in moves():
                 attempt = None
                 if common is None:
                     key, candidate = group[0]
@@ -879,6 +896,11 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         rejected.remember(attempt, current, remaining - failed)
                     continue
                 fixed = failed - remaining
+                # Прогноз замены операндов должен сбыться на всех прямых
+                # примерах. Не передаём ложный прогноз в историю пар.
+                if len(group) == 1 and group[0][1].get("action") == "swap_operands":
+                    if any(public[i][0] == group[0][1]["function"] for i in remaining):
+                        continue
                 if not fixed:
                     if common is None:
                         boards.observe(group[0], values)

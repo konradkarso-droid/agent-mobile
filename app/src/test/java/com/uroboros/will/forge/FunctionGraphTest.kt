@@ -167,6 +167,42 @@ class FunctionGraphTest {
         }
     }
 
+    @Test fun reverseDifferenceInCallOrBodyNeedsAnOpenWitness() = runBlocking<Unit> {
+        val request = task(goal.replace("складывает оба значения", "вычитает второе из первого"))
+        val correct = input(request).stages!!.code.replace("\n", "\r\n") + "\r\n"
+        val swapped = correct.replace("part4(v2, v3)", "part4(v3, v2)")
+        val body = correct.replace("a - b", "b - a")
+        for (old in listOf(swapped, body)) {
+            val patch = repair(old, request).stageRepair!!
+            assertEquals(correct, patch.fixed)
+            assertTrue("порядок вычитания" in patch.diagnosis())
+            assertTrue(patch.masked.isEmpty())
+        }
+        for (bad in listOf(swapped.replace("a - b", "b - a"), swapped.replace("v3, v2", "v2, v2"),
+            swapped.replace("v3, v2", "v3, n"), swapped.replace("a - b", "a + b"))) {
+            assertThrows(IllegalArgumentException::class.java) { repair(bad, request) }
+        }
+        val old = swapped.replace("n + 3", "n + 6")
+        val result = wiring.runArchived(folder.root, repair(old, request), { true }) {}
+        assertNull(result.stop)
+        assertEquals(listOf(old, correct), calls)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+    }
+
+    @Test fun noCorrectionForIndistinguishableOrUnconfirmedSubtraction() = runBlocking {
+        val difference = goal.replace("складывает оба значения", "вычитает второе из первого")
+        val equal = task(difference.replace("прибавляет 3", "прибавляет 1").replace(
+            "из того же результата вычитает 1", "к тому же результату прибавляет 1"))
+        val same = input(equal).stages!!.code.replace("a - b", "b - a")
+        assertThrows(IllegalArgumentException::class.java) { repair(same, equal) }
+        val request = task(difference)
+        val old = input(request).stages!!.code.replace("a - b", "b - a")
+        val bad = request.replace("-7 → 4", "-7 → -4")
+        assertNotEquals(request, bad)
+        assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, repair(old, bad), { true }) {}.stop)
+        assertFalse(ForgeArchive.history(folder.root).any { it.canExport() })
+    }
+
     @Test fun noRepairForRewiringMissingEvidenceOrUnexpectedCode() {
         val correct = input(task()).stages!!.code
         for (invalid in listOf(correct.replace("part3(v1)", "part3(n)"),
