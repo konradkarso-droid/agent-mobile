@@ -203,7 +203,41 @@ def reconcile(size, examples, conditional):
                 review=[dict(row=i, variants=count) for i, count in sorted(revisions.items())])
 
 
-def infer(size, examples, conditional=False):
+def replan(matches, examples, probes, best):
+    """Можно ли тем же вопросом закрыть ещё и недостающую проверку порога?"""
+    missing = {}
+    for i, tree in enumerate(matches):
+        if isinstance(tree, Branch):
+            seen = witnesses(tree, examples)
+            missing[i] = {gap for gap, name in GAPS.items() if name not in seen}
+    if not any(missing.values()):
+        return best
+    def covered(args):
+        return {i for i, gaps in missing.items() if gaps and matches[i].informative(args)
+                and value(matches[i].base, args) - args[matches[i].threshold] in gaps}
+
+    previous = tuple(value(t, best[-1]) for t in matches)
+    required = covered(best[-1])
+    winner = best
+    gain = 0
+    for args, priority in probes.items():
+        extra = covered(args)
+        if not required < extra or len(extra) - len(required) < gain:
+            continue
+        # Каждый новый ответ однозначно восстанавливает прежнее разделение.
+        # Нельзя склеить даже одну уже различимую пару ради удобной границы.
+        old = {}
+        outputs = [value(t, args) for t in matches]
+        if any(old.setdefault(new, prev) != prev for new, prev in zip(outputs, previous, strict=True)):
+            continue
+        groups = Counter(outputs)
+        score = max(groups.values()), sum(n*n for n in groups.values()), priority, args
+        if len(extra) - len(required) > gain or score < winner:
+            winner, gain = score, len(extra) - len(required)
+    return winner
+
+
+def infer(size, examples, conditional=False, *, revisit=True):
     matches = reconcile(size, examples, conditional)
     if isinstance(matches, dict):
         return matches
@@ -236,6 +270,8 @@ def infer(size, examples, conditional=False):
                 best = score
     if best is None:
         return dict(status="stopped", reason="indistinguishable")
+    if conditional and revisit:
+        best = replan(matches, examples, probes, best)
     return dict(status="stopped", reason="needs_example",
                 question=dict(inputs=list(best[-1]), output="integer", variants=len(matches), worst=best[0]))
 

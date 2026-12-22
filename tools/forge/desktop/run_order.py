@@ -234,10 +234,20 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
             # Уточнение всегда относится к предложенному входу, даже
             # при возобновлении со второго вопроса после перезапуска.
             for index, row in enumerate(answers + [[inputs, None]]):
-                expected = program_build.infer(len(inputs), job["examples"] + answers[:index],
-                                               job.get("conditional", False))
-                if (not isinstance(expected, dict) or expected.get("reason") != "needs_example"
-                        or expected["question"]["inputs"] != row[0]):
+                previous = json.loads(project.read_file(fd, f"question-{index + 1}.json", 32768),
+                                      object_pairs_hook=project.unique)
+                if previous["order"] != key or previous["answers"] != answers[:index]:
+                    raise ValueError("Другая история ответов")
+                # Старые диалоги получали вопрос до пересмотра порогов.
+                # В обоих случаях заново выводим весь вопрос из открытых строк.
+                for revisit in (True, False):
+                    expected = program_build.infer(len(inputs), job["examples"] + answers[:index],
+                                                   job.get("conditional", False), revisit=revisit)
+                    if (isinstance(expected, dict) and expected.get("reason") == "needs_example"
+                            and expected["question"] == previous["question"]
+                            and expected["question"]["inputs"] == row[0]):
+                        break
+                else:
                     raise ValueError("Другой вопрос")
             if not program_build.valid_args(inputs, len(inputs)) or expected["question"] != question:
                 raise ValueError("Повреждённый вопрос")
