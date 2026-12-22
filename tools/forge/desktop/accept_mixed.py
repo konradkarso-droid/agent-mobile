@@ -581,6 +581,33 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_lesson_audit_in_sandbox(self):
+        import lesson_audit
+        report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]))
+        print("P05 audit", json.dumps(report), flush=True)
+        pairs = report["pairs"]
+        self.assertEqual(report["setup_trials"], 16)
+        for name, trials in (("linked", [1, 1]), ("invoice", [4, 3]), ("extra", [3, 4]),
+                             ("distinct", [3, 3]), ("later", [3, 3]), ("invoice_again", [4, 4])):
+            with self.subTest(name=name):
+                self.assertEqual(pairs[name]["outcome"], "same")
+                self.assertEqual(pairs[name]["trials"], trials)
+        self.assertIs(pairs["invoice"]["open_match"], True)
+        self.assertIs(pairs["extra"]["open_match"], False)
+        self.assertTrue(pairs["extra"]["refuted"])
+        self.assertIsNone(pairs["distinct"]["open_match"])
+        self.assertEqual(pairs["healthy"]["status"], ["no_failure"] * 2)
+        self.assertEqual(pairs["outside"]["status"], ["no_progress"] * 2)
+        self.assertEqual(pairs["outside"]["trials"], [5, 5])
+        lost = pairs["ambiguous"]
+        self.assertEqual(lost["status"], ["verified", "control_failed"])
+        self.assertEqual(lost["trials"], [3, 3])
+        self.assertIs(lost["open_match"], True)
+        self.assertTrue(lost["refuted"])
+        for name in ("later", "invoice_again"):
+            self.assertEqual(pairs[name]["decision"], "refuted")
+            self.assertIsNone(pairs[name]["open_match"])
+
     def test_project_lessons_in_sandbox(self):
         import compare_lessons
         with tempfile.TemporaryDirectory() as work:
