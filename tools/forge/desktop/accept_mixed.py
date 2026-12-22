@@ -568,6 +568,15 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual(answer["trials"], 2)
             self.assertEqual([c["chain"] for c in answer["changes"]],
                              [["payable", "subtotal"], ["payable", "qualifies"]])
+            # Отдельное чтение с диска после выдачи, без повторного запуска программы.
+            entries = []
+            for function in ("subtotal", "qualifies"):
+                view = project.zoom(args[0], function, cloud=True, stand=Path(os.environ["FORGE_STAND"]))
+                entry = view["history"]["entries"][0]
+                self.assertEqual(("verified", 2), (entry["outcome"], entry["edits"]))
+                self.assertEqual([view["function"]["key"]], [e["key"] for e in entry["places"]])
+                entries.append(entry["trial"])
+            self.assertEqual(entries[0], entries[1])
             self.assertEqual(original, {p: p.read_bytes() for p in sample.rglob("*") if p.is_file()})
             with zipfile.ZipFile(root / "result.zip") as z:
                 self.assertEqual(json.loads(z.read("receipt.json")), answer)
