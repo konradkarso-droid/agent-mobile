@@ -225,6 +225,35 @@ fun another() = Book().save()
         self.assertEqual("incomplete", cloud("caller")["outgoing"][0]["resolution"])
         self.assertEqual(["C.py"], [r["path"] for r in new["incomplete"]])
 
+    def test_cloud_kotlin_object_calls_are_not_instance_calls(self):
+        self.kt.write_text("""object Book {
+    fun save() = store()
+    fun local() = save()
+    fun explicit() = this.save()
+}
+class Photo { fun save() = compress() }
+""")
+        (self.root / "C.kt").write_text("""fun cross() = Book.save()
+fun argument(Book: Photo) = Book.save()
+fun localName() { val Book = Photo(); Book.save() }
+fun instance() = Photo().save()
+fun unresolved() = Photo.save()
+fun callResult() = Book().save()
+""")
+        files = ["A.kt", "C.kt"]
+        self.manifest.write_text(json.dumps(dict(self.config, languages=["kotlin"], files=files)))
+        def origins(name):
+            view = project.zoom(self.manifest, name, cloud=True)
+            self.assertEqual("located", view["status"], view)
+            return [e["origin"]["name"] for e in view["incoming"]]
+        self.assertEqual(["Book.local", "Book.explicit", "cross"], origins("Book.save"))
+        self.assertEqual(["localName", "instance"], origins("Photo.save"))
+        # У ремонта прежний протокол. Наблюдение не расширяет допуск к изменению кода.
+        source = {p: (self.root / p).read_bytes() for p in files}
+        graph = project.inspect_language("kotlin", source, trace="--graph")
+        self.assertEqual("save", graph["A.kt"]["functions"][0]["name"])
+        self.assertEqual("dynamic", graph["C.kt"]["functions"][0]["sites"][0]["kind"])
+
     def test_cloud_bounds_and_same_line_overloads(self):
         self.kt.write_text("fun f(x: Int) = x; fun f(x: String) = x\nfun test() = f(1)")
         self.manifest.write_text(json.dumps(dict(self.config, languages=["kotlin"], files=["A.kt"])))

@@ -278,7 +278,7 @@ private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String
 }
 
 private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?,
-                      graph: Boolean, owner: KtClass?): String {
+                      graph: Boolean, owner: KtClassOrObject?, fileNames: Set<String>?): String {
     val result = mutableListOf<String>()
     val body = fn.bodyExpression ?: return ""
     val bindings = mutableMapOf<String, String>()
@@ -288,6 +288,15 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
             if (!local.isVar) local.initializer.calledName()?.let { bindings[name] = it }
         }
     }
+    // Объект из другого файла ищется только при навигации. Параметр или
+    // местное имя могут заслонить объект. В таком случае перехода по имени нет.
+    val shadowed = if (fileNames != null) buildSet {
+        fn.valueParameters.mapNotNullTo(this) { it.name }
+        owner?.declarations?.filterIsInstance<KtProperty>()?.mapNotNullTo(this) { it.name }
+        (owner as? KtClass)?.primaryConstructorParameters?.mapNotNullTo(this) { it.name }
+        PsiTreeUtil.findChildrenOfType(body, KtParameter::class.java).mapNotNullTo(this) { it.name }
+        PsiTreeUtil.findChildrenOfType(body, KtProperty::class.java).mapNotNullTo(this) { it.name }
+    } else emptySet()
     val methods = owner?.declarations?.filterIsInstance<KtNamedFunction>()?.map { it.name }.orEmpty()
     body.accept(object : KtTreeVisitorVoid() {
         override fun visitElement(element: com.intellij.psi.PsiElement) {
@@ -314,18 +323,37 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
                     val name = element.calledName()
                     val parent = (element.parent as? KtQualifiedExpression)?.takeIf { it.selectorExpression == element }
                     val receiver = parent?.receiverExpression
+                    var qualified = false
                     val target = when {
                         name == null -> null
                         !graph -> name
                         parent == null -> if (owner != null && name in methods) "${owner.name}.$name" else name
                         parent !is KtDotQualifiedExpression -> null
                         receiver is KtThisExpression -> owner?.name?.let { "$it.$name" }
-                        receiver is KtNameReferenceExpression -> bindings[receiver.text]?.let { "$it.$name" }
+                        receiver is KtNameReferenceExpression -> {
+                            val ref = receiver.getReferencedName()
+                            val bound = bindings[receiver.text]
+                            when {
+                                bound != null -> "$bound.$name"
+                                fileNames != null && ref !in shadowed && ref !in fileNames -> {
+                                    qualified = true
+                                    "$ref.$name"
+                                }
+                                else -> null
+                            }
+                        }
                         else -> receiver.calledName()?.let { "$it.$name" }
                     }
                     if (target == null || target.length > 96) "dynamic"
-                    else (if (parent != null && !graph) "member:" else "call:") +
-                        Base64.getEncoder().encodeToString(target.toByteArray())
+                    else {
+                        val kind = when {
+                            qualified || (owner is KtObjectDeclaration && (receiver is KtThisExpression ||
+                                parent == null && name in methods)) -> "qualified"
+                            parent != null && !graph -> "member"
+                            else -> "call"
+                        }
+                        "$kind:" + Base64.getEncoder().encodeToString(target.toByteArray())
+                    }
                 }
                 is KtIfExpression, is KtWhenExpression -> "branch"
                 is KtThrowExpression -> "raise"
@@ -354,12 +382,22 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
         val functions = if (errors == 0) PsiTreeUtil.findChildrenOfType(file, KtNamedFunction::class.java)
             .filter { it.name != null } else emptyList()
         val lines = Lines(text)
-        val graph = trace == "--graph" || trace == "--repair"
+        val cloud = trace == "--cloud"
+        val graph = cloud || trace == "--graph" || trace == "--repair"
+        val fileNames: Set<String>? = if (cloud) buildSet {
+            file.importDirectives.mapNotNullTo(this) { it.aliasName }
+            file.declarations.filterIsInstance<KtProperty>().mapNotNullTo(this) { it.name }
+        } else null
         println("${errors}\t${functions.size}")
         for (fn in functions) {
             // Начало диапазона PSI может захватить комментарий перед объявлением.
             val start = fn.funKeyword?.textOffset ?: fn.textOffset
-            val owner = if (graph) (fn.parent as? KtClassBody)?.parent as? KtClass else null
+            val container = (fn.parent as? KtClassBody)?.parent
+            val owner = when {
+                cloud && container is KtObjectDeclaration && container.parent is KtFile -> container
+                graph && container is KtClass -> container
+                else -> null
+            }
             val key = owner?.let { "${it.name}.${fn.name}" } ?: requireNotNull(fn.name)
             val name = encoder.encodeToString(key.toByteArray())
             val types = signature(fn)
@@ -368,8 +406,12 @@ private fun inventory(analysis: KotlinAnalysis, choices: Boolean, trace: String?
                 "text,text,boolean" -> comparisonShape(fn, true)
                 else -> "-"
             }
-            val labels = if (trace == "--repair") parameterLabels(fn) else ""
-            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" }, graph, owner)
+            val labels = when {
+                trace == "--repair" -> parameterLabels(fn)
+                owner is KtObjectDeclaration -> "\tobject"
+                else -> ""
+            }
+            val sites = if (trace == null) "" else "\t" + locations(fn, lines, trace == "--detail", text.takeIf { trace == "--repair" }, graph, owner, fileNames)
             println("${lines.at(start)}\t${fn.valueParameters.size}\t$name\t$types$extra$labels$sites")
         }
     }
@@ -382,7 +424,7 @@ fun main(args: Array<String>) {
         }
     }
     val choices = args.contentEquals(arrayOf("--inventory", "--choices"))
-    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--graph", "--repair") }
+    val trace = args.getOrNull(1)?.takeIf { args.size == 2 && args[0] == "--inventory" && it in setOf("--trace", "--detail", "--graph", "--repair", "--cloud") }
     if (args.contentEquals(arrayOf("--self-test")) || args.contentEquals(arrayOf("--inventory")) || choices || trace != null) {
         val disposable = Disposer.newDisposable()
         try {
