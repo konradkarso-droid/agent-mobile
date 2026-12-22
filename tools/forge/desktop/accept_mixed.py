@@ -747,6 +747,43 @@ class WholeProjectTest(unittest.TestCase):
             self.assertEqual((3, []), (other["trials"], other["relays"]))
             print("P05 transfer", before["trials"], after["trials"], "reverse", other["trials"], flush=True)
 
+    def test_cloud_priority_in_sandbox(self):
+        import repair_project
+        stand = Path(os.environ["FORGE_STAND"])
+        for board, attempts in (("A", [2, 1, 2]), ("B", [4, 3, 4])):
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                src = root / "src"
+                src.mkdir()
+                args = src / "project.json", root / "tests.json", root / "controls.json"
+                if board == "A":
+                    program = "def product(a: int, b: int) -> int: return a - b"
+                    public = [["product", [3, 2], 6], ["product", [4, 2], 8]]
+                    control = [["product", [5, 3], 15]]
+                else:
+                    # Дополнительный вызов исключает перенос по форме пары.
+                    program = ("def area(a: int, b: int) -> int: return a // b\n"
+                               "def identity(x: int) -> int: return x\n"
+                               "def volume(a: int, b: int, c: int) -> int: return area(a, b) - identity(c)")
+                    public = [["volume", [12, 3, 2], 38], ["volume", [24, 4, 3], 99], ["volume", [7, 1, 0], 7]]
+                    control = [["volume", [11, 2, 3], 25]]
+                args[0].write_text(json.dumps(dict(project="box", languages=["python"], files=["box.py"])))
+                args[1].write_text(json.dumps(public))
+                args[2].write_text(json.dumps(control))
+                for i, count in enumerate(attempts):
+                    source = "\n" * i + program
+                    (src / "box.py").write_text(source)
+                    out = root / str(i)
+                    out.mkdir()
+                    plan = repair_project.repair(*args, stand=stand)
+                    r = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out)
+                    self.assertEqual("verified", r["status"], r)
+                    self.assertEqual(count, r["trials"], r)
+                    self.assertEqual(["cloud_" + board.lower()] if i == 1 else [],
+                                     [x["reason"] for x in r["relays"]])
+                    self.assertEqual(source, (src / "box.py").read_text())
+                    print("F33 cloud", board, r["cloud_priority"], r["trials"], flush=True)
+
     def test_pair_priority_in_sandbox(self):
         import repair_project
         with tempfile.TemporaryDirectory() as work:

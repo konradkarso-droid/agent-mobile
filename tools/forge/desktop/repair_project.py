@@ -660,7 +660,7 @@ class RepairBoards:
         return fingerprint([shape, sorted(closer)]), change
 
     def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS,
-              lessons=None, corrections=None, public=()):
+              lessons=None, corrections=None, public=(), cloud=None, guard=None):
         # Смотрим не дальше остатка бюджета. Одиночные кандидаты могут
         # впоследствии отпасть по истории отказов, это лишь прогноз очереди.
         singles = iter(candidates(functions, self.routes, self.failed, used))
@@ -676,6 +676,22 @@ class RepairBoards:
         early = None
         pending = []
 
+        # Доска А вправе приблизить только уже доступную одиночную замену.
+        # Обычный порядок сохраняем целиком. При промахе на прежнем месте
+        # прочитаем ответ из кэша и передадим наблюдение доске Б как обычно.
+        offer = None
+        if cloud and not (used or high_cost or speculate or reviewable) and len(ahead) >= 2:
+            offer = cloud.offer()
+            if offer and offer["count"] == 1:
+                for move in ahead[1:]:
+                    if cloud.pattern([move[1]]) == offer["pattern"]:
+                        if cloud.claim(offer, guard):
+                            self.relay = "cloud_a"
+                            yield (move,), None
+                            self.relay = None
+                        break
+                offer = None
+
         # Прежняя подсказка по опыту имеет приоритет над новым прогнозом.
         # При высокой цене ошибки срочность не меняет порядок.
         def can_predict():
@@ -687,7 +703,7 @@ class RepairBoards:
             yield (move,), None
             if early is not None or len(self.singles) == count:
                 continue
-            if not known and not speculate and not consult and not reviewable:
+            if not known and not speculate and not consult and not reviewable and not offer:
                 continue
             b, right = self.singles[-1]
             pairs = [((a, b), left & right) for a, left in self.singles[:-1]
@@ -716,6 +732,16 @@ class RepairBoards:
                     self.alternative = (tuple(ahead[:2]), ahead[2])
                 corrections.append(review)
                 continue
+            # Пара допускается лишь после двух свежих одиночных проб
+            # с влиянием на один и тот же сбой. Точный опыт пар проверен выше.
+            if offer and not early and can_predict():
+                for group, common in pairs:
+                    if cloud.pattern([e for _, e in group]) == offer["pattern"]:
+                        if cloud.claim(offer, guard):
+                            early = group
+                            self.relay = "cloud_b"
+                        offer = None
+                        break
             if early is None and (speculate or consult or review) and can_predict():
                 candidate = self.predicted_pair(pairs)
                 supported = candidate and consult and lessons.prefer(
@@ -874,6 +900,12 @@ def archive(name, files, original, sources, public, report):
             choice = "пару правок" if review["reason"] == "keep_pair" else "одну правку"
             note.append(f'Открытый пример № {review["witness"]} различает прогнозы. Сначала проверил {choice}.')
     for item in report.get("relays", []):
+        if item["reason"] in ("cloud_a", "cloud_b"):
+            board = "А" if item["reason"] == "cloud_a" else "Б"
+            outcome = "все открытые примеры совпали" if item["matched"] else "вернулся к обычному порядку"
+            note.append(f'По истории функций доска {board} получила одну раннюю пробу. '
+                        f'На пробе {item["trial"]} {outcome}.')
+            continue
         reason = {"alternative": "риск частичной правки", "urgent": "срочность", "budget": "риск исчерпать попытки",
                   "lesson": "опыт других проектов и местный прогноз",
                   "coverage": "прогноз по всем ошибкам"}[item["reason"]]
@@ -964,7 +996,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     role = "teach" if teach is not None else "consult" if consult is not None else None
     if type(self_correct) is not bool:
         raise ValueError("Нужен признак самопроверки")
-    plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
+    plan = fingerprint(["F33-cloud-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
         plan = fingerprint([plan, "open-alternative-roles-2"])
     dialogue = clarify is not None or approve is not None
@@ -1004,11 +1036,12 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         report["lesson_mode"] = role
     if confirm is None:
         if stand is not None:
-            # При планировании видна только область открытых входов. История
-            # не меняет подтверждаемый план, рейтинг кандидатов или выдачу.
+            # При планировании видна только область открытых входов.
+            # Приоритет можно дать лишь после наблюдения исходной программы.
             keys = function_history.coordinates(revision, language, functions)
             visible = {keys[f]: f for route in routes for f in route}
-            previous = function_history.recall(stand, manifest, visible, public)
+            stamp, _ = function_history.route_stamp(name, language, original, functions, routes)
+            previous = function_history.recall(stand, manifest, visible, public, stamp=stamp)
             for entry in previous.get("entries", []):
                 for place in entry["places"]:
                     place["function"] = visible[place.pop("key")]
@@ -1040,6 +1073,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     def finish(result):
         status = result["status"]
         if observations is not None and status in ("verified", "control_failed", "no_progress", "limit"):
+            if status != "verified" and observations.spent:
+                result["cloud_priority"] = observations.decision
             if status in ("verified", "control_failed"):
                 observations.record(public, changes, status)
             try:
@@ -1177,7 +1212,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         guard()
         report["focus"] = focus(language, original, functions, routes, failed)
         # Два журнала независимы. Отказ чтения подсказок пар не стирает наблюдения.
-        observations = function_history.History(stand, manifest, revision, language, functions)
+        observations = function_history.History(
+            stand, manifest, revision, language, functions, project_name=name,
+            sources=original, routes=routes, public=public, baseline=baseline)
         while failed:
             boards = RepairBoards(routes, failed, baseline, history, current, [row[2] for row in public])
             cache = {}
@@ -1218,7 +1255,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 yield from boards.moves(functions, used, urgent=urgent, high_cost=high_cost,
                                         budget=TRIALS - report["trials"],
                                         lessons=lessons if role == "consult" else None,
-                                        corrections=corrections, public=public)
+                                        corrections=corrections, public=public,
+                                        cloud=None if role else observations, guard=guard)
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -1301,7 +1339,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     elif pair_key is not None:
                         # Выбор по внешнему свидетельству относится к этому
                         # заказу. Точный кэш пары не знает редакцию требований.
-                        history.learn[pair_key] = None if used else pair_shape(history.scope, group, functions)
+                        # Подсказка облака не должна продлить себе приоритет через журнал пар.
+                        if boards.relay != "cloud_b":
+                            history.learn[pair_key] = None if used else pair_shape(history.scope, group, functions)
                         # Для межпроектного опыта годится одна пара, которая
                         # объяснила весь сбой на исходном снимке без иных правок.
                         if (role == "teach" and not used and not remaining
@@ -1347,6 +1387,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             report["lesson_decision"] = "high_cost" if high_cost else lessons.reason
         report.update(history.counts())
         report["pair_history_available"] = history.available
+        report["cloud_priority"] = observations.decision
         report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
         data = archive(name, files, original, current, public, report)
         guard()
