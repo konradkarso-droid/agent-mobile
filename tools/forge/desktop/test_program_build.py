@@ -151,3 +151,161 @@ class ProgramTest(unittest.TestCase):
             self.assertNotIn("control", report)
             self.assertEqual(run.call_count, 2)
         self.assertFalse(self.archive.exists())
+
+    def delivery(self):
+        self.job = json.loads((project.HERE / "orders/conditional.json").read_bytes())
+
+    @staticmethod
+    def free_shipping(args):
+        a, b, c, d = args
+        return [args, a*b+c if a*b < d else a*b]
+
+    def test_conditional_is_explicit_and_boolean(self):
+        self.delivery()
+        for bad in (1, "true", None, [], {}):
+            self.job["conditional"] = bad
+            self.assertEqual(self.submit()["status"], "rejected")
+        self.job["conditional"] = False
+        self.assertEqual(self.submit()["reason"], "no_rule")
+
+    def test_branch_signatures_and_reverse_including_neutral_and_negative_values(self):
+        for size, count in ((3, 72), (4, 576)):
+            rules = build.rules(size, True)
+            self.assertEqual(sum(isinstance(t, build.Branch) for t in rules), count)
+            signatures = set()
+            for tree in rules:
+                outputs = []
+                for args in product((-1, 0, 1, 2), repeat=size):
+                    result = build.value(tree, args)
+                    self.assertTrue(build.fits(tree, args, result))
+                    self.assertFalse(build.fits(tree, args, result+1))
+                    outputs.append(result)
+                signatures.add(tuple(outputs))
+            self.assertEqual(len(signatures), len(rules))
+
+    def test_threshold_question_distinguishes_strict_and_inclusive(self):
+        self.delivery()
+        self.job["examples"].append([[10, 5, 0, 50], 50])
+        question = self.submit()["question"]
+        self.assertEqual((question["variants"], question["worst"]), (2, 1))
+        a, b, c, d = args = question["inputs"]
+        self.assertEqual(a*b, d)
+        self.assertNotEqual(c, 0)
+        for answer, cmp in ((d, "<"), (d+c, "<=")):
+            rows = self.job["examples"] + [[args, answer]]
+            tree = build.infer(4, rows, True)
+            self.assertEqual(tree, build.Branch(("*", 0, 1), 3, 2, "+", cmp))
+            py = build.sources(tree, 4, "python")["calculation.py"]
+            kt = build.sources(tree, 4, "kotlin")["Calculation.kt"]
+            for source in (py, kt):
+                self.assertEqual(source.count("multiply(a, b)"), 1)
+                self.assertIn(f"base {cmp} d", source)
+
+    def test_unnecessary_branch_is_removed_only_with_evidence(self):
+        self.delivery()
+        rows = [[x, x[0]*x[1]+x[2]] for x, _ in self.job["examples"]]
+        self.assertGreater(build.infer(4, rows[:1], True)["question"]["variants"], 1)
+        tree = build.infer(4, rows, True)
+        self.assertEqual(build.formula(tree, self.job["inputs"]), "((price * count) + shipping)")
+        for lang in build.LANGUAGES:
+            self.assertNotIn("if ", "".join(build.sources(tree, 4, lang).values()))
+
+    def test_three_inputs_and_changed_roles(self):
+        for op in build.OPS:
+            for cmp in build.COMPARE:
+                expected = build.Branch(2, 0, 1, op, cmp)
+                rows = [[x, build.value(expected, x)] for x in
+                        ([5,3,4], [5,3,5], [5,3,6], [8,2,7], [4,7,9], [2,0,-1])]
+                self.assertEqual(build.infer(3, rows, True), expected)
+        expected = build.Branch(2, 0, 1, "*", "<")
+        for x in ([4,1,3], [1,3,0]):
+            self.assertEqual(build.witnesses(expected, [[x, 0]]), {})
+
+    def test_only_real_neighbours_count_and_restart_replays_both_answers(self):
+        self.delivery()
+        self.job["examples"] = self.job["examples"][2:] + [[[10,5,5,50],50]]
+        with patch("mixed.checked_boundary", return_value=None) as boundary:
+            report = self.submit()
+            for gap in (-1, 1):
+                q = report["question"]
+                self.assertEqual(q["purpose"], "boundary")
+                self.assertEqual(q["variants"], 1)
+                self.assertEqual(q["gap"], gap)
+                a, b, c, d = q["inputs"]
+                self.assertEqual(a*b-d, gap)
+                self.assertEqual(report, self.submit())
+                boundary.assert_not_called()
+                report = self.submit(self.free_shipping(q["inputs"]))
+            self.assertEqual(report["status"], "blocked")
+
+    def test_no_guess_after_question_limit_or_contradiction(self):
+        self.delivery()
+        self.job["examples"] = self.job["examples"][2:]
+        with patch("mixed.checked_boundary") as boundary:
+            report = self.submit()
+            replies = []
+            for _ in range(run_order.MAX_QUESTIONS):
+                replies.append(self.free_shipping(report["question"]["inputs"]))
+                report = self.submit(replies[-1])
+            self.assertEqual(report["reason"], "question_limit")
+            self.assertEqual(report["missing"], "above")
+            state = json.loads((self.out / "closed.json").read_bytes())
+            self.assertEqual(state["answers"], replies)
+            self.assertNotIn("control", state)
+            self.assertEqual(self.submit()["status"], "closed")
+            self.assertFalse((self.out / "question-3.json").exists())
+            self.out = self.root / "contradiction"
+            args = self.submit()["question"]["inputs"]
+            self.assertEqual(self.submit([args, -1234])["reason"], "no_rule")
+            boundary.assert_not_called()
+
+    def test_boundary_receipt_and_failed_private_control(self):
+        self.delivery()
+        def calculate(boundary, lang, payload, parse):
+            values = [self.free_shipping(args)[1] for _, args in payload["tests"]]
+            return parse(b"ready\n"+json.dumps(values).encode())
+
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", calculate):
+            first = self.submit()
+            reply = self.free_shipping(first["question"]["inputs"])
+            report = self.submit(reply)
+            self.assertTrue(report["conditional"])
+            self.assertEqual(report["boundary"], dict(below=1, equal=5, above=2))
+            with zipfile.ZipFile(self.archive) as z:
+                self.assertEqual(report, json.loads(z.read("receipt.json")))
+                self.assertEqual(json.loads(z.read("examples.json"))["examples"], self.job["examples"]+[reply])
+                self.assertNotIn(b"8, 5, 4, 40", b"".join(z.read(n) for n in z.namelist()))
+            self.out = self.root / "other"
+            self.job["control"][0][1] = 44
+            self.assertEqual(first, self.submit())
+            self.assertEqual(self.submit(reply)["status"], "mismatch")
+            closed = json.loads((self.out / "closed.json").read_bytes())
+            self.assertEqual(closed["answers"], [reply])
+            self.assertNotIn("8, 5, 4, 40", json.dumps(closed))
+            self.assertFalse((self.out / "result.zip").exists())
+            self.assertEqual(self.submit()["status"], "closed")
+
+    def test_all_branches_recover_from_two_neighbours_and_two_other_rows(self):
+        for size in (3, 4):
+            for tree in build.rules(size, True):
+                if not isinstance(tree, build.Branch):
+                    continue
+                rows = []
+                for gap in (-1, 1):
+                    args = list(build.nearby(tree, size, rows, gap))
+                    rows.append([args, build.value(tree, args)])
+                for args in ([7,4,9,2][:size], [5,11,3,7][:size]):
+                    rows.append([args, build.value(tree, args)])
+                result = build.infer(size, rows, True)
+                for _ in range(run_order.MAX_QUESTIONS):
+                    if not isinstance(result, dict):
+                        break
+                    q = result["question"]
+                    if q.get("purpose") != "boundary":
+                        self.assertLess(q["worst"], q["variants"])
+                    args = q["inputs"]
+                    self.assertTrue(build.valid_args(args, size))
+                    self.assertNotIn(args, [x for x, _ in rows])
+                    rows.append([args, build.value(tree, args)])
+                    result = build.infer(size, rows, True)
+                self.assertEqual(result, tree)

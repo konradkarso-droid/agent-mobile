@@ -434,6 +434,27 @@ class OrderAcceptance(unittest.TestCase):
             name, files = project.selection(z.read("project.json"))
             self.assertEqual(report["revision"], project.describe(name, files, {k:z.read(k) for k in files})[1])
 
+    def test_program_threshold_in_sandbox(self):
+        order = "conditional.json"
+        original = (self.orders / order).read_bytes()
+        first = self.submit(order, code=2)
+        self.assertEqual(self.submit(order, code=2), first)
+        q = first["question"]
+        self.assertEqual((q["variants"], q["worst"]), (2, 1))
+        a, b, c, d = q["inputs"]
+        self.assertEqual(a*b, d)
+        self.assertNotEqual(c, 0)
+        self.assertFalse(self.archive.exists())
+        report = self.submit(order, "--answer", json.dumps([q["inputs"], a*b]))
+        self.assertEqual((self.orders / order).read_bytes(), original)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["boundary"], dict(below=1, equal=5, above=2))
+        self.assertEqual(report["open"], dict(total=5, python=5, kotlin=5))
+        self.assertEqual(report["control"], dict(total=3, python=3, kotlin=3))
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertEqual(json.loads(z.read("receipt.json")), report)
+            self.assertNotIn(b"8, 5, 4, 40", b"".join(z.read(n) for n in z.namelist()))
+
     def test_build_without_sources(self):
         report = self.submit("build.json")
         dest = self.check_archive(report)

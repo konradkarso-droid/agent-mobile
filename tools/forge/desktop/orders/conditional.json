@@ -1,0 +1,18 @@
+{
+  "mode": "program",
+  "conditional": true,
+  "project": "delivery",
+  "inputs": ["price", "count", "shipping", "threshold"],
+  "output": "integer",
+  "examples": [
+    [[7, 7, 5, 50], 54],
+    [[17, 3, 5, 50], 51],
+    [[3, 8, 7, 40], 31],
+    [[12, 5, 8, 37], 60]
+  ],
+  "control": [
+    [[8, 5, 4, 40], 40],
+    [[9, 5, 8, 46], 53],
+    [[9, 8, 9, 42], 72]
+  ]
+}

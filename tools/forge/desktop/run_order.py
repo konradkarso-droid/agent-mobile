@@ -226,7 +226,8 @@ def advance(stand, order, fd, answer):
             # Уточнение всегда относится к предложенному входу, даже
             # при возобновлении со второго вопроса после перезапуска.
             for index, row in enumerate(answers + [[inputs, None]]):
-                expected = program_build.infer(len(inputs), job["examples"] + answers[:index])
+                expected = program_build.infer(len(inputs), job["examples"] + answers[:index],
+                                               job.get("conditional", False))
                 if (not isinstance(expected, dict) or expected.get("reason") != "needs_example"
                         or expected["question"]["inputs"] != row[0]):
                     raise ValueError("Другой вопрос")
@@ -251,12 +252,20 @@ def advance(stand, order, fd, answer):
         publish(fd, "result.zip", archive)
     elif report.get("reason") == "needs_example":
         if len(answers) >= MAX_QUESTIONS:
-            return dict(status="stopped", reason="question_limit")
+            stop = dict(status="stopped", reason="question_limit")
+            if job.get("conditional"):
+                q = report["question"]
+                stop["variants"] = q["variants"]
+                if q.get("purpose") == "boundary":
+                    stop["missing"] = program_build.GAPS[q["gap"]]
+                publish(fd, "closed.json", encode(dict(stop, order=key, answers=answers)))
+            return stop
         publish(fd, f"question-{len(answers)+1}.json", encode(dict(
             order=key, answers=answers, question=report["question"])))
     elif report["status"] == "mismatch":
         # Контроль не используется для подбора следующего варианта.
-        publish(fd, "closed.json", encode(report))
+        closed = dict(report, order=key, answers=answers) if job.get("conditional") else report
+        publish(fd, "closed.json", encode(closed))
     return report
 
 
@@ -291,6 +300,9 @@ def main():
         question = report["question"]
         inputs = question["inputs"]
         kind = question["output"]
+        if question.get("purpose") == "boundary":
+            point = {-1: "на единицу ниже порога", 0: "на пороге", 1: "на единицу выше порога"}
+            print(f"Проверка {point[question['gap']]}.", file=sys.stderr)
         hint = {"boolean": "true или false", "integer": "целое число"}.get(
             kind, "строка без кавычек, Enter для пустой")
         print(f"Что вернуть для {json.dumps(inputs, ensure_ascii=False)} ({hint})?", file=sys.stderr, flush=True)
