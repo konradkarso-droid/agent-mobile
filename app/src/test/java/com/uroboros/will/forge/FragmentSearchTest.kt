@@ -1025,11 +1025,95 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertEquals(ForgeRun.Stop.SAMPLES, failed.stop)
         assertEquals(0, failed.controlMatches)
         assertFalse(ForgeArchive.history(folder.root).single().canExport())
-        // Верхняя граница видна только на закрытом входе.
-        val insufficient = "$longGoal. Примеры: 3 → 70, 0 → 22. Контроль: 101 → 102"
-        val refusal = assertThrows(IllegalArgumentException::class.java) { input(insufficient, code = old) }
-        assertTrue(refusal.message.orEmpty().contains("prepare"))
-        assertFalse(refusal is StagePlan.Question)
+    }
+
+    @Test fun oneMissingWitnessUsesThePartiallyRepairedChainAndReturnsToTheSameFile() = runBlocking {
+        val request = "$longGoal. Примеры: 3 → 70, 0 → 22. Контроль: 101 → 102"
+        val plan = input(request).stages as StagePlan
+        val old = plan.code.replace("0, 10", "0, 8").replace("n + 3", "n + 4")
+        val chat = ForgeDialogue()
+        val q = questionFor(request, old)
+        assertEquals("prepare", q.unresolved)
+        assertEquals("10", q.input)
+        // 94 даёт нетронутый исходник. Сравнить нужно с ответом после исправления finish.
+        assertEquals("86", q.original)
+        assertEquals("102", q.proposed)
+        assertNull(q.hit)
+        assertFalse(q.reordered)
+        val spec = TaskExamples.parse(request)!!
+        val short = assertThrows(IllegalArgumentException::class.java) {
+            plan.repair(old, spec, q.spent - 1)
+        }
+        assertFalse(short is StagePlan.Question)
+        val exact = assertThrows(StagePlan.Question::class.java) { plan.repair(old, spec, q.spent) }
+        assertEquals(q.input, exact.input)
+        for (answer in listOf("86", "94", "отмена")) {
+            val message = chat.askStage(request, "file.kt", q).message
+            assertTrue("prepare" in message && "86" !in message && "102" !in message)
+            val reply = chat.receive(answer, false)
+            assertNull(reply?.task)
+            if (answer == "86") assertTrue("без правки" in reply!!.message)
+            assertFalse(chat.active)
+        }
+        assertTrue(ForgeArchive.history(folder.root).isEmpty())
+        fun approve(source: String, task: String?) = ForgeAdmission.read(
+            ForgeAdmission.REPAIR_ORDER, source, task, null, ::asset, question = q)
+        chat.askStage(request, "file.kt", q)
+        val reply = chat.receive("102", false)!!
+        assertSame(q, reply.question)
+        assertEquals("file.kt", reply.selected)
+        assertThrows(IllegalArgumentException::class.java) { approve(old + "\n", reply.task) }
+        val again = assertThrows(IllegalArgumentException::class.java) { approve(old, request) }
+        assertFalse(again is StagePlan.Question)
+        val approved = approve(old, reply.task)
+        assertEquals(listOf(3, 1), approved.stageRepair!!.changes.map { it.example })
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(plan.code, result.draft)
+        assertEquals(2, result.attempts)
+        assertEquals(3, result.exampleMatches)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+
+        val wrong = request.replace("101 → 102", "101 → 86")
+        val fresh = questionFor(wrong, old)
+        assertEquals(q.input, fresh.input)
+        chat.askStage(wrong, "file.kt", fresh)
+        val answered = chat.receive("102", false)!!
+        val check = ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, old, answered.task,
+            null, ::asset, question = answered.question)
+        assertEquals(ForgeRun.Stop.SAMPLES, wiring.runArchived(folder.root, check, { true }) {}.stop)
+        assertEquals(1, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
+    @Test fun twoConfirmedNeighboursRemainInBothPlansDuringTheQuestion() = runBlocking {
+        val request = "$nine Примеры: 3 → 60, 0 → 24. Контроль: -7 → 4"
+        val correct = input(request).stages!!.code
+        val old = correct.replace(" + 3)", " + 2)").replace(" + 5)", " + 6)")
+            .replace("0, 100", "0, 90")
+        val q = questionFor(request, old)
+        assertEquals("stage2", q.unresolved)
+        assertEquals("101", q.input)
+        assertEquals("184", q.original)
+        assertEquals("204", q.proposed)
+        val chat = ForgeDialogue()
+        chat.askStage(request, "file.kt", q)
+        val reply = chat.receive("204", false)!!
+        val approved = ForgeAdmission.read(ForgeAdmission.REPAIR_ORDER, old, reply.task,
+            null, ::asset, question = reply.question)
+        assertEquals(3, approved.stageRepair!!.changes.size)
+        assertNotNull(approved.stageRepair!!.chain)
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(correct, result.draft)
+        assertTrue(ForgeArchive.history(folder.root).single().canExport())
+    }
+
+    @Test fun twoUnprovedEditsCannotBeConfirmedByOneFinalAnswer() {
+        val plan = input(unclear).stages as StagePlan
+        val old = plan.code.replace("0, 10", "0, 8").replace("n + 3", "n.coerceIn(0, 8) + 3")
+        val error = assertThrows(IllegalArgumentException::class.java) { input(unclear, code = old) }
+        assertFalse(error is StagePlan.Question)
+        assertTrue(error.message.orEmpty().contains("нескольких частей"))
     }
 
     @Test fun inferredStagesRequireFailureOfBothSingleRepairs() {
