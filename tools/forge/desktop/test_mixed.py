@@ -1552,3 +1552,104 @@ class ProjectMirrorTest(unittest.TestCase):
             return [3, 10]
         self.assertEqual(self.run_checks(revoke, allowed=lambda: active), dict(status="revoked"))
         self.assertEqual(len(self.calls), 1)
+
+
+class SelfCheckTest(unittest.TestCase):
+    def setUp(self):
+        import self_check
+        self.checkup = self_check
+        self.plan = self_check.check()["plan"]
+        self.args = dict(stand=Path("unused"), confirm=self.plan)
+
+    def test_self_check_needs_fresh_plan_and_isolation(self):
+        with patch("mixed.invoke") as run:
+            self.assertEqual(self.checkup.check(confirm=self.plan)["status"], "blocked")
+            with patch("mixed.checked_boundary", return_value=None):
+                self.assertEqual(self.checkup.check(**self.args)["status"], "blocked")
+            with patch("self_check.CONTROL", self.checkup.CONTROL[:-1]):
+                self.assertEqual(self.checkup.check(**self.args)["status"], "stale")
+            self.assertEqual(self.checkup.check(**self.args, allowed=lambda: False)["status"], "revoked")
+            run.assert_not_called()
+
+    def test_declared_examples_match_live_functions(self):
+        import integer_ops
+        import repair_project
+        def shifted(x, delta):
+            return integer_ops.int32(x + delta)
+        functions = dict(int32=integer_ops.int32, shifted=shifted, different=repair_project.different)
+        for name, args, expected in self.checkup.PUBLIC + self.checkup.CONTROL:
+            self.assertIs(functions[name](*args), expected)
+
+    def test_real_sources_roundtrip_with_scripted_answers(self):
+        import ast
+        original = self.checkup.snapshot()
+        clean, damaged = self.checkup.prepare(original)
+        self.assertIn(" is type(b)", damaged["repair_project.py"])
+        self.assertIn(" < x <", damaged["integer_ops.py"])
+        public = [r[2] for r in self.checkup.PUBLIC]
+        control = [r[2] for r in self.checkup.CONTROL]
+        initial = [False, True, False, False, False, False, True, True]
+        partial = [False, *public[1:]]
+        replies = iter([initial, partial, [False] * 8, [True] * 8, public, public, control])
+        seen = []
+
+        def observe(boundary, language, payload, parse):
+            for source in payload["program"].values():
+                tree = ast.parse(source)
+                for fn in tree.body:
+                    mixed_worker.validate_body(fn, None, {}, {"int32", "shifted", "different"})
+                compile(tree, "sample.py", "exec")
+            seen.append(payload["program"])
+            return next(replies)
+
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=observe):
+            report = self.checkup.check(**self.args)
+        self.assertEqual(report["status"], "restored", report)
+        self.assertEqual(report["failed_before"], [1, 6, 7])
+        self.assertEqual(seen[0], damaged)
+        self.assertEqual(seen[-3:], [clean] * 3)
+        self.assertTrue(report["unchanged"])
+        self.assertEqual(original, self.checkup.snapshot())
+
+    def test_example_success_alone_does_not_restore_original(self):
+        answers = [[False, True, False, False, False, False, True, True],
+                   [r[2] for r in self.checkup.PUBLIC], [r[2] for r in self.checkup.PUBLIC],
+                   [r[2] for r in self.checkup.CONTROL]]
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=answers):
+            report = self.checkup.check(**self.args)
+        self.assertEqual(report["status"], "mismatch")
+        self.assertEqual(report["restored"], ["different"])
+
+    def test_type_predicates_and_constant_limits(self):
+        import ast
+        for expression in ("type(x) is int", "type(x) is not bool", "type(x) is str",
+                           "type(x) is not type(y)", "-(2**31) <= x < 2**31"):
+            tree = ast.parse("def f(x, y): return " + expression)
+            mixed_worker.validate_body(tree.body[0], None, {}, {"f"})
+            compile(tree, "case.py", "exec")
+            self.assertNotIn("type(", ast.unparse(tree))
+        for expression in ("type(x)", "type(1) is int", "x is y", "type(x) is list",
+                           "type(x) is int is type(y)", "type(x+y) is int",
+                           "__forge_same_kind(x, y)", "type(x) is type(y, x)",
+                           "2**32", "x**2", "2**y", "2**-1", "3**4"):
+            with self.subTest(expression=expression), self.assertRaises(ValueError):
+                fn = ast.parse("def f(x, y): return " + expression).body[0]
+                mixed_worker.validate_body(fn, None, {}, {"f"})
+        for shadow in ("type", "int", "__forge_same_kind"):
+            with self.assertRaises(ValueError):
+                fn = ast.parse(f"def f(x, {shadow}): return type(x) is int").body[0]
+                mixed_worker.validate_body(fn, None, {}, {"f"})
+
+    def test_bare_type_remains_an_external_call(self):
+        import repair_project
+        with self.assertRaisesRegex(ValueError, "Внешний вызов"):
+            repair_project.analyze("python", {"sample.py": b"def f(x): return type(x)"}, [])
+
+    def test_operator_positions_preserve_signs_and_unicode(self):
+        import python_inventory
+        import ast
+        text = "def f(х): return type(х) is not bool and -4 <= х - -2 < +7"
+        lines, pos = python_inventory.operators(text, ast.parse(text))
+        self.assertEqual([op for _, op in pos[1]], ["is not", "and", "<=", "-", "<"])
+        for column, op in pos[1]:
+            self.assertTrue(lines[0].startswith(op, column))

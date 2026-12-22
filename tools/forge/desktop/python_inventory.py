@@ -3,6 +3,7 @@
 import ast
 import base64
 import io
+from itertools import pairwise
 import keyword
 import resource
 import tokenize
@@ -83,15 +84,29 @@ def units(tree, source):
         yield " ".join(tokens)
 
 
-def operators(source):
+def operators(source, tree):
     # tokenize даёт столбцы в символах. AST использует смещения в байтах UTF-8.
     found = {}
     text = source.replace("\r\n", "\n").replace("\r", "\n")
-    for t in tokenize.generate_tokens(io.StringIO(text).readline):
+    lines = text.split("\n")
+    signs = {(n.lineno, len(lines[n.lineno-1].encode()[:n.col_offset].decode()))
+             for n in ast.walk(tree) if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.USub, ast.UAdd))}
+    for t, following in pairwise(tokenize.generate_tokens(io.StringIO(text).readline)):
+        # Знак числа не является местом замены бинарной операции.
+        if t.start in signs:
+            continue
+        if t.string == "is":
+            line, col = t.start
+            op = "is"
+            if following.string == "not":
+                if following.start != (line, col + 3) or t.line[col:col+6] != "is not":
+                    continue
+                op = "is not"
+            found.setdefault(line, []).append((col, op))
         if t.string in {"+=", "-=", "+", "-", "*", "//", "%", ">", "<", ">=", "<=", "==", "!=", "and", "or", "True", "False"}:
             line, col = t.start
             found.setdefault(line, []).append((col, t.string))
-    return text.split("\n"), found
+    return lines, found
 
 
 def receiver_name(value, bindings):
@@ -121,12 +136,22 @@ def locations(fn, detail, edits=None, bindings=None):
     """Имена вызовов и места решений. Не импортируем проект и не вычисляем аргументы."""
     result = []
     stack = list(reversed(fn.body))
+    type_tests = set()
     while stack and len(result) <= 64:
         node = stack.pop()
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue
         tag = None
-        if isinstance(node, ast.Call):
+        # Только в графе ремонта и только внутри проверки типа.
+        # Отдельный вызов type(x) остаётся внешней зависимостью.
+        if (bindings is not None and isinstance(node, ast.Compare) and len(node.ops) == 1
+                and isinstance(node.ops[0], (ast.Is, ast.IsNot))):
+            for side in (node.left, node.comparators[0]):
+                if (isinstance(side, ast.Call) and isinstance(side.func, ast.Name)
+                        and side.func.id == "type" and not side.keywords and len(side.args) == 1
+                        and isinstance(side.args[0], ast.Name)):
+                    type_tests.add(side)
+        if isinstance(node, ast.Call) and node not in type_tests:
             tag = "dynamic"
             if isinstance(node.func, (ast.Name, ast.Attribute)):
                 direct = isinstance(node.func, ast.Name)
@@ -178,7 +203,7 @@ def main():
         except SyntaxError:
             print("1\t0")
             continue
-        edits = operators(source) if sys.argv[1:] == ["--repair"] else None
+        edits = operators(source, tree) if sys.argv[1:] == ["--repair"] else None
         graph = sys.argv[1:] in (["--graph"], ["--repair"])
         owners = {fn: cls.name for cls in tree.body if isinstance(cls, ast.ClassDef)
                   for fn in cls.body if isinstance(fn, ast.FunctionDef)} if graph else {}
