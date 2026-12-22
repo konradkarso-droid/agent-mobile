@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import uuid
 import zipfile
 
@@ -858,6 +859,9 @@ def archive(name, files, original, sources, public, report):
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
+    if "before_answer" in report:
+        note.append(f'До уточнения выполнено проб — {report["before_answer"]}. '
+                    f'После подтверждения ответа — {report["evidence_trials"]}.')
     for review in report.get("corrections", []):
         if review["reason"] == "ambiguous":
             if "selected" in review:
@@ -948,7 +952,7 @@ def observe(boundary, language, sources, suite):
 
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
            urgent=False, high_cost=False, teach=None, consult=None, self_correct=True,
-           evidence=(), on_question=None):
+           evidence=(), on_question=None, clarify=None, approve=None):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
     if type(urgent) is not bool or type(high_cost) is not bool:
@@ -963,7 +967,12 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     plan = fingerprint(["F33-relay-1", snapshot, urgent, high_cost])
     if self_correct and language == "python" and role != "teach":
         plan = fingerprint([plan, "open-alternative-1"])
-    if evidence and (not self_correct or language != "python" or role == "teach" or high_cost or urgent):
+    dialogue = clarify is not None or approve is not None
+    if dialogue:
+        if not (callable(clarify) and callable(approve)) or on_question is not None:
+            raise ValueError("Для диалога нужны обработчики вопроса и подтверждения")
+        plan = fingerprint([plan, "F33-dialogue-1"])
+    if (evidence or dialogue) and (not self_correct or language != "python" or role == "teach" or high_cost or urgent):
         raise ValueError("Открытые источники доступны для обычной самопроверки Python")
     evidence = tuple(evidence)
     try:
@@ -986,7 +995,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                   functions=len(functions), tests=len(public), controls=len(control), trials=0, pair_trials=0)
     report.update(urgent=urgent, high_cost=high_cost, relays=[])
     corrections = [] if self_correct and language == "python" and role != "teach" else None
-    if supplied:
+    if supplied or dialogue:
         report["evidence_files"] = len(supplied)
         report["evidence_trials"] = 0
     if corrections is not None:
@@ -1047,10 +1056,50 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     def numbers(indices):
         return [i+1 for i in sorted(indices)]
 
+    def clarify_once(function, question):
+        # Ожидание вне Sandbox. Код, прогнозы и контроль остаются у Кузницы.
+        # Номер различает даже два одновременных запуска одного плана.
+        nonlocal boundary
+        if len(public) >= 64:
+            raise Stop("example_limit")
+        if report["trials"] + 2 > TRIALS:
+            raise Stop("limit")
+        guard()
+        request = uuid.uuid4().hex
+        report["before_answer"] = report["trials"]
+        message = open_evidence.ask(function, question, "missing")
+        reply = clarify(dict(status="question", request=request, trials=report["trials"],
+                             question=deepcopy(message)))
+        guard()
+        if reply is None:
+            raise Stop("cancelled")
+        if (type(reply) is not dict or set(reply) != {"request", "answer"}
+                or reply["request"] != request or not integer_ops.int32(reply["answer"])):
+            raise Stop("invalid_reply")
+        row = [function, message["inputs"], reply["answer"]]
+        # При случайном пересечении с отложенным набором нужен новый заказ.
+        # Ни его ответ, ни сравнение с ним здесь не используются.
+        if any(case[:2] == row[:2] for case in control):
+            raise Stop("new_order_required")
+        updated = fingerprint(["F33-answer-1", plan, request, row])
+        confirmation = approve(dict(status="confirm_example", request=request, plan=updated,
+                                    example=deepcopy(row), trials=report["trials"], extra_trials=2))
+        guard()
+        if confirmation is None:
+            raise Stop("cancelled")
+        if type(confirmation) is not dict or confirmation != {"request": request, "confirm": updated}:
+            raise Stop("unconfirmed")
+        boundary = mixed.checked_boundary(stand)
+        if boundary is None:
+            raise Stop("blocked")
+        return dict(row=row, source="подтверждённое уточнение", number=len(public)+1, conflict=False)
+
     def resolve(review, single_group, pair_group, function):
         # На входе оба варианта уже прошли открытые примеры. Новые строки
         # проверяем целиком. Не отбираем только удобные для нашей версии.
         entries = list(examples.get(function, {}).values())
+        if not entries and dialogue and review["question"] is not None:
+            entries.append(clarify_once(function, review["question"]))
         review["examples"] = len(entries)
 
         def ask(reason, question):
@@ -1282,7 +1331,9 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return finish(report)
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
-        if supplied:
+        if "before_answer" in report:
+            result["before_answer"] = report["before_answer"]
+        if supplied or dialogue:
             result["evidence_trials"] = report["evidence_trials"]
         if str(stop) == "needs_example":
             result["agent_question"] = report["agent_question"]
@@ -1306,6 +1357,21 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return dict(status="timeout")
 
 
+def exchange(frame):
+    """По одной JSON-строке на ход. Конец канала отменяет продолжение."""
+    print(json.dumps(frame, ensure_ascii=False), flush=True)
+    data = sys.stdin.buffer.readline(4097)
+    if not data:
+        return None
+    if len(data) > 4096 or not data.endswith(b"\n"):
+        return {}
+    try:
+        response = json.loads(data.decode("utf-8"), object_pairs_hook=project.unique)
+    except (ValueError, RecursionError):
+        return {}
+    return response if type(response) is dict else {}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("manifest", "tests", "controls"):
@@ -1315,13 +1381,17 @@ def main():
     parser.add_argument("--out", type=Path)
     parser.add_argument("--urgent", action="store_true", help="Разрешить раннюю пробу пары при срочном заказе")
     parser.add_argument("--high-cost", action="store_true", help="Высокая цена ошибки, оставить прежний порядок")
+    parser.add_argument("--dialogue", action="store_true", help="Принять одно уточнение и подтверждение через JSON-строки")
     parser.add_argument("--evidence", action="append", default=[],
                         help="Разрешённый открытый файл примеров относительно проекта. Можно повторить.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--teach", help="Поделиться проверенной подсказкой в указанной группе")
     group.add_argument("--consult", help="Свериться с указанной группой и учитывать опровержения")
     try:
-        result = repair(**vars(parser.parse_args()))
+        options = vars(parser.parse_args())
+        if options.pop("dialogue"):
+            options.update(clarify=exchange, approve=exchange)
+        result = repair(**options)
     except (ValueError, OSError, RecursionError, RuntimeError):
         result = dict(status="unavailable")
     print(json.dumps(result, ensure_ascii=False))

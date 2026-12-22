@@ -828,6 +828,105 @@ class ProjectRepairTest(unittest.TestCase):
         self.options["confirm"] = self.repair(*self.args, evidence=list(files))["plan"]
         self.draw = [[-8, -3], [24, 6], [16, 9], [48, 18], [48, 18]]
 
+    def dialogue_fixture(self, files=None):
+        self.evidence_fixture(files or {})
+        self.events = []
+        def clarify(frame):
+            self.events.append(frame)
+            return dict(request=frame["request"], answer=49)
+        def approve(frame):
+            self.events.append(frame)
+            return dict(request=frame["request"], confirm=frame["plan"])
+        self.plain = self.options["confirm"]
+        self.options.update(clarify=clarify, approve=approve)
+        self.options["confirm"] = self.repair(*self.args, evidence=self.options["evidence"],
+                                              clarify=clarify, approve=approve)["plan"]
+        self.assertNotEqual(self.plain, self.options["confirm"])
+        self.assertEqual(self.events, [])
+
+    def test_dialogue_continues_same_fork_without_new_search(self):
+        import zipfile
+        self.dialogue_fixture()
+        self.attempt([], "stale", confirm=self.plain)
+        report, run = self.attempt(self.draw + [[52], [49], [48, 18, 49], [25]], "verified")
+        self.assertEqual((report["before_answer"], report["evidence_trials"], report["trials"]), (4, 2, 6))
+        self.assertEqual(run.call_count, 9)
+        question, approval = self.events
+        self.assertEqual(set(question), {"request", "question", "status", "trials"})
+        self.assertEqual(set(question["question"]), {"inputs", "function", "reason", "text"})
+        self.assertEqual(question["question"]["inputs"], [12, 3, 13])
+        self.assertEqual(approval["request"], question["request"])
+        self.assertNotEqual(approval["plan"], self.options["confirm"])
+        self.assertEqual(approval["example"], ["volume", [12, 3, 13], 49])
+        self.assertEqual(approval["extra_trials"], 2)
+        with zipfile.ZipFile(self.root / "result.zip") as archive:
+            self.assertEqual(json.loads(archive.read("tests.json"))[-1], approval["example"])
+            self.assertNotIn(question["request"].encode(), archive.read("receipt.json"))
+        self.assertEqual(len(json.loads(self.args[1].read_text())), 2)
+
+    def test_dialogue_rejects_replay_and_wrong_confirmation(self):
+        self.dialogue_fixture()
+        self.attempt(self.draw, "unconfirmed", approve=lambda f: dict(request=f["request"], confirm=self.plain))
+        old = self.events[0]["request"]
+        for reply in (lambda f: dict(request=old, answer=49), lambda f: dict(request=f["request"], answer=True),
+                      lambda f: dict(request=f["request"], answer=2**31),
+                      lambda f: dict(request=f["request"], answer=49, inputs=[1, 2, 3])):
+            _, run = self.attempt(self.draw, "invalid_reply", clarify=reply)
+            self.assertEqual(run.call_count, 5)
+        self.attempt(self.draw, "cancelled", clarify=lambda f: None)
+        self.attempt(self.draw, "cancelled", approve=lambda f: None)
+        self.assertNotEqual(old, self.events[-1]["request"])
+
+    def test_dialogue_rechecks_permission_and_plan_after_pause(self):
+        self.dialogue_fixture({"extra.txt": "Пока нет примера"})
+        allowed = [True]
+        def revoke(frame):
+            allowed[0] = False
+            return dict(request=frame["request"], answer=49)
+        self.attempt(self.draw, "revoked", allowed=lambda: allowed[0], clarify=revoke)
+        self.assertFalse(self.events)
+        def change(frame):
+            (self.parent / "extra.txt").write_text("volume(12, 3, 13) = 52")
+            return dict(request=frame["request"], confirm=frame["plan"])
+        _, run = self.attempt(self.draw, "stale", approve=change)
+        self.assertEqual(run.call_count, 5)
+
+    def test_dialogue_cannot_override_conflict(self):
+        self.dialogue_fixture({"notes.txt": "volume(12,3,13) = 49\nvolume(12,3,13) = 52"})
+        conflict, _ = self.attempt(self.draw, "needs_example")
+        self.assertEqual(conflict["agent_question"]["reason"], "conflict")
+        self.assertFalse(self.events)
+
+    def test_dialogue_cannot_choose_when_neither_passes(self):
+        self.dialogue_fixture()
+        report, run = self.attempt(self.draw + [[50], [52]], "needs_example")
+        self.assertEqual(report["agent_question"]["reason"], "neither")
+        self.assertEqual(run.call_count, 7)
+        self.assertEqual(len(self.events), 2)
+
+    def test_dialogue_blocks_closed_input_and_checks_budget_first(self):
+        self.dialogue_fixture()
+        with patch("repair_project.TRIALS", 5):
+            self.attempt(self.draw, "limit")
+        self.assertFalse(self.events)
+        self.args[2].write_text('[["volume",[12,3,13],11]]')
+        plan = self.repair(*self.args, clarify=self.options["clarify"], approve=self.options["approve"])["plan"]
+        report, run = self.attempt(self.draw, "new_order_required", confirm=plan)
+        self.assertEqual(run.call_count, 5)
+        self.assertNotIn("agent_question", report)
+        self.assertEqual(len(self.events), 1)
+
+    def test_dialogue_cli_requires_one_bounded_json_object(self):
+        import io
+        import repair_project
+        with patch("sys.stdin") as channel, patch("sys.stdout", new_callable=io.StringIO):
+            for raw in (b'{"answer":1,"answer":2}\n', b'{}', b'[]\n', b' '*4096 + b'{}\n', b'not-json\n'):
+                channel.buffer = io.BytesIO(raw)
+                self.assertEqual(repair_project.exchange({}), {})
+            channel.buffer = io.BytesIO(b'{"answer":-7}\n')
+            self.assertEqual(repair_project.exchange({}), {"answer": -7})
+            self.assertIsNone(repair_project.exchange({}))
+
     def test_literal_test_and_document_choose_pair_without_restarting(self):
         import zipfile
         self.evidence_fixture({"manual.md": "Расчёт\n`volume(12, 3, 13) → 49`",

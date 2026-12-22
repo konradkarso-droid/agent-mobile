@@ -657,6 +657,28 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertNotIn("project/test_area.py", archive.namelist())
                     self.assertNotIn(b"18, 3, 4", archive.read("tests.json"))
 
+            # Вопрос и подтверждение проходят через разные локальные обработчики.
+            def clarify(frame):
+                self.assertEqual(frame["question"]["inputs"], [12, 3, 13])
+                self.assertEqual(frame["trials"], 4)
+                return dict(request=frame["request"], answer=52)
+
+            def approve(frame):
+                self.assertEqual(frame["example"], ["volume", [12, 3, 13], 52])
+                return dict(request=frame["request"], confirm=frame["plan"])
+
+            paths[2].write_text('[["volume",[18,3,4],24]]')
+            options = dict(clarify=clarify, approve=approve)
+            out = root / "dialogue"
+            out.mkdir()
+            plan = repair_project.repair(*paths, **options)
+            report = repair_project.repair(*paths, stand=stand, confirm=plan["plan"], out=out, **options)
+            self.assertEqual(report["status"], "verified", report)
+            self.assertEqual((report["before_answer"], report["evidence_trials"], report["trials"]), (4, 2, 6))
+            self.assertEqual(report["corrections"][0]["selected"], "single")
+            self.assertEqual(before, {p: p.read_bytes() for p in src.iterdir()})
+            print("F33 dialogue verified 4 + 2", flush=True)
+
     def test_open_alternatives_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]), self_correct=True)
