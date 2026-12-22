@@ -1,6 +1,8 @@
 """После tools/code-spectrum/run.sh --build-inventory. Модель и сеть не нужны."""
 
 import json
+from collections import Counter
+from random import Random
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import project
+import queue_mirror
 
 
 class ProjectTest(unittest.TestCase):
@@ -162,6 +165,73 @@ def part(x: str) -> str:
         for raw in ("-1:branch", "33:bogus", "10:call:@@", "1:raise:extra"):
             with self.assertRaises(ValueError):
                 project.parse_sites(raw)
+
+
+class QueueMirrorTest(unittest.TestCase):
+    """Снимки учебной очереди. Никакого запуска проекта или восстановления задания."""
+
+    def setUp(self):
+        self.job = queue_mirror.Job("project", "report", "v2")
+
+    def read(self, *receipts, closed=True, complete=True):
+        return queue_mirror.compare(queue_mirror.Snapshot(self.job, receipts, closed, complete),
+                             expected=7, usual="worker", allowed=frozenset({"worker", "local"}))
+
+    def test_only_a_closed_complete_window_can_show_a_missed_start(self):
+        self.assertEqual(self.read().status, "missed")
+        self.assertEqual(self.read(closed=False).status, "pending")
+        self.assertEqual(self.read(complete=False).status, "unknown")
+        self.assertEqual(self.read(queue_mirror.Receipt(self.job, "x", "worker", None)).status, "unfinished")
+
+    def test_another_route_needs_permission_and_the_right_result(self):
+        for route, result, status in (("worker", 7, "match"), ("local", 7, "alternative"),
+                                      ("local", 0, "wrong_result"), ("other", 7, "unexpected_route"),
+                                      ("worker", True, "unknown")):
+            with self.subTest(route=route, result=result):
+                self.assertEqual(self.read(queue_mirror.Receipt(self.job, "a", route, result)).status, status)
+
+    def test_conflicting_receipts_are_not_evidence_for_repair(self):
+        first = queue_mirror.Receipt(self.job, "a", "worker", 7)
+        conflict = queue_mirror.Receipt(self.job, "a", "worker", 8)
+        self.assertEqual(self.read(first, first).launches, 1)
+        self.assertIsNone(self.read(first, conflict).launches)
+        self.assertIsNone(self.read(first, queue_mirror.Receipt(self.job, "", "local", 7)).launches)
+        self.assertIsNone(self.read(first, complete=False).launches)
+
+    def test_schedules(self):
+        # Во всех случаях одна и та же выдача возможна и при двух
+        # запусках. Вмешиваем старый результат, соседей и повторы чтения.
+        rng = Random(42)
+        foreign = [queue_mirror.Job("other", "report", "v2"), queue_mirror.Job("project", "report", "v1"),
+                   queue_mirror.Job("project", "another", "v2")]
+        results = Counter()
+        for starts in range(3):
+            for _ in range(1000):
+                events = [queue_mirror.Receipt(job, "0", "worker", 7) for job in foreign]
+                routes = [rng.choice(("worker", "local")) for _ in range(starts)]
+                for n, route in enumerate(routes):
+                    event = queue_mirror.Receipt(self.job, str(n), route, 7)
+                    events.extend([event] * rng.randint(1, 4))
+                rng.shuffle(events)
+                finding = self.read(*events)
+                expected = {0: "missed", 2: "duplicate"}.get(starts)
+                if starts == 1:
+                    expected = "match" if routes[0] == "worker" else "alternative"
+                # Два простых способа обмануться на тех же данных.
+                own = [entry for entry in events if entry.job == self.job]
+                if starts == 2 and own[-1].result == 7:
+                    results["hidden_by_result"] += 1
+                if starts == 1 and len(own) > 1:
+                    results["false_by_rows"] += 1
+                self.assertEqual((finding.status, finding.launches), (expected, starts))
+                results[finding.status] += 1
+        self.assertEqual(results["missed"], 1000)
+        self.assertEqual(results["duplicate"], 1000)
+        self.assertEqual(results["match"] + results["alternative"], 1000)
+        self.assertGreater(min(results["match"], results["alternative"]), 0)
+        self.assertEqual(results["hidden_by_result"], 1000)
+        self.assertGreater(results["false_by_rows"], 0)
+        print("F33 queue", dict(results))
 
 
 if __name__ == "__main__":
