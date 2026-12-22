@@ -159,4 +159,91 @@ class RepairBoardsTest {
         assertTrue(sums[Mode.RELAY.ordinal] < sums[Mode.OPEN.ordinal])
         assertTrue(sums[Mode.OPEN.ordinal] < sums[Mode.SOLO.ordinal])
     }
+
+    @Test fun linkedBoardsPassTheFailedExampleButVerifyTheOtherEditIndependently() {
+        val calls = mutableListOf<Int>()
+        val original = listOf<(Int) -> Int?>({ it + 3 }, { it + 1 })
+        val planned = listOf<(Int) -> Int>({ it }, { calls += it; it * 2 })
+        // А даёт правильный ответ на первом входе. Б должна начать со второго.
+        val trial = RepairBoards.linked(listOf(1 to 2, 2 to 4), original, planned, 0, 1, false)
+        assertEquals(2, trial.firstFailed)
+        assertEquals(2, trial.secondFailed)
+        assertEquals(listOf(5), calls)
+        // Для замены первой части нет вычислимого контрпримера.
+        val undefined = listOf<(Int) -> Int?>({ it + 1 }, { if (it == 2) null else it })
+        val target = listOf<(Int) -> Int>({ 2 }, { 10 })
+        assertThrows(IllegalArgumentException::class.java) {
+            RepairBoards.linked(listOf(3 to 10, 4 to 10), undefined, target, 0, 1, false)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            RepairBoards.linked(listOf(1 to 10, 3 to 10), undefined, target, 0, 1, true)
+        }
+    }
+
+    @Test fun linkedBoardsMatchExhaustiveSingleEditsAndCompensation() {
+        val ops = listOf<(Int) -> Int>({ it + 1 }, { it - 1 }, { it * 2 }, { it * 0 }, { it.coerceIn(0, 10) })
+        val inputs = listOf(Int.MAX_VALUE, -2, 0, 3, 10)
+        var trials = 0
+        var standard = 0
+        var shared = 0
+        var cheaper = 0
+        var accepted = 0
+        var witnessed = 0
+        var fullWitnessed = 0
+        var sharedWitnessed = 0
+        for (size in listOf(2, 3, 6, 11)) for (first in 0 until size) for (second in first + 1 until size) {
+            for (shift in ops.indices) for (a in ops.indices) for (b in ops.indices) {
+                val plan = List(size) { ops[(it + shift) % ops.size] }
+                if (ops[a] === plan[first] || ops[b] === plan[second]) continue
+                val old = plan.toMutableList().apply { set(first, ops[a]); set(second, ops[b]) }
+                val rows = inputs.map { x -> x to plan.fold(x) { n, op -> op(n) } }
+                fun failures(replace: Int) = rows.indices.filter { i ->
+                    var value = rows[i].first
+                    for (step in old.indices) {
+                        val op = if (step == replace) plan[step] else old[step]
+                        value = op(value)
+                    }
+                    value != rows[i].second
+                }
+                val before = failures(-1)
+                val left = failures(first)
+                val right = failures(second)
+                val compensation = left.firstOrNull { it in right && it !in before }?.plus(1)
+                val trial = RepairBoards.linked(rows, old, plan, first, second, true)
+                assertEquals(compensation, trial.compensated)
+                assertEquals(left.isEmpty(), trial.firstFailed == null)
+                assertEquals(right.isEmpty(), trial.secondFailed == null)
+                trial.firstFailed?.let { assertTrue(it - 1 in left) }
+                trial.secondFailed?.let { assertTrue(it - 1 in right) }
+                val inferred = runCatching { RepairBoards.linked(rows, old, plan, first, second, false) }
+                val allowed = before.isNotEmpty() && left.isNotEmpty() && right.isNotEmpty()
+                if (allowed) {
+                    assertEquals(trial, inferred.getOrThrow())
+                    accepted++
+                } else assertTrue(inferred.exceptionOrNull() is IllegalArgumentException)
+                val full = 3 * rows.size * size
+                assertTrue(trial.evaluations <= full)
+                if (trial.evaluations < full) cheaper++
+                trials++
+                standard += full
+                shared += trial.evaluations
+                // Как в StagePlan, для каждой изменённой функции отдельно
+                // нужен открытый вход с ошибкой на плановой границе.
+                fun visible(step: Int) = inputs.any { x ->
+                    val n = plan.take(step).fold(x) { v, op -> op(v) }
+                    old[step](n) != plan[step](n)
+                }
+                if (visible(first) && visible(second)) {
+                    witnessed++
+                    fullWitnessed += full
+                    sharedWitnessed += trial.evaluations
+                }
+            }
+        }
+        assertTrue(accepted in 1 until trials)
+        assertTrue(shared < standard)
+        assertTrue(witnessed in 1 until trials && sharedWitnessed < fullWitnessed)
+        println("Both changes visible=$witnessed steps=$fullWitnessed shared=$sharedWitnessed")
+        println("Linked trials=$trials inferred=$accepted steps=$standard shared=$shared cheaper=$cheaper")
+    }
 }

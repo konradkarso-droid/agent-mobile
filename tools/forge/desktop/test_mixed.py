@@ -345,6 +345,88 @@ class ProjectRepairTest(unittest.TestCase):
             self.assertIn(b"amount >= limit", z.read("project/limits.py"))
             self.assertNotIn(b"9, 4, 13", b"".join(z.read(n) for n in z.namelist()))
 
+    def connected(self):
+        # Одна правка меняет число, но ни одного расхождения не снимает.
+        # Нужны обе функции. Третий вход должен оставаться верным.
+        folder = self.args[0].parent
+        (folder / "amounts.py").write_text("def area(a, b): return a // b")
+        (folder / "app.py").write_text("from amounts import area\ndef volume(a, b, c): return area(a, b) // c")
+        self.args[1].write_text('[["volume",[12,3,2],72],["volume",[24,4,3],288],["volume",[7,1,1],7]]')
+        self.args[2].write_text('[["volume",[11,2,3],66]]')
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        self.before = [2, 2, 7]
+        self.area = [18, 32, 7]
+        self.volume = [8, 18, 7]
+        self.both = [72, 288, 7]
+        return [self.before, self.area, self.volume]
+
+    def test_only_shared_effects_rank_pairs_and_only_until_next_copy(self):
+        import repair_project as repair
+        routes = [{"a": 0, "b": 1, "c": 2}, {"a": 0, "b": 1}, {"c": 0}]
+        boards = repair.RepairBoards(routes, {0, 1, 2}, [0, 1, 0])
+        def edit(fn, pos):
+            return (fn, 1, pos), dict(function=fn)
+        a, b, c, other = edit("a", 0), edit("b", 0), edit("c", 0), edit("a", 1)
+        boards.observe(a, [1, True, 0])
+        boards.observe(c, [1, 2, 1])
+        boards.observe(b, [2, 3, 0])
+        boards.observe(other, [1, 1, 0])
+        with patch("repair_project.candidates", return_value=[]):
+            pairs = list(boards.moves({}, set()))
+            self.assertEqual(((a, b), {0, 1}), pairs[0])
+            self.assertIn(((a, c), {0}), pairs)
+            self.assertNotIn((a, other), [group for group, _ in pairs])
+            new = repair.RepairBoards(routes, {0}, [1, 1, 0])
+            self.assertFalse(list(new.moves({}, set())))
+
+    def test_pair_needs_two_observations_and_recheck(self):
+        import zipfile
+        values = self.connected()
+        old = project.read_snapshot(self.args[0])
+        report, run = self.attempt(values + [self.both, self.both, [66]], "verified")
+        self.assertEqual((3, 1), (report["trials"], report["pair_trials"]))
+        self.assertEqual([("area", 3, 1), ("volume", 3, 1)],
+                         [(c["function"], c["pair"], c["witness"]) for c in report["changes"]])
+        self.assertEqual(old, project.read_snapshot(self.args[0]))
+        self.assertEqual([3, 3, 3, 3, 3, 1], [len(c.args[2]["tests"]) for c in run.call_args_list])
+        with zipfile.ZipFile(self.root / "result.zip") as z:
+            self.assertIn(b"a * b", z.read("project/amounts.py"))
+            self.assertIn(b"area(a, b) * c", z.read("project/app.py"))
+            self.assertIn("Доска Б", z.read("repair.txt").decode())
+            self.assertEqual(report, json.loads(z.read("receipt.json")))
+            self.assertNotIn(b"11, 2, 3", b"".join(z.read(n) for n in z.namelist()))
+
+    def test_pair_does_not_consume_a_new_budget_or_peek_at_control(self):
+        values = self.connected()
+        with patch("repair_project.TRIALS", 2):
+            report, run = self.attempt(values, "limit")
+            self.assertEqual((2, 3), (report["trials"], run.call_count))
+        self.attempt(values + [self.both, self.before], "unstable")
+        _, failed = self.attempt(values + [self.both, self.both, [65]], "control_failed")
+        self.assertEqual(6, failed.call_count)
+        self.attempt(values + [dict(status="failed")], "failed")
+        self.attempt(values + [[72, 288, 0]], "no_progress")
+        self.attempt(values[:2] + [dict(status="compile_error")], "no_progress")
+        self.attempt(values[:2] + [[8, 18, 99]], "no_progress")
+        self.attempt([self.before, [18, 2, 7], [2, 18, 7]], "no_progress")
+        # Оба варианта меняли только первый ответ. Случайное улучшение
+        # второго ответа не доказывает полезность этой пары.
+        self.attempt([self.before, [18, 2, 7], [8, 2, 7], [2, 288, 7]], "no_progress")
+
+    def test_no_pair_after_revocation_or_first_success(self):
+        values = self.connected()
+        active = True
+        def withdraw(*args):
+            nonlocal active
+            if len(values) == 1:
+                active = False
+            return values.pop(0)
+        _, run = self.attempt(withdraw, "revoked", allowed=lambda: active)
+        self.assertEqual(3, run.call_count)
+        report, _ = self.attempt([self.before, self.both, self.both, [66]], "verified")
+        self.assertEqual(0, report["pair_trials"])
+        self.assertEqual(1, report["trials"])
+
     def test_reject_regression_even_with_better_score(self):
         worse = self.correct.copy()
         worse[2] = 200

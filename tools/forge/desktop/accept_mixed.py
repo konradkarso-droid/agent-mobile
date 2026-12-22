@@ -501,6 +501,39 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_pair_across_files_in_sandbox(self):
+        import repair_project
+        projects = {
+            "python": {"area.py": "def area(a: int, b: int) -> int: return a // b",
+                       "box.py": "from area import area\ndef volume(a: int, b: int, c: int) -> int: return area(a, b) // c"},
+            "kotlin": {"Area.kt": "fun area(a: Int, b: Int): Int = a / b",
+                       "Box.kt": "fun volume(a: Int, b: Int, c: Int): Int = area(a, b) / c"},
+        }
+        for language, files in projects.items():
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                src = root / "src"
+                src.mkdir()
+                for path, code in files.items():
+                    (src / path).write_text(code)
+                args = src / "project.json", root / "tests.json", root / "controls.json"
+                args[0].write_text(json.dumps(dict(project="box", languages=[language], files=list(files))))
+                args[1].write_text('[["volume",[12,3,2],72],["volume",[24,4,3],288],["volume",[7,1,1],7]]')
+                args[2].write_text('[["volume",[11,2,3],66]]')
+                before = project.read_snapshot(args[0])
+                plan = repair_project.repair(*args)
+                result = repair_project.repair(*args, stand=Path(os.environ["FORGE_STAND"]),
+                                               confirm=plan["plan"], out=root)
+                self.assertEqual("verified", result["status"], result)
+                self.assertEqual((3, 1), (result["trials"], result["pair_trials"]))
+                self.assertEqual([["volume", "area"], ["volume"]], [c["chain"] for c in result["changes"]])
+                self.assertEqual(before, project.read_snapshot(args[0]))
+                with zipfile.ZipFile(root / "result.zip") as z:
+                    for path, code in files.items():
+                        expected = code.replace("//", "*").replace("/", "*")
+                        self.assertEqual(expected.encode(), z.read("project/" + path))
+                print("F33", language, "joint", result["trials"], flush=True)
+
     def test_same_method_in_two_classes(self):
         import repair_project
         sample = project.HERE / "shipping"
