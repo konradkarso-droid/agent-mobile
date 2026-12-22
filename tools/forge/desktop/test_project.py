@@ -1,6 +1,8 @@
 """После tools/code-spectrum/run.sh --build-inventory. Модель и сеть не нужны."""
 
 import json
+import multiprocessing
+import os
 from collections import Counter
 from random import Random
 from pathlib import Path
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 import project
 import queue_mirror
+from queue_observation import Window
 
 
 class ProjectTest(unittest.TestCase):
@@ -232,6 +235,129 @@ class QueueMirrorTest(unittest.TestCase):
         self.assertEqual(results["hidden_by_result"], 1000)
         self.assertGreater(results["false_by_rows"], 0)
         print("F33 queue", dict(results))
+
+
+def _delivery(window, delivery, stop):
+    # Отдельный процесс. os._exit обрывает его без finally и без штатного
+    # закрытия соединения. Тест никогда не исполняет входной код.
+    if stop == "transaction":
+        with window._transaction() as db:
+            db.execute("INSERT INTO launches VALUES (1, ?, 'worker', NULL)", (delivery,))
+            db.execute("UPDATE observation SET starts=1")
+            os._exit(21)
+    execution = window.enter(delivery, "worker")
+    if execution is None:
+        return
+    if stop == "started":
+        os._exit(22)
+    window.finish(execution, 7)
+    if stop == "recorded":
+        os._exit(23)
+
+
+class QueueRestartTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.job = queue_mirror.Job("project", "work", "v2")
+        self.window = Window.create(Path(tmp.name) / "runs.sqlite3", self.job)
+
+    def start(self, delivery="same", stop=None):
+        proc = multiprocessing.get_context("spawn").Process(target=_delivery, args=(self.window, delivery, stop))
+        proc.start()
+        self.addCleanup(self.reap, proc)
+        return proc
+
+    @staticmethod
+    def reap(proc):
+        if proc.is_alive():
+            proc.kill()
+        proc.join(10)
+        proc.close()
+
+    def wait(self, proc, expected=0):
+        proc.join(15)
+        self.assertEqual(proc.exitcode, expected)
+
+    def read(self, window=None):
+        return queue_mirror.compare((window or self.window).snapshot(), expected=7, usual="worker",
+                                    allowed=frozenset({"worker", "local"}))
+
+    def test_interrupted_before_commit_can_enter_once(self):
+        self.wait(self.start(stop="transaction"), 21)
+        self.assertEqual(self.read().status, "pending")
+        self.wait(self.start())
+        self.window.close()
+        self.assertEqual(self.read().status, "match")
+
+    def test_interrupted_after_entry_never_relaunches_itself(self):
+        self.wait(self.start(stop="started"), 22)
+        first = self.window.snapshot().receipts
+        self.assertEqual(len(first), 1)
+        self.wait(self.start())
+        self.window.close()
+        self.assertEqual(self.window.snapshot().receipts, first)
+        self.assertEqual(self.read().status, "unfinished")
+
+    def test_restart_after_result_and_a_real_second_entry(self):
+        self.wait(self.start(stop="recorded"), 23)
+        first = self.window.snapshot().receipts
+        self.wait(self.start())
+        self.assertEqual(self.window.snapshot().receipts, first)
+        self.wait(self.start("second"))
+        self.window.close()
+        receipts = self.window.snapshot().receipts
+        self.assertEqual([r.result for r in receipts], [7, 7])
+        self.assertNotEqual(receipts[0].execution, receipts[1].execution)
+        self.assertEqual(self.read().status, "duplicate")
+
+    def test_concurrent_replays(self):
+        processes = [self.start() for _ in range(4)]
+        for proc in processes:
+            self.wait(proc)
+        self.window.close()
+        self.assertEqual(self.read().status, "match")
+        self.assertEqual(self.read().launches, 1)
+        with self.assertRaises(ValueError):
+            self.window.enter("other", "local")
+
+    def test_missing_is_only_reported_after_explicit_close(self):
+        self.assertEqual(self.read().status, "pending")
+        self.window.close()
+        self.assertEqual(self.read().status, "missed")
+        self.window.path.unlink()
+        self.assertEqual(self.read().status, "unknown")
+        self.assertFalse(self.window.path.exists())
+        replacement = Window.create(self.window.path, self.job)
+        replacement.close()
+        self.assertEqual(self.read().status, "unknown")
+
+    def test_result_cannot_migrate_between_windows_or_be_replaced(self):
+        other = Window.create(self.window.path.with_name("second.db"), self.job)
+        first = self.window.enter("one", "worker")
+        second = other.enter("one", "local")
+        self.assertNotEqual(first, second)
+        with self.assertRaises(ValueError):
+            other.finish(first, 7)
+        with self.assertRaises(ValueError):
+            other.enter("one", "worker")
+        other.finish(second, 7)
+        with self.assertRaises(ValueError):
+            other.finish(second, 0)
+        other.close()
+        self.assertEqual(self.read(other).status, "alternative")
+        self.assertEqual(self.read(Window(other.path, queue_mirror.Job("project", "work", "v1"),
+                                          other.token)).status, "unknown")
+
+    def test_loss_of_result_or_tail_is_not_a_missed_start(self):
+        execution = self.window.enter("one", "worker")
+        self.window.finish(execution, 7)
+        self.window.close()
+        for change in ("UPDATE launches SET result=NULL", "DELETE FROM launches"):
+            with self.window._transaction() as db:
+                db.execute(change)
+            self.assertEqual(self.read().status, "unknown")
+            self.assertIsNone(self.read().launches)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 
 import ast
 import json
+import multiprocessing
 import os
 from pathlib import Path
 import shutil
@@ -780,6 +781,66 @@ class WholeProjectTest(unittest.TestCase):
 
     def test_kotlin_project(self):
         self.scenario("kotlin")
+
+
+def _sandbox_delivery(window, delivery, cut):
+    import stand
+    order = stand.HERE / "order.json"
+    job = stand.read_order(order)
+    if window.job.task != job["id"] or window.job.revision != stand.fingerprint(order):
+        raise ValueError("Подменён проверочный заказ")
+    execution = window.enter(delivery, "sandbox")
+    if execution is None:
+        return
+    boundary = mixed.checked_boundary(Path(os.environ["FORGE_STAND"]))
+    if boundary is None:
+        raise RuntimeError("Для проверки перезапуска нужна изоляция Sandbox")
+    result = stand.check_program(boundary, job, "dadccbbxxd")
+    if not result["initial"] or result["passed"] != 3:
+        raise RuntimeError("Не подтверждён результат учебного заказа")
+    if cut == "before":
+        os._exit(31)
+    window.finish(execution, result["passed"])
+    if cut == "after":
+        os._exit(32)
+
+
+class QueueSandboxTest(unittest.TestCase):
+    def deliver(self, window, delivery, cut=None):
+        proc = multiprocessing.get_context("spawn").Process(
+            target=_sandbox_delivery, args=(window, delivery, cut))
+        proc.start()
+        try:
+            proc.join(45)
+            self.assertEqual(proc.exitcode, {"before": 31, "after": 32, None: 0}[cut])
+        finally:
+            if proc.is_alive():
+                proc.kill()
+            proc.join()
+            proc.close()
+
+    def test_restart_at_sandbox_receipt(self):
+        import queue_mirror
+        import stand
+        from queue_observation import Window
+
+        path = stand.HERE / "order.json"
+        key = queue_mirror.Job("D01", stand.read_order(path)["id"], stand.fingerprint(path))
+        for cut, expected in (("before", "unfinished"), ("after", "match"), (None, "duplicate")):
+            with self.subTest(cut=cut), tempfile.TemporaryDirectory() as work:
+                window = Window.create(Path(work) / "observations.db", key)
+                self.deliver(window, "one", cut)
+                first = window.snapshot()
+                self.assertEqual(len(first.receipts), 1)
+                self.deliver(window, "one")
+                self.assertEqual(window.snapshot(), first)
+                if cut is None:
+                    self.deliver(window, "two")
+                window.close()
+                finding = queue_mirror.compare(window.snapshot(), expected=3, usual="sandbox",
+                                               allowed=frozenset({"sandbox"}))
+                self.assertEqual(finding.status, expected)
+                print("F33 restart", cut, finding.status, finding.launches, flush=True)
 
 
 if __name__ == "__main__":
