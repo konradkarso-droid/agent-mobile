@@ -36,6 +36,12 @@ internal class KotlinModule private constructor(
     }
     val dependencies = otherFiles.map { it.second }
 
+    // Объявления независимы. Вызовы находятся только в Transform.kt.
+    // Это граф из двух уровней. Смена тела затрагивает группу и общий вход.
+    val groups = if (fileCount > MAX_FILES) dependencies.chunked(MAX_FILES - 1) else emptyList()
+    private fun fitsPlan(entry: String) = if (groups.isEmpty()) fitsBundle(entry, dependencies)
+        else groups.all { fitsBundle(entry, it) }
+
     // В исходник попадают лишь известная форма расчёта и номера его узлов.
     // Комментарий входит в проверяемый текст до компиляции и в отпечаток ZIP.
     private val note = if (!explain) "" else {
@@ -52,7 +58,7 @@ internal class KotlinModule private constructor(
         }
         "/** $why\n * При переполнении Int значение переходит через границу диапазона. */\n"
     }.takeIf { comment ->
-        fitsBundle(HEADER + comment + plan.entry, dependencies)
+        fitsPlan(HEADER + comment + plan.entry)
     }.orEmpty()
     override val code = HEADER + note + plan.entry
     val files = listOf("Transform.kt" to code) + otherFiles
@@ -60,7 +66,7 @@ internal class KotlinModule private constructor(
 
     init {
         require(count >= 2 && count == plan.helpers.size)
-        require(fitsBundle(code, dependencies)) { SIZE_MESSAGE }
+        require(fitsPlan(code)) { SIZE_MESSAGE }
     }
 
     override fun check(source: String, spec: TaskExamples, hidden: Boolean): TaskExamples.Result? {
@@ -76,6 +82,10 @@ internal class KotlinModule private constructor(
         // На один вызов Termux исходники передаются в Base64. Ограничиваем и
         // каждый аргумент, и всю посылку до кодирования. В модель части не идут.
         const val MAX_FILES = 16
+        // До трёх групп и одного общего входа. Ограничение относится только
+        // к локальному плану. Для присланных исходников размеры не меняются.
+        val maxGeneratedFiles get() = minOf(IntChain.limit + 1, 1 + 3 * (MAX_FILES - 1))
+        val receipt = Regex("[0-9a-f]{64}:[0-9a-f]{64}")
         const val PART_BYTES = 8192
         const val TOTAL_BYTES = 64 * 1024
         const val SIZE_MESSAGE = "Для совместной сборки допустимо до 16 файлов и 64 КиБ исходников."
@@ -130,7 +140,7 @@ internal class KotlinModule private constructor(
                 null, "несколько", "нескольких" -> null
                 else -> requested.toIntOrNull() ?: return null
             }
-            if (explicit != null && explicit !in 2..MAX_FILES) return null
+            if (explicit != null && explicit !in 2..maxGeneratedFiles) return null
             val plan = FunctionGraph.parse(action) ?: StagePlan.module(action, (explicit ?: 3) - 1) ?: return null
             val files = explicit ?: if (compact || plan.count <= 4) 3 else minOf(MAX_FILES, plan.count + 1)
             if (files > plan.count + 1) return null

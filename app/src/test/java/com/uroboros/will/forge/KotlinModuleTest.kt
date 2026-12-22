@@ -227,4 +227,71 @@ class KotlinModuleTest {
         File(entry.dir, "module-2.kt").writeText("extra")
         closed(entry)
     }
+
+    private fun large(n: Int = 17) =
+        "Собери модуль Kotlin в $n файлах, который удваивает число" + ", прибавляет 1".repeat(n - 2)
+
+    @Test fun allGroupsMustFeedOneFinalEntry() = runBlocking {
+        val approved = input(task(large(44)))
+        val module = requireNotNull(approved.module)
+        assertEquals(44, module.files.size)
+        assertEquals(listOf(15, 15, 13), module.groups.map { it.size })
+        assertEquals(module.dependencies, module.groups.flatten())
+        assertNull(KotlinModule.from(large(45)))
+        val order = mutableListOf<Int>()
+        val proof = "a".repeat(64) + ":" + "b".repeat(64)
+        val wiring = compiler().apply {
+            compileStage = { slot, files, deps ->
+                order += slot
+                if (slot == 0) {
+                    assertEquals(listOf(module.code), files)
+                    assertEquals(List(3) { proof }, deps)
+                    CompileResult.Success("LINKED")
+                } else {
+                    assertEquals(module.groups[slot - 1], files)
+                    assertTrue(deps.isEmpty())
+                    CompileResult.Success(if (slot == 1) "REUSED $proof" else "BUILT $proof")
+                }
+            }
+        }
+        val result = wiring.runArchived(folder.root, approved, { true }) {}
+        assertNull(result.stop)
+        assertEquals(1, result.controlMatches)
+        assertEquals(listOf(1, 2, 3, 0), order)
+        assertTrue(calls.isEmpty())
+        assertTrue(result.samples.any { "повторно" in it })
+        val entry = ForgeArchive.history(folder.root).single()
+        assertTrue(entry.canExport())
+        assertTrue(File(entry.dir, "module-42.kt").delete())
+        closed(entry)
+    }
+
+    @Test fun stagesStopOnCoolingBadReceiptsOrFailedLink() = runBlocking {
+        val approved = input(task(large()))
+        val proof = "a".repeat(64) + ":" + "b".repeat(64)
+        for (scenario in listOf("нет", "пауза", "отказ", "повреждение", "нет входа")) {
+            val order = mutableListOf<Int>()
+            val wiring = compiler()
+            if (scenario != "нет") wiring.compileStage = { slot, _, _ ->
+                order += slot
+                when {
+                    scenario == "отказ" && slot == 2 -> CompileResult.Unavailable("Termux")
+                    scenario == "повреждение" -> CompileResult.Success("REUSED ?")
+                    slot == 0 -> CompileResult.Success("")
+                    else -> CompileResult.Success("BUILT $proof")
+                }
+            }
+            val result = wiring.runArchived(folder.root, approved, { scenario != "пауза" || order.isEmpty() }) {}
+            assertNotNull(result.stop)
+            assertFalse(result.compiled)
+            assertEquals(when (scenario) {
+                "нет" -> emptyList()
+                "пауза", "повреждение" -> listOf(1)
+                "отказ" -> listOf(1, 2)
+                else -> listOf(1, 2, 0)
+            }, order)
+        }
+        assertTrue(calls.isEmpty())
+        ForgeArchive.history(folder.root).forEach { closed(it) }
+    }
 }
