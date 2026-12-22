@@ -7,6 +7,7 @@ from pathlib import Path
 import tempfile
 from time import perf_counter_ns
 
+import cascade_observer
 import compare_lessons
 import lesson_audit
 import project
@@ -94,19 +95,42 @@ def summary(pairs):
                 refuted=sum(row["refuted"] for row in pairs.values()))
 
 
-def cascade(stand, root, language, cases, filename, snapshot):
+def series(cases, observe):
+    normal = cases["scale"]
+    # Обе правки и исходник уже дают ноль. Эта строка не решает спор.
+    passing = dict(normal, public=[*normal["public"], [normal["name"], [0,1,0], 0]])
+    scenarios = dict(without_review=(normal, False), with_review=(normal, True), passing_row=(passing, True))
+    if observe:
+        # На тех же открытых данных перенос может оказаться полезен.
+        # Одинаковая тревога должна учитываться и при благополучном исходе.
+        scenarios.update(valid_pair=(cases["area_plus"], False), valid_pair_review=(cases["area_plus"], True))
+    return scenarios
+
+
+def predict(language, case, review):
+    name = case["name"]
+    if case["files"] != calculation(language, name, [])["files"]:
+        raise ValueError("Изменилась форма учебной развилки")
+    return cascade_observer.forecast(name, case["public"], review)
+
+
+def cascade(stand, root, language, cases, filename, snapshot, *, reference=None):
     # Только здесь оставляем след первого заказа для следующего. Вторая
     # задача всегда идёт с самопроверкой. Различаться может лишь её память.
     result = {}
-    for mode in ("without_review", "with_review", "passing_row"):
+    scenarios = series(cases, reference is not None)
+    predictions = {}
+    observations = {}
+    if reference is not None:
+        # Фиксируем весь прогноз до первого запуска этой серии. Входы
+        # контроля, содержание книги и исходы прогонов ему недоступны.
+        for mode, (case, review) in scenarios.items():
+            predictions[mode] = predict(language, case, review)
+    for mode, (case, review) in scenarios.items():
         folder = workspace(stand, root / "cascade" / mode)
         memory = folder / ".stand" / filename
         memory.write_bytes(snapshot)
-        case = cases["scale"]
-        if mode == "passing_row":
-            # Обе правки и исходник уже дают ноль. Эта строка не решает спор.
-            case = dict(case, public=[*case["public"], [case["name"], [0,1,0], 0]])
-        first, _ = run(folder, language, case, "consult", self_correct=mode != "without_review")
+        first, _ = run(folder, language, case, "consult", self_correct=review)
         changed = memory.read_bytes() != snapshot
         # Между заказами передаём только книгу уроков, без точной
         # памяти пар и журнала функций первого проекта.
@@ -117,10 +141,15 @@ def cascade(stand, root, language, cases, filename, snapshot):
                             trials=[first["trials"], second["trials"]], changed=changed,
                             refuted=first.get("lesson_write") == "refuted",
                             next_decision=second.get("lesson_decision"))
+        if reference is not None:
+            observations[mode] = cascade_observer.observe(predictions[mode], first, changed, second, reference)
+    if reference is not None:
+        result["observation"] = cascade_observer.summarize(observations, [
+            ("without_review", "with_review"), ("valid_pair", "valid_pair_review")], language)
     return result
 
 
-def audit(stand, language):
+def audit(stand, language, *, observe=False):
     if language not in ("python", "kotlin"):
         raise ValueError("Неизвестный язык")
     with tempfile.TemporaryDirectory() as work:
@@ -143,6 +172,13 @@ def audit(stand, language):
         snapshot = (book.home / book.file).read_bytes()
         cases = dict(targets(language))
         pairs = {}
+        reference = None
+        # Отдельная проверка чувствительности. Повторно код не запускается.
+        sensitivity = {}
+        if observe:
+            for tag in ("scale", "area_plus", "scale_example", "invoice"):
+                prediction = predict(language, cases[tag], True)
+                sensitivity[tag] = dict(state=prediction.state, sensitive=list(prediction.sensitive))
         for index, (tag, case) in enumerate(cases.items()):
             # Прогрев может повлиять на время. Чередуем порядок. В отчёте
             # первым всегда идёт обычный режим, вторым — с доступом к урокам.
@@ -153,11 +189,15 @@ def audit(stand, language):
                 if role:
                     (copy / ".stand" / book.file).write_bytes(snapshot)
                 results[role], elapsed[role] = run(copy, language, case, role)
+            if observe and tag == "invoice":
+                reference = results["consult"]
             pair = lesson_audit.comparison(results[None], results["consult"])
             pair["elapsed_ms"] = [elapsed[None], elapsed["consult"]]
             pair["first"] = order[0] or "plain"
             pairs[tag] = pair
-        sequence = cascade(stand, root, language, cases, book.file, snapshot)
+        sequence = cascade(stand, root, language, cases, book.file, snapshot, reference=reference)
+        if observe:
+            sequence["observation"]["open_examples"] = sensitivity
         return dict(language=language, setup=setup, summary=summary(pairs), pairs=pairs, cascade=sequence)
 
 
@@ -165,4 +205,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stand", type=Path, required=True)
     parser.add_argument("--language", choices=("python", "kotlin"), required=True)
+    parser.add_argument("--observe", action="store_true", help="Сравнить прогноз каскада с последствиями для следующего заказа")
     print(json.dumps(audit(**vars(parser.parse_args())), ensure_ascii=False, indent=2))
