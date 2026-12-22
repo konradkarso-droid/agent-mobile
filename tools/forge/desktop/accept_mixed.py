@@ -929,6 +929,43 @@ class WholeProjectTest(unittest.TestCase):
             with zipfile.ZipFile(root / "result.zip") as z:
                 self.assertEqual(code.replace("//", "*"), z.read("project/box.py").decode())
 
+    def test_kotlin_coordinates_in_sandbox(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            src = root / "src"
+            src.mkdir()
+            (src / "Area.kt").write_text("fun area(x: Int, y: Int): Int = x / y")
+            (src / "Box.kt").write_text("fun volume(a: Int, b: Int, c: Int): Int = area(a,c) - b")
+            paths = src / "project.json", root / "tests.json", root / "controls.json"
+            paths[0].write_text(json.dumps(dict(project="box", languages=["kotlin"], files=["Box.kt","Area.kt"])))
+            paths[1].write_text('[["volume",[4,8,2],16],["volume",[6,18,3],36]]')
+            paths[2].write_text('[["volume",[18,4,3],58]]')
+            original = project.read_snapshot(paths[0])
+
+            def clarify(frame):
+                self.assertEqual(frame["question"]["inputs"], [4,9,2])
+                return dict(request=frame["request"], answer=17)
+
+            def approve(frame):
+                self.assertEqual(frame["example"], ["volume",[4,9,2],17])
+                return dict(request=frame["request"], confirm=frame["plan"])
+
+            options = dict(clarify=clarify, approve=approve)
+            plan = repair_project.repair(*paths, **options)
+            report = repair_project.repair(*paths, stand=Path(os.environ["FORGE_STAND"]),
+                                           confirm=plan["plan"], out=root, **options)
+            self.assertEqual(report["status"], "verified", report)
+            review, = report["corrections"]
+            self.assertEqual(review["roles"], [0,2,1])
+            self.assertEqual(review["selected"], "pair")
+            self.assertEqual(report["trials"], 6)
+            self.assertEqual(project.read_snapshot(paths[0]), original)
+            with zipfile.ZipFile(root / "result.zip") as archive:
+                self.assertIn(b"area(a,c) + b", archive.read("project/Box.kt"))
+                self.assertIn(b"x * y", archive.read("project/Area.kt"))
+            print("F33 Kotlin roles 0 2 1 verified 4 + 2", flush=True)
+
     def test_pair_across_files_in_sandbox(self):
         import repair_project
         projects = {

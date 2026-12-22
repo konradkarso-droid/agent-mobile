@@ -236,6 +236,27 @@ private fun comparisonShape(fn: KtNamedFunction, predicate: Boolean): String {
 private fun KtExpression?.calledName() =
     ((this as? KtCallExpression)?.calleeExpression as? KtNameReferenceExpression)?.getReferencedName()
 
+// Уточнение для F33 только в подробном разборе. Три позиции относятся к
+// двум аргументам прямого вызова и правому операнду вычитания. Сохраняем
+// повторы, иначе изменение одного входа можно принять за независимый шаг.
+private fun argumentRoles(fn: KtNamedFunction, body: KtBinaryExpression): String {
+    if (fn.parent !is KtFile || fn.receiverTypeReference != null || fn.hasBlockBody() ||
+        fn.valueParameters.size != 3 || fn.typeReference?.text != "Int" ||
+        fn.valueParameters.any { it.typeReference?.text != "Int" || it.isVarArg || it.hasDefaultValue() } ||
+        body.operationToken != KtTokens.MINUS || unwrapped(fn.bodyExpression) !== body) return ""
+    val call = unwrapped(body.left) as? KtCallExpression ?: return ""
+    val args = call.valueArguments
+    if (call.calledName() == null || args.size != 2 || call.lambdaArguments.isNotEmpty() ||
+        args.any { it.isNamed() || it.getSpreadElement() != null }) return ""
+    val names = fn.valueParameters.map { it.name ?: return "" }
+    if (names.distinct().size != 3) return ""
+    val positions = (args.map { it.getArgumentExpression() } + body.right).map {
+        val ref = unwrapped(it) as? KtNameReferenceExpression ?: return ""
+        names.indexOf(ref.getReferencedName()).takeIf { i -> i >= 0 } ?: return ""
+    }
+    return ":args:" + positions.joinToString("")
+}
+
 private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repairText: String?,
                       graph: Boolean, owner: KtClass?): String {
     val result = mutableListOf<String>()
@@ -264,7 +285,8 @@ private fun locations(fn: KtNamedFunction, lines: Lines, detail: Boolean, repair
                 if (op != null) {
                     val offset = op.textOffset
                     val start = repairText.lastIndexOf('\n', offset - 1) + 1
-                    result.add("${lines.at(offset)}:edit:${repairText.codePointCount(start, offset)}:${op.text}")
+                    val roles = if (element is KtBinaryExpression && op.text == "-") argumentRoles(fn, element) else ""
+                    result.add("${lines.at(offset)}:edit:${repairText.codePointCount(start, offset)}:${op.text}$roles")
                 }
             }
             val tag = when (element) {

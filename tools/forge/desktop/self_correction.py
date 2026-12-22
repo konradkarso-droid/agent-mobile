@@ -3,6 +3,8 @@
 
 import ast
 
+from integer_ops import int32
+
 
 def compare_open(baseline, inner, outer, expected):
     """По уже измеренным ответам сравниваем два продолжения.
@@ -34,13 +36,13 @@ def compare_open(baseline, inner, outer, expected):
     return None
 
 
-def fork(ahead, singles, effects, functions, sources, baseline, expected):
+def fork(ahead, singles, effects, functions, sources, baseline, expected, public):
     # Только два связанных узла и ровно три одиночные замены. В сложной
     # ветке те же числа могут относиться к разным местам вычисления.
     if len(ahead) != 3 or len(singles) != 2 or [move for move, _ in singles] != ahead[:2]:
         return None
     (first, child), (second, parent), (third, other) = ahead
-    if (second != third or not second[0].endswith(".py") or parent["old"] != "-"
+    if (second != third or not second[0].endswith((".py", ".kt")) or parent["old"] != "-"
             or parent["new"] != "+" or other["new"] != "*" or child["function"] == parent["function"]):
         return None
     parent_sites = functions[parent["function"]][1]["sites"]
@@ -48,41 +50,74 @@ def fork(ahead, singles, effects, functions, sources, baseline, expected):
     if (len(child_sites) != 1 or len(parent_sites) != 2
             or not any(s.get("name") == child["function"] for s in parent_sites)):
         return None
-    # Вычитание в обратном порядке, составной операнд или повторное
-    # использование последнего аргумента требуют другой модели.
-    tree = ast.parse(sources[second[0]].decode("utf-8"))
-    fn = next((f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == parent["function"]), None)
-    if not fn or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return) or len(fn.args.args) != 3:
+    # Уточняем форму выражения, только если прогноз может изменить ход.
+    # Обычный граф не сообщает, где используется каждый вход.
+    review = compare_open(baseline, effects[first, child["new"]], effects[second, "+"], expected)
+    if review is None:
+        return None
+    if second[0].endswith(".kt"):
+        roles = next((s.get("roles") for s in parent_sites if s["kind"] == "edit"), None)
+    else:
+        roles = python_roles(sources[second[0]], parent["function"], child["function"])
+    if roles is None:
+        return None
+    # При замене минуса плюсом разность двух измерений должна
+    # равняться удвоенному внешнему операнду каждой открытой строки.
+    if len(public) != len(baseline):
+        return None
+    for (name, args, _), before, plus in zip(public, baseline, effects[second, "+"], strict=True):
+        if (name != parent["function"] or len(args) != 3 or not all(map(int32, args))
+                or plus - before != 2 * args[roles[2]]):
+            return None
+    if review["reason"] == "ambiguous":
+        review["roles"] = roles
+    return review
+
+
+def python_roles(source, name, callee):
+    tree = ast.parse(source.decode("utf-8-sig"))
+    fn = next((f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name == name), None)
+    if (not fn or len(fn.body) != 1 or not isinstance(fn.body[0], ast.Return) or len(fn.args.args) != 3
+            or fn.args.posonlyargs or fn.args.kwonlyargs or fn.args.defaults or fn.args.vararg
+            or fn.args.kwarg or fn.decorator_list):
         return None
     expr = fn.body[0].value
     names = [a.arg for a in fn.args.args]
     if not (isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Sub)
             and isinstance(expr.left, ast.Call) and isinstance(expr.left.func, ast.Name)
-            and expr.left.func.id == child["function"] and not expr.left.keywords
-            and isinstance(expr.right, ast.Name) and expr.right.id == names[2]
+            and expr.left.func.id == callee and not expr.left.keywords
+            and isinstance(expr.right, ast.Name)
             and len(expr.left.args) == 2 and all(isinstance(arg, ast.Name) for arg in expr.left.args)
-            and [arg.id for arg in expr.left.args] == names[:2]):
+            and len(set(names)) == 3):
         return None
-    return compare_open(baseline, effects[first, child["new"]], effects[second, "+"], expected)
+    refs = [*expr.left.args, expr.right]
+    if all(ref.id in names for ref in refs):
+        return [names.index(ref.id) for ref in refs]
+    return None
 
 
-def question(public, baseline, function):
+def question(public, baseline, function, roles):
     """Ищем соседний вход по открытым измерениям. Проверяемый ответ
     должен прийти извне. Предсказания досок не попадают в набор проверки.
     """
+    left, right, outside = roles
+    if outside in (left, right):
+        # Один вход влияет на оба операнда. Сохраняем обе версии до
+        # независимого примера, не подсказываем неверную точку проверки.
+        return None
     for (name, args, goal), before in zip(public, baseline, strict=True):
-        if name != function or len(args) != 3 or not all(type(v) is int for v in args):
+        if name != function or len(args) != 3 or not all(map(int32, args)):
             continue
-        a, b, c = args
-        # До правки ответ равен f(a,b) − c. При изменении c на единицу
-        # одиночная правка меняет результат на f(a,b), а пара — на единицу.
-        factor = before + c
-        if factor == 1:
+        # Меняем только внешний операнд. Номер в исходной сигнатуре
+        # остаётся тем же и в вопросе, и при повторной проверке обеих версий.
+        factor = before + args[outside]
+        if not int32(factor) or factor == 1 or factor * args[outside] != goal:
             continue
         for delta in (1, -1):
-            sample = [a, b, c + delta]
+            sample = args.copy()
+            sample[outside] += delta
             single, pair = goal + factor * delta, goal + delta
-            if (all(-2**31 <= v < 2**31 for v in (sample[2], single, pair))
+            if (all(map(int32, (sample[outside], single, pair)))
                     and not any(row[:2] == [name, sample] for row in public)):
                 return dict(function=name, inputs=sample, predicted_single=single, predicted_pair=pair)
     return None

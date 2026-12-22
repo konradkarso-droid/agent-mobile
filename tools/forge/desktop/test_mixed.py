@@ -1043,6 +1043,84 @@ if False:
         self.assertEqual(r["agent_question"]["reason"], "missing")
         self.assertEqual(r["agent_question"]["inputs"], [12, 3, 13])
 
+    def test_coordinates_for_all_orders_and_shared_inputs(self):
+        from itertools import permutations
+        import self_correction as sc
+        names = "abc"
+        files = {}
+        for i, order in enumerate(permutations(range(3))):
+            x, y, z = (names[k] for k in order)
+            files[f"Box{i}.kt"] = (
+                f"fun volume(a: Int,b: Int,c: Int): Int = (area({x}, {y})) - ({z})").encode()
+        files["Shared.kt"] = b"fun volume(a: Int,b: Int,c: Int): Int = area(a,c) - c"
+        files["Named.kt"] = b"fun volume(a: Int,b: Int,c: Int): Int = area(x=a,y=c) - b"
+        files["Reverse.kt"] = b"fun volume(a: Int,b: Int,c: Int): Int = b - area(a,c)"
+        graph = project.inspect_language("kotlin", files, trace="--graph")
+        detail = project.inspect_language("kotlin", files, trace="--repair")
+        def roles(path):
+            sites = detail[path]["functions"][0]["sites"]
+            return next(s for s in sites if s["kind"] == "edit").get("roles")
+        for i, order in enumerate(permutations(range(3))):
+            path = f"Box{i}.kt"
+            self.assertEqual(graph[path], graph["Box0.kt"])
+            self.assertEqual(roles(path), list(order))
+            x, y, z = (names[k] for k in order)
+            py = f"def volume(a,b,c): return area({x},{y}) - {z}".encode()
+            self.assertEqual(sc.python_roles(py, "volume", "area"), list(order))
+            def place(values):
+                return [values[order.index(j)] for j in range(3)]
+            public = [["volume", place([4,2,8]), 16], ["volume", place([6,3,18]), 36]]
+            q = sc.question(public, [-6,-16], "volume", roles(path))
+            self.assertEqual(q["inputs"], place([4,2,9]))
+            self.assertEqual((q["predicted_single"], q["predicted_pair"]), (18, 17))
+        self.assertEqual(roles("Shared.kt"), [0,2,2])
+        self.assertIsNone(sc.question([["volume", [6, 9, 2], 16]], [6], "volume", roles("Shared.kt")))
+        self.assertIsNone(roles("Named.kt"))
+        self.assertIsNone(roles("Reverse.kt"))
+        for raw in ("1:edit:4:-:args:03", "1:edit:4:-:args:103", "1:edit:4:+:args:201"):
+            with self.assertRaises(ValueError):
+                project.parse_sites(raw)
+
+    def test_kotlin_question_changes_only_the_external_argument(self):
+        source = ("fun area(a: Int, b: Int): Int = a / b\n"
+                  "fun volume(a: Int, b: Int, c: Int): Int = area(a,c) - b")
+        folder = self.args[0].parent
+        (folder / "Box.kt").write_text(source)
+        self.args[0].write_text(json.dumps(dict(project="box", languages=["kotlin"], files=["Box.kt"])))
+        self.args[1].write_text('[["volume",[4,8,2],16],["volume",[6,18,3],36]]')
+        self.args[2].write_text('[["volume",[18,4,3],58]]')
+        plan = self.repair(*self.args)["plan"]
+        self.attempt([], "stale", confirm=plan, self_correct=False)
+        observations = [[-6,-16], [0,0], [10,20], [16,36], [16,36]]
+        result, calls = self.attempt(observations, "needs_example", confirm=plan)
+        self.assertEqual(calls.call_count, 5)
+        self.assertEqual(result["corrections"][0]["roles"], [0,2,1])
+        self.assertEqual(result["agent_question"]["inputs"], [4,9,2])
+        self.assertNotIn("predicted", str(result["agent_question"]))
+        self.assertEqual((folder / "Box.kt").read_text(), source)
+
+    def test_external_operand_used_twice_needs_an_independent_example(self):
+        self.pair_fixture()
+        (self.args[0].parent / "app.py").write_text(
+            "from amounts import area\ndef volume(a,b,c): return area(a,b) - a")
+        self.args[1].write_text('[["volume",[6,2,7],18],["volume",[12,3,8],48]]')
+        plan = self.repair(*self.args)["plan"]
+        observed = [[-3,-8], [6,24], [9,16], [18,48], [18,48]]
+        result, calls = self.attempt(observed, "needs_example", confirm=plan)
+        self.assertEqual(result["corrections"][0]["roles"], [0,1,0])
+        self.assertIsNone(result["agent_question"]["inputs"])
+        self.assertEqual(calls.call_count, 5)
+
+    def test_open_observations_can_refute_coordinates(self):
+        self.pair_fixture()
+        # Эти измерения соответствуют вычитанию второго параметра,
+        # хотя в исходнике вычитается третий.
+        self.args[1].write_text('[["volume",[4,8,2],16],["volume",[6,18,3],36]]')
+        plan = self.repair(*self.args)["plan"]
+        observed = [[-6,-16], [0,0], [10,20], [16,36], [16,36], [0]]
+        result, _ = self.attempt(observed, "control_failed", confirm=plan)
+        self.assertNotIn("agent_question", result)
+
     def test_two_boards_need_a_fresh_example_before_control(self):
         self.pair_fixture()
         public = [["volume", [12, 3, 12], 48], ["volume", [6, 2, 6], 18]]
