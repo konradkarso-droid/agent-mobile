@@ -27,6 +27,113 @@ class ProgramTest(unittest.TestCase):
         self.path.write_text(json.dumps(self.job))
         return run_order.run(self.root, self.path, self.out, json.dumps(answer) if answer else None)
 
+    def test_reverse_does_not_inherit_a_wrong_decision_on_the_boundary(self):
+        self.delivery()
+        self.job["examples"].append([[7,7,5,49],49])
+        # Намеренно ломаем выбор ветви только у прямой доски.
+        with patch.object(build.Branch, "select", lambda self, args: self.base), \
+                patch("mixed.checked_boundary") as boundary:
+            result = self.submit()
+            self.assertEqual(result["reason"], "board_disagreement")
+            self.assertIn(result["row"], range(1, 6))
+            boundary.assert_not_called()
+        self.assertFalse(self.archive.exists())
+
+    def test_review_only_names_rows_that_can_explain_the_whole_failure(self):
+        rows = [[[1,1,1],0], [[1,2,3],0]]
+        self.assertEqual(build.infer(3, rows)["review"],
+                         [dict(row=1, variants=2), dict(row=2, variants=12)])
+        self.assertEqual(build.infer(3, rows + [[[0,0,0],5]])["review"], [])
+        # Сверка с полным подбором после удаления каждой строки по очереди.
+        for conditional in (False, True):
+            rules = build.rules(3, conditional)
+            for x in product((-1, 1, 2), repeat=3):
+                examples = rows + [[list(x), 2]]
+                report = build.infer(3, examples, conditional)
+                if not isinstance(report, dict) or report["reason"] != "no_rule":
+                    continue
+                expected = []
+                for i in range(len(examples)):
+                    rest = examples[:i] + examples[i+1:]
+                    count = sum(all(build.value(t, a) == b for a, b in rest) for t in rules)
+                    if count:
+                        expected.append(dict(row=i+1, variants=count))
+                self.assertEqual(report["review"], expected)
+
+    def test_conflict_keeps_previous_answers_and_can_be_cancelled(self):
+        self.delivery()
+        self.job["examples"] = self.job["examples"][2:] + [[[10,5,5,50],50]]
+        with patch("mixed.checked_boundary") as boundary:
+            first = self.submit()["question"]
+            reply = self.free_shipping(first["inputs"])
+            second = self.submit(reply)
+            q = second["question"]
+            rejected = self.submit([q["inputs"], -1234567])
+            self.assertEqual(rejected["reason"], "no_rule")
+            self.assertEqual(rejected["retry"], dict(question=q, accepted=1, remaining=0))
+            self.assertIn(5, [r["row"] for r in rejected["review"]])
+            self.assertEqual(self.submit(), second)
+            self.assertFalse((self.out / "question-3.json").exists())
+            stop = run_order.run(self.root, self.path, self.out, cancel=True)
+            self.assertEqual(stop["status"], "cancelled")
+            saved = (self.out / "closed.json").read_text()
+            self.assertEqual(json.loads(saved)["answers"], [reply])
+            self.assertNotIn("-1234567", saved)
+            self.assertNotIn("control", saved)
+            self.assertEqual(self.submit(self.free_shipping(q["inputs"]))["status"], "closed")
+            self.assertFalse(self.archive.exists())
+            boundary.assert_not_called()
+
+    def test_cancel_requires_current_pending_program(self):
+        def cancel():
+            return run_order.run(self.root, self.path, self.out, cancel=True)["status"]
+        self.delivery()
+        self.path.write_text(json.dumps(self.job))
+        self.assertEqual(cancel(), "rejected")
+        self.submit()
+        self.job["project"] = "other"
+        self.path.write_text(json.dumps(self.job))
+        self.assertEqual(cancel(), "stale")
+        self.assertFalse((self.out / "closed.json").exists())
+
+    def test_missing_stand_keeps_the_last_answer_without_automatic_restart(self):
+        self.delivery()
+        q = self.submit()["question"]
+        reply = self.free_shipping(q["inputs"])
+        stopped = self.submit(reply)
+        self.assertEqual(stopped, dict(status="blocked", reason="awaiting_resume", accepted=1))
+        saved = self.out / "ready.json"
+        self.assertEqual(json.loads(saved.read_bytes())["answers"], [reply])
+        self.assertNotIn("control", saved.read_text())
+
+        def resume():
+            return run_order.run(self.root, self.path, self.out, resume=True)
+        with patch("mixed.checked_boundary") as boundary:
+            self.assertEqual(self.submit(), stopped)
+            self.assertEqual(self.submit(reply)["status"], "rejected")
+            boundary.assert_not_called()
+            with patch("mixed.invoke", side_effect=[[54,51,31,60,49]]*2 + [[40,53,72]]*2) as run:
+                self.assertEqual(resume()["status"], "passed")
+                self.assertEqual(resume()["status"], "closed")
+                self.assertEqual(run.call_count, 4)
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertEqual(json.loads(z.read("examples.json"))["examples"][-1], reply)
+
+    def test_changed_waiting_input_and_stale_contract_cannot_resume(self):
+        self.delivery()
+        q = self.submit()["question"]
+        self.submit(self.free_shipping(q["inputs"]))
+        saved = self.out / "ready.json"
+        state = json.loads(saved.read_bytes())
+        state["answers"][0][0][0] += 1
+        saved.write_text(json.dumps(state))
+        with patch("mixed.checked_boundary") as boundary:
+            self.assertEqual(run_order.run(self.root, self.path, self.out, resume=True)["status"], "rejected")
+            self.job["control"][0][1] += 1
+            self.path.write_text(json.dumps(self.job))
+            self.assertEqual(run_order.run(self.root, self.path, self.out, resume=True)["status"], "stale")
+            boundary.assert_not_called()
+
     def test_reverse_matches_forward_even_at_zero(self):
         for size, count in ((3, 26), (4, 266)):
             trees = build.rules(size)

@@ -199,24 +199,32 @@ def publish(fd, filename, data):
         os.unlink(tmp, dir_fd=fd)
 
 
-def advance(stand, order, fd, answer):
+def advance(stand, order, fd, answer, *, cancel=False, resume=False):
     job, sources, key = load(order)
     names = set(os.listdir(fd))
     if "result.zip" in names or "closed.json" in names:
         return dict(status="closed")
+    waiting = "ready.json" in names
+    names.discard("ready.json")
     if len(names) > MAX_QUESTIONS or names != {f"question-{i+1}.json" for i in range(len(names))}:
         raise ValueError("Занятая папка")
+    numeric = job["mode"] == "program"
+    if (waiting or cancel or resume) and (not numeric or not names or resume and not waiting):
+        return dict(status="rejected", reason="no_pending_program")
+    if cancel and resume:
+        return dict(status="rejected")
     answers = []
     if names:
         state = json.loads(project.read_file(fd, f"question-{len(names)}.json", 32768),
                            object_pairs_hook=project.unique)
         if state["order"] != key:
             return dict(status="stale")
+        if (waiting or cancel or resume) and answer is not None:
+            return dict(status="rejected", reason="no_question")
         # Файл ожидания никогда не является квитанцией об успешном выполнении.
         answers = state["answers"]
         question = state["question"]
         inputs = question["inputs"]
-        numeric = job["mode"] == "program"
         if (type(answers) is not list or len(answers) + 1 != len(names)
                 or question["output"] != job["output"] or type(inputs) is not list
                 or len(inputs) != len(job["inputs"])):
@@ -235,25 +243,57 @@ def advance(stand, order, fd, answer):
                 raise ValueError("Повреждённый вопрос")
         elif not all(type(v) is str for v in inputs):
             raise ValueError("Повреждённое продолжение")
-        if answer is None:
+        if waiting:
+            # Восстанавливаем только открытый ответ. Никаких сохранённых
+            # вердиктов или исходников для запуска из каталога ожидания.
+            saved = json.loads(project.read_file(fd, "ready.json", 32768), object_pairs_hook=project.unique)
+            if saved["order"] != key:
+                return dict(status="stale")
+            rows = saved["answers"]
+            program_build.validate(job, rows)
+            if len(rows) != len(names) or rows[:-1] != answers or rows[-1][0] != inputs:
+                raise ValueError("Другой ответ")
+            answers = rows
+            if isinstance(program_build.infer(len(inputs), job["examples"] + rows,
+                                              job.get("conditional", False)), dict):
+                raise ValueError("Нет согласованного плана")
+        if cancel:
+            if load(order)[2] != key:
+                return dict(status="stale")
+            publish(fd, "closed.json", encode(dict(status="cancelled", order=key, answers=answers)))
+            return dict(status="cancelled")
+        if waiting:
+            if not resume:
+                return dict(status="blocked", reason="awaiting_resume", accepted=len(answers))
+        elif answer is None:
             return dict(status="stopped", reason="needs_example", question=question)
-        reply = json.loads(answer)
-        if (type(reply) is not list or len(reply) != 2 or reply[0] != inputs
-                or numeric and not program_build.valid_args(reply[0], len(inputs))):
-            return dict(status="rejected", reason="wrong_question")
-        answers = answers + [reply]
+        else:
+            reply = json.loads(answer)
+            if (type(reply) is not list or len(reply) != 2 or reply[0] != inputs
+                    or numeric and not program_build.valid_args(reply[0], len(inputs))):
+                return dict(status="rejected", reason="wrong_question")
+            answers = answers + [reply]
     elif answer is not None:
         return dict(status="rejected", reason="no_question")
 
     report, archive = evaluate(stand, job, sources, answers)
     if load(order)[2] != key:
         return dict(status="stale")
+    if numeric and answers and report["status"] == "blocked":
+        if not waiting:
+            publish(fd, "ready.json", encode(dict(order=key, answers=answers)))
+        return dict(status="blocked", reason="awaiting_resume", accepted=len(answers))
+    if numeric and report.get("reason") == "no_rule" and answers:
+        # Последний ответ противоречит всем оставшимся правилам. Его
+        # не принимаем. Остаются тот же вопрос и все предыдущие ответы.
+        report["retry"] = dict(question=question, accepted=len(answers)-1,
+                               remaining=MAX_QUESTIONS-len(names))
     if archive is not None:
         publish(fd, "result.zip", archive)
     elif report.get("reason") == "needs_example":
         if len(answers) >= MAX_QUESTIONS:
             stop = dict(status="stopped", reason="question_limit")
-            if job.get("conditional"):
+            if numeric:
                 q = report["question"]
                 stop["variants"] = q["variants"]
                 if q.get("purpose") == "boundary":
@@ -264,18 +304,18 @@ def advance(stand, order, fd, answer):
             order=key, answers=answers, question=report["question"])))
     elif report["status"] == "mismatch":
         # Контроль не используется для подбора следующего варианта.
-        closed = dict(report, order=key, answers=answers) if job.get("conditional") else report
+        closed = dict(report, order=key, answers=answers) if numeric else report
         publish(fd, "closed.json", encode(closed))
     return report
 
 
-def run(stand, order, out, answer=None):
+def run(stand, order, out, answer=None, *, cancel=False, resume=False):
     try:
         out.mkdir(mode=0o700, exist_ok=True)
         fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return advance(stand, order, fd, answer)
+            return advance(stand, order, fd, answer, cancel=cancel, resume=resume)
         finally:
             os.close(fd)
     except BlockingIOError:
@@ -294,8 +334,10 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--answer", help="Открытая пара [входы, ответ] в JSON")
     group.add_argument("--interactive", action="store_true", help="Уточнять результат в этом терминале")
+    group.add_argument("--cancel", action="store_true", help="Отменить программу, ожидающую ответа")
+    group.add_argument("--resume", action="store_true", help="Повторить допуск в Sandbox с согласованными ответами")
     args = parser.parse_args()
-    report = run(args.stand, args.order, args.out, args.answer)
+    report = run(args.stand, args.order, args.out, args.answer, cancel=args.cancel, resume=args.resume)
     while args.interactive and report.get("reason") == "needs_example":
         question = report["question"]
         inputs = question["inputs"]
@@ -303,7 +345,7 @@ def main():
         if question.get("purpose") == "boundary":
             point = {-1: "на единицу ниже порога", 0: "на пороге", 1: "на единицу выше порога"}
             print(f"Проверка {point[question['gap']]}.", file=sys.stderr)
-        hint = {"boolean": "true или false", "integer": "целое число"}.get(
+        hint = {"boolean": "true или false", "integer": "целое число или отмена"}.get(
             kind, "строка без кавычек, Enter для пустой")
         print(f"Что вернуть для {json.dumps(inputs, ensure_ascii=False)} ({hint})?", file=sys.stderr, flush=True)
         try:
@@ -313,15 +355,29 @@ def main():
         if kind == "boolean" and value in ("true", "false"):
             value = value == "true"
         if kind == "integer":
+            if value.strip().casefold() == "отмена":
+                report = run(args.stand, args.order, args.out, cancel=True)
+                break
             try:
                 value = int(value)
             except ValueError:
                 break
         report = run(args.stand, args.order, args.out, json.dumps([inputs, value]))
+    if report.get("reason") == "awaiting_resume":
+        print("Ответы сохранены. Когда Sandbox будет доступен, повторите запуск с --resume.", file=sys.stderr)
+    if report.get("reason") == "no_rule":
+        rows = ", ".join(str(item["row"]) for item in report["review"])
+        if rows:
+            print(f"Проверьте открытые примеры с номерами {rows}. "
+                  "Каждый из них по отдельности может объяснить расхождение.", file=sys.stderr)
+        else:
+            print("Изменения одного примера недостаточно. Проверьте условия задачи.", file=sys.stderr)
+        if "retry" in report:
+            print("Ответ не принят. Можно вернуться к тому же вопросу или отменить заказ.", file=sys.stderr)
     print(json.dumps(report, ensure_ascii=False))
     if report.get("reason") == "needs_example":
         return 2
-    return 0 if report["status"] == "passed" else 1
+    return 0 if report["status"] in ("passed", "cancelled") else 1
 
 
 if __name__ == "__main__":
