@@ -313,4 +313,76 @@ class FileRepairTest {
         assertEquals(1, none.attempts)
         assertTrue(ForgeArchive.history(folder.root).none { it.canExport() })
     }
+
+    @Test fun explicitCalculationRepairsWithoutModelAndStillNeedsControl() = runBlocking {
+        val goal = "Удвой число, прибавь 3. Примеры: 0 → 3, 5 → 13\nКонтроль: -1 → 1"
+        val file = prefix + head + "x * 3 + 3" + suffix
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        val result = wiring.runArchived(folder.root, read(file, goal), { true }) {}
+        assertNull(result.stop)
+        assertEquals(2, result.attempts)
+        assertEquals(1, result.controlMatches)
+        assertTrue(result.draft.startsWith(prefix + head) && result.draft.endsWith(suffix))
+        val archive = ForgeArchive.history(folder.root).single()
+        assertEquals("CORE", JSONObject(zip(archive).getValue("report.json")).getString("finalOrigin"))
+        val denied = wiring.runArchived(folder.root, read(file, goal.replace("-1 → 1", "-1 → 0")), { true }) {}
+        assertEquals(ForgeRun.Stop.SAMPLES, denied.stop)
+        assertEquals(0, denied.controlMatches)
+    }
+
+    @Test fun learnsFileEditRechecksAndRevokesOnlyWithEvidence() = runBlocking {
+        val goal = "Ограничь оценку. Примеры: -1 → 0, 50 → 50, 100 → 100\nКонтроль: 137 → 100"
+        val before = "fun limit(x: Int): Int = x.coerceIn(0, 99)"
+        val after = before.replace("99", "100")
+        var queries = 0
+        suspend fun run(text: String = goal, denied: Boolean = false): ForgeRun.ForgeReport {
+            val file = prefix + before + suffix
+            val wiring = ForgeWiring({ code ->
+                if (denied && code != file) CompileResult.Unavailable("Termux") else ok
+            }, { _, _ -> queries++; after })
+            return wiring.runArchived(folder.root, read(file, text), { true }) {}
+        }
+        val lesson = File(folder.root, "forge/$id/${LessonBook.FILE}")
+        assertNull(run().stop)
+        assertEquals(1, queries)
+        val saved = lesson.readText()
+        assertFalse(listOf("Личное", "limit(", "137 →", "coerceIn", "Контроль").any { it in saved })
+        assertEquals(ForgeRun.Stop.COMPILER, run(denied = true).stop)
+        assertEquals(saved, lesson.readText())
+        val repeated = run(goal.replace("137", "138"))
+        assertTrue(repeated.lessonApplied)
+        assertEquals(2, repeated.attempts)
+        assertEquals(1, repeated.controlMatches)
+        assertEquals(prefix + after + suffix, repeated.draft)
+        val origins = ForgeArchive.history(folder.root).filter { it.canExport() }.map {
+            JSONObject(zip(it).getValue("report.json")).getString("finalOrigin")
+        }
+        assertEquals(listOf("LESSON", "MODEL"), origins.sorted())
+        assertEquals(1, queries)
+        assertEquals(saved, lesson.readText())
+        val conflict = run(goal.replace("137 → 100", "137 → 101"))
+        assertEquals(ForgeRun.Stop.SAMPLES, conflict.stop)
+        assertEquals(1, queries)
+        val book = LessonBook.read(File(lesson.parentFile, "probe"))
+        assertTrue(book.accepted.isEmpty())
+        assertEquals(1, book.rejected.size)
+        assertNull(run().stop)
+        assertEquals(2, queries)
+        assertTrue(LessonBook.read(File(lesson.parentFile, "probe")).accepted.isEmpty())
+    }
+
+    @Test fun stopOffersOnlySafeNextStep() {
+        val idle = ForgeTask.Observation()
+        assertNull(idle.nextStep())
+        for (stop in ForgeRun.Stop.entries) {
+            val report = ForgeRun.ForgeReport(emptyList(), emptyList(), false, 1, emptyList(),
+                "секрет", stop, "секрет", diagnosticLog = "секрет", controlMatches = 0, controlCount = 1)
+            val state = idle.copy(phase = ForgeTask.Phase.STOPPED, report = report)
+            assertFalse("секрет" in state.chatStatus())
+            assertFalse(state.nextStep().isNullOrBlank())
+            if (stop == ForgeRun.Stop.SAMPLES) assertTrue("отдельная проверка" in state.chatStatus())
+            assertTrue("безопасности" in state.copy(thermal = ForgeTask.Thermal.REFUSED).chatStatus())
+            assertNull(state.copy(phase = ForgeTask.Phase.RUNNING).nextStep())
+        }
+    }
 }

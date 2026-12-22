@@ -1,6 +1,7 @@
 package com.uroboros.will.forge
 
 import com.uroboros.util.PromptBudget
+import com.uroboros.initiative.ForgeInitiative
 
 /**
  * Чистый suspend-конвейер: граф и ворота раньше затрат; ремонт ограничен здесь.
@@ -41,6 +42,7 @@ object ForgeRun {
         val lessonApplied: Boolean = false,
         val expressionType: String? = null,
         val stringRepair: Boolean = false,
+        val explicitRepair: Boolean = false,
         val searchComparisons: Int? = null,
         val repairChecks: Int = 0,
         val handoffs: Int = 0,
@@ -326,6 +328,16 @@ object ForgeRun {
                         samples = report.samples + "Ремонт по примерам без модели · ${program.description}")
                     onReport(report)
                     continue
+                }
+                if (failure != null && selected != null && spec is IntExamples.Spec) {
+                    val local = ForgeInitiative.explicitRepair(selected, spec)
+                    if (local != null) {
+                        candidate = local
+                        report = report.copy(explicitRepair = true, samples = report.samples +
+                            "Восстановил выражение по заданным действиям без модели. Проверю копию.")
+                        onReport(report)
+                        continue
+                    }
                 }
                 if (failure != null && spec is StringExamples.Spec) {
                     val trial = visible.firstIndex?.let { RepairBoards.trial(function, spec.examples, it) }

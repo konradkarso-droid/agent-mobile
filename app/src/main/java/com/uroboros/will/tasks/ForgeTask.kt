@@ -1,6 +1,7 @@
 package com.uroboros.will.tasks
 
 import com.uroboros.safety.SafetyZone
+import com.uroboros.initiative.ForgeInitiative
 import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.will.StepOutcome
 import com.uroboros.will.StepOperate
@@ -57,16 +58,20 @@ internal class ForgeTask(
         val intakeWarnings: List<String> = emptyList(),
         val chatId: String? = null,
     ) {
+        fun nextStep(): String? {
+            if (phase != Phase.STOPPED) return null
+            if (thermal == Thermal.REFUSED) return "Остановился по условиям безопасности. Проверьте состояние телефона."
+            if (intakeMissing.isNotEmpty()) return ForgeInitiative.afterStop(ForgeRun.Stop.GATES)
+            val failedControl = report?.let { it.controlMatches != null && it.controlMatches != it.controlCount } == true
+            return ForgeInitiative.afterStop(report?.stop, failedControl)
+        }
+
         // В ленту не копируем диагностику, исходник и ответы скрытых проверок.
         fun chatStatus(): String = when (phase) {
             Phase.IDLE -> "Сборка не началась."
             Phase.RUNNING -> if (thermal == Thermal.WAITING) "Жду, пока телефон остынет."
                 else "Работаю над задачей в Кузнице."
-            Phase.STOPPED -> when {
-                thermal == Thermal.REFUSED -> "Остановился по условиям безопасности."
-                report?.stop == ForgeRun.Stop.SAMPLES -> "Проверка примеров не прошла. Подробности на экране Кузницы."
-                else -> "Остановился. Причина на экране Кузницы."
-            }
+            Phase.STOPPED -> "${nextStep()} Подробности на экране Кузницы."
             Phase.FINISHED -> {
                 val checked = report?.takeIf { it.compiled && it.draftTested && it.stop == null &&
                     it.exampleCount > 0 && it.exampleMatches == it.exampleCount &&

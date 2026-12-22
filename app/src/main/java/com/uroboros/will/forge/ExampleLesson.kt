@@ -7,19 +7,28 @@ import java.io.File
  * но нельзя загрузить файл для сборки. Даже точное совпадение проверяем заново.
  */
 internal class ExampleLesson private constructor(
-    private val dir: File, private val spec: IntExamples.Spec, revision: String,
+    private val dir: File, private val spec: IntExamples.Spec, revision: String, private val file: Boolean,
 ) {
     companion object {
         private val literal = Regex("""(?<![a-zA-Z_0-9])[0-9]+""")
         fun open(dir: File, input: ForgeAdmission.Input): ExampleLesson? {
             val spec = input.spec as? IntExamples.Spec ?: return null
             val revision = input.intake.orderSha ?: return null
-            if (input.intake.orderId != ForgeAdmission.TASK_ORDER || spec.controls.isEmpty()) return null
-            return ExampleLesson(dir, spec, revision)
+            if (spec.controls.isEmpty()) return null
+            val file = input.intake.orderId == ForgeAdmission.REPAIR_ORDER
+            if (file) {
+                if (input.searchRepair || spec.examples.size < 2 ||
+                    FileRepair.read(input.initialDraft, spec) == null) return null
+            } else if (input.intake.orderId != ForgeAdmission.TASK_ORDER) return null
+            return ExampleLesson(dir, spec, revision, file)
         }
     }
 
-    private val scope = ForgeIntake.checklistRef("int-v1\n$revision\n${spec.goal}")
+    // У выбранного файла учитываем только извлечённую функцию. Комментарии
+    // и окружающие объявления никогда не служат источником числа для замены.
+    private fun function(code: String) = if (file) FileRepair.read(code, spec)?.function else code
+    private val kind = if (file) "file-int-v1" else "int-v1"
+    private val scope = ForgeIntake.checklistRef("$kind\n$revision\n${spec.goal}")
     private var book: LessonBook? = null
     private var selected: LessonEdit? = null
     private var original: String? = null
@@ -28,7 +37,7 @@ internal class ExampleLesson private constructor(
     private var byPattern = false
     // Урок мог встречать этот контроль в прошлой задаче. Зеркало
     // воздерживается от прогноза даже при другом входе в этом прогоне.
-    fun reused(code: String) = applied && suggestion == code
+    fun reused(code: String) = applied && suggestion == function(code)
     private var applied = false
     private var allowLearning = false
     private var status: String? = null
@@ -38,7 +47,12 @@ internal class ExampleLesson private constructor(
 
     /** Порядок записей не разрешает спор. Для всех подходящих замен
      * сверяем источник, а до проверки примеров допускаем не более одной. */
-    fun inspect(code: String) {
+    fun inspect(draft: String) {
+        val code = function(draft) ?: return
+        if (file) {
+            val check = IntExamples.check(code, spec.examples) ?: return
+            if (check.failures.isEmpty()) return
+        }
         original = code
         try {
             val library = LessonBook.read(dir)
@@ -108,7 +122,7 @@ internal class ExampleLesson private constructor(
             val held = IntExamples.check(first, spec.controls)
             if (shown != null && shown.matched > 0 && shown.failures.isNotEmpty() &&
                 held != null && held.failures.isNotEmpty()) {
-                change(first, result.draft)?.let { edit ->
+                function(result.draft)?.let { change(first, it) }?.let { edit ->
                     if (checkNotNull(book).blocked(edit)) {
                         status = "Замена ранее отозвана, повторно не запомнена"
                     } else {
@@ -127,6 +141,7 @@ internal class ExampleLesson private constructor(
         if (a.size != b.size) return null
         val i = a.indices.singleOrNull { a[it].value != b[it].value } ?: return null
         if (before.replaceRange(a[i].range, b[i].value) != after) return null
+        if (b[i].value.length > 10) return null
         return LessonEdit(scope, dir.name, ForgeIntake.checklistRef(before), ForgeIntake.checklistRef(after),
             a[i].range.first, b[i].value, i, pattern(before), pattern(after))
     }
