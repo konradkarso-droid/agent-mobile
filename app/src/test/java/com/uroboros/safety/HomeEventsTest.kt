@@ -1,5 +1,6 @@
 package com.uroboros.safety
 
+import com.uroboros.initiative.HomeSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -88,7 +89,7 @@ class HomeEventsTest {
     fun `прибор — печатается и без событий`() {
         assertEquals(
             "Дом: за пределами нормы не был (с тех пор, как ведётся запись)",
-            HomeEvents.meter(emptyList(), 100, label, time),
+            HomeSource(emptyList(), label, time).line(100),
         )
     }
 
@@ -100,8 +101,8 @@ class HomeEventsTest {
             HomeEvents.Event(HomeEvents.Kind.ZONE, 2 * day, null, SafetyZone.CRITICAL, 51.2, 12),
         )
         assertEquals(
-            "Дом: последнее — critical, до 51.2°C, заряд до 12%, t${2 * day} – идёт сейчас · за сутки событий 1 · не рассказано 1",
-            HomeEvents.meter(ev, 2 * day + 5, label, time),
+            "Дом: последнее — critical, до 51.2°C, заряд до 12%, t${2 * day} – идёт сейчас · за сутки событий 1",
+            HomeSource(ev, label, time).line(2 * day + 5),
         )
         assertEquals(
             "сторож оборвал работу модели — потолок непрерывной работы, t0",
@@ -109,91 +110,39 @@ class HomeEventsTest {
         )
     }
 
-    // ---- Рассказ ----
-
     private val crit = HomeEvents.Event(HomeEvents.Kind.ZONE, 10, 20, SafetyZone.CRITICAL, 51.2, 12)
     private val warm = HomeEvents.Event(HomeEvents.Kind.ZONE, 30, 40, SafetyZone.WARNING, 41.0, null)
 
     @Test
-    fun `нечего рассказать — пусто, всё рассказано, эпизод ещё идёт`() {
-        assertNull(HomeEvents.tell(emptyList(), null, time))
-        assertNull(HomeEvents.tell(listOf(crit, warm), toldUpTo = 40, time = time))
-        val ongoing = HomeEvents.Event(HomeEvents.Kind.ZONE, 50, null, SafetyZone.CRITICAL, 52.0, null)
-        assertNull("идущий — дело строки «о себе сейчас»", HomeEvents.tell(listOf(ongoing), null, time))
+    fun `история только для прибора — все эпизоды от нового к старому`() {
+        val events = mutableListOf(crit, warm, warm.copy(at = 50, endedAt = 60, zone = SafetyZone.FATIGUE))
+        val snapshot = HomeSource(events, label, time)
+        events.clear()
+        assertTrue(snapshot.hasEvents)
+        assertTrue("не рассказано" !in snapshot.line(100))
+        val rows = snapshot.history().split("\n\n")
+        assertEquals(3, rows.size)
+        assertTrue("сторож замедлял выдачу" in rows.first())
+        assertTrue("замедлял" !in rows[1] && "41.0°C" in rows[1])
+        assertTrue("51.2°C" in rows.last() && "12%" in rows.last())
+        assertEquals(snapshot.history(), rows.joinToString("\n\n"))
     }
 
     @Test
-    fun `рассказ сразу и без порога — даже один нагрев — «устал»`() {
-        val tell = HomeEvents.tell(listOf(warm), null, time)!!
-        assertEquals("устал", tell.what)
-        assertEquals("Телефон · С t30 по t40 — нагрев. Температура батареи доходила до 41.0°C.", tell.line)
+    fun `дом не источник инициативы и не создаёт строку переписки`() {
+        val home = HomeSource(listOf(crit, warm), label, time)
+        assertTrue(!com.uroboros.initiative.InitiativeSource::class.java.isInstance(home))
+        assertTrue("Телефон ·" !in home.history())
+        val empty = HomeSource(emptyList(), label, time)
+        assertTrue(!empty.hasEvents && empty.history().isEmpty())
     }
 
     @Test
-    fun `о замедлении говорится только при утомлении`() {
-        assertTrue("замедлял" !in HomeEvents.tell(listOf(warm), null, time)!!.line)
-        val tired = HomeEvents.Event(HomeEvents.Kind.ZONE, 30, 40, SafetyZone.FATIGUE, 46.0, null)
-        assertTrue("сторож замедлял выдачу" in HomeEvents.tell(listOf(tired), null, time)!!.line)
-    }
-
-    @Test
-    fun `худшее — фактом, остальное — числом, заряд и температура целиком`() {
-        val tell = HomeEvents.tell(listOf(crit, warm), null, time)!!
-        assertEquals("пришлось остановиться", tell.what)
-        assertEquals("Телефон · С t10 по t20 — опасная зона, пришлось остановиться. " +
-            "Температура батареи доходила до 51.2°C. Минимальный заряд — 12%. Других событий за это время — 1.", tell.line)
-        assertEquals(40L, tell.through)
-    }
-
-    @Test
-    fun `сторож остановил расчёт модели — не приписывать ни человеку ни определённой задаче`() {
-        val limit = HomeEvents.Event(HomeEvents.Kind.CUT, 5, cutByHeat = false)
-        val critical = HomeEvents.Event(HomeEvents.Kind.CUT, 6, cutByHeat = true)
-        val first = HomeEvents.tell(listOf(limit), null, time)!!
-        assertEquals("устал", first.what)
-        assertEquals("Телефон · t5. Сторож остановил расчёт модели по лимиту непрерывной работы.", first.line)
-        val second = HomeEvents.tell(listOf(limit, critical), null, time)!!
-        assertEquals("пришлось остановиться", second.what)
-        assertEquals("Телефон · t6. Сторож остановил расчёт модели из-за перехода в опасную зону. " +
-            "Других событий за это время — 1.", second.line)
-    }
-
-    @Test
-    fun `экран и служба показывают снимок один раз и не поглощают событие во время ответа`() {
-        val first = HomeEvents.tell(listOf(crit), null, time)!!
-        val second = HomeEvents.tell(listOf(crit, warm), null, time)!!
-        var told: Long? = null
-        val rows = mutableListOf<String>()
-        fun publish(tell: HomeEvents.Tell) = tell.publishIfCurrent(told, { rows += it }) { told = it }
-        assertTrue(publish(first))
-        assertTrue(!publish(second))
-        assertEquals(20L, told)
-        val next = HomeEvents.tell(listOf(crit, warm), told, time)!!
-        assertTrue(publish(next))
-        assertEquals(40L, told)
-        assertEquals(listOf(first.line, next.line), rows)
-        assertNull(HomeEvents.tell(listOf(crit, warm), told, time))
-    }
-
-    @Test
-    fun `сбой добавления в ленту оставляет событие для следующего показа`() {
-        val first = HomeEvents.tell(listOf(warm), null, time)!!
-        var told: Long? = null
-        val failed = runCatching { first.publishIfCurrent(told, { error("экран") }) { told = it } }
-        assertTrue(failed.isFailure)
-        assertNull(told)
-    }
-
-    @Test
-    fun `рассказано — по концу эпизода, а не по началу`() {
-        // Эпизод начался до рассказа, а кончился после — он ещё не рассказан.
-        assertEquals(1, HomeEvents.untold(listOf(crit), toldUpTo = 15).size)
-    }
-
-    @Test
-    fun `прибор называет несказанное`() {
-        assertTrue(HomeEvents.meter(listOf(crit), 100, label, time).endsWith("не рассказано 1"))
-        assertTrue(HomeEvents.meter(listOf(crit), 100, label, time, toldUpTo = 25).endsWith("несказанного нет"))
+    fun `история ограничена последними событиями и включает открытый эпизод`() {
+        val events = (1..50).map { warm.copy(at = it.toLong(), endedAt = null) }
+        val lines = HomeSource(events, label, time).history().split("\n\n")
+        assertEquals(HomeEvents.MAX_EVENTS, lines.size)
+        assertTrue("t50 – идёт сейчас" in lines.first())
     }
 
     @Test
@@ -203,11 +152,9 @@ class HomeEventsTest {
         val event = HomeEvents.withCut(emptyList(), false, 9L, cut).single()
         val restored = requireNotNull(HomeEvents.decode(HomeEvents.encode(event)))
         assertEquals(event, restored)
-        val line = requireNotNull(HomeEvents.tell(listOf(restored), null, time)).line
-        assertEquals("Телефон · t9 · ответ в Telegram · 5 мин 1 с · батарея 37.8 °C. " +
-            "Сторож остановил расчёт модели по лимиту непрерывной работы.", line)
-        assertTrue("ответ в Telegram · 5 мин 1 с · батарея 37.8 °C" in HomeEvents.describe(restored, label, time))
-        assertNull(HomeEvents.tell(listOf(restored), 9, time))
+        val line = HomeSource(listOf(restored), label, time).history()
+        assertTrue("ответ в Telegram · 5 мин 1 с · батарея 37.8 °C" in line)
+        assertTrue("потолок непрерывной работы" in line)
     }
 
     @Test
@@ -216,8 +163,8 @@ class HomeEventsTest {
         val none = HomeEvents.snapshot(0, missing)
         assertEquals(HomeEvents.Cut(null, null, null), none)
         val events = HomeEvents.withCut(emptyList(), true, 6, none)
-        assertEquals(HomeEvents.tell(HomeEvents.withCut(emptyList(), true, 6), null, time),
-            HomeEvents.tell(events, null, time))
+        assertEquals(HomeSource(HomeEvents.withCut(emptyList(), true, 6), label, time).history(),
+            HomeSource(events, label, time).history())
         assertNull(HomeEvents.snapshot(255, power(Double.NaN)).work)
         assertNull(HomeEvents.snapshot(255, power(Double.NaN)).temperature)
         val old = requireNotNull(HomeEvents.decode("CUT;6;;;;;1"))
@@ -234,8 +181,8 @@ class HomeEventsTest {
             val cut = HomeEvents.snapshot((900L shl 8) or kind.code.toLong(), power())
             assertEquals(kind, cut.work)
             val events = HomeEvents.withCut(emptyList(), true, 6, cut)
-            val line = requireNotNull(HomeEvents.tell(events, null, time)).line
-            assertTrue(kind.label in line && "<1 с" in line && "опасную зону" in line)
+            val line = HomeSource(events, label, time).history()
+            assertTrue(kind.label in line && "<1 с" in line && "опасная зона" in line)
         }
     }
 
@@ -243,10 +190,8 @@ class HomeEventsTest {
     fun `конец опасной зоны не скрывает работу остановленную в этом эпизоде`() {
         val cut = HomeEvents.Cut(HomeEvents.Work.FORGE, 42_500, 48.0)
         val events = HomeEvents.withCut(listOf(crit), true, 15, cut)
-        val notice = requireNotNull(HomeEvents.tell(events, null, time))
-        assertTrue("51.2°C" in notice.line)
-        assertTrue("t15 · Кузница · 42 с · батарея 48.0 °C" in notice.line)
-        assertTrue("Других событий" !in notice.line)
-        assertNull(HomeEvents.tell(events, notice.through, time))
+        val history = HomeSource(events, label, time).history()
+        assertTrue("51.2°C" in history)
+        assertTrue("t15 · Кузница · 42 с · батарея 48.0 °C" in history)
     }
 }

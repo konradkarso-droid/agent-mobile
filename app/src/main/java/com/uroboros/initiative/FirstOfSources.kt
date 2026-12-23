@@ -11,7 +11,7 @@ class FirstOfSources(private val sources: List<InitiativeSource>) : InitiativeSo
         val reasons = ArrayList<String>(sources.size)
         for (s in sources) {
             when (val o = s.offer()) {
-                is InitiativeSource.Offer.Notice, is InitiativeSource.Offer.Say -> return o
+                is InitiativeSource.Offer.Say -> return o
                 is InitiativeSource.Offer.Silent -> reasons += o.reason
             }
         }

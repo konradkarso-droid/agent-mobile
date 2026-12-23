@@ -191,12 +191,7 @@ class ConversationJournal {
     sealed interface ScreenTurn {
         val afterTurn: Int
         val question: String
-        val visible: Boolean get() = question.isNotEmpty() || this is DocumentReply || this is DeviceNotice
-    }
-
-    /** Строка прибора только на экране. Не является репликой ни одной стороны. */
-    data class DeviceNotice(override val afterTurn: Int, val text: String) : ScreenTurn {
-        override val question: String get() = ""
+        val visible: Boolean get() = question.isNotEmpty() || this is DocumentReply
     }
 
     data class Hidden(
@@ -344,21 +339,6 @@ class ConversationJournal {
 
     fun dropLastWeb(turn: Web) {
         if (_screenTurns.value.lastOrNull() === turn && turn.afterTurn == turns.size) {
-            _screenTurns.value = _screenTurns.value.dropLast(1)
-        }
-    }
-
-    fun showDeviceNotice(text: String) {
-        _screenTurns.value += DeviceNotice(turns.size, text)
-    }
-
-    /** Живая служба уже добавила эту же строку. После потери процесса её нужно вернуть. */
-    fun restoreDeviceNotice(text: String) {
-        if (_screenTurns.value.none { it is DeviceNotice && it.text == text }) showDeviceNotice(text)
-    }
-
-    fun dropLastDeviceNotice(row: DeviceNotice) {
-        if (_screenTurns.value.lastOrNull() === row && row.afterTurn == turns.size) {
             _screenTurns.value = _screenTurns.value.dropLast(1)
         }
     }
@@ -740,12 +720,6 @@ class ConversationJournal {
     fun restore(saved: List<Turn>): Boolean {
         if (turns.isNotEmpty() || hidden().isNotEmpty()) return false
         turns += saved
-        // Служба могла показать событие ещё до загрузки модели и подъёма старой ленты.
-        if (saved.isNotEmpty() && _screenTurns.value.any { it is DeviceNotice }) {
-            _screenTurns.value = _screenTurns.value.map {
-                if (it is DeviceNotice) it.copy(afterTurn = saved.size) else it
-            }
-        }
         for (turn in saved) {
             for (use in turn.records) {
                 val known = placedRecords[use.text]

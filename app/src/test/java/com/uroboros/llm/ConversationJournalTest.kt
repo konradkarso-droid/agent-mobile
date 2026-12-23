@@ -803,26 +803,13 @@ class ConversationJournalHiddenTest {
     private val oldHome = "Пока пользователь этого не видел, со мной было: вчера сторож оборвал работу. " +
         "Расскажи пользователю об этом одной-двумя фразами, от себя."
 
-    @Test fun deviceEventIsOnlyOnScreenEvenIfServiceWasFirst() {
+    @Test fun restoringConversationOnlyRestoresDialogue() {
         val journal = ConversationJournal()
-        val line = "Телефон · Сторож остановил расчёт модели по лимиту непрерывной работы."
-        journal.showDeviceNotice(line)
-        journal.restoreDeviceNotice(line)
-        val restarted = ConversationJournal()
-        restarted.restoreDeviceNotice(line)
-        assertEquals(journal.screenTurns.value, restarted.screenTurns.value)
-        assertTrue(journal.isEmpty)
-        assertEquals(0, journal.stableMessageCount())
         val question = "Собираю проект"
         assertTrue(journal.restore(listOf(ConversationJournal.Turn(question, "Понял", question))))
-        val row = journal.screenTurns.value.single() as ConversationJournal.DeviceNotice
-        assertTrue(row.visible)
-        assertEquals(1, row.afterTurn)
-        assertEquals(line, row.text)
-        val next = "Рабочий день. Параллельно строю кузницу."
-        assertEquals(listOf(question, "Понял", next), journal.messagesFor(next).map { it.second })
-        journal.dropLastDeviceNotice(row)
         assertTrue(journal.screenTurns.value.isEmpty())
+        val next = "Продолжай"
+        assertEquals(listOf(question, "Понял", next), journal.messagesFor(next).map { it.second })
         assertEquals(1, journal.turnCount)
     }
 

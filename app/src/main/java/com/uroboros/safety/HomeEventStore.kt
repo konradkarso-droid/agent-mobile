@@ -24,32 +24,6 @@ class HomeEventStore(context: Context) {
         save(HomeEvents.withCut(load(), byHeat, at, cut))
     }
 
-    /** До какого времени события рассказаны (HomeEvents, «РАССКАЗ»); null — ни разу. */
-    fun toldUpTo(): Long? = synchronized(LOCK) {
-        prefs.getLong(TOLD, -1L).takeIf { it >= 0 }
-    }
-
-    fun notice(time: (Long) -> String): HomeEvents.Tell? = synchronized(LOCK) {
-        HomeEvents.tell(load(), toldUpTo(), time)
-    }
-
-    /** Сначала синхронное добавление в ленту экрана. Новые события остаются на следующий раз. */
-    fun publish(tell: HomeEvents.Tell, show: (String) -> Unit, background: Boolean = false): Boolean = synchronized(LOCK) {
-        tell.publishIfCurrent(toldUpTo(), show) { through ->
-            val edit = prefs.edit().putLong(TOLD, through)
-            // Пока экран закрыт, служба может заговорить только один раз.
-            // Сохраняем одну готовую строку на случай гибели процесса до открытия.
-            if (background) edit.putString(PENDING, tell.line)
-            edit.apply()
-        }
-    }
-
-    fun restoreNotice(show: (String) -> Unit) = synchronized(LOCK) {
-        val line = prefs.getString(PENDING, null) ?: return@synchronized
-        show(line)
-        prefs.edit().remove(PENDING).apply()
-    }
-
     private fun load(): List<HomeEvents.Event> =
         prefs.getString(KEY, null).orEmpty().lineSequence().mapNotNull { HomeEvents.decode(it) }.toList()
 
@@ -60,9 +34,6 @@ class HomeEventStore(context: Context) {
     private companion object {
         const val NAME = "home_events"
         const val KEY = "events"
-        const val TOLD = "told_up_to"
-        const val PENDING = "pending_screen_notice"
-
         /** Замок на процесс: хранилищ может быть создано несколько, файл один. */
         val LOCK = Any()
     }
