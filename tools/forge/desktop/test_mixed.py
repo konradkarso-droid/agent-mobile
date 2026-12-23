@@ -498,18 +498,98 @@ class ProjectRepairTest(unittest.TestCase):
         (_, first), (_, other) = repair_project.candidates(functions, paths, {0, 1}, set())
         sites = functions["check"][1]["sites"]
         self.assertEqual(first["column"], other["column"])
-        self.assertTrue(repair_project.competing_edits([first], other, {1}, {0}, {0,1}, sites))
+        boards = repair_project.RepairBoards(paths, {1}, [])
+        self.assertTrue(boards.competing_edits([first], other, {0}, {0,1}, functions))
         for extra in (dict(kind="edit"), dict(kind="call")):
-            self.assertFalse(repair_project.competing_edits([first], other, {1}, {0}, {0,1}, sites + [extra]))
+            sites.append(extra)
+            self.assertFalse(boards.competing_edits([first], other, {0}, {0,1}, functions))
+            sites.pop()
 
-    def test_revisit_does_not_cross_functions_or_ignore_other_regressions(self):
-        from repair_project import competing_edits
+    def test_revisit_does_not_ignore_other_regressions(self):
+        from repair_project import RepairBoards
+        boards = RepairBoards([{"check": 0}] * 2, {1}, [])
+        functions = {"check": ("app.py", dict(sites=[]))}
         first = dict(function="check", line=4, column=12)
         other = dict(first, column=18)
-        for change in (dict(other, function="another"), dict(other, line=5), dict(other, action="swap_operands")):
-            self.assertFalse(competing_edits([first], change, {1}, {0}, {0,1}, []))
+        for change in (dict(other, line=5), dict(other, action="swap_operands")):
+            self.assertFalse(boards.competing_edits([first], change, {0}, {0,1}, functions))
         for remaining in ({0, 1}, {2}, {0, 2}, set()):
-            self.assertFalse(competing_edits([first], other, {1}, remaining, {0,1}, []))
+            self.assertFalse(boards.competing_edits([first], other, remaining, {0,1}, functions))
+
+    def direct_dependency(self):
+        values = self.predicate()
+        folder = self.args[0].parent
+        (folder / "amounts.py").write_text("def rest(x): return x % 3")
+        (folder / "app.py").write_text("from amounts import rest\ndef divisible(x): return rest(x) != 0")
+        self.options["confirm"] = self.repair(*self.args)["plan"]
+        return values
+
+    def test_cross_file_revisit_restores_dependency_and_keeps_control(self):
+        import zipfile
+        values = self.direct_dependency()
+        correct = [True,False]
+        report, run = self.attempt(values + [correct] * 3, "verified")
+        self.assertEqual(report["revisit"], dict(trial=3, matched=True, returned=[1],
+                                                 dependency=["divisible", "rest"]))
+        change, = report["changes"]
+        self.assertEqual((change["function"], change["old"], change["new"]), ("divisible", "!=", "=="))
+        self.assertEqual([call.args[2]["program"]["amounts.py"][-3:] for call in run.call_args_list],
+                         ["% 3", "* 3", "* 3", "% 3", "% 3", "% 3"])
+        with zipfile.ZipFile(self.root / "result.zip") as archive:
+            self.assertEqual(archive.read("project/amounts.py"), (self.args[0].parent / "amounts.py").read_bytes())
+            self.assertIn("divisible → rest", archive.read("repair.txt").decode())
+
+    def test_cross_file_revisit_cannot_extend_budget_or_override_caution(self):
+        values = self.direct_dependency()
+        for option in (dict(urgent=True), dict(high_cost=True), dict(self_correct=False)):
+            plan = self.repair(*self.args, **option)
+            report, run = self.attempt(values, "no_progress", confirm=plan["plan"], **option)
+            self.assertNotIn("revisit", report)
+            self.assertEqual(run.call_count, 3)
+        with patch("repair_project.TRIALS", 2):
+            report, run = self.attempt(values, "no_progress")
+            self.assertNotIn("revisit", report)
+        report, run = self.attempt(values + [[True,False], [True,False], [False,False]], "control_failed")
+        self.assertEqual((report["trials"], run.call_count), (3, 6))
+
+    def test_no_detour_when_the_dependency_itself_is_wrong(self):
+        self.direct_dependency()
+        self.args[1].write_text('[["divisible",[6],true],["divisible",[5],true]]')
+        self.args[2].write_text('[["divisible",[0],false],["divisible",[7],true]]')
+        plan = self.repair(*self.args)
+        report, _ = self.attempt([[False,True], [True,True], [True,True], [False,True]],
+                                 "verified", confirm=plan["plan"])
+        self.assertEqual(report["trials"], 1)
+        self.assertNotIn("revisit", report)
+        self.assertEqual(report["changes"][0]["function"], "rest")
+
+    def test_kotlin_revisit_uses_the_parsed_call_across_files(self):
+        import repair_project
+        src = {"App.kt": b"fun check(x: Int): Boolean = rest(x) != 0",
+               "Calc.kt": b"fun rest(x: Int): Int = x % 3"}
+        public = [["check", [6], True], ["check", [5], False]]
+        functions, paths = repair_project.analyze("kotlin", src, public)
+        repair_project.focus("kotlin", src, functions, paths, {0, 1})
+        (_, first), (_, other) = repair_project.candidates(functions, paths, {0, 1}, set())
+        boards = repair_project.RepairBoards(paths, {1}, [])
+        self.assertTrue(boards.competing_edits([first], other, {0}, {0,1}, functions))
+        self.assertFalse(boards.competing_edits([other], first, {0}, {0,1}, functions))
+
+    def test_revisit_only_at_one_direct_edge_and_one_failed_entry(self):
+        from repair_project import RepairBoards
+        first, other = dict(function="rest"), dict(function="check")
+        op, call = dict(kind="edit"), dict(kind="call", name="rest")
+        def permitted(parent, child, root="check"):
+            boards = RepairBoards([{root: 0}, {"check": 0}], {1}, [])
+            functions = {"rest": ("b.py", dict(sites=child)), "check": ("a.py", dict(sites=parent))}
+            return boards.competing_edits([first], other, {0}, {0,1}, functions)
+        self.assertTrue(permitted([op, call], [op]))
+        self.assertFalse(permitted([op, call], [op], "rest"))
+        self.assertFalse(permitted([op, dict(call, name="elsewhere")], [op]))
+        self.assertFalse(permitted([op, call, call], [op]))
+        self.assertFalse(permitted([op, call, op], [op]))
+        self.assertFalse(permitted([op, call], [op, op]))
+        self.assertFalse(permitted([op, call], [op, call]))
 
     def connected(self):
         # Одна правка меняет число, но ни одного расхождения не снимает.

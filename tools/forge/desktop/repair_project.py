@@ -403,6 +403,31 @@ class RepairBoards:
             if self.expected is not None:
                 self.effects[move[0], move[1]["new"]] = values
 
+    def competing_edits(self, changes, candidate, remaining, initial, functions):
+        """Вернулись только ошибки, снятые первой заменой."""
+        if len(changes) != 1 or not remaining or not remaining.isdisjoint(self.failed) or not remaining <= initial:
+            return False
+        first = changes[0]
+        if "action" in first or "action" in candidate:
+            return False
+        outer, inner = candidate["function"], first["function"]
+        parent = functions[outer][1]
+        sites = parent["sites"]
+        if outer != inner:
+            # Доска Б оспаривает одиночную правку внутри зависимости только
+            # после противоречия. Не ставим внешний ход первым для всех задач.
+            # Все исходные сбои должны относиться к одному внешнему входу.
+            child = functions[inner][1]
+            return (len(sites) == 2 and calls(parent) == [inner]
+                    and len(child["sites"]) == 1 and child["sites"][0]["kind"] == "edit"
+                    and all(self.routes[i].get(outer) == 0 for i in initial))
+        if first["line"] == candidate["line"]:
+            return first["column"] != candidate["column"]
+        # Перенос в переменную меняет строки и может оставить одинаковые
+        # столбцы. Обе позиции уже взяты из sites одной функции. При наличии
+        # вызова или третьей операции не угадываем связь между строками.
+        return len(sites) == 2 and all(site["kind"] == "edit" for site in sites)
+
     def forecast(self, group, i, expected):
         # Два дешёвых предположения о сочетании наблюдаемых эффектов.
         # Без округления и деления. Ни одно не служит доказательством.
@@ -883,21 +908,6 @@ class Rejections:
         return False
 
 
-def competing_edits(changes, candidate, failed, remaining, initial, sites):
-    """Вернулись только ошибки, снятые первой заменой."""
-    if len(changes) != 1 or not remaining or not remaining.isdisjoint(failed) or not remaining <= initial:
-        return False
-    first = changes[0]
-    if "action" in first or "action" in candidate or first["function"] != candidate["function"]:
-        return False
-    if first["line"] == candidate["line"]:
-        return first["column"] != candidate["column"]
-    # Перенос в переменную меняет строки и может оставить одинаковые
-    # столбцы. Обе позиции уже взяты из sites одной функции. При наличии
-    # вызова или третьей операции не угадываем связь между строками.
-    return len(sites) == 2 and all(site["kind"] == "edit" for site in sites)
-
-
 def edited(original, changes):
     # Все координаты относятся к оригиналу. Справа налево длина замены не сдвигает соседей.
     result = original.copy()
@@ -939,6 +949,8 @@ def archive(name, files, original, sources, public, report):
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
     if "revisit" in report:
         revisit = report["revisit"]
+        if "dependency" in revisit:
+            note.append("Перепроверил связь " + " → ".join(revisit["dependency"]) + ".")
         outcome = ("вторая замена одна прошла все открытые примеры" if revisit["matched"]
                    else "отдельной замены оказалось недостаточно")
         note.append(f'Вернул исходную копию для пробы № {revisit["trial"]}. {outcome.capitalize()}.')
@@ -1063,7 +1075,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
-        plan = fingerprint([plan, "open-alternative-roles-7"])
+        plan = fingerprint([plan, "open-alternative-roles-8"])
     advice = None
     if cascade_library is not None:
         if role != "consult" or not self_correct or high_cost or urgent:
@@ -1437,12 +1449,13 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 # не продолжаем от новой частичной версии или по ответу контроля.
                 if (attempt is not None and corrections is not None and not (urgent or high_cost)
                         and "revisit" not in report and report["trials"] < TRIALS
-                        and competing_edits(changes, candidate, failed, remaining, initial_failed,
-                                            functions[candidate["function"]][1]["sites"])):
+                        and boards.competing_edits(changes, candidate, remaining, initial_failed, functions)):
                     separate_trial, separate = probe(group, original_only=True)
                     matched = separate is not None and not separate[0]
                     report["revisit"] = dict(trial=separate_trial, matched=matched,
                                              returned=numbers(remaining))
+                    if changes[0]["function"] != candidate["function"]:
+                        report["revisit"]["dependency"] = [candidate["function"], changes[0]["function"]]
                     if matched:
                         changes.clear()
                         used.clear()
