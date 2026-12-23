@@ -81,4 +81,38 @@ class DeskInitiativeTest {
         assertNull(first.query)
         assertNotEquals(first.identity, DeskInitiative.choose(null, emptyList(), "43/7,8", now)!!.identity)
     }
+
+    @Test fun ownTroubleCanInviteOneGroundedTestChange() = kotlinx.coroutines.runBlocking {
+        var reads = 0
+        suspend fun offer(text: String, previous: String? = null, recent: List<String> = emptyList(),
+                          score: Int = 0, proof: Boolean = true) =
+            DeskInitiative.suggestTest(text, previous, recent, { score }) { owner, helper ->
+                reads++
+                if (proof) com.uroboros.project.ProjectStudy.TestChange("id", "$owner.$helper ") else null
+            }
+        val trouble = "Кузница застряла на ремонте кода."
+        val again = "Кузница снова застряла на ремонте кода."
+        assertNull(offer(trouble))
+        assertNull(offer(again, score = -1))
+        assertNull(offer(again, "Что случилось?"))
+        for (text in listOf("Он сказал «$again»", "Кузница снова застряла на ремонте кода?",
+            "Кузница больше не застревает на ремонте кода.", "Не предлагай правки. $again",
+            "Ты опять путаешь автора цитаты.", "Кузница работает.", "Ты снова ошибаешься при ремонте машины.",
+            "Агент опять не путает автора.", "Кузница снова застряла на ремонте https://example.org"))
+            assertNull(text, offer(text, score = 1))
+        assertEquals(0, reads)
+        assertNull(offer(again, proof = false))
+        val next = requireNotNull(offer(again))
+        assertEquals(Kind.TEST_CHANGE, next.kind)
+        assertEquals(CuriosityFollowUp.Check.REPAIR, next.check)
+        assertTrue("ForgeRepair.rejection" in next.detail)
+        assertFalse(again in next.detail)
+        assertNull(next.query)
+        assertNull(next.promise)
+        assertEquals(next, offer(trouble, recent = listOf(trouble)))
+        assertNull(offer(trouble, recent = listOf(trouble) + List(4) { "Другая тема." }))
+        assertEquals(next, offer(trouble, score = 1))
+        assertEquals(CuriosityFollowUp.Check.SPEAKER, offer("Ты снова путаешь автора сообщения.")?.check)
+        assertEquals(CuriosityFollowUp.Check.QUOTE, offer("Агент опять путает чужую речь.")?.check)
+    }
 }

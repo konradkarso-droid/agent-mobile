@@ -21,6 +21,25 @@ class ProjectReader(private val open: () -> InputStream, private val memory: Pro
     private fun paths(raw: String) = if (raw.isEmpty()) emptySet() else raw.lines().toSet()
     private fun pack(set: Set<String>) = set.joinToString("\n")
 
+    // Встроенный снимок неизменен до перезапуска приложения. Оставляем
+    // только краткое свидетельство, сам граф после чтения освобождаем.
+    private val proposals = mutableMapOf<Pair<String, String>, ProjectStudy.TestChange?>()
+
+    /** Только встроенный снимок. В модель и память прогнозов предложение не попадает. */
+    internal suspend fun testChange(owner: String, helper: String): ProjectStudy.TestChange? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            guard()
+            val key = owner to helper
+            if (key in proposals) return@withLock proposals[key]
+            val graph = open().use(GraphSnapshot::read)
+            guard()
+            ProjectStudy.testChange(graph, owner, helper).also {
+                guard()
+                proposals[key] = it
+            }
+        }
+    }
+
     suspend fun answer(text: String): String = withContext(Dispatchers.IO) {
         try {
             lock.withLock {

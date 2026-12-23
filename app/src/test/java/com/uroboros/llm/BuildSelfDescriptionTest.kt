@@ -19,6 +19,7 @@ import org.junit.Test
 class BuildSelfDescriptionTest {
     @Test fun forgeFactsRespectChannelAndCurrentAccess() {
         val fact = BuildSelfDescription.FORGE_LINE
+        assertTrue("по графу сборки" in fact && "предложить правку теста" in fact)
         assertTrue(fact in BuildSelfDescription.lines(0))
         assertTrue(fact in BuildSelfDescription.lines(1, telegram = true))
         val group = BuildSelfDescription.ForgePlace.GROUP

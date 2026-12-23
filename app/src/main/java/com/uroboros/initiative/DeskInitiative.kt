@@ -17,11 +17,13 @@ internal object DeskInitiative {
         GAP("Проверить пробел в локальном индексе"),
         PROMISE("Сверить обещание"),
         CURIOSITY("Посмотреть связь между записями"),
+        TEST_CHANGE("Оценить предложение по тесту"),
     }
 
     data class Offer(
         val kind: Kind, val identity: String, val detail: String,
         val query: String? = null, val promise: Promises.Promise? = null,
+        val check: CuriosityFollowUp.Check? = null,
     )
 
     data class Reply(
@@ -74,6 +76,18 @@ internal object DeskInitiative {
                     "По этой записи нельзя определить, исполнено ли обещание.", promise = promise)
         }
         return curiosity?.let { Offer(Kind.CURIOSITY, it, "Проверьте, есть ли связь. Это гипотеза агента.") }
+    }
+
+    /** Уже выбранная сверка, обещание или связь важнее новой гипотезы.
+     * Читаем граф только после проверки темы и допуска, один раз за ход. */
+    suspend fun suggestTest(
+        text: String, previous: String?, recent: List<String>, weight: (CuriosityFollowUp.Check) -> Int,
+        evidence: suspend (String, String) -> com.uroboros.project.ProjectStudy.TestChange?,
+    ): Offer? {
+        val topic = CuriosityFollowUp.interest(text, previous, recent, weight) ?: return null
+        val found = evidence(topic.owner, topic.helper) ?: return null
+        return Offer(Kind.TEST_CHANGE, found.identity, found.detail + topic.example +
+            " Это гипотеза. Код не менял, тест не запускал.", check = topic)
     }
 
     /** Отметка владельца об одном конкретном обещании. Общее согласие, пересказ,

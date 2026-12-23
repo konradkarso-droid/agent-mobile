@@ -63,6 +63,34 @@ object ProjectStudy {
     private fun samples(items: Collection<String>) =
         items.take(4).joinToString { it.substringAfterLast('/') }.ifEmpty { "нет" }
 
+    internal data class TestChange(val identity: String, val detail: String)
+
+    /** Ищем два пути до одного узла. Отсутствие прямого вызова само по себе
+     * ничего не доказывает. Сохраняем тест и предлагаем проверить его границу. */
+    internal fun testChange(graph: ProjectGraph, owner: String, helper: String): TestChange? {
+        val target = graph.find("$owner.$helper").singleOrNull() ?: return null
+        if (target.file.test || target.node.partial || target.file.errors.isNotEmpty()) return null
+        val impact = graph.impact(target, depth = 1)
+        if (impact.limited || impact.uncertain != 0) return null
+        val app = impact.steps.firstOrNull {
+            !it.origin.file.test && it.origin.file != target.file && it.site.qualifier == owner &&
+                it.origin.file.errors.isEmpty() && !it.origin.node.partial
+        } ?: return null
+        val via = impact.steps.filter { it.origin.file == target.file }.map { it.origin.id }.toSet()
+        if (via.isEmpty()) return null
+        val test = graph.reviewConnections().pending.singleOrNull { link ->
+            link.candidate.id in via && link.candidate.node.owner == owner &&
+                impact.steps.none { it.origin.id == link.origin.id }
+        } ?: return null
+        val id = listOf(graph.project, test.candidate.node.symbol, test.candidate.node.digest,
+            test.origin.node.digest, target.node.digest, app.origin.node.symbol, app.origin.node.digest).joinToString("/")
+        fun at(link: ProjectGraph.Link) = link.origin.file.path.substringAfterLast('/') + ":" + link.site.line
+        val detail = "Предлагаю дополнить тест ${at(test)}. По графу сборки ${graph.revision.take(12)} " +
+            "он идёт через ${test.candidate.node.symbol}, а ${app.origin.node.symbol} (${at(app)}) " +
+            "вызывает ${target.node.symbol} напрямую. Стоит проверить рабочий путь на том же входе. "
+        return TestChange(id, detail)
+    }
+
     private fun review(graph: ProjectGraph): String = buildString {
         val result = graph.reviewConnections()
         appendLine("Проверил связи по снимку собственного кода. Код не запускал.")

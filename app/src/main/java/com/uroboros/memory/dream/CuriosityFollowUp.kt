@@ -1,5 +1,6 @@
 package com.uroboros.memory.dream
 
+import com.uroboros.util.TextFold
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.Sentences
@@ -15,6 +16,48 @@ internal object CuriosityFollowUp {
         CuriosityAsk.replyRefusal(reply, previousAnswer) == null &&
             ForeignSpeech.ofRecord(reply).all { it.kind == ForeignSpeech.Kind.OWN } &&
             Sentences.split(reply).any { SentenceKind.of(it).kind == SentenceKind.Kind.STATEMENT }
+
+    // От темы до предложения нужны две независимые опоры. Код сборки
+    // должен подтвердить пути, а владелец сам должен назвать затруднение.
+    enum class Check(val owner: String, val helper: String, val subject: Regex, val example: String) {
+        REPAIR("ForgeRepair", "rejection", Regex("""(?<!\p{L})(?:ремонт|правк|исправл|черновик)"""),
+            "Сравнить допустимую замену с повтором исходного черновика. Повтор должен получить отказ."),
+        SPEAKER("Coordinates", "aboutOf", Regex("""(?<!\p{L})(?:автор(?:а|ов|ом)?(?!\p{L})|говорящ|местоимени|кто сказал|персон[уыа]|меня с собой)"""),
+            "Поменять говорящего при том же тексте от первого лица и проверить, о ком получилась запись."),
+        QUOTE("ForeignSpeech", "ofRecord", Regex("""цитат|пересказ|чуж\p{L}* (?:реч|слов)"""),
+            "Сравнить собственные слова и те же слова в цитате. В цитате проверить автора.")
+    }
+
+    private fun words(options: String) = Regex("""(?<![\p{L}\d_])(?:$options)(?![\p{L}\d_])""")
+
+    private val agent = words("""кузниц\p{L}*|александр|агент|ты|твой|твоя|тебя""")
+    private val code = words("""кузниц\p{L}*|черновик\p{L}*|код(?:а|е|ом|у)?|kotlin|котлин\p{L}*""")
+    private val trouble = words("""(?:пута|ошиба|ошибк|сбо|застр|лома)\p{L}*|неверно|неправильно|""" +
+        """не (?:работа|различа|видит|видишь|удается)\p{L}*""")
+    private val repeated = words("опять|снова|постоянно|повторно|по-прежнему")
+    private val refuse = words("""не (?:пута|ошиба|предлагай|проверяй|меняй|исправляй)\p{L}*|""" +
+        """без ошиб\p{L}*|ошибок нет|не надо|не нужно|не хочу|уже нет|больше не|""" +
+        """(?:перестал|исчез|устран|исправлен)\p{L}*""")
+
+    /** Объявленная шкала, не оценка вероятности. Оценка прошлой подсказки
+     * меняет порог только для той же способности. Снять запрет она не может. */
+    fun interest(text: String, previous: String?, recent: List<String>, weight: (Check) -> Int): Check? {
+        fun problem(line: String, after: String?): Check? {
+            if (line.length !in 1..360 || line.any { it in "\n?«»\"“”`" } || "://" in line) return null
+            val phrase = TextFold.fold(line)
+            if (!agent.containsMatchIn(phrase) || !trouble.containsMatchIn(phrase) ||
+                refuse.containsMatchIn(phrase) || !mayAsk(line, after)) return null
+            val topic = Check.entries.singleOrNull { it.subject.containsMatchIn(phrase) } ?: return null
+            if (topic == Check.REPAIR && !code.containsMatchIn(phrase))
+                return null
+            return topic
+        }
+        val topic = problem(text, previous) ?: return null
+        val recurrence = repeated.containsMatchIn(TextFold.fold(text)) ||
+            recent.takeLast(4).any { problem(it, null) == topic }
+        val score = (if (recurrence) 1 else 0) + weight(topic).coerceIn(-1, 1)
+        return topic.takeIf { score >= 1 }
+    }
 
     /**
      * Предмет должен совпасть с репликой и с тем, о чём просили в исходном ходе.
