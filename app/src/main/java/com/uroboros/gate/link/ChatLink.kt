@@ -10,6 +10,7 @@ import com.uroboros.ModelPrefs
 import com.uroboros.ProcessObjects
 import com.uroboros.audio.AudioGate
 import com.uroboros.audio.Heard as AudioHeard
+import com.uroboros.documents.ChatDocumentStore
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
@@ -390,7 +391,7 @@ object ChatLink {
         val documentScope = taskTarget?.let { ChatDocuments.scope(me.id, m.chatId, it.threadId) }
         // Последний приложенный документ диалога: без него сообщение без слов
         // нечем дополнить, с ним — текст вложения входит в ход (ниже).
-        val document = documentScope?.let { ChatDocuments.latest(app, it) }
+        val document = documentScope?.let { ChatDocumentStore.latest(app, it) }
         val attached = document != null
         if (attached) loadCuriosityLexicon(app)
         val replyToDocument = m.replyToMessageId?.takeIf { m.replyToDocument }
@@ -444,7 +445,7 @@ object ChatLink {
         val acceptedTarget = taskTarget.takeIf { taskWords }
         val documentKey = documentScope?.takeIf { taskWords }?.let { scope ->
             val sourceId = if (m.documentCaption) m.messageId else replyToDocument
-                ?: ChatDocuments.latest(app, scope)?.optLong("message")
+                ?: ChatDocumentStore.latest(app, scope)?.optLong("message")
             sourceId?.let { "$scope:msg:$it" } ?: "$scope:empty"
         }
         val lineId = dao.insert(

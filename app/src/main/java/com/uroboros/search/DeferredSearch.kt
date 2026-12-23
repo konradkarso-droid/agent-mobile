@@ -24,27 +24,6 @@ import java.time.ZonedDateTime
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class DeferredSearchTelegram(
-    val botId: Long,
-    val chatId: Long,
-    val messageId: Long,
-    val consentId: String,
-    val ownerId: Long = chatId,
-    val threadId: Long? = null,
-) {
-    val requestId get() = "deferred:$botId:$chatId:$messageId"
-}
-
-/** Сохранённый разовый поиск и место, куда должен прийти ответ. */
-internal data class DeferredSearch(
-    val id: String,
-    val query: String,
-    val runAt: Long,
-    val channel: SearchChannel,
-    val telegram: DeferredSearchTelegram? = null,
-    val reply: String? = null,
-)
-
 internal object DeferredSearchParser {
     private val relative = Regex(
         """через\s+(?:(\S+)\s+)?(секунд[уы]?|минут[уы]?|час(?:а|ов)?|день|дня|дней)""",

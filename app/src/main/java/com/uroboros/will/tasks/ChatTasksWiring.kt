@@ -1,6 +1,6 @@
 package com.uroboros.will.tasks
 
-import com.uroboros.documents.ChatDocuments
+import com.uroboros.documents.ChatDocumentStore
 import com.uroboros.documents.DocumentText
 import com.uroboros.gate.TgWords
 import com.uroboros.gate.GateTelegram
@@ -56,8 +56,8 @@ internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope,
     }, search::taskEvidence, { recipient, text, safe ->
         val sent = ChatLink.sendTaskReply(app, recipient, text, safe)
         sent.failure == null && sent.messageId != null
-    }, judge, infer, hasAttachment = { key -> ChatDocuments.has(app, key) },
-        attachment = { key -> ChatDocuments.latest(app, key) }, sendFile = { target, name, bytes, safe ->
+    }, judge, infer, hasAttachment = { key -> ChatDocumentStore.has(app, key) },
+        attachment = { key -> ChatDocumentStore.latest(app, key) }, sendFile = { target, name, bytes, safe ->
             val sent = ChatLink.sendTaskFile(app, target, name, bytes, safe)
             sent.failure == null && sent.messageId != null
         }, inferProse = inferProse, modelId = modelId)

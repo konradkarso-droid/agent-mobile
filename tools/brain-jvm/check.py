@@ -5,10 +5,13 @@
 собираются обычной Java, без Android. Архитектурный прибор (tools/audit)
 смотрит только на прямые импорты Android: файл, который зовёт функцию из
 соседнего файла, привязанного к телефону, он не видит. Эта проверка собирает
-файлы по-настоящему.
+файлы по-настоящему. Затем запускает PlanProbe.kt с диалогом, отменой
+и локальным поручением с DOCX.
+Обновление списков через --refresh только проверяет компиляцию.
 
 Что делает. Берёт список must-compile.txt, подкладывает пустые заглушки
-аннотаций Room (RoomStubs.kt) и собирает всё одним kotlinc. Красная, если:
+аннотаций Room (RoomStubs.kt), собирает DocumentText через javac и Kotlin через kotlinc.
+Красная в следующих случаях.
   - файл из списка не собирается (сообщение называет файл и причину);
   - новый файл мозга из карты слоёв (.github/workflows/audit.yml), не записанный
     ни в must-compile.txt, ни в debt.txt, не собирается: он собирается вместе со
@@ -16,14 +19,15 @@
   - файл есть в обоих списках или исчез с диска;
   - компилятор упал, не назвав ни одного файла (код выхода 2): молчание
     проверки не должно выглядеть как «всё собирается».
+  - PlanProbe не прошёл при работе с уже собранными классами.
 
 debt.txt — файлы мозга, которые пока не собираются, с первой причиной.
 Это долг переноса; список должен только сокращаться.
 
-Чего не умеет. Не запускает тесты и не проверяет, что собранный код ведёт
-себя на компьютере так же, как на телефоне. Не видит библиотеки, которых нет в
+Границы. Два сценария не покрывают остальные тесты приложения и не доказывают
+совпадение поведения с телефоном. Не видит библиотеки, которых нет в
 --libs: файл, зависящий от них, попадает в долг, пока их не подложат. Нужен
-Kotlin той же версии, что у приложения, и Java 21; на другой версии
+Kotlin той же версии, что у приложения, и полный JDK (в CI используется JDK 21). На другой версии
 результат может отличаться. Заглушки Room пусты: что Room сгенерирует по
 аннотациям, здесь не проверяется. Не замечает файл в debt.txt, который уже
 собирается: такие файлы убирает --refresh.
@@ -122,13 +126,33 @@ def toolchain(libs):
     return kotlinc, ':'.join(classpath)
 
 
-def compile_files(tool, files):
-    """Один прогон компилятора: (код выхода, {файл: [(строка, сообщение)]}, stderr)."""
+def compile_files(tool, files, *, probe=False):
+    """Собирает классы в одном временном каталоге и при обычной проверке запускает диалог."""
     kotlinc, classpath = tool
     out = tempfile.mkdtemp(prefix='brain-jvm-')
     try:
+        # Обмен TXT/DOCX в ChatTasks использует тот же Java-класс, что и приложение.
+        try:
+            java = subprocess.run(['javac', '-encoding', 'UTF-8', '-d', out, str(SRC / 'documents/DocumentText.java')],
+                                  capture_output=True, text=True)
+        except OSError as exc:
+            die(2, f'Для сборки DocumentText нужен JDK с javac: {exc}')
+        if java.returncode:
+            die(2, 'Не удалось собрать DocumentText.java на JVM.\n' + java.stderr[-2000:])
+        classpath = f'{out}:{classpath}'
         cmd = [kotlinc, '-J-Xmx3g', '-nowarn', '-cp', classpath, '-d', out] + files + extra_files() + [str(STUBS)]
+        if probe:
+            cmd.append(str(HERE / 'PlanProbe.kt'))
         run = subprocess.run(cmd, capture_output=True, text=True)
+        if probe and run.returncode == 0:
+            runtime = pathlib.Path(kotlinc).resolve().parent.parent / 'lib' / 'kotlin-stdlib.jar'
+            try:
+                result = subprocess.run(['java', '-cp', f'{classpath}:{runtime}',
+                                         'com.uroboros.will.tasks.PlanProbeKt'], timeout=30)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                die(2, f'Не удалось запустить проверку диалога на JVM: {exc}')
+            if result.returncode:
+                die(1, 'Код собрался, но проверка плана из чата на JVM не прошла.')
     finally:
         shutil.rmtree(out, ignore_errors=True)
     errors = {}
@@ -165,7 +189,7 @@ def check(libs):
 
     tool = toolchain(libs)
     present = [str(SRC / n) for n in sorted(must) if (SRC / n).exists()]
-    code, errors, stderr = compile_files(tool, present + [str(SRC / n) for n in new])
+    code, errors, stderr = compile_files(tool, present + [str(SRC / n) for n in new], probe=True)
     if code != 0 and not errors:
         die(2, 'Компилятор завершился с ошибкой, не назвав ни одного файла. Хвост его вывода:\n' + stderr[-2000:])
     # Одна причина обычно валит много файлов сразу: показываем её один раз со счётом.

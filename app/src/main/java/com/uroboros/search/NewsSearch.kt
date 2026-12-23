@@ -68,3 +68,42 @@ private fun sameHeadline(one: FeedArticle, two: FeedArticle): Boolean {
     // Объявленная граница для почти одинаковых заголовков из разных лент.
     return common >= 4 && common * 4 >= (left + right).size * 3
 }
+
+internal data class WebFeedSource(
+    val name: String,
+    val feedUrl: String,
+    val articleHosts: Set<String>,
+    val articlePath: Regex,
+    val topics: Regex,
+    val aliases: List<String>,
+    val general: Boolean = false,
+)
+
+/** Редакция, лента и допустимые адреса статей задаются вместе. */
+internal val webSources: List<WebFeedSource> = listOf(
+    source("Интерфакс", "https://www.interfax.ru/rss", setOf("www.interfax.ru", "interfax.ru"),
+        "/[a-z]+/[0-9]+/?", "политик|экономик|мир|росси", "Интерфакс", "interfax.ru", general = true),
+    source("DW", "https://rss.dw.com/xml/rss-ru-all", setOf("www.dw.com", "dw.com"),
+        "/ru/[^/]+/a-[0-9]+/?", "политик|экономик|мир|европ", "DW", "dw.com", general = true),
+    source("РБК", "https://rssexport.rbc.ru/rbcnews/news/30/full.rss",
+        setOf("www.rbc.ru", "rbc.ru", "quote.rbc.ru", "sport.rbc.ru"),
+        "/(?:(?:rbcfreenews/)|(?:[a-z_-]+/[0-9]{2}/[0-9]{2}/[0-9]{4}/))[0-9a-f]{12,}/?",
+        "экономик|рынок|бизнес|финанс|политик", "РБК", "rbc.ru", general = true),
+    source("N+1", "https://nplus1.ru/rss", setOf("nplus1.ru"),
+        "/(?:news|material|blog)/[0-9]{4}/[0-9]{2}/[0-9]{2}/[a-zA-Z0-9_-]+/?",
+        "наук|космос|телескоп|физик|биологи|медицин", "N+1", "nplus1.ru", "Н+1"),
+    source("Android Developers", "https://developer.android.com/blog/atom.xml", setOf("developer.android.com"),
+        "/blog/posts/[a-zA-Z0-9_-]+/?", "android|андроид|kotlin|котлин|jetpack",
+        "Android Developers", "developer.android.com"),
+    source("iXBT", "https://www.ixbt.com/export/news/rss.xml", setOf("www.ixbt.com", "ixbt.com"),
+        "/news/[0-9]{4}/[0-9]{2}/[0-9]{2}/[^/]+[.]html",
+        "android|андроид|технолог|програм|разработ|софт|смартфон", "iXBT", "ixbt.com"),
+)
+
+private fun source(
+    name: String, feed: String, hosts: Set<String>, path: String, topics: String,
+    vararg aliases: String, general: Boolean = false,
+) = WebFeedSource(name, feed, hosts, Regex(path), Regex(topics, RegexOption.IGNORE_CASE),
+    aliases.toList(), general)
+
+internal data class FeedArticle(val url: String, val title: String, val publishedAt: Long? = null)

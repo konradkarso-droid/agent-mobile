@@ -52,7 +52,7 @@ jobs:
         "audio/Speech.kt":"L1","audio/VoicedParts.kt":"L1","audio/Wav.kt":"L1","audio/Wer.kt":"L1","audio/WhisperAsr.kt":"L1","audio/android/LrclibHttp.kt":"L2","audio/android/MicRecorder.kt":"L2","audio/android/MicWav.kt":"L2","audio/android/OpusMediaCodec.kt":"L2",
         "audio/android/AgentVoice.kt":"L2","audio/android/AudioNative.kt":"L2","audio/android/OpusMediaCodecEncoder.kt":"L2","audio/android/RuslanVoice.kt":"L2","audio/android/SpeechPlayer.kt":"L2","audio/android/SystemVoice.kt":"L2","audio/android/VoiceStore.kt":"L2",
         "audio/android/FileFetch.kt":"L2","audio/android/WhisperOnPhone.kt":"L2","audio/android/WhisperStore.kt":"L2",
-        "documents/ChatDocuments.kt":"L2","documents/DocumentText.java":"L2",
+        "documents/ChatDocuments.kt":"L2","documents/ChatDocumentStore.kt":"L2","documents/DocumentText.java":"L2",
         "gate/ChatFeed.kt":"L2","gate/ChatOwnSpeech.kt":"L2","gate/ChatPortrait.kt":"L2","gate/ChatPromises.kt":"L2",
         "gate/ChatQuiet.kt":"L2","gate/ChatRecall.kt":"L2","gate/ChatReply.kt":"L2","gate/ChatAddress.kt":"L2","gate/ChatRevive.kt":"L2",
         "gate/ChatThread.kt":"L2","gate/ChatTurnMeter.kt":"L2","gate/CrossChannel.kt":"L2","gate/GateAck.kt":"L2",

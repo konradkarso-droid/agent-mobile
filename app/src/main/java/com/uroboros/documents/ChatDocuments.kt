@@ -1,6 +1,5 @@
 package com.uroboros.documents
 
-import android.content.Context
 import com.uroboros.gate.TgWords
 import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.nav.LemmaHolder
@@ -10,7 +9,6 @@ import org.json.JSONObject
 internal object ChatDocuments {
     fun scope(bot: Long, chat: Long, thread: Long?) = "tg:$bot:$chat" + (thread?.let { "/$it" } ?: "")
     fun format(name: String) = name.substringAfterLast('.', "").lowercase().takeIf { it in setOf("txt", "docx") }
-    private fun prefs(app: Context) = app.getSharedPreferences("chat_documents", Context.MODE_PRIVATE)
 
     data class Attachment(val name: String, val format: String, val text: String) {
         fun snapshot() = JSONObject().put("name", name).put("format", format).put("text", text)
@@ -46,22 +44,6 @@ internal object ChatDocuments {
 
     fun chatLabel(question: String, name: String?) =
         listOfNotNull(question.takeIf(String::isNotBlank), name?.let { "Вложение · $it" }).joinToString("\n")
-
-    // В диалоге хранится последняя рабочая копия. Задача забирает снимок при постановке.
-    @Synchronized fun attach(app: Context, key: String, name: String, bytes: ByteArray, sender: String, message: Long) {
-        val doc = read(name, bytes).snapshot().put("sender", sender).put("message", message)
-        val store = prefs(app)
-        val edit = store.edit()
-        if (message > 0) {
-            val ids = (listOf(message) + store.getString("$key:ids", "").orEmpty().split(",").mapNotNull(String::toLongOrNull)).distinct()
-            ids.drop(4).forEach { edit.remove("$key:msg:$it") }
-            edit.putString("$key:ids", ids.take(4).joinToString(",")).putString("$key:msg:$message", doc.toString())
-        }
-        check(edit.putString(key, doc.toString()).commit()) { "Не удалось сохранить документ" }
-    }
-
-    fun has(app: Context, key: String) = prefs(app).contains(key)
-    fun latest(app: Context, key: String) = prefs(app).getString(key, null)?.let(::JSONObject)
 
     private val tokens = Regex("""[\p{L}]+""")
     private val references = setOf("файл", "файла", "файле", "документ", "документа", "документе", "вложение", "docx", "txt", "word")
