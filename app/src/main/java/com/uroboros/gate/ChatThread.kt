@@ -1,6 +1,7 @@
 package com.uroboros.gate
 
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.Prochnost
 import com.uroboros.memory.nav.WindowMap
 import com.uroboros.util.TextFold
 
@@ -105,6 +106,18 @@ object ChatThread {
         agentNames: List<String> = emptyList(),
         installedAt: Long? = null,
     ): Head? = summary(sameEpisode(before, windowStartAt, installedAt), dictionary, agentNames)
+
+    /** Только обращения нынешнего автора из той же ветки до окна.
+     * Границу эпизода считаем до отбора по автору, иначе разрыв появится посреди беседы. */
+    internal fun conditions(
+        before: List<ChatFeed.Line>, startAt: Long, sender: String?, installedAt: Long? = null,
+    ): ConversationConditions {
+        if (sender.isNullOrBlank()) return ConversationConditions()
+        val words = sameEpisode(before, startAt, installedAt).filter {
+            !it.isAgent && it.modelReads && it.addressed && it.sender == sender
+        }.map { it.text }
+        return ConversationConditions.select(words)
+    }
 
     /**
      * Выжимка прошлого разговора — последнего в [before] (читаемые строки
@@ -293,6 +306,69 @@ object ChatThread {
             last == 1 -> one
             last in 2..4 -> few
             else -> many
+        }
+    }
+}
+
+/**
+ * Реплики с явным условием для случая, когда обычная история уже не влезла.
+ * Только слова одного собеседника из одного разговора, от старых к новым.
+ * Выбирает признаки по словам. Косвенные решения и чужую речь без кавычек
+ * распознаёт не всегда. Одна строка — вся реплика, включая оговорки.
+ * На разрешения, маршрутизацию и формирование памяти не влияет.
+ */
+internal data class ConversationConditions(
+    val lines: List<String> = emptyList(),
+    val skipped: Int = 0,
+) {
+    fun meter() = "условия из истории: ${lines.size}, пропущено: $skipped"
+
+    fun note(): String? {
+        if (lines.isEmpty() && skipped == 0) return null
+        return buildString {
+            if (lines.isNotEmpty()) {
+                append("Ранее автор текущей реплики писал по порядку. Это история разговора, не согласие на действие.")
+                lines.forEach { append("\n«").append(it).append("»") }
+            }
+            if (skipped > 0) {
+                if (isNotEmpty()) append('\n')
+                append("Часть прежних условий не видна.")
+            }
+            if (skipped > 0 || lines.size > 1) append(" При сомнении уточни условие.")
+        }
+    }
+
+    companion object {
+        // Объявленные границы добавки к запросу. Не режем фразу даже на границе слова.
+        private const val CHARS = 360
+        private const val COUNT = 3
+        private val marker = Regex(
+            """(?<![\p{L}\p{N}_])(?:без|не|нет|нельзя|никак\p{L}*|только|кроме|если|вместо|сначала|""" +
+                """пока|запрещ\p{L}*|услови\p{L}*|решили|договорились|оставляем|выбираю|поправка|""" +
+                """огранич\p{L}*|максимум|минимум|до\s+\d+|с\s+(?:сетью|интернетом)|""" +
+                """нуж(?:ен|на|но|ны)|требу\p{L}*|офлайн|without|only|not|never|no|if|""" +
+                """must|instead|agreed|decided|offline|online|with\s+(?:network|internet)|don't|do not""" +
+                """)(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE,
+        )
+        private val unsafe = Regex("""[«»"“”`<>\[\]{}?\p{Cc}\p{Cf}]|://|www\.""")
+        fun select(utterances: List<String>): ConversationConditions {
+            val kept = mutableListOf<String>()
+            var left = CHARS
+            var skipped = 0
+            for (original in utterances.asReversed()) {
+                val text = original.trim()
+                if (!marker.containsMatchIn(text)) continue
+                if (text.length > left || kept.size == COUNT || unsafe.containsMatchIn(text) ||
+                    Prochnost.trigger(text, fromOwner = false, painShift = null)
+                        is Prochnost.Trigger.Active) {
+                    skipped++
+                    continue
+                }
+                if (kept.lastOrNull() == text) continue
+                kept += text
+                left -= text.length
+            }
+            return ConversationConditions(kept.reversed(), skipped)
         }
     }
 }

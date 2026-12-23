@@ -1052,6 +1052,7 @@ object ChatLink {
         id = l.id,
         at = l.at,
         sender = l.sender,
+        addressed = !l.isBot && l.ring == AddressSorter.Ring.TO_AGENT.name,
     )
 
     private suspend fun loadCuriosityLexicon(app: Context) = withContext(Dispatchers.IO) {
@@ -1091,6 +1092,11 @@ object ChatLink {
             .asReversed().map(::feedLine)
         val agentNames = ChatPrefs.names(app)
         val head = ChatThread.head(before, window.lines.first().at, dictionary, agentNames, installedAt)
+        val conditionAuthor = job.sender.id.takeIf {
+            job.place == Place.DIRECT && owner?.key == job.sender && !job.senderIsBot &&
+                window.lines.last().sender == it && window.lines.last().addressed
+        }
+        val conditions = ChatThread.conditions(before, window.lines.first().at, conditionAuthor, installedAt)
         val previous = if (window.startsConversation) ChatThread.previous(before, dictionary, agentNames, installedAt) else null
         val tail = ChatThread.tail(upTo.map(::feedLine), dictionary, agentNames, installedAt)
         val moved = windowStarts.put(job.tallyKey, window.startId)?.let { it != window.startId }
@@ -1116,7 +1122,7 @@ object ChatLink {
         // Заявки прошлого ответа без опоры — последней строкой хвоста, ближе к реплике.
         val claimNote = claims.found?.let { SelfClaim.note(it) }
         threads[job.tallyKey] = ChatThread.meterLine(chatName, window, moved, head, tail, dictionary != null, hhmm, previous = previous) +
-            " · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}"
+            " · ${conditions.meter()} · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}"
 
         // Подпись владельца — по окну: строка «где я» стоит первой и должна меняться только вместе с окном.
         val ownerSignature = owner?.let { o -> readRaw.lastOrNull { it.id >= window.startId && it.sender == o.key.id }?.signature }
@@ -1198,7 +1204,8 @@ object ChatLink {
                 .filter { it.id == job.lineId || it.ring == AddressSorter.Ring.TO_AGENT.name }
                 .toList().takeLast(4).joinToString("\n") { it.text }
             override fun messages(without: Set<Int>) =
-                ChatFeed.messages(ChatFeed.without(window, without), place, headText, tailBlock, note, remembered)
+                ChatFeed.messages(ChatFeed.without(window, without), place, headText, tailBlock, note, remembered,
+                    earlierConditions = conditions.note())
             override fun stableMessages(without: Set<Int>) =
                 if (without.isEmpty()) ChatFeed.stableMessages(messages(without), recall = remembered != null) else null
             override fun close(answer: String, rejected: String?) {
