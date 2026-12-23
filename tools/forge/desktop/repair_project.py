@@ -1070,6 +1070,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise
     if supplied:
         plan = fingerprint([plan, "open-evidence-1", open_evidence.revision(supplied)])
+        if dialogue:
+            plan = fingerprint([plan, "F33-dialogue-after-evidence-1"])
     if role:
         section = project_lessons.scope(teach if teach is not None else consult, language)
         plan = fingerprint([plan, role, section])
@@ -1187,18 +1189,18 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     def numbers(indices):
         return [i+1 for i in sorted(indices)]
 
-    def clarify_once(function, question):
+    def clarify_once(function, question, previous=0):
         # Ожидание вне Sandbox. Код, прогнозы и контроль остаются у Кузницы.
         # Номер различает даже два одновременных запуска одного плана.
         nonlocal boundary
-        if len(public) >= 64:
+        if len(public) + previous >= 64:
             raise Stop("example_limit")
         if report["trials"] + 2 > TRIALS:
             raise Stop("limit")
         guard()
         request = uuid.uuid4().hex
         report["before_answer"] = report["trials"]
-        message = open_evidence.ask(function, question, "missing")
+        message = open_evidence.ask(function, question, "tie" if previous else "missing")
         reply = clarify(dict(status="question", request=request, trials=report["trials"],
                              question=deepcopy(message)))
         guard()
@@ -1223,7 +1225,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         boundary = mixed.checked_boundary(stand)
         if boundary is None:
             raise Stop("blocked")
-        return dict(row=row, source="подтверждённое уточнение", number=len(public)+1, conflict=False)
+        return dict(row=row, source="подтверждённое уточнение", number=len(public)+previous+1, conflict=False)
 
     def resolve(review, single_group, pair_group, function):
         # На исходных примерах осталось две версии. Проверяем и саму
@@ -1234,8 +1236,6 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         entries = [entry for name in (function, child)
                    for entry in examples.get(name, {}).values()
                    if len(entry["row"][1]) == functions[name][1]["parameters"]]
-        if not entries and dialogue and review["question"] is not None:
-            entries.append(clarify_once(function, review["question"]))
         review["examples"] = len(entries)
 
         def ask(reason, question, target=function):
@@ -1243,45 +1243,54 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             report["agent_question"] = open_evidence.ask(target, question, reason)
             raise Stop("needs_example")
 
-        if not entries:
-            ask("missing", review["question"])
         conflict = next((entry for entry in entries if entry["conflict"]), None)
         if conflict:
             ask("conflict", dict(inputs=conflict["row"][1]), conflict["row"][0])
-        extra = [entry["row"] for entry in entries]
-        if len(public) + len(extra) > 64:
+
+        def compare(batch):
+            if report["trials"] + 2 > TRIALS:
+                raise Stop("limit")
+            results = []
+            for option in (single_group, pair_group):
+                report["trials"] += 1
+                report["evidence_trials"] += 1
+                candidate = edited(original, [edit for _, edit in option])
+                wrong, _ = check(candidate, [entry["row"] for entry in batch])
+                guard()
+                results.append(wrong)
+            review["remaining"] = sum(not wrong for wrong in results)
+            if review["remaining"] == 0:
+                # Общее опровержение в зависимости возвращает вопрос к ней.
+                for i in sorted(results[0] & results[1]):
+                    row = batch[i]["row"]
+                    if row[0] == child:
+                        ask("neither", dict(inputs=row[1]), child)
+                ask("neither", None)
+            if review["remaining"] == 1:
+                witness = batch[min(results[0] or results[1])]
+                review.update(selected="pair" if results[0] else "single",
+                              source=witness["source"], number=witness["number"], function=witness["row"][0])
+
+        if len(public) + len(entries) > 64:
             raise Stop("example_limit")
-        if report["trials"] + 2 > TRIALS:
-            raise Stop("limit")
-        results = []
-        for option in (single_group, pair_group):
-            report["trials"] += 1
-            report["evidence_trials"] += 1
-            candidate = edited(original, [edit for _, edit in option])
-            wrong, _ = check(candidate, extra)
-            guard()
-            results.append(wrong)
-        review["remaining"] = sum(not wrong for wrong in results)
-        if review["remaining"] == 0:
-            # Если обе версии опровергнуты одним примером зависимости,
-            # уточнение нужно именно в ней. Иначе спор касается всей задачи.
-            common = sorted(results[0] & results[1])
-            for i in common:
-                if extra[i][0] == child:
-                    ask("neither", dict(inputs=extra[i][1]), child)
-            ask("neither", None)
+        if entries:
+            compare(entries)
         if review["remaining"] == 2:
-            # Если обе версии уже совпали на предложенном входе,
-            # повторный вопрос о нём не различит их.
             question = review["question"]
-            if question and any(row[:2] == [function, question["inputs"]] for row in extra):
+            # Если обе копии уже прошли этот вход, вопрос о нём бесполезен.
+            if question and any(e["row"][:2] == [function, question["inputs"]] for e in entries):
                 question = None
-            ask("tie", question)
-        # Известен независимый пример, на котором проигравший ошибся.
-        witness = entries[min(results[0] or results[1])]
-        review.update(selected="pair" if results[0] else "single",
-                      source=witness["source"], number=witness["number"], function=witness["row"][0])
-        return extra
+            if not dialogue or question is None or "before_answer" in report:
+                ask("tie" if entries else "missing", question)
+            # Один ответ на весь запуск. Не расходуем пробы на повтор
+            # документов. Они войдут в итоговую сверку вместе с ответом.
+            answer = clarify_once(function, question, len(entries))
+            entries.append(answer)
+            review["examples"] = len(entries)
+            compare([answer])
+            if review["remaining"] == 2:
+                ask("tie", None)
+        return [entry["row"] for entry in entries]
 
     rejected = Rejections(functions, routes)
     try:
