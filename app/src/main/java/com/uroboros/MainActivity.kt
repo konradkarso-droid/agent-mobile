@@ -5662,7 +5662,12 @@ class MainActivity : AppCompatActivity() {
         val phrase = binding.editTextInput.text.toString()
         binding.buttonSend.isEnabled = (processObjects.forge.dialogue.active && phrase.isNotBlank()) ||
             documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
-            ProjectInquiry.inline(phrase) != null ||
+            ProjectInquiry.inline(phrase) != null || ChatTaskPlan.projectDiscussion(phrase) != null ||
+            LocalTools.request(phrase) != null ||
+            toolQuestion?.let { (row, ask) ->
+                row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount &&
+                    LocalTools.resolve(phrase, ask.options) != null
+            } == true ||
             processObjects.tasks.accepts(phrase) ||
             ownerSearch(phrase) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null)) ||
@@ -5975,6 +5980,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             var previousWeb = journal.screenTurns.value.filterIsInstance<ConversationJournal.Web>()
+            var previousLocal = journal.screenTurns.value.lastOrNull() as? ConversationJournal.DocumentReply
             var previousNotice = journal.screenTurns.value.lastOrNull { it is ConversationJournal.DeviceNotice }
             journal.screenTurns.collect { rows ->
                 val web = rows.filterIsInstance<ConversationJournal.Web>()
@@ -5982,7 +5988,13 @@ class MainActivity : AppCompatActivity() {
                 val notice = rows.lastOrNull { it is ConversationJournal.DeviceNotice }
                 // При принятии хода экран сам рисует ещё и набираемый ответ.
                 val newNotice = notice !== previousNotice && !turns.busy.value
-                if ((web != previousWeb || newNotice) && feedShowsConversation()) {
+                // Местное чтение может завершиться уже после отрисовки вопроса.
+                // Сравниваем саму строку, два одинаковых ответа бывают подряд.
+                val local = rows.lastOrNull() as? ConversationJournal.DocumentReply
+                val newLocal = local != null && local !== previousLocal && !turns.busy.value &&
+                    boardVisible && presenceLock.isUnlocked
+                previousLocal = local
+                if ((web != previousWeb || newNotice || newLocal) && feedShowsConversation()) {
                     autoScrollIfAtBottom()
                     binding.textResults.text = renderJournal()
                     renderTurnNavVisibility()
