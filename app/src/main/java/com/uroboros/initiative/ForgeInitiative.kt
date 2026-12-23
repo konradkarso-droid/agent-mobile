@@ -5,6 +5,9 @@ import com.uroboros.will.forge.FileRepair
 import com.uroboros.will.forge.ForgeRun
 import com.uroboros.will.forge.IntChain
 import com.uroboros.will.forge.IntExamples
+import com.uroboros.will.forge.ForgeRepair
+import com.uroboros.will.forge.StringExamples
+import com.uroboros.will.forge.TaskExamples
 
 /**
  * Инициатива на доске владельца после события в Кузнице. Отдельно от
@@ -35,6 +38,32 @@ internal object ForgeInitiative {
         ForgeRun.Stop.REPAIR_STOPPED -> "Не удалось подтвердить правку. Можно сузить задачу до одной функции и примера."
         ForgeRun.Stop.LIMIT -> "Попытки исчерпаны. Сначала стоит разобрать оставшуюся ошибку в последнем черновике."
         null -> "Работа прервана. Перед новым запуском нужно сверить задачу и исходник."
+    }
+
+    /** Вопрос выбирает встречный поиск. Здесь проверяем только возможность
+     * добавить ответ. Занятый вход, включая контроль, второго вопроса не даёт. */
+    fun clarification(report: ForgeRun.ForgeReport, task: String): String? {
+        val probe = report.repairProbe ?: return null
+        if (report.stop != ForgeRun.Stop.SAMPLES || report.refused.isNotEmpty() ||
+            !report.compiled || !report.draftTested || report.attempts != 1 ||
+            report.controlMatches != null || report.controlCount == 0 ||
+            (report.exampleMatches ?: return null) >= report.exampleCount) return null
+        val answer = if (probe.startsWith('«')) "«»" else "0"
+        return probe.takeIf { addAnswer(task, probe, answer) != null }
+    }
+
+    fun addAnswer(task: String, probe: String, answer: String): String? {
+        val spec = TaskExamples.parse(task) ?: return null
+        val next = spec.prompt.removeSuffix(".").trimEnd() + ", $probe → $answer" +
+            task.removePrefix(spec.prompt)
+        if (!ForgeRepair.validTask(next)) return null
+        val parsed = TaskExamples.parse(next) ?: return null
+        if (parsed.count != spec.count + 1 || spec.controlCount == 0) return null
+        val unchanged = when (spec) {
+            is IntExamples.Spec -> parsed is IntExamples.Spec && parsed.controls == spec.controls
+            is StringExamples.Spec -> parsed is StringExamples.Spec && parsed.controls == spec.controls
+        }
+        return next.takeIf { unchanged }
     }
 
     data class Result(val step: String, val passed: Boolean, val observation: String)

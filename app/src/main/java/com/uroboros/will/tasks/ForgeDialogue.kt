@@ -1,5 +1,9 @@
 package com.uroboros.will.tasks
 
+import com.uroboros.initiative.ForgeInitiative
+import com.uroboros.will.forge.ForgeAdmission
+import com.uroboros.will.forge.ForgeIntake
+import com.uroboros.will.forge.ForgeRun
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
@@ -28,19 +32,62 @@ import com.uroboros.will.forge.TaskExamples
 internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = { emptyList() }) {
     enum class ProjectTurn { NONE, START, DETAIL }
     data class Reply(val message: String, val task: String? = null, val selected: String? = null,
-                     val question: StagePlan.Question? = null, val project: ExpenseProject? = null)
+                     val question: StagePlan.Question? = null, val project: ExpenseProject? = null,
+                     val originalHash: String? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
-                             val question: StagePlan.Question? = null, val application: Boolean = false)
+                             val question: StagePlan.Question? = null, val application: Boolean = false,
+                             val stopped: Stopped? = null)
 
     private val purpose = Regex("""^(учет|учёт|учитывать|записывать|считать|вести|хранить|показывать|на телефоне|на android|на компьютере)\s+""")
     private var draft: Draft? = null
     val active get() = draft != null
 
-    fun clear() { draft = null }
+    // Связь живёт только на экране владельца. Текст реплики не задаёт файл.
+    class Watch(val selected: String) { internal val marker = Any() }
+    private var waiting: Any? = null
+    private class Stopped(val chatId: String, val probe: String, val hash: String, val message: String)
+
+    fun clear() { draft = null; waiting = null }
+    fun dropWatch() { waiting = null }
+
+    fun watchRepair(selected: String): Watch? {
+        if (active) return null
+        return Watch(selected).also { waiting = it.marker }
+    }
+
+    fun afterStop(watch: Watch, chatId: String, order: ForgeAdmission.Input, report: ForgeRun.ForgeReport) {
+        if (waiting !== watch.marker || active) return
+        dropWatch()
+        val task = order.task ?: return
+        if (!order.searchRepair || order.initialDraft != report.draft) return
+        val probe = ForgeInitiative.clarification(report, task) ?: return
+        val target = if (probe.startsWith('«')) "из $probe? Ответь в кавычках, сохрани пробелы."
+            else "для числа $probe?"
+        val message = "Ремонт остановлен. Подходят разные правила. Что должно получиться $target " +
+            "Перед ремонтом покажу обновлённую задачу. Можно ответить «отмена»."
+        draft = Draft(task, watch.selected, stopped = Stopped(chatId, probe,
+            ForgeIntake.checklistRef(order.initialDraft), message))
+    }
+
+    fun questionFor(chatId: String): String? = draft?.stopped?.takeIf { it.chatId == chatId }?.message
+
+    private fun answerAfterStop(previous: Draft, stopped: Stopped, phrase: String, folded: String): Reply? {
+        clear()
+        // В отличие от выбора цели одно слово обычного разговора не становится примером.
+        val answer = if (stopped.probe.startsWith('«')) {
+            if (!phrase.startsWith('«') && !phrase.startsWith('"') && folded != "пустая строка") return null
+            stringAnswer(phrase)
+        } else number(folded)
+        val next = ForgeInitiative.addAnswer(previous.goal, stopped.probe, answer ?: return null)
+            ?: return Reply("Не удалось добавить пример. Ремонт не запускал.")
+        return Reply("Добавил открытый пример. Сверю исходник перед подтверждением.",
+            next, previous.selected, originalHash = stopped.hash)
+    }
 
     /** Ссылку передаёт только системный выбор файла. Реплика не может её назначить. */
     fun askGoal(selected: String? = null, stagedFile: Boolean = false): Reply {
+        dropWatch()
         draft = Draft("", selected, stagedFile = stagedFile)
         if (stagedFile) return Reply("Как должны работать части файла? Повтори исходную задачу или дай примеры. Проверю каждую часть отдельно и покажу правки для копии.")
         return Reply(if (selected == null) "Что должна делать функция? Опиши своими словами."
@@ -242,8 +289,10 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
 
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */
     fun receive(text: String, build: Boolean, projectTurn: ProjectTurn = ProjectTurn.NONE): Reply? {
+        dropWatch()
         val phrase = text.trim()
         val previous = draft
+        if (build && previous?.stopped != null) clear()
         if (build && projectTurn == ProjectTurn.START) return project(phrase)
         if (build) {
             if (previous?.application == true) clear()
@@ -268,6 +317,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         }
         // Слова в кавычках принадлежат примеру, даже если внутри «отмена».
         if (phrase.startsWith('«') || phrase.startsWith('"')) {
+            previous.stopped?.let { return answerAfterStop(previous, it, phrase, folded) }
             previous.question?.let { return answerStage(previous, it, phrase, folded) }
             previous.inquiry?.let { return answerInquiry(previous, it, phrase, folded) }
         }
@@ -276,7 +326,12 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         if (words.any { it in setOf("отмена", "отмени", "передумал", "передумала", "стоп", "отбой") } ||
             ("не" in words && forms.any { it in setOf("надо", "нужно", "нужна", "хочу", "стоит", "будем") })) {
             clear()
+            if (previous.stopped != null) return Reply("Оставил задачу. Повторный ремонт не запускал.")
             return Reply("Оставил задачу. Сборку не запускал.")
+        }
+        previous.stopped?.let {
+            if (folded == "нет") { clear(); return Reply("Оставил задачу. Повторный ремонт не запускал.") }
+            return answerAfterStop(previous, it, phrase, folded)
         }
         previous.question?.let { return answerStage(previous, it, phrase, folded) }
         if (folded in setOf("да", "нет", "ага", "ладно")) return if (folded == "нет") askGoal(previous.selected, previous.stagedFile)

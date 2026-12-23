@@ -196,6 +196,125 @@ class FileRepairTest {
     private val request = "$byExample\nПримеры: $pairs\nКонтроль: -7 → 0"
     private val source = prefix + head + "x * 2 + 3" + suffix
 
+    private val unclear = "$byExample\nПримеры: 1 → 5, 3 → 9\nКонтроль: -7 → 0"
+    private val identity = prefix + head + "x" + suffix
+
+    @Test fun stoppedRepairAsksOnceInTheSameChatAndRequiresNewApproval() = runBlocking {
+        val safety = object : SafetyZoneSource { override val zone = MutableStateFlow(SafetyZone.COMFORT) }
+        val compiled = mutableListOf<String>()
+        val wiring = ForgeWiring({ compiled.add(it); ok }, { _, _ -> error("модель") })
+        val forge = ForgeTask(this, safety, { true }, assets::getValue) { input, cool, observe ->
+            wiring.runArchived(folder.root, input, cool, observe)
+        }
+        val chat = forge.dialogue
+        val uri = "content://chosen"
+        val watch = requireNotNull(chat.watchRepair(uri))
+        assertTrue(forge.start(forge.prepare(id, identity, unclear), identity, unclear, watch))
+        val stop = withTimeout(5000) { forge.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        val chatId = requireNotNull(stop.chatId)
+        val question = requireNotNull(chat.questionFor(chatId))
+        assertTrue("-10" in question)
+        for (secret in listOf("-7", "→", "Личное", "positive", uri)) assertFalse(secret in question)
+        assertNull(chat.questionFor("another"))
+        assertNull(stop.report?.controlMatches)
+        assertEquals(listOf(identity), compiled)
+        val answer = requireNotNull(chat.receive("получится 0", false))
+        assertEquals(request, answer.task)
+        assertEquals(uri, answer.selected)
+        assertFalse(chat.active)
+        assertNull(chat.receive("0", false))
+        assertNull(chat.questionFor(chatId))
+        val hash = requireNotNull(answer.originalHash)
+        assertThrows(IllegalArgumentException::class.java) {
+            forge.prepare(id, identity + " ", answer.task, originalHash = hash)
+        }
+        for (incomplete in listOf(unclear, request.replace("-10 → 0", "-10 → 42"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                forge.prepare(id, identity, incomplete, originalHash = hash)
+            }
+        }
+        val next = forge.prepare(id, identity, answer.task, originalHash = hash)
+        assertEquals(1, compiled.size)
+        assertFalse(forge.start(next, identity + " ", answer.task))
+        assertTrue(forge.start(next, identity, answer.task))
+        val done = withTimeout(5000) { forge.observation.first { it.phase != ForgeTask.Phase.RUNNING } }
+        assertEquals(ForgeTask.Phase.FINISHED, done.phase)
+        assertEquals(3, done.report?.exampleMatches)
+        assertEquals(1, done.report?.controlMatches)
+        assertEquals(3, compiled.size)
+        val entry = ForgeArchive.history(folder.root).single { it.canExport() }
+        assertTrue("coerceIn" in zip(entry).getValue("final.kt"))
+        assertFalse(zip(entry).values.any { "-7 →" in it })
+    }
+
+    @Test fun stoppedRepairDoesNotUseControlOrRepeatAfterCancellation() = runBlocking {
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        val input = read(identity, unclear)
+        val report = wiring.runArchived(folder.root, input, { true }) {}
+        assertEquals("-10", report.repairProbe)
+        val chat = ForgeDialogue()
+        val uri = "content://chosen"
+        fun ask(order: ForgeAdmission.Input = input, result: ForgeRun.ForgeReport = report) {
+            chat.afterStop(requireNotNull(chat.watchRepair(uri)), "run", order, result)
+        }
+        val safety = object : SafetyZoneSource { override val zone = MutableStateFlow(SafetyZone.COMFORT) }
+        val guarded = ForgeTask(this, safety, { false }, assets::getValue) { _, _, _ -> report }
+        assertTrue(guarded.start(input, identity, unclear, requireNotNull(guarded.dialogue.watchRepair(uri))))
+        val stop = withTimeout(5000) { guarded.observation.first { it.phase == ForgeTask.Phase.STOPPED } }
+        assertEquals("-10", stop.report?.repairProbe)
+        assertFalse(guarded.dialogue.active)
+        for (held in listOf(0, -17)) {
+            val overlap = read(identity, unclear.replace("-7 → 0", "-10 → $held"))
+            ask(overlap, wiring.runArchived(folder.root, overlap, { true }) {})
+            assertFalse(chat.active)
+        }
+        for (denied in listOf(report.copy(controlMatches = 0), report.copy(attempts = 2),
+            report.copy(stop = ForgeRun.Stop.COOLING), report.copy(compiled = false),
+            report.copy(repairProbe = null), report.copy(draft = identity + " "))) {
+            ask(result = denied)
+            assertFalse(chat.active)
+        }
+        val stale = requireNotNull(chat.watchRepair(uri))
+        chat.clear()
+        chat.afterStop(stale, "run", input, report)
+        assertFalse(chat.active)
+        val interrupted = requireNotNull(chat.watchRepair(uri))
+        chat.dropWatch()
+        chat.afterStop(interrupted, "run", input, report)
+        assertFalse(chat.active)
+        val once = requireNotNull(chat.watchRepair(uri))
+        chat.afterStop(once, "run", input, report)
+        assertNull(chat.receive("отмена", false)?.task)
+        chat.afterStop(once, "run", input, report)
+        assertFalse(chat.active)
+        ask()
+        assertNull(chat.receive("Как дела?", false))
+        assertFalse(chat.active)
+        ask()
+        assertNull(chat.receive("да", false))
+        assertFalse(chat.active)
+    }
+
+    @Test fun stoppedTextRepairPreservesSpacesAndDoesNotInterpretOrdinaryConversation() = runBlocking {
+        val code = "fun fold(raw: String): String = raw.trim()"
+        val goal = "Подбери правило по примерам\nПримеры: « ЁЖ » → «еж», «ДОМ» → «дом»\nКонтроль: « ЛЁН и мёд » → «лен_и_мед»"
+        val input = read(code, goal)
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        val report = wiring.runArchived(folder.root, input, { true }) {}
+        val chat = ForgeDialogue()
+        fun ask() = chat.afterStop(requireNotNull(chat.watchRepair("content://chosen")), "text", input, report)
+        ask()
+        assertTrue("Ёж и ёж" in requireNotNull(chat.questionFor("text")))
+        assertNull(chat.receive("привет", false))
+        assertFalse(chat.active)
+        ask()
+        val reply = requireNotNull(chat.receive("«еж_и_еж»", false))
+        val spec = TaskExamples.parse(requireNotNull(reply.task)) as StringExamples.Spec
+        assertEquals(3, spec.count)
+        assertEquals("еж_и_еж", spec.examples.last().expected)
+        assertEquals(" ЛЁН и мёд ", spec.controls.single().input)
+    }
+
     @Test fun meetingKeepsTheSelectedFileThroughQuestionsAndReplaysBeforeExport() = runBlocking {
         val chat = ForgeDialogue()
         chat.askGoal("content://chosen")

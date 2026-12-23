@@ -49,6 +49,8 @@ object ForgeRun {
         /** Прогноз и его сверка не являются проверками самой программы. */
         val mirror: String? = null,
         val pace: String? = null,
+        /** Только вход, отличающий варианты на открытых примерах. */
+        internal val repairProbe: String? = null,
     )
 
     internal data class Prepared(
@@ -318,6 +320,8 @@ object ForgeRun {
                     val priority = if (first == null) "" else " · ошибка исходника на примере №${first + 1}"
                     report = report.copy(samples = report.samples + result.evidence() +
                         "Сравнений после встречи ${result.comparisons}$priority")
+                    if (failure != null && result.decision == ForgeCore.Decision.AMBIGUOUS)
+                        report = report.copy(repairProbe = result.question)
                     val program = result.program ?: return finish(Stop.SAMPLES, when (result.decision) {
                         ForgeCore.Decision.BUDGET -> "Достигнут предел поиска на телефоне"
                         ForgeCore.Decision.EXHAUSTED -> "Ни одно из доступных правил не подошло"
