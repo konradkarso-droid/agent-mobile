@@ -22,7 +22,6 @@ import com.uroboros.initiative.FirstOfSources
 import com.uroboros.initiative.GapSource
 import com.uroboros.initiative.SelfGapSource
 import com.uroboros.initiative.TellSource
-import com.uroboros.initiative.HomeSource
 import com.uroboros.initiative.NightSource
 import com.uroboros.initiative.InitiativeDecision
 import com.uroboros.initiative.InitiativeSource
@@ -265,8 +264,7 @@ class AgentService : Service() {
     private var judgedReport: String? = null
 
     /**
-     * Поводы заговорить первым, по порядку: рассказ о доме (safety.HomeEvents —
-     * безопасность устройства первой, ARCHITECTURE.md §0), выбрать себе имя (пробел о себе —
+     * Поводы заговорить первым, по порядку: выбрать себе имя (пробел о себе —
      * не чаще раза за разговор), затем рассказ накопившегося вывода сна, затем
      * рассказ несказанных ночей (memory.dream.DreamTopic), затем любопытство о
      * сне, затем разрыв — «что нового с прошлого раза» (сон конкретнее,
@@ -279,7 +277,6 @@ class AgentService : Service() {
         val turns = ProcessObjects.get(applicationContext).turns
         FirstOfSources(
             listOf(
-                HomeSource(applicationContext),
                 SelfGapSource(turns, SelfGapReader(applicationContext, turns.store)),
                 TellSource(applicationContext),
                 NightSource(applicationContext, turns),
@@ -491,34 +488,30 @@ class AgentService : Service() {
             return first.checked()
         }
         val objects = ProcessObjects.get(applicationContext)
-        // Готовому сообщению телефона не нужны ни загрузка модели, ни её контекст.
-        val local = first.offer is InitiativeSource.Offer.Notice
-        if (!local) {
-            val modelUri = ModelPrefs.lastModelUri(applicationContext) ?: return Checked(InitiativeTally.Outcome.NO_MODEL)
-            val engine = objects.llmEngine
+        val modelUri = ModelPrefs.lastModelUri(applicationContext) ?: return Checked(InitiativeTally.Outcome.NO_MODEL)
+        val engine = objects.llmEngine
 
-            if (!engine.isLoaded) {
-                if (modelUri == initiativeFailedUri) {
-                    showInitiative("модель не загрузилась — снова попробую после выбора модели или комы", first.times)
-                    return Checked(InitiativeTally.Outcome.LOAD_FAILED)
-                }
-                _initiativeLine.value = "Первым: загружаю модель, чтобы написать"
-                val uri = Uri.parse(modelUri)
-                if (!engine.loadModelFromUri(uri)) {
-                    initiativeFailedUri = modelUri
-                    showInitiative("модель не загрузилась", first.times)
-                    return Checked(InitiativeTally.Outcome.LOAD_FAILED)
-                }
+        if (!engine.isLoaded) {
+            if (modelUri == initiativeFailedUri) {
+                showInitiative("модель не загрузилась — снова попробую после выбора модели или комы", first.times)
+                return Checked(InitiativeTally.Outcome.LOAD_FAILED)
             }
+            _initiativeLine.value = "Первым: загружаю модель, чтобы написать"
+            val uri = Uri.parse(modelUri)
+            if (!engine.loadModelFromUri(uri)) {
+                initiativeFailedUri = modelUri
+                showInitiative("модель не загрузилась", first.times)
+                return Checked(InitiativeTally.Outcome.LOAD_FAILED)
+            }
+        }
 
-            // Лента поднимается следом за моделью: без загруженной модели
-            // сохранённую ленту не с чем сверить (отпечаток загрузки).
-            if (objects.turns.journal.isEmpty) {
-                val resumed = objects.turns.resumeSaved()
-                if (resumed is ConversationTurns.Resume.Refused) {
-                    showInitiative("разговор с диска не поднят: ${resumed.reason}", first.times)
-                    return Checked(InitiativeTally.Outcome.TURN_FAILED)
-                }
+        // Лента поднимается следом за моделью: без загруженной модели
+        // сохранённую ленту не с чем сверить (отпечаток загрузки).
+        if (objects.turns.journal.isEmpty) {
+            val resumed = objects.turns.resumeSaved()
+            if (resumed is ConversationTurns.Resume.Refused) {
+                showInitiative("разговор с диска не поднят: ${resumed.reason}", first.times)
+                return Checked(InitiativeTally.Outcome.TURN_FAILED)
             }
         }
 
@@ -527,17 +520,6 @@ class AgentService : Service() {
             showInitiative(it.words, second.times)
             return second.checked()
         }
-        val notice = second.offer as? InitiativeSource.Offer.Notice
-        if (notice != null) {
-            val text = notice.publish(objects.turns.journal::showDeviceNotice) ?: return second.checked()
-            val at = System.currentTimeMillis()
-            conversationTimes.noteInitiative(at, notice.what)
-            deliveryNote = deliver(text, ActionProvenance.CODE)?.let { at to it }
-            showInitiative(null, runCatching { conversationTimes.read() }.getOrNull())
-            return Checked(InitiativeTally.Outcome.WROTE)
-        }
-        // Экран мог забрать событие между проверками. Другому источнику нужна полная подготовка.
-        if (local) return second.checked()
         val say = second.offer as? InitiativeSource.Offer.Say ?: return second.checked()
         return Checked(if (speak(say, objects)) InitiativeTally.Outcome.WROTE else InitiativeTally.Outcome.TURN_FAILED)
     }

@@ -3,8 +3,7 @@ package com.uroboros.safety
 import java.util.Locale
 
 /**
- * «Дом»: что агент пережил без владельца на своём железе и о чём потом может
- * рассказать, — выход из нормы (нагрев, утомление, критическая зона) и обрыв
+ * «Дом» хранит выход из нормы (нагрев, утомление, критическая зона) и обрыв
  * работы модели сторожем. Здесь правило записи, хранение строкой и строка
  * прибора; ни Android, ни файлов — затем и вынесено, чтобы закрепить тестами.
  * Хранит [HomeEventStore], пишут ProcessObjects (зона) и llm.LlmEngine (обрыв).
@@ -12,7 +11,7 @@ import java.util.Locale
  * ПОЧЕМУ ЗАПИСЬ. Зона и счётчики сторожа живут в памяти процесса: после комы,
  * перезапуска или просто через час о перегреве не остаётся следа, и
  * рассказать о нём агент не может — модель свой нагрев не помнит и выдумала
- * бы его. Запись — это факт для будущего рассказа: что, когда, какое число и
+ * бы его. В приборе остаётся факт: что, когда, какое число и
  * что сделал код.
  *
  * ВЫХОД ИЗ НОРМЫ — ЭПИЗОД, А НЕ КАЖДОЕ ПОКАЗАНИЕ. Зона может прыгать у границы
@@ -24,18 +23,8 @@ import java.util.Locale
  * устройства выше работы, ARCHITECTURE.md §0), а не состояние: один обрыв —
  * одна запись.
  *
- * РАССКАЗ ([tell]). То, что агент пережил без владельца, — несказанное
- * (обратная сторона любопытства, memory.dream.CuriosityPressure,
- * «НЕСКАЗАННОЕ»), и у дома оно рассказывается сразу, без накопления: о
- * перегреве, о котором владелец не узнал, нельзя промолчать — он повторится
- * вслепую, а ущерб железу не вернуть. Среди рассказов хода дом первый
- * (безопасность устройства выше всего, ARCHITECTURE.md §0). Факт собирает код:
- * модель свой нагрев не помнит. В приборе по выбору владельца: нагрев, утомление и
- * долгая работа без перерыва — «устал»; опасная зона и обрыв по ней —
- * «пришлось остановиться». Рассказывается худшее несказанное и, если это эпизод зоны,
- * последний подробный обрыв. Остальные — числом. Отдельная строка экрана закрывает только снимок. Идущий эпизод
- * не рассказывается: нынешние показания — дело строки «о себе сейчас»
- * (SelfState), а не рассказа о прошлом.
+ * Сводки доступны в приборе «Дом». Запись события не даёт повода
+ * начать разговор или занять место вопроса в следующем ответе.
  *
  * ЧЕГО НЕ УМЕЕТ:
  *  - событий до появления записи не знает;
@@ -169,53 +158,6 @@ object HomeEvents {
         }.getOrNull()
     }
 
-    // ---- Рассказ ----
-
-    /** Когда событие кончилось: эпизод — концом, обрыв — моментом. */
-    private fun doneAt(e: Event): Long = e.endedAt ?: e.at
-
-    /** Несказанные события: кончились позже [toldUpTo]; идущий эпизод — нет. */
-    fun untold(events: List<Event>, toldUpTo: Long?): List<Event> =
-        events.filter { !it.open && (toldUpTo == null || doneAt(it) > toldUpTo) }
-
-    /** Тяжесть для выбора худшего: остановка тяжелее усталости. */
-    private fun severity(e: Event): Int = when {
-        e.kind == Kind.CUT && e.cutByHeat -> 4
-        e.kind == Kind.ZONE && e.zone == SafetyZone.CRITICAL -> 4
-        e.kind == Kind.CUT -> 2
-        e.zone == SafetyZone.FATIGUE -> 2
-        else -> 1
-    }
-
-    /** Остановка ли это («пришлось остановиться»), а не усталость. */
-    private fun stopped(e: Event): Boolean = severity(e) >= 4
-
-    /** Готовая строка экрана. Отметка относится только к законченным событиям снимка. */
-    data class Tell(val line: String, val what: String, val since: Long?, val through: Long) {
-        /** Под замком хранилища. Другой путь мог уже показать этот снимок. */
-        fun publishIfCurrent(told: Long?, show: (String) -> Unit, mark: (Long) -> Unit): Boolean {
-            if (told != since) return false
-            show(line)
-            mark(through)
-            return true
-        }
-    }
-
-    /** Время берётся с экрана. Выбор событий описан в шапке. */
-    fun tell(events: List<Event>, toldUpTo: Long?, time: (Long) -> String): Tell? {
-        val untold = untold(events, toldUpTo)
-        val worst = untold.maxWithOrNull(compareBy<Event> { severity(it) }.thenBy { doneAt(it) }) ?: return null
-        // Закрытие эпизода жара бывает позже остановки модели. Если показать
-        // только эпизод, сведения об остановке тоже окажутся уже прочитанными.
-        val cut = if (worst.kind == Kind.ZONE) untold
-            .filter { it.kind == Kind.CUT && it.cut != null }.maxByOrNull { it.at } else null
-        val extra = cut?.let { " " + fact(it, time) }.orEmpty()
-        val remaining = untold.size - if (cut == null) 1 else 2
-        val more = if (remaining > 0) " Других событий за это время — $remaining." else ""
-        val what = if (stopped(worst)) "пришлось остановиться" else "устал"
-        return Tell("Телефон · ${fact(worst, time)}$extra$more", what, toldUpTo, untold.maxOf(::doneAt))
-    }
-
     private fun details(e: Event): String = buildString {
         val cut = e.cut ?: return@buildString
         cut.work?.let { append(" · ").append(it.label) }
@@ -228,50 +170,12 @@ object HomeEvents {
         cut.temperature?.let { append(" · батарея ").append(String.format(Locale.US, "%.1f", it)).append(" °C") }
     }
 
-    private fun fact(e: Event, time: (Long) -> String): String {
-        if (e.kind == Kind.CUT) {
-            val reason = if (e.cutByHeat) "из-за перехода в опасную зону" else "по лимиту непрерывной работы"
-            return "${time(e.at)}${details(e)}. Сторож остановил расчёт модели $reason."
-        }
-        val state = when (e.zone) {
-            SafetyZone.CRITICAL -> "опасная зона, пришлось остановиться"
-            SafetyZone.FATIGUE -> "утомление, сторож замедлял выдачу"
-            else -> "нагрев"
-        }
-        val temp = e.maxTemp?.let { " Температура батареи доходила до ${String.format(Locale.US, "%.1f", it)}°C." } ?: ""
-        val charge = e.minPercent?.let { " Минимальный заряд — $it%." } ?: ""
-        return "С ${time(e.at)} по ${time(doneAt(e))} — $state.$temp$charge"
-    }
-
-    // ---- Прибор ----
-
-    /**
-     * Строка «Дом:». Печатается всегда: молчащая запись неотличима от
-     * сломанной. Последнее событие словами и сколько событий за сутки.
-     *
-     * @param label зона по-русски — с экрана, вторая копия названий разошлась бы.
-     * @param time время по-человечески — с экрана.
-     */
-    fun meter(
-        events: List<Event>,
-        now: Long,
-        label: (SafetyZone) -> String,
-        time: (Long) -> String,
-        toldUpTo: Long? = null,
-    ): String {
-        val last = events.lastOrNull() ?: return "Дом: за пределами нормы не был (с тех пор, как ведётся запись)"
-        val day = events.count { now - it.at < DAY_MS }
-        val untold = untold(events, toldUpTo).size
-        return "Дом: последнее — ${describe(last, label, time)} · за сутки событий $day · " +
-            (if (untold == 0) "несказанного нет" else "не рассказано $untold")
-    }
-
-    /** Событие словами — для прибора и, позже, для рассказа. */
     fun describe(e: Event, label: (SafetyZone) -> String, time: (Long) -> String): String = when (e.kind) {
         Kind.CUT -> "сторож оборвал работу модели — " +
             (if (e.cutByHeat) "опасная зона" else "потолок непрерывной работы") + ", ${time(e.at)}${details(e)}"
         Kind.ZONE -> buildString {
             append(e.zone?.let(label) ?: "?")
+            if (e.zone == SafetyZone.FATIGUE) append(", сторож замедлял выдачу")
             e.maxTemp?.let { append(", до ").append(String.format(Locale.US, "%.1f", it)).append("°C") }
             e.minPercent?.let { append(", заряд до ").append(it).append("%") }
             append(", ").append(time(e.at)).append(" – ")

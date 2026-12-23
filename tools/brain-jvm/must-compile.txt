@@ -68,6 +68,7 @@ initiative/DreamStudy.kt
 initiative/FirstOfSources.kt
 initiative/ForgeInitiative.kt
 initiative/GapCuriosity.kt
+initiative/HomeSource.kt
 initiative/InitiativeDecision.kt
 initiative/InitiativeHolder.kt
 initiative/InitiativeSource.kt

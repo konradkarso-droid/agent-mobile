@@ -258,7 +258,7 @@ object ProcessObjects {
             EmergencyStop.active.collect { if (it) forge.stop() }
         }
         // «Дом» (safety.HomeEvents): выход из нормы и обрыв сторожем пишутся на
-        // диск, чтобы пережить кому, — о них агент потом расскажет фактом.
+        // диск, чтобы после перезапуска их можно было посмотреть в приборе.
         val home = HomeEventStore(app)
         processScope.launch {
             combine(watchdog.zone, watchdog.power) { zone, power -> zone to power }

@@ -2,7 +2,6 @@
 # Список строится командой --refresh и должен только сокращаться.
 audio/WhisperAsr.kt  # unresolved reference: whisper_lib
 initiative/GapSource.kt  # unresolved reference: ConversationTimes
-initiative/HomeSource.kt  # unresolved reference: HomeEventStore
 initiative/NightSource.kt  # overload resolution ambiguity: см. вывод компилятора
 initiative/SelfGapSource.kt  # unresolved reference: ConversationTurns
 memory/dream/ConclusionStep.kt  # unresolved reference: LlmEngine

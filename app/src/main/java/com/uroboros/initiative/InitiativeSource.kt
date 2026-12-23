@@ -5,7 +5,7 @@ package com.uroboros.initiative
  * прибор — общие (см. [InitiativeDecision] и AgentService); источник решает
  * только, есть ли что сказать и что именно.
  *
- * Источники — рассказ о доме ([HomeSource]), выбор имени ([SelfGapSource]), рассказ вывода сна
+ * Источники — выбор имени ([SelfGapSource]), рассказ вывода сна
  * ([TellSource]), рассказ ночи ([NightSource]), любопытство о сне
  * ([CuriositySource]) и разрыв «что нового» ([GapSource]); порядок задаёт
  * [FirstOfSources] (список — в AgentService). Новый источник — ещё
@@ -20,12 +20,6 @@ interface InitiativeSource {
     sealed class Offer {
         /** Нечего сказать; [reason] — почему, словами для прибора. */
         data class Silent(val reason: String) : Offer()
-
-        /** Локальное сообщение без генерации. Возвращает добавленный текст или null для устаревшего снимка. */
-        class Notice(
-            val what: String,
-            val publish: ((String) -> Unit) -> String?,
-        ) : Offer()
 
         /**
          * Есть что сказать.
