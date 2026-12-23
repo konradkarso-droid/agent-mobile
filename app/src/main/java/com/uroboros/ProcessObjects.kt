@@ -38,6 +38,8 @@ import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.safety.HomeEventStore
 import com.uroboros.safety.HomeEvents.Work
 import com.uroboros.search.SearchPlatform
+import com.uroboros.search.CodeReading
+import com.uroboros.search.readCodeOnce
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -146,9 +148,12 @@ object ProcessObjects {
             }
         }
         val infer = inference(writer)
+        suspend fun textChecker() = withContext(Dispatchers.IO) {
+            WordDamageHolder.load { app.assets.open(WordDamageHolder.ASSET) }
+            WordDamageHolder.damage
+        }
         fun prose(inferText: suspend (String, String) -> String?): suspend (String, String) -> String? = { instruction, material ->
-            withContext(Dispatchers.IO) { WordDamageHolder.load { app.assets.open(WordDamageHolder.ASSET) } }
-            WordDamageHolder.damage?.let { detector ->
+            textChecker()?.let { detector ->
                 inferText(instruction, material)?.let { answer ->
                     detector.checkedProse(
                         answer, "$instruction\n$material\n${llmEngine.wallText.orEmpty()}",
@@ -162,6 +167,20 @@ object ProcessObjects {
             // «Накладка: модель не загружена»; здесь она ляжет в строку чтения ссылки.
             modelHalted = { if (!llmEngine.isLoaded) "модель не загружена" else null },
             infer = prose(inference(searchWriter)),
+            readCode = code@{ instruction, material, allowed ->
+                val detector = textChecker() ?: return@code CodeReading.Stop.DICTIONARY
+                turns.aside("чтение кода") {
+                    readCodeOnce(watchdog.zone.value, allowed, { llmEngine.isLoaded },
+                        generate = { searchWriter.answer(instruction, material) },
+                        verify = { answer ->
+                            detector.checkedProse(
+                                answer, "$instruction\n$material\n${llmEngine.wallText.orEmpty()}",
+                                english = instruction.startsWith(com.uroboros.llm.ReplyLanguage.ENGLISH),
+                            )
+                        },
+                    )
+                }
+            },
         )
         val tasks = ChatTasks.forProcess(app, processScope, watchdog, search, { llmEngine.isLoaded }, infer, prose(infer),
             modelId = { if (llmEngine.isLoaded) llmEngine.loadFingerprint else "no-model" }) { material ->

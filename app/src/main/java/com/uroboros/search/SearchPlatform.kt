@@ -43,6 +43,7 @@ internal class SearchPlatform(
     /** Почему модель сейчас не может отвечать (null — может); причина ляжет в строку «Ответ модели недоступен — …». */
     private val modelHalted: () -> String? = { null },
     infer: suspend (String, String) -> String?,
+    private val readCode: suspend (String, String, () -> Boolean) -> CodeReading,
 ) {
     private val preferences = app.getSharedPreferences("web_search", Context.MODE_PRIVATE)
     fun repositoryFile(scope: String, text: String): String? {
@@ -316,17 +317,18 @@ internal class SearchPlatform(
 
         val excerpts = result.excerpts
         val query = question.ifBlank { "Объясни, что видно из этих файлов репозитория." }
-        var finished = false
-        val answer = withTimeoutOrNull(READ_LIMIT_MS) {
-            reader.answerCode(query, excerpts).also { finished = true }
-        }
+        val reading = withTimeoutOrNull(READ_LIMIT_MS) {
+            reader.answerCode(query, excerpts) { instruction, material -> readCode(instruction, material, allowed) }
+        } ?: CodeReading.Stop.TIMEOUT
         if (!allowed()) return SearchReply("Чтение репозитория остановлено.")
-        val first = excerpts.first()
-        val body = answer ?: buildString {
-            val reason = if (finished) modelHalted() else "чтение не уложилось в срок"
-            appendLine(reason?.let { "Ответ модели недоступен — $it." } ?: "Ответ модели недоступен.")
-            appendLine(first.path)
-            append(first.snippet.numbered().lineSequence().take(9).joinToString("\n").take(750))
+        val body = when (reading) {
+            is CodeReading.Answer -> reading.text
+            is CodeReading.Stop -> buildString {
+                val first = excerpts.first()
+                appendLine("Ответ модели недоступен — ${reading.reason}.")
+                appendLine(first.path)
+                append(first.snippet.numbered().lineSequence().take(9).joinToString("\n").take(750))
+            }
         }
         val references = excerpts.mapIndexed { i, excerpt -> "[${i + 1}] ${excerpt.url}" }.joinToString("\n")
         val text = result.status() + "\n\n" + body + "\n\n" + references
