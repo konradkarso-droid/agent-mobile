@@ -38,6 +38,7 @@ import com.uroboros.llm.ChatDatabase
 import com.uroboros.llm.ChatLine
 import com.uroboros.llm.EvalCores
 import com.uroboros.llm.ConversationJournal
+import com.uroboros.llm.ReplyBudget
 import com.uroboros.llm.EchoCheck
 import com.uroboros.llm.ForeignSelf
 import com.uroboros.llm.GenerationEnd
@@ -175,7 +176,8 @@ object ChatLink {
      * группы для хвоста нити); сколько читаемых строк — для окна модели (их
      * должно хватать на окно ChatFeed.BUDGET_CHARS и при коротких репликах).
      */
-    const val ANSWER_TOKENS = 300
+    const val ANSWER_TOKENS = ReplyBudget.TELEGRAM
+    private val replyMeter = ReplyBudget.Meter(ANSWER_TOKENS)
     private const val RIBBON_READ = 300
     private const val WINDOW_READ = 400
 
@@ -1264,7 +1266,13 @@ object ChatLink {
         )
         meterFirst()
         val tookMs = System.currentTimeMillis() - startedAt
-        val said = ChatTurnMeter.ladderNote(ran, sentFirst && ran.rejectedFirstCanBeSent)
+        // Только в местную диагностику Врат. В текст для отправки не входит.
+        val sample = ReplyBudget.sample(ANSWER_TOKENS, ran.metrics?.tokensEvaluated,
+            ran.metrics?.tokensPredicted, ran.firstTokenAtMs, tookMs,
+            com.uroboros.safety.DeviceSafetyWatchdog.HARD_TIMEOUT_MS, ran.generationEnd,
+            ran.glanced || ran.intercept != null)
+        val said = ChatTurnMeter.ladderNote(ran, sentFirst && ran.rejectedFirstCanBeSent) +
+            "\n" + replyMeter.record(engine.loadFingerprint, sample)
         ran.haltedBy?.let { return Generated(null, "лестница остановлена — $it", tookMs, said) }
         ran.failure?.let { return Generated(null, "движок: ${it.message ?: it.javaClass.simpleName}", tookMs, said) }
         // Первая попытка оборвана (сторож, сбой) — ответа нет: оборванный текст

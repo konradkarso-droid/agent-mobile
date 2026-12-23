@@ -880,3 +880,62 @@ class ConversationJournalHiddenTest {
         assertEquals("тема", journal.recentWebQuery)
     }
 }
+
+class ReplyBudgetTest {
+    private fun sample(prompt: Int? = 7000, count: Int? = 101, start: Long? = 1000, elapsed: Long = 11000,
+                       limit: Int = ReplyBudget.SCREEN, end: GenerationEnd = GenerationEnd.COMPLETED,
+                       retry: Boolean = false) =
+        ReplyBudget.sample(limit, prompt, count, start, elapsed, 300000L, end, retry)
+
+    @Test fun channelAndContextCapsStayIndependent() {
+        assertEquals(512, sample().reserve)
+        assertEquals(300, sample(limit = ReplyBudget.TELEGRAM).reserve)
+        assertEquals(291, sample(prompt = 7900).reserve)
+        assertEquals(0, sample(prompt = 8191, count = 1).available)
+        assertTrue(sample(count = 512).ceiling)
+        assertFalse(sample(count = 513).ceiling)
+    }
+
+    @Test fun slowPrefillLeavesLessTimeForTheSameOutput() {
+        assertEquals(101, sample(start = 290000, elapsed = 300000).reserve)
+        assertEquals(0, sample(start = 300000, elapsed = 300100).reserve)
+        assertEquals(201, sample(start = 280000, elapsed = 290000).reserve)
+        assertEquals(1, sample(start = 299999, elapsed = Long.MAX_VALUE).reserve)
+    }
+
+    @Test fun unknownAndAbnormalRunsDoNotTrainSpeed() {
+        for (invalid in listOf(sample(prompt = null), sample(prompt = 0), sample(prompt = 8192),
+            sample(prompt = 8190, count = 4), sample(count = null), sample(count = 513), sample(count = 1),
+            sample(start = null), sample(start = 0, elapsed = 0), sample(elapsed = -1),
+            sample(end = GenerationEnd.WATCHDOG_TIMEOUT), sample(end = GenerationEnd.ENGINE_ERROR),
+            sample(retry = true))) assertEquals(null, invalid.reserve)
+    }
+
+    @Test fun boundedCountersResetAtModelBoundary() {
+        val meter = ReplyBudget.Meter(ReplyBudget.SCREEN)
+        meter.record("one", sample(count = 512))
+        repeat(30) { meter.record("one", sample()) }
+        val full = meter.record("one", sample(end = GenerationEnd.WATCHDOG_TIMEOUT))
+        assertTrue(full.contains("Ходов 32"))
+        assertTrue(full.contains("у предела 1"))
+        assertTrue(full.contains("сторож 1"))
+        val next = meter.record("one", sample(retry = true))
+        assertTrue(next.contains("у предела 0"))
+        assertTrue(next.contains("без расчёта 2"))
+        for (fingerprint in listOf("two", null, null)) {
+            val report = meter.record(fingerprint, sample())
+            assertTrue(report.contains("Ходов 1 "))
+            assertFalse(report.contains("two"))
+        }
+    }
+
+    @Test fun measurementDoesNotChangeTheLiveJournal() {
+        val journal = ConversationJournal()
+        journal.notePromptTokens(7000)
+        val meter = ReplyBudget.Meter(ReplyBudget.SCREEN)
+        meter.record("one", sample(start = 290000, elapsed = 300000))
+        assertEquals(480, journal.roomLeft(ReplyBudget.CONTEXT, ReplyBudget.SCREEN))
+        assertEquals(1020, journal.maxContentChars(ReplyBudget.CONTEXT, ReplyBudget.SCREEN))
+        assertEquals(7000, journal.lastPromptTokens)
+    }
+}

@@ -106,7 +106,7 @@ import org.json.JSONObject
  * своей папке. Первый запуск после правки платит полную цену обсчёта
  * стены заново — мерить надо на втором и третьем.
  */
-const val CONTEXT_SIZE = 8192
+const val CONTEXT_SIZE = ReplyBudget.CONTEXT
 
 /**
  * Чем кончился прогон генерации.
