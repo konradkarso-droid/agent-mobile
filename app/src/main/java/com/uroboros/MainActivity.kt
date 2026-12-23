@@ -52,6 +52,8 @@ import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
 import com.uroboros.llm.ResidentMemory
 import com.uroboros.llm.ConversationJournal
+import com.uroboros.llm.ResultExpansion
+import com.uroboros.llm.resultSource
 import com.uroboros.initiative.LocalTools
 import com.uroboros.initiative.DeskInitiative
 import com.uroboros.initiative.InitiativeHolder
@@ -626,6 +628,7 @@ class MainActivity : AppCompatActivity() {
      * не жалко, в отличие от самой ленты.
      */
     private val expandedTurns = mutableSetOf<Int>()
+    private val expandedResults = ResultExpansion()
 
     /**
      * Развёрнуты ли пояснения над очередью на проверке.
@@ -1362,7 +1365,7 @@ class MainActivity : AppCompatActivity() {
 
         fun addTurn(
             question: String, answer: String?, turn: ConversationJournal.Turn?, index: Int,
-            sourceUrls: List<String> = emptyList(),
+            sourceUrls: List<String> = emptyList(), row: ConversationJournal.ScreenTurn? = null,
         ) {
             if (out.isNotEmpty()) out.append("\n\n")
             turnOffsets += out.length
@@ -1384,15 +1387,43 @@ class MainActivity : AppCompatActivity() {
             }
             out.append("Агент: ")
             if (answer != null) {
+                val preview = row?.preview
+                if (row != null && preview != null) {
+                    val expanded = expandedResults.isOpen(row)
+                    out.append(preview).append("\n")
+                    val linkStart = out.length
+                    out.append(if (expanded) "Скрыть" else "Показать")
+                    out.setSpan(
+                        object : ClickableSpan() {
+                            override fun onClick(widget: View) {
+                                // Не стираем дописываемый ответ. Для чтения отчёта модель не нужна.
+                                if (!presenceLock.isUnlocked || turns.busy.value || !feedShowsConversation()) return
+                                if (expandedResults.toggle(row, journal.screenTurns.value)) {
+                                    binding.textResults.text = renderJournal()
+                                }
+                            }
+                            override fun updateDrawState(ds: TextPaint) {
+                                ds.color = colorRecordsLink
+                                ds.isUnderlineText = false
+                            }
+                        },
+                        linkStart, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                    )
+                    if (!expanded) return
+                    out.append("\n\n")
+                }
                 val start = out.length
                 out.append(answer)
                 if (sourceUrls.isNotEmpty()) {
                     var lineStart = start
                     for (line in answer.lineSequence()) {
-                        if (line in sourceUrls) {
-                            out.setSpan(URLSpan(line), lineStart, lineStart + line.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        resultSource(line, sourceUrls)?.let { url ->
+                            val end = lineStart + line.length
+                            out.setSpan(URLSpan(url), end - url.length, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         }
-                        lineStart += line.length + 1
+                        lineStart += line.length
+                        if (out.getOrNull(lineStart) == '\r') lineStart++
+                        if (out.getOrNull(lineStart) == '\n') lineStart++
                     }
                 }
             }
@@ -1403,15 +1434,17 @@ class MainActivity : AppCompatActivity() {
         // хода модели не ушли. Скрытый ход агента (пустой вопрос) не выводится:
         // заглушка без вопроса ничего бы не значила.
         // Вопрос о личном обещании начинается со слов агента, у него нет реплики владельца.
-        val screenByPlace = journal.screenTurns.value.filter {
+        val screenRows = journal.screenTurns.value
+        expandedResults.retain(screenRows)
+        val screenByPlace = screenRows.filter {
             it.visible
         }.groupBy { it.afterTurn }
         fun addScreenTurns(afterTurn: Int) {
             screenByPlace[afterTurn]?.forEach { row ->
                 when (row) {
                     is ConversationJournal.Hidden -> addTurn(row.question, com.uroboros.llm.ReplyLanguage.stub(row.question), null, -1)
-                    is ConversationJournal.Web -> addTurn(row.question, row.answer, null, -1, row.sourceUrls)
-                    is ConversationJournal.DocumentReply -> addTurn(row.question, row.answer, null, -1)
+                    is ConversationJournal.Web -> addTurn(row.question, row.answer, null, -1, row.sourceUrls, row)
+                    is ConversationJournal.DocumentReply -> addTurn(row.question, row.answer, null, -1, row = row)
                 }
             }
         }
@@ -3340,6 +3373,7 @@ class MainActivity : AppCompatActivity() {
         journal.clear()
         processObjects.lastSentDocument = null
         expandedTurns.clear()
+        expandedResults.retain(emptyList())
         // Счёт автозаписи ведётся по разговору, значит кончается
         // вместе с ним. Записи из памяти при этом никуда не деваются —
         // обнуляется показание, а не память.
@@ -4201,7 +4235,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             processObjects.search.fromApp(command, ownerPresent) { reply ->
                 val offeredAt = if (reply.offersRefresh) System.nanoTime() else null
-                feed.finishWebTurn(turn, reply.chatText, reply.sourceUrls, offeredAt)
+                feed.finishWebTurn(turn, reply.chatText, reply.sourceUrls, offeredAt, reply.screenLead)
             }
         }
     }
@@ -4224,7 +4258,7 @@ class MainActivity : AppCompatActivity() {
             val reply = processObjects.search.followLink(
                 LinkOrigin.APP, url, question = LinkFollow.question(message, url),
             )
-            feed.finishWebTurn(turn, reply.chatText, reply.sourceUrls)
+            feed.finishWebTurn(turn, reply.chatText, reply.sourceUrls, lead = reply.screenLead)
         }
     }
 
@@ -5788,7 +5822,8 @@ class MainActivity : AppCompatActivity() {
                 renderForge(it)
                 it.chatId?.let { id ->
                     val question = processObjects.forge.dialogue.questionFor(id)
-                    journal.showTask(id, "Кузница · задача Kotlin", question ?: it.chatStatus())
+                    journal.showTask(id, "Кузница · задача Kotlin", question ?: it.chatStatus(),
+                        finished = question == null && it.phase == ForgeTask.Phase.FINISHED)
                     if (question != null) refreshSendWithoutModel()
                 }
                 if (boardVisible && (it.phase != ForgeTask.Phase.RUNNING || boardReady)) refreshForgeBoard()
@@ -5796,7 +5831,7 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             processObjects.tasks.appStatus.collect { task ->
-                if (task != null) journal.showTask(task.id, task.question, task.answer)
+                if (task != null) journal.showTask(task.id, task.question, task.answer, finished = task.finished)
                 binding.textTaskTrajectory.text = task?.trajectory ?: "Траектория: нет поручения"
                 binding.saveChatDocument.visibility = if (processObjects.tasks.hasAppFile()) View.VISIBLE else View.GONE
             }
@@ -6455,7 +6490,8 @@ class MainActivity : AppCompatActivity() {
                         inquiry.answer { active.isActive && localProjectSafe() }
                     }
                     if (presenceLock.isUnlocked && !isToteRunning && localProjectSafe() && result != null) {
-                        journal.showDocumentReply(inquiry.header, result, draft?.name)
+                        journal.showDocumentReply(inquiry.header, result, draft?.name,
+                            lead = "Разобрал присланный код. Программу не запускал.")
                         backToConversation()
                     } else Toast.makeText(this@MainActivity, "Разбор остановлен", Toast.LENGTH_SHORT).show()
                 }
@@ -6534,7 +6570,7 @@ class MainActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     val answer = processObjects.project.answer(userText)
                     binding.textProjectStudy.text = answer.lineSequence().take(2).joinToString("\n")
-                    journal.showDocumentReply(userText, answer, null)
+                    journal.showDocumentReply(userText, answer, null, lead = answer)
                 }
                 return@setOnClickListener
             }
@@ -6560,7 +6596,7 @@ class MainActivity : AppCompatActivity() {
                                 if (generation != deskGeneration || !boardVisible || !presenceLock.isUnlocked) return@launch
                                 val line = answer ?: "Проверка остановлена. Условия изменились."
                                 binding.textProjectStudy.text = line.lineSequence().first()
-                                journal.showDocumentReply(userText, line, null)
+                                journal.showDocumentReply(userText, line, null, lead = answer)
                             }
                         }
                     }
@@ -6602,7 +6638,8 @@ class MainActivity : AppCompatActivity() {
                     val excerpt = TgWords.cut(document.text, 1500)
                     "Вижу файл «${document.name}». Для ответа по содержимому загрузите модель.\n\nФрагмент текста\n$excerpt"
                 }
-                journal.showDocumentReply(documentQuestion, answer, draft?.name)
+                journal.showDocumentReply(documentQuestion, answer, draft?.name,
+                    lead = if (userText.isBlank()) null else "Вижу документ. Чтобы ответить по нему, нужно загрузить модель.")
                 markDocumentSent(document, awaitingQuestion = userText.isBlank())
                 binding.editTextInput.text.clear()
                 backToConversation()

@@ -130,6 +130,8 @@ internal data class SearchReply(
     val historySaved: Boolean = true,
     val hits: List<SearchHit> = emptyList(),
     val offersRefresh: Boolean = false,
+    // Только для свёрнутого результата на экране. Полный текст и доставка не меняются.
+    val screenLead: String? = null,
 )
 
 private fun resultReply(entry: SearchEntry): SearchReply {
@@ -160,6 +162,11 @@ private fun resultReply(entry: SearchEntry): SearchReply {
         chatText = body.ifEmpty { entry.status.label },
         sourceUrls = hits.map { it.url },
         hits = hits,
+        screenLead = when {
+            entry.status != SearchStatus.FOUND || hits.isEmpty() -> null
+            answer != null -> answer
+            else -> "Нашёл источники. Готового ответа нет, показываю выдержки."
+        },
     )
 }
 
