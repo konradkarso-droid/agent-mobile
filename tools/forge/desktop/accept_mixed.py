@@ -1436,19 +1436,27 @@ class WholeProjectTest(unittest.TestCase):
         self.check_revisit("    return year % 4 != 0 and (year % 100 != 0 or year % 400 == 0)\n",
                            [(2000, True), (1900, False), (2023, False), (2024, True)],
                            [(1600, True), (1800, False), (2004, True), (2100, False), (2101, False)])
-        self.check_revisit("    rest = year % 4\n    return rest != 0\n",
-                           [(2000, True), (2001, False), (2023, False), (2024, True)],
-                           [(1600, True), (1800, True), (2004, True), (2100, True), (2101, False)])
+        examples = [(2000, True), (2001, False), (2023, False), (2024, True)]
+        controls = [(1600, True), (1800, True), (2004, True), (2100, True), (2101, False)]
+        self.check_revisit("    rest = year % 4\n    return rest != 0\n", examples, controls)
+        self.check_revisit("    return rest(year) != 0\n", examples, controls, dependency=True)
 
-    def check_revisit(self, body, examples, controls):
+    def check_revisit(self, body, examples, controls, *, dependency=False):
         import repair_project
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
             src = folder / "src"
             src.mkdir()
             paths = src / "project.json", folder / "tests.json", folder / "controls.json"
-            paths[0].write_text(json.dumps(dict(project="calendar", languages=["python"], files=["years.py"])))
             source = "def check(year):\n" + body
+            files = ["years.py"]
+            expected_review = dict(matched=True, trial=3, returned=[1,4])
+            if dependency:
+                files.append("helper.py")
+                source = "from helper import rest\n" + source
+                (src / "helper.py").write_text("def rest(year): return year % 4\n")
+                expected_review["dependency"] = ["check", "rest"]
+            paths[0].write_text(json.dumps(dict(project="calendar", languages=["python"], files=files)))
             (src / "years.py").write_text(source)
             for path, years in ((paths[1], examples), (paths[2], controls)):
                 path.write_text(json.dumps([["check", [year], expected] for year, expected in years]))
@@ -1456,11 +1464,13 @@ class WholeProjectTest(unittest.TestCase):
             report = repair_project.repair(*paths, confirm=plan["plan"], out=folder,
                                            stand=Path(os.environ["FORGE_STAND"]))
             self.assertEqual(report["status"], "verified", report)
-            self.assertEqual(report["revisit"], dict(matched=True, trial=3, returned=[1,4]))
+            self.assertEqual(report["revisit"], expected_review)
             self.assertEqual(report["trials"], 3)
             self.assertEqual((src / "years.py").read_text(), source)
             with zipfile.ZipFile(folder / "result.zip") as z:
                 self.assertEqual(z.read("project/years.py").decode(), source.replace("!=", "==", 1))
+                if dependency:
+                    self.assertEqual(z.read("project/helper.py"), b"def rest(year): return year % 4\n")
                 self.assertNotIn(b"2101", z.read("tests.json"))
 
     def test_same_method_in_two_classes(self):
