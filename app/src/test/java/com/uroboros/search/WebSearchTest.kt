@@ -94,6 +94,7 @@ class WebSearchTest {
         val view = engine.snapshot()
         assertEquals(reply, view.latestReply())
         assertTrue(reply.chatText.startsWith("Проверенный ответ [1]"))
+        assertEquals("Проверенный ответ [1]", reply.screenLead)
         assertTrue(reply.chatText.contains(sample.url))
         assertEquals(listOf(sample.url), reply.sourceUrls)
         assertFalse(view.historyText().contains("Обновить источники"))

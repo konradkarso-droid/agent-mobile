@@ -192,6 +192,7 @@ class ConversationJournal {
         val afterTurn: Int
         val question: String
         val visible: Boolean get() = question.isNotEmpty() || this is DocumentReply
+        val preview: String? get() = null
     }
 
     data class Hidden(
@@ -211,6 +212,7 @@ class ConversationJournal {
         val searchQuery: String? = null,
         val taskId: String? = null,
         val refreshOfferedAt: Long? = null,
+        override val preview: String? = null,
     ) : ScreenTurn
 
     data class DocumentReply(
@@ -218,6 +220,7 @@ class ConversationJournal {
         override val question: String,
         val answer: String,
         val attachmentName: String?,
+        override val preview: String? = null,
     ) : ScreenTurn
 
     /** Один отброшенный текст скрытого хода: [label] — какая попытка («первый», «вариант 2 (повтор)»). */
@@ -316,11 +319,26 @@ class ConversationJournal {
         return last
     }
 
-    fun showTask(id: String, question: String, status: String, updateOnly: Boolean = false) {
+    // Только готовый результат получает короткую реплику. Промежуточный план,
+    // остановка и запрос согласия целиком остаются в ленте независимо от размера.
+    private fun preview(full: String, lead: String?): String? {
+        if (lead.isNullOrBlank() || (full.length <= 200 && full.lineSequence().take(5).count() <= 4)) return null
+        if (lead.trimEnd().endsWith('?')) return null
+        val first = lead.trim().lineSequence().first().trim()
+        val sentence = if (first.length <= 160) first else first.substringBefore(". ").let {
+            if (it.length < first.length) "$it." else first
+        }
+        // Не режем слово, адрес или исходник посередине и не просим модель о пересказе.
+        return sentence.takeIf { it.length in 1..160 && "://" !in it && '|' !in it && '`' !in it }
+            ?: "Подготовил результат. Подробности можно раскрыть."
+    }
+
+    fun showTask(id: String, question: String, status: String, updateOnly: Boolean = false, finished: Boolean = false) {
         val rows = _screenTurns.value
         val previous = rows.filterIsInstance<Web>().lastOrNull { it.taskId == id }
         if (updateOnly && previous == null) return
-        val row = Web(previous?.afterTurn ?: turns.size, question, "", answer = status, taskId = id)
+        val row = Web(previous?.afterTurn ?: turns.size, question, "", answer = status, taskId = id,
+            preview = if (finished) preview(status, status) else null)
         _screenTurns.value = if (previous == null) rows + row else rows.map { if (it === previous) row else it }
     }
 
@@ -331,9 +349,12 @@ class ConversationJournal {
         return turn
     }
 
-    fun finishWebTurn(turn: Web, answer: String, sourceUrls: List<String>, refreshOfferedAt: Long? = null) {
+    fun finishWebTurn(
+        turn: Web, answer: String, sourceUrls: List<String>, refreshOfferedAt: Long? = null, lead: String? = null,
+    ) {
         _screenTurns.value = _screenTurns.value.map {
-            if (it === turn) turn.copy(answer = answer, sourceUrls = sourceUrls, refreshOfferedAt = refreshOfferedAt) else it
+            if (it === turn) turn.copy(answer = answer, sourceUrls = sourceUrls, refreshOfferedAt = refreshOfferedAt,
+                preview = if (refreshOfferedAt == null) preview(answer, lead) else null) else it
         }
     }
 
@@ -343,8 +364,8 @@ class ConversationJournal {
         }
     }
 
-    fun showDocumentReply(question: String, answer: String, attachmentName: String?) {
-        _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName)
+    fun showDocumentReply(question: String, answer: String, attachmentName: String?, lead: String? = null) {
+        _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName, preview(answer, lead))
     }
 
     fun dropLastDocumentReply(turn: DocumentReply): Boolean {
@@ -1121,4 +1142,34 @@ internal object ReplyBudget {
                 "без расчёта ${rows.count { it.reserve == null }}"
         }
     }
+}
+
+/** Состояние экрана. Даже одинаковые по тексту отчёты раскрываются независимо.
+ * Обновлённая строка задачи не наследует состояние предыдущей. */
+internal class ResultExpansion {
+    private val openRows = java.util.Collections.newSetFromMap(
+        java.util.IdentityHashMap<ConversationJournal.ScreenTurn, Boolean>()
+    )
+
+    fun isOpen(row: ConversationJournal.ScreenTurn) = row in openRows
+
+    fun toggle(row: ConversationJournal.ScreenTurn, live: List<ConversationJournal.ScreenTurn>): Boolean {
+        if (row.preview == null || live.none { it === row }) return false
+        if (!openRows.remove(row)) openRows.add(row)
+        return true
+    }
+
+    fun retain(live: List<ConversationJournal.ScreenTurn>) {
+        openRows.removeAll { row -> live.none { it === row } }
+    }
+}
+
+/** Номер источника не входит в ссылку. Адрес должен быть среди прочитанных источников. */
+internal fun resultSource(line: String, sources: List<String>): String? {
+    val url = when {
+        line.startsWith("Источник: ") -> line.removePrefix("Источник: ")
+        line.startsWith("[") && line.substringBefore("] ").drop(1).toIntOrNull() != null -> line.substringAfter("] ")
+        else -> line
+    }
+    return url.takeIf { it.startsWith("https://") && it in sources }
 }

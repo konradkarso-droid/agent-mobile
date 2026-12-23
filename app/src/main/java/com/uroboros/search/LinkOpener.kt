@@ -145,6 +145,9 @@ internal fun pageExcerpt(text: String, limit: Int = 400): String =
  * загружена», «чтение не уложилось в срок»); null — причина неизвестна,
  * начало строки остаётся прежним.
  */
+internal fun modelUnavailableLead(why: String?): String =
+    "Ответ модели недоступен${why?.let { " — $it" } ?: ""}."
+
 internal fun modelUnavailableText(why: String?, title: String, text: String, url: String): String =
-    "Ответ модели недоступен${why?.let { " — $it" } ?: ""}. Открыл страницу «$title».\n\n" +
+    "${modelUnavailableLead(why)} Открыл страницу «$title».\n\n" +
         "${pageExcerpt(text)}\n\nИсточник: $url"

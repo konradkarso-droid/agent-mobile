@@ -9,6 +9,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CodeReadingTest {
+    @Test fun screenKeepsTheActualReasonAndDistinguishesAFileFromARepository() {
+        for (stop in CodeReading.Stop.entries) {
+            val reply = stop.screenLead(4, 1154)
+            assertTrue(reply.startsWith("Просмотрел 4 из 1154 файлов."))
+            assertTrue(reply.length <= 160 && stop.reason in reply)
+            assertTrue(stop.screenLead(1, null).startsWith("Открыл файл."))
+        }
+        assertEquals("Нашёл вызов.", CodeReading.Answer("Нашёл вызов.").screenLead(4, 1154))
+    }
+
     @Test fun explicitRequestUsesOneCallThroughFatigue() = runBlocking {
         for (zone in listOf(SafetyZone.COMFORT, SafetyZone.WARNING, SafetyZone.FATIGUE)) {
             var calls = 0

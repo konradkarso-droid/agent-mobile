@@ -18,6 +18,15 @@ internal const val UNCONFIRMED_READING = "В прочитанных фрагме
 
 /** Один результат одного явного чтения кода. Причину не берём из следующего вызова движка. */
 internal sealed interface CodeReading {
+    // Подробности содержат исходник и адреса. При отказе причина остаётся над ними.
+    fun screenLead(inspected: Int, fileCount: Int?): String = when (this) {
+        is Answer -> text
+        is Stop -> {
+            val scope = if (fileCount == null) "Открыл файл." else "Просмотрел $inspected из $fileCount файлов."
+            "$scope Ответ модели недоступен — $reason."
+        }
+    }
+
     data class Answer(val text: String) : CodeReading
     enum class Stop(val reason: String) : CodeReading {
         BLOCKED("чтение остановлено"),

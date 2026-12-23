@@ -850,6 +850,76 @@ class ConversationJournalHiddenTest {
         assertEquals(listOf(content), journal.messagesFor(content).map { it.second })
     }
 
+    @Test fun resultLinkLeavesSourcesHistoryAndOriginalTextIntact() {
+        val journal = journalWithTwoTurns()
+        val before = journal.messagesFor("Продолжим?")
+        val url = "https://github.com/example/demo/blob/abcdef/Main.kt#L75"
+        val lead = "Просмотрел 4 из 1154 файлов. Ответ модели недоступен — модель не загружена."
+        val full = "GitHub · example/demo\n\n$lead\n" + "75 | class Main\n".repeat(12) + "[1] $url"
+        val pending = requireNotNull(journal.beginWebTurn("Изучи проект", "Читаю"))
+        journal.finishWebTurn(pending, full, listOf(url), lead = lead)
+        val row = journal.screenTurns.value.last() as ConversationJournal.Web
+        val shown = ResultExpansion()
+        assertEquals(lead, row.preview)
+        assertFalse(shown.isOpen(row))
+        assertTrue(shown.toggle(row, journal.screenTurns.value))
+        assertTrue(shown.isOpen(row))
+        assertEquals(full, row.answer)
+        assertEquals(url, resultSource("[1] $url", row.sourceUrls))
+        assertEquals(url, resultSource("Источник: $url", row.sourceUrls))
+        assertEquals(url, resultSource(url, row.sourceUrls))
+        assertEquals(null, resultSource("[1] https://extra.invalid/", row.sourceUrls))
+        assertEquals(null, resultSource("75 | $url", row.sourceUrls))
+        assertTrue(shown.toggle(row, journal.screenTurns.value))
+        assertFalse(shown.isOpen(row))
+        assertEquals(before, journal.messagesFor("Продолжим?"))
+        assertEquals(full, row.answer)
+    }
+
+    @Test fun onlyLongFinishedResultsFoldAndReplacementsStartClosed() {
+        val journal = ConversationJournal()
+        val shown = ResultExpansion()
+        val plan = "Подтвердить план?\n" + "• пункт\n".repeat(6)
+        journal.showTask("1", "Заказ", plan)
+        fun last() = journal.screenTurns.value.last()
+        assertEquals(null, last().preview)
+        assertFalse(shown.toggle(last(), journal.screenTurns.value))
+        journal.showTask("1", "Заказ", plan + "Подтвердить?", finished = true)
+        assertEquals(null, last().preview)
+        journal.showTask("1", "Заказ", "Готово", finished = true)
+        assertEquals(null, last().preview)
+        journal.showTask("1", "Заказ", "Проверил. " + "текст".repeat(50), finished = true)
+        val old = last()
+        assertEquals("Проверил.", old.preview)
+        assertTrue(shown.toggle(old, journal.screenTurns.value))
+        journal.showTask("1", "Заказ", "Собрал.\n1\n2\n3\n4", finished = true)
+        assertEquals("Собрал.", last().preview)
+        assertFalse(shown.isOpen(last()))
+        assertFalse(shown.toggle(old, journal.screenTurns.value))
+        shown.retain(journal.screenTurns.value)
+        assertFalse(shown.isOpen(old))
+        journal.showDocumentReply("Заказ", plan, null)
+        assertEquals(null, last().preview)
+        val pending = requireNotNull(journal.beginWebTurn("Индекс", "Проверяю"))
+        journal.finishWebTurn(pending, plan, emptyList(), 123L, lead = "Проверил.")
+        assertEquals(null, last().preview)
+        assertEquals(123L, journal.refreshOfferedAt)
+    }
+
+    @Test fun identicalReportsExpandIndependentlyAndCannotComeBackAfterClear() {
+        val journal = ConversationJournal()
+        val shown = ResultExpansion()
+        repeat(2) { journal.showDocumentReply("Граф", "а".repeat(201), null, lead = "Проверил граф.") }
+        val (first, second) = journal.screenTurns.value
+        assertEquals(first, second)
+        assertTrue(shown.toggle(first, journal.screenTurns.value))
+        assertTrue(shown.isOpen(first))
+        assertFalse(shown.isOpen(second))
+        journal.clear()
+        assertFalse(shown.toggle(first, journal.screenTurns.value))
+        assertTrue(journal.screenTurns.value.isEmpty())
+    }
+
     @Test
     fun indexOfferIsBoundToTheLastCompletedScreenTurn() {
         val journal = journalWithTwoTurns()

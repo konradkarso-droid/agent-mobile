@@ -51,11 +51,13 @@ internal class ChatTasks(
         fun write(key: String, value: String)
     }
     private val active = mutableSetOf<String>()
-    data class Display(val id: String, val question: String, val answer: String, val trajectory: String)
+    data class Display(
+        val id: String, val question: String, val answer: String, val trajectory: String, val finished: Boolean = false,
+    )
     val appStatus = MutableStateFlow<Display?>(null)
     private fun display(row: JSONObject) = Display(
         row.getString("id"), ChatDocuments.chatLabel(row.getString("request"), row.optString("attachmentName").ifBlank { null }), status(row),
-        TaskTrajectory.summary(row),
+        TaskTrajectory.summary(row), finished = row.getString("state") in setOf("ready", "done"),
     )
     private var cut = 0L
 

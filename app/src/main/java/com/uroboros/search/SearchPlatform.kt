@@ -286,15 +286,17 @@ internal class SearchPlatform(
                     reader.answer(query, listOf(IndexedPage(opened.url, opened.title, opened.text)), words)
                         .also { finished = true }
                 }
+                val unavailable = if (answer != null) null else if (finished) modelHalted() else "чтение не уложилось в срок"
                 val text = if (answer == UNCONFIRMED_READING) {
                     val excerpt = bestExcerpt(IndexedPage(opened.url, opened.title, opened.text), words, 400)
                     "$answer\nВыдержка из статьи\n$excerpt\n\nИсточник: ${opened.url}"
                 } else if (answer != null) "$answer\n\nИсточник: ${opened.url}"
                 else modelUnavailableText(
-                    why = if (finished) modelHalted() else "чтение не уложилось в срок",
+                    why = unavailable,
                     title = opened.title, text = opened.text, url = opened.url,
                 )
-                SearchReply(text, sourceUrls = listOf(opened.url))
+                SearchReply(text, sourceUrls = listOf(opened.url),
+                    screenLead = answer ?: modelUnavailableLead(unavailable))
             }
         }
     }
@@ -312,7 +314,8 @@ internal class SearchPlatform(
         if (result.excerpts.isEmpty()) {
             val paths = result.paths.joinToString(", ")
             val list = if (paths.isEmpty()) "" else "\n\nНа карте: $paths"
-            return SearchReply(result.status() + list, sourceUrls = listOf(result.project.url))
+            return SearchReply(result.status() + list, sourceUrls = listOf(result.project.url),
+                screenLead = if (list.isNotEmpty() && result.note == null) "Открыл список файлов репозитория." else null)
         }
 
         val excerpts = result.excerpts
@@ -332,7 +335,8 @@ internal class SearchPlatform(
         }
         val references = excerpts.mapIndexed { i, excerpt -> "[${i + 1}] ${excerpt.url}" }.joinToString("\n")
         val text = result.status() + "\n\n" + body + "\n\n" + references
-        return SearchReply(text, sourceUrls = excerpts.map { it.url })
+        return SearchReply(text, sourceUrls = excerpts.map { it.url },
+            screenLead = reading.screenLead(result.inspected, result.fileCount))
     }
 
     /**
