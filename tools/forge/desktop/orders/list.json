@@ -1,0 +1,15 @@
+{
+  "mode": "program",
+  "project": "remaining",
+  "inputs": ["budget", "expenses"],
+  "list": "expenses",
+  "output": "integer",
+  "examples": [
+    [[80, [15, -3, 10]], 58],
+    [[10, [2, 2]], 6]
+  ],
+  "control": [
+    [[91, [-7, 16, 5, 0]], 77],
+    [[-9, [-11]], 2]
+  ]
+}
