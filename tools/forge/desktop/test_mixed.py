@@ -2965,6 +2965,104 @@ class CascadeAdviceTest(unittest.TestCase):
                 self.assertEqual(advise(public)["reason"], "mismatch")
 
 
+class PairedTransferTest(unittest.TestCase):
+    def setUp(self):
+        import cascade_library
+        import paired_transfer
+        import project_lessons
+        import transfer_audit as bench
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stand = bench.workspace(self.root, self.root / "seed")
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", CascadeAdviceTest.invoke):
+            for source in bench.sources("python"):
+                bench.run(self.stand, "python", source, "teach")
+            refusal, _ = bench.run(self.stand, "python", dict(bench.targets("python"))["scale"],
+                                   "consult", self_correct=False)
+        self.record = refusal["lesson_id"]
+        self.book = project_lessons.Book(self.stand, project_lessons.scope("audit", "python"))
+        self.library = self.root / "library"
+        self.library.mkdir()
+        bank = cascade_library.Library(self.library, "python")
+        bank.rows["pair"] = {"1"*64: ["faster"], "2"*64: ["faster"]}
+        bank.commit()
+        self.bank = self.library / bank.filename
+        self.audit = paired_transfer.audit
+        self.options = dict(stand=self.stand, group="audit", library=self.library, refutation=self.record)
+        self.case = bench.calculation("python", "independent", [(36,6,5,221),(16,2,3,35),(12,4,2,50)])
+        self.paths = self.prepare(self.case)
+
+    def prepare(self, case):
+        src = self.root / case["name"]
+        src.mkdir()
+        for path, code in case["files"].items():
+            (src / path).write_text(code)
+        paths = src / "project.json", src / "tests.json", src / "controls.json"
+        paths[0].write_text(json.dumps(dict(project=case["name"], languages=["python"], files=list(case["files"]))))
+        for path, key in zip(paths[1:], ("public", "control")):
+            path.write_text(json.dumps(case[key]))
+        return paths
+
+    def test_isolated_third_run_is_opt_in_and_cannot_teach(self):
+        def snapshot():
+            return {p:p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        before = snapshot()
+        with patch("mixed.checked_boundary") as gate, patch("mixed.invoke", CascadeAdviceTest.invoke):
+            preview = self.audit(*self.paths, **self.options)
+            gate.assert_not_called()
+            self.assertEqual(preview["modes"], ["plain", "consult", "without_refutation"])
+            answer = self.audit(*self.paths, **self.options, confirm=preview["plan"])
+            self.assertEqual(gate.call_count, 3)
+        self.assertEqual(answer["transfer"]["trials"], [4,4])
+        self.assertEqual(answer["advice"]["action"], "restore")
+        self.assertEqual(answer["without_refutation"]["trials"], [4,3])
+        self.assertEqual(answer["without_refutation"]["saved"], 1)
+        self.assertNotIn("independent", str(answer))
+        self.assertNotIn("12, 4", str(answer))
+        self.assertEqual(before, snapshot())
+
+    def test_reject_repeated_source_and_changed_contract_or_library(self):
+        import project_lessons
+        import transfer_audit
+        repeated = self.prepare(next(transfer_audit.sources("python")))
+        with patch("mixed.checked_boundary", side_effect=AssertionError):
+            with self.assertRaises(ValueError):
+                self.audit(*repeated, **self.options)
+            positive = next(row for row in self.book.access() if row[4])
+            with self.assertRaises(ValueError):
+                self.audit(*self.paths, **dict(self.options, refutation=project_lessons.digest(positive)))
+            plan = self.audit(*self.paths, **self.options)["plan"]
+            for options in (dict(self.options, refutation=None), dict(self.options, library=None)):
+                self.assertEqual(self.audit(*self.paths, **options, confirm=plan)["status"], "stale")
+            self.bank.write_text('{"both": {}, "pair": {}}')
+            self.assertEqual(self.audit(*self.paths, **self.options, confirm=plan)["status"], "stale")
+            updated = self.audit(*self.paths, **self.options)["plan"]
+            self.paths[2].write_text('[["independent", [12,4,2], 51]]')
+            self.assertEqual(self.audit(*self.paths, **self.options, confirm=updated)["status"], "stale")
+
+    def test_no_score_after_revocation_or_unavailable_sandbox(self):
+        plan = self.audit(*self.paths, **self.options)["plan"]
+        with patch("mixed.checked_boundary", return_value=None) as gate:
+            self.assertEqual(self.audit(*self.paths, **self.options, confirm=plan, allowed=lambda: False),
+                             dict(status="revoked"))
+            gate.assert_not_called()
+            self.assertEqual(self.audit(*self.paths, **self.options, confirm=plan),
+                             dict(status="unscored", mode="plain", reason="blocked"))
+            gate.assert_called_once()
+
+    def test_control_refusal_and_stops_are_not_trial_savings(self):
+        import paired_transfer
+        good = dict(status="verified", result="one", trials=4)
+        other = dict(good, result="other", trials=3)
+        failed = dict(status="control_failed", trials=2)
+        for left, right, outcome in ((good, failed, "lost"), (failed, good, "gained"),
+                                     (failed, failed, "stopped"), (good, other, "different")):
+            pair = paired_transfer.compare(left, right)
+            self.assertEqual(pair["outcome"], outcome)
+            self.assertIsNone(pair["saved"])
+
+
 class CascadeLibraryTest(unittest.TestCase):
     def setUp(self):
         import cascade_library as library
