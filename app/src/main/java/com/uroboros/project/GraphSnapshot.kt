@@ -13,6 +13,12 @@ import java.util.zip.GZIPOutputStream
 /** Локальный ресурс своей сборки. Не импорт из переписки. Потеря конца,
  * повтор пути, другая версия формата и ошибка CRC — сбой, а не пустой граф. */
 object GraphSnapshot {
+    // При упаковке Android снимает суффикс .gz и распаковывает файл.
+    // Сохраняем gzip внутри ресурса, чтобы читатель мог проверить и его CRC.
+    const val GRAPH_ASSET = "project.graph.bin"
+    const val TOKENS_ASSET = "project.tokens.bin"
+    const val ROUTES_ASSET = "project.routes.bin"
+
     // Словарь читается отдельно, разбор присланной пары не требует всей карты.
     fun writeSpectrum(model: LexemeSpectrum, output: OutputStream) {
         DataOutputStream(GZIPOutputStream(output.buffered())).use { out ->
