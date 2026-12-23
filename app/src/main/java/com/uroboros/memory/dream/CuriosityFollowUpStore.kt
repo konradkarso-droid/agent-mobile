@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.uroboros.memory.desk.Promises
 import com.uroboros.initiative.DeskInitiative
+import com.uroboros.initiative.LocalTools
 import java.security.MessageDigest
 
 /** Раздельные отметки показа и ответа владельца. В настройках только отпечатки и время. */
@@ -49,18 +50,38 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
      * отпечаток вида проверки, без текста, пути, исходников и ответа модели. */
     fun rate(offer: DeskInitiative.Offer, useful: Boolean, now: Long = System.currentTimeMillis()): Boolean =
         synchronized(lock) {
-            val topic = offer.check ?: return false
-            if (offer.kind != DeskInitiative.Kind.TEST_CHANGE) return false
+            val key = when (offer.kind) {
+                DeskInitiative.Kind.TEST_CHANGE -> "test-change/${offer.check ?: return false}"
+                DeskInitiative.Kind.LOCAL -> "local/${offer.tool ?: return false}"
+                else -> return false
+            }
             val shown = prefs.getLong(offerKey(offer), -1L)
             val rated = digest("rated/${offer.identity}")
             if (shown < 0 || now - shown !in 0..Promises.TERM_MS || prefs.getLong(rated, -1L) >= shown) return false
             write(rated, now)
-            write(digest("test-change/$topic/$useful"), now)
+            write(digest("$key/$useful"), now)
             true
         }
 
-    fun weight(topic: CuriosityFollowUp.Check, now: Long = System.currentTimeMillis()): Int = synchronized(lock) {
-        fun last(useful: Boolean) = prefs.getLong(digest("test-change/$topic/$useful"), -1L)
+    fun weight(topic: CuriosityFollowUp.Check, now: Long = System.currentTimeMillis()): Int =
+        priority("test-change/$topic", now)
+
+    fun preference(tool: LocalTools.Tool, now: Long) = priority("local/$tool", now)
+
+    // Время последней проверки относится только к наличию данных. По нему
+    // нельзя заключить, что гипотеза верна или предложение было полезным.
+    fun observed(tool: LocalTools.Tool, measured: Boolean, now: Long) =
+        synchronized(lock) { write(digest("measured/$tool/$measured"), now) }
+
+    fun missed(tool: LocalTools.Tool, now: Long) = priority("measured/$tool", now) < 0
+
+    fun alreadyShown(tool: LocalTools.Tool, now: Long): Boolean = synchronized(lock) {
+        val at = prefs.getLong(digest("desk/LOCAL\nlocal/$tool"), -1L)
+        at >= 0 && now - at in 0..Promises.TERM_MS
+    }
+
+    private fun priority(key: String, now: Long): Int = synchronized(lock) {
+        fun last(useful: Boolean) = prefs.getLong(digest("$key/$useful"), -1L)
             .takeIf { it >= 0 && now - it in 0..Promises.TERM_MS } ?: -1L
         last(true).compareTo(last(false))
     }

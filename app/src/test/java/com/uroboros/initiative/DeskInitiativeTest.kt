@@ -116,3 +116,54 @@ class DeskInitiativeTest {
         assertEquals(CuriosityFollowUp.Check.QUOTE, offer("Агент опять путает чужую речь.")?.check)
     }
 }
+
+class LocalToolsTest {
+    private val body = LocalTools.Tool.BODY
+    private val forge = LocalTools.Tool.FORGE
+    private val both = "Кузница снова зависла и телефон нагрелся."
+    private fun choose(text: String, preferred: LocalTools.Tool? = null, missed: LocalTools.Tool? = null) =
+        LocalTools.initiative(text, null, emptyList(), { if (it == preferred) 1 else 0 }, { it == missed })
+
+    @Test fun ordinaryQuestionsReachReadOnlyTools() {
+        for ((text, expected) in mapOf(
+            "Ты можешь исследовать себя?" to LocalTools.Tool.SELF,
+            "Посмотри, как ты устроен." to LocalTools.Tool.SELF,
+            "Как в твоём коде работает Кузница?" to forge,
+            "Исследуй себя и посмотри, почему не работает Кузница." to forge,
+            "Как в твоём коде работает любопытство?" to LocalTools.Tool.INTEREST,
+            "Ты на связи?" to body, "Ты не перегреваешься?" to body,
+            "Сколько у тебя заряда?" to body))
+            assertEquals(text, LocalTools.Choice.Read(expected), LocalTools.request(text))
+    }
+
+    @Test fun ownerVetoAndOtherVoicesDominateInterest() {
+        for (text in listOf("Он сказал «Ты на связи?»", "Не исследуй себя", "Как ты получил заряд бодрости?",
+            "Сколько у тебя температура воды?", "Проверь свой код, но ничего не проверяй",
+            "Если ты можешь исследовать себя?", "Как в твоём коде работает Кузница? https://example.org",
+            "Мама сказала, что ты на связи.", "Исправь свой код", "Кузница снова зависла. Не смотри.",
+            "Проверь свой код." + " ещё".repeat(1100) + " Не надо.")) {
+            assertNull(text, LocalTools.request(text))
+            assertNull(text, choose(text, forge))
+        }
+    }
+
+    @Test fun cautiousTieAndUsefulFeedback() {
+        val ask = choose(both) as LocalTools.Choice.Ask
+        assertEquals(setOf(forge, body), ask.options.toSet())
+        assertNull(LocalTools.resolve("Не проверяй", ask.options))
+        assertNull(LocalTools.resolve("зеркало", ask.options))
+        assertEquals(LocalTools.Choice.Read(forge), LocalTools.resolve("Кузницу", ask.options))
+        assertEquals(LocalTools.Choice.Read(body), choose(both, body))
+        assertEquals(LocalTools.Choice.Read(forge), choose(both, missed = body))
+        assertNull(choose("Кузница зависла."))
+        assertNull(choose("Кузница снова зависла.", missed = forge))
+        assertEquals(LocalTools.Choice.Read(forge), choose("Кузница зависла.", forge))
+        assertNull(LocalTools.initiative(both, "Что случилось?", emptyList(), { 1 }, { false }))
+    }
+
+    @Test fun wholeLongMessageMatters() {
+        val msg = "Ты снова путаешь автора сообщения. " + "Это происходит в группе. ".repeat(20)
+        assertEquals(CuriosityFollowUp.Check.SPEAKER, CuriosityFollowUp.interest(msg, null, emptyList()) { 0 })
+        assertNull(CuriosityFollowUp.interest(msg + "Не предлагай правок.", null, emptyList()) { 1 })
+    }
+}

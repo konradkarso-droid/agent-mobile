@@ -96,4 +96,22 @@ class CuriosityFollowUpStoreTest {
         assertEquals(0, store().weight(topic, now + 7 + Promises.TERM_MS))
         assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
     }
+
+    @Test fun observationsAndOwnerRatingsAreIndependent() {
+        val tool = com.uroboros.initiative.LocalTools.Tool.BODY
+        val offer = DeskInitiative.Offer(DeskInitiative.Kind.LOCAL, "local/$tool", "Проверка", tool = tool)
+        store().observed(tool, false, now)
+        assertTrue(store().missed(tool, now))
+        assertFalse(store().alreadyShown(tool, now))
+        store().observed(tool, true, now + 1)
+        assertFalse(store().missed(tool, now + 1))
+        assertEquals(0, store().preference(tool, now + 1))
+        assertTrue(store().claim(offer, now + 2))
+        assertTrue(store().alreadyShown(tool, now + 2))
+        assertTrue(store().rate(offer, true, now + 3))
+        assertFalse(store().rate(offer, false, now + 4))
+        assertEquals(1, store().preference(tool, now + 4))
+        assertEquals(0, store().preference(tool, now + 4 + Promises.TERM_MS))
+        assertTrue(saved.keys.all { it.length == 64 })
+    }
 }

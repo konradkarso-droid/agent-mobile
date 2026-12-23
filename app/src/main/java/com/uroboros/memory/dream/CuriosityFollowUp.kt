@@ -12,9 +12,11 @@ import com.uroboros.memory.nav.SemanticFeatures
 internal object CuriosityFollowUp {
     const val SCREEN = "screen"
 
+    fun ownSpeech(text: String) = ForeignSpeech.ofRecord(text).all { it.kind == ForeignSpeech.Kind.OWN }
+
     fun mayAsk(reply: String, previousAnswer: String?): Boolean =
         CuriosityAsk.replyRefusal(reply, previousAnswer) == null &&
-            ForeignSpeech.ofRecord(reply).all { it.kind == ForeignSpeech.Kind.OWN } &&
+            ownSpeech(reply) &&
             Sentences.split(reply).any { SentenceKind.of(it).kind == SentenceKind.Kind.STATEMENT }
 
     // От темы до предложения нужны две независимые опоры. Код сборки
@@ -35,7 +37,7 @@ internal object CuriosityFollowUp {
     private val trouble = words("""(?:пута|ошиба|ошибк|сбо|застр|лома)\p{L}*|неверно|неправильно|""" +
         """не (?:работа|различа|видит|видишь|удается)\p{L}*""")
     private val repeated = words("опять|снова|постоянно|повторно|по-прежнему")
-    private val refuse = words("""не (?:пута|ошиба|предлагай|проверяй|меняй|исправляй)\p{L}*|""" +
+    private val refuse = words("""не (?:пута|ошиба|предлагай|проверяй|меняй|исправляй|смотри|исследуй|трогай|делай|запускай)\p{L}*|""" +
         """без ошиб\p{L}*|ошибок нет|не надо|не нужно|не хочу|уже нет|больше не|""" +
         """(?:перестал|исчез|устран|исправлен)\p{L}*""")
 
@@ -43,7 +45,7 @@ internal object CuriosityFollowUp {
      * меняет порог только для той же способности. Снять запрет она не может. */
     fun interest(text: String, previous: String?, recent: List<String>, weight: (Check) -> Int): Check? {
         fun problem(line: String, after: String?): Check? {
-            if (line.length !in 1..360 || line.any { it in "\n?«»\"“”`" } || "://" in line) return null
+            if (line.length !in 1..com.uroboros.initiative.LocalTools.SCAN_LIMIT || line.any { it in "\n?«»\"“”`" } || "://" in line) return null
             val phrase = TextFold.fold(line)
             if (!agent.containsMatchIn(phrase) || !trouble.containsMatchIn(phrase) ||
                 refuse.containsMatchIn(phrase) || !mayAsk(line, after)) return null
