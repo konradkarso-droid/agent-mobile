@@ -442,6 +442,24 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(self.submit(order, code=1)["status"], "closed")
         self.assertFalse(self.archive.exists())
 
+    def test_program_list_in_sandbox(self):
+        name = "list.json"
+        original = (self.orders / name).read_bytes()
+        first = self.submit(name, code=2)
+        self.assertEqual(first["question"]["inputs"], [2, [5]])
+        second = self.submit(name, "--answer", "[[2,[5]],-3]", code=2)
+        self.assertEqual(second["question"]["inputs"], [2, []])
+        self.assertFalse(self.archive.exists())
+        report = self.submit(name, "--interactive", reply="2\n")
+        self.assertEqual((self.orders / name).read_bytes(), original)
+        self.assertEqual(report["status"], "passed")
+        self.assertEqual(report["lengths"], dict(many=1, single=3, empty=4))
+        self.assertEqual(report["open"], dict(total=4, python=4, kotlin=4))
+        self.assertEqual(report["control"], dict(total=2, python=2, kotlin=2))
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertEqual(report, json.loads(z.read("receipt.json")))
+            self.assertNotIn(b"91, [-7", b"".join(z.read(n) for n in z.namelist()))
+
     def test_program_threshold_in_sandbox(self):
         order = "conditional.json"
         original = (self.orders / order).read_bytes()

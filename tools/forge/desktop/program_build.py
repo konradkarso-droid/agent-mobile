@@ -21,34 +21,49 @@ OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul}
 COMPARE = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 GAPS = {-1: "below", 0: "equal", 1: "above"}
 LIMIT = 100
+MAX_ITEMS = 64
 LANGUAGES = ("python", "kotlin")
 
 
-def valid_args(values, size):
-    return (type(values) is list and len(values) == size
-            and all(type(x) is int and abs(x) <= LIMIT for x in values))
+def valid_args(values, size, sequence=False):
+    if type(values) is not list or len(values) != size:
+        return False
+    if sequence:
+        if type(values[-1]) is not list or len(values[-1]) > MAX_ITEMS:
+            return False
+        values = values[:-1] + values[-1]
+    return all(type(x) is int and abs(x) <= LIMIT for x in values)
+
+
+def argument_key(values):
+    return tuple(tuple(x) if type(x) is list else x for x in values)
 
 
 def validate(job, answers):
+    sequence = "list" in job
     if (type(job.get("conditional", False)) is not bool
-            or set(job) - {"conditional"} != {"mode", "project", "inputs", "output", "examples", "control"}
+            or set(job) - {"conditional", "list"} != {"mode", "project", "inputs", "output", "examples", "control"}
             or job["output"] != "integer" or type(job["project"]) is not str
             or not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,47}", job["project"])):
         raise ValueError("Нужен заказ целочисленной программы")
     labels = job["inputs"]
-    if (type(labels) is not list or len(labels) not in (3, 4)
+    # При двух скалярах даже 100 * 100 * (64 * 100) помещается в Int.
+    sizes = (1, 2, 3) if sequence else (3, 4)
+    if (type(labels) is not list or len(labels) not in sizes
             or not all(type(label) is str and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,31}", label)
                        for label in labels) or len(set(labels)) != len(labels)):
-        raise ValueError("Нужны три или четыре разных имени входов")
+        raise ValueError("Проверьте число и имена входов")
+    if sequence and (job["list"] != labels[-1] or job.get("conditional")):
+        raise ValueError("Список должен быть последним входом расчёта без порога")
     seen = set()
     for rows, minimum in ((job["examples"], 1), (job["control"], 1), (answers, 0)):
         if type(rows) is not list or not minimum <= len(rows) <= 16:
             raise ValueError("Размер набора")
         for row in rows:
-            if (type(row) is not list or len(row) != 2 or not valid_args(row[0], len(labels))
-                    or not int32(row[1]) or tuple(row[0]) in seen):
+            if (type(row) is not list or len(row) != 2 or not valid_args(row[0], len(labels), sequence)
+                    or not int32(row[1]) or argument_key(row[0]) in seen):
                 raise ValueError("Некорректный или повторный пример")
-            seen.add(tuple(row[0]))
+            seen.add(argument_key(row[0]))
 
 
 @dataclass(frozen=True)
@@ -73,17 +88,18 @@ def value(tree, args):
     if isinstance(tree, Branch):
         tree = tree.select(args)
     if type(tree) is int:
-        return args[tree]
+        item = args[tree]
+        return sum(item) if type(item) in (list, tuple) else item
     op, left, right = tree
     return OPS[op](value(left, args), value(right, args))
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=4)
 def arithmetic_parts(size):
     # Доска от входа строит подвыражения из непересекающихся наборов.
     # У каждого многочлена степень по каждой переменной не выше единицы.
     # Значения на всех вершинах 0/1 однозначно задают такой многочлен.
-    if size not in (3, 4):
+    if size not in (1, 2, 3, 4):
         raise ValueError("Размер программы")
     vertices = list(product((0, 1), repeat=size))
     parts = {frozenset([i]): {tuple(v[i] for v in vertices): i} for i in range(size)}
@@ -100,7 +116,7 @@ def arithmetic_parts(size):
     return {keys: tuple(options.values()) for keys, options in parts.items()}
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=6)
 def rules(size, conditional=False):
     parts = arithmetic_parts(size)
     indices = frozenset(range(size))
@@ -119,6 +135,13 @@ def rules(size, conditional=False):
 def fits(tree, args, goal):
     # Встречная проверка от цели к первому входу. Умножение на ноль
     # снимает ограничение с другой стороны только при нулевой цели.
+    if type(args[-1]) in (list, tuple):
+        # Б отдельно сворачивает список с другого конца. Ни промежуточный
+        # итог, ни ответ прямой доски в обратный расчёт не передаются.
+        total = 0
+        for item in reversed(args[-1]):
+            total += item
+        args = (*args[:-1], total)
     if isinstance(tree, Branch):
         # Проверяем границу независимо от прямого выбора Branch.select.
         gap = value(tree.base, args) - args[tree.threshold]
@@ -237,10 +260,49 @@ def replan(matches, examples, probes, best):
     return winner
 
 
+def lengths(examples):
+    seen = {}
+    for i, (args, _) in enumerate(examples, 1):
+        seen.setdefault(("empty", "single", "many")[min(len(args[-1]), 2)], i)
+    return seen
+
+
+def list_plan(size, examples, matches):
+    # Проверки длины нужны и после выбора формулы. Совмещаем их
+    # с разделением вариантов, пока остался хотя бы один пробел.
+    missing = {"empty", "single", "many"} - lengths(examples).keys()
+    if not missing and len(matches) == 1:
+        return matches[0]
+    previous = {argument_key(args) for args, _ in examples}
+    best = None
+    for kind, entries in (("single", (5,)), ("many", (7, -2)), ("empty", ()),
+                          ("single", (-3,)), ("many", (-5, 2))):
+        if missing and kind not in missing:
+            continue
+        for numbers in permutations((2, 3, 7, -3, 11), size - 1):
+            args = (*numbers, entries)
+            if args in previous:
+                continue
+            groups = Counter(value(t, args) for t in matches)
+            if not missing and len(groups) == 1:
+                continue
+            score = max(groups.values()), sum(n*n for n in groups.values())
+            if best is None or score < best[0]:
+                best = score, kind, [*numbers, list(entries)]
+    if best is None:
+        return dict(status="stopped", reason="indistinguishable")
+    score, kind, inputs = best
+    return dict(status="stopped", reason="needs_example",
+                question=dict(inputs=inputs, output="integer", variants=len(matches),
+                              worst=score[0], purpose="list", length=kind))
+
+
 def infer(size, examples, conditional=False, *, revisit=True):
     matches = reconcile(size, examples, conditional)
     if isinstance(matches, dict):
         return matches
+    if type(examples[0][0][-1]) is list:
+        return list_plan(size, examples, matches)
     if len(matches) == 1:
         tree = matches[0]
         if isinstance(tree, Branch):
@@ -276,7 +338,29 @@ def infer(size, examples, conditional=False, *, revisit=True):
                 question=dict(inputs=list(best[-1]), output="integer", variants=len(matches), worst=best[0]))
 
 
-def sources(tree, size, language):
+def accumulator(python):
+    if python:
+        return """class Total:
+    def __init__(self, initial: int):
+        self.amount = initial
+
+    def add(self, item: int):
+        self.amount += item
+
+    def current(self) -> int:
+        return self.amount
+"""
+    return """class Total(var amount: Int) {
+    fun add(item: Int) {
+        amount += item
+    }
+
+    fun current(): Int = amount
+}
+"""
+
+
+def sources(tree, size, language, sequence=False):
     # В исходники попадают только позиции, операции из OPS и постоянные имена.
     python = language == "python"
     variables = "abcd"[:size]
@@ -294,8 +378,27 @@ def sources(tree, size, language):
                        f"fun {name}(x: Int, y: Int): Int = x {op} y")
         return f"{name}({a}, {b})"
 
-    params = ", ".join(f"{k}: int" if python else f"{k}: Int" for k in variables)
-    if isinstance(tree, Branch):
+    parameters = [f"{k}: int" if python else f"{k}: Int" for k in variables]
+    params = ", ".join(parameters)
+    if sequence:
+        params = ", ".join([*parameters[:-1], "items: list[int]" if python else "items: IntArray"])
+        parts["Total"] = accumulator(python)
+        expression = step(tree)
+        name = variables[-1]
+        body = (f"""
+    total = Total(0)
+    for item in items:
+        total.add(item)
+    {name} = total.current()
+    return {expression}""" if python else f""" {{
+    val total = Total(0)
+    for (item in items) {{
+        total.add(item)
+    }}
+    val {name} = total.current()
+    return {expression}
+}}""")
+    elif isinstance(tree, Branch):
         base = step(tree.base)
         condition = f"base {tree.comparison} {variables[tree.threshold]}"
         changed = operation(tree.op, "base", variables[tree.adjustment])
@@ -316,22 +419,32 @@ def sources(tree, size, language):
     return {"Parts.kt": helpers, "Calculation.kt": f"fun calculate({params}): Int{body}\n"}
 
 
-def launchers(size):
+def launchers(size, sequence=False):
     pattern = "-?(0|[1-9][0-9]{0,2})"
     error = f"Нужно {size} целых числа от -{LIMIT} до {LIMIT}"
-    args = ", ".join(f"values[{i}]" for i in range(size))
+    count = size - 1 if sequence else size
+    arguments = [f"values[{i}]" for i in range(count)]
+    py_count, kt_count = f"len(args) != {size}", f"args.size != {size}"
+    py_args = "*map(int, args)"
+    if sequence:
+        error = f"Нужно {count} чисел и от 0 до {MAX_ITEMS} элементов списка в пределах ±{LIMIT}"
+        py_count = f"not {count} <= len(args) <= {count + MAX_ITEMS}"
+        kt_count = f"args.size !in {count}..{count + MAX_ITEMS}"
+        py_args = f"*map(int, args[:{count}]), list(map(int, args[{count}:]))"
+        arguments.append(f"values.drop({count}).toIntArray()")
+    args = ", ".join(arguments)
     return {"python/main.py": f'''import re
 import sys
 from calculation import calculate
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if len(args) != {size} or not all(re.fullmatch("{pattern}", x) and abs(int(x)) <= {LIMIT} for x in args):
+    if {py_count} or not all(re.fullmatch("{pattern}", x) and abs(int(x)) <= {LIMIT} for x in args):
         sys.exit("{error}")
-    print(calculate(*map(int, args)))
+    print(calculate({py_args}))
 ''', "kotlin/Main.kt": f'''fun main(args: Array<String>) {{
     val number = Regex("{pattern}")
-    if (args.size != {size} || !args.all {{ number.matches(it) && it.toInt() in -{LIMIT}..{LIMIT} }}) {{
+    if ({kt_count} || !args.all {{ number.matches(it) && it.toInt() in -{LIMIT}..{LIMIT} }}) {{
         System.err.println("{error}")
         kotlin.system.exitProcess(1)
     }}
@@ -353,7 +466,8 @@ def formula(tree, labels):
 
 
 def package(job, examples, programs, scores, tree):
-    files = launchers(len(job["inputs"]))
+    sequence = "list" in job
+    files = launchers(len(job["inputs"]), sequence)
     for language, program in programs.items():
         files.update({language+"/"+k: v for k, v in program.items()})
     name = job["project"]
@@ -362,9 +476,15 @@ def package(job, examples, programs, scores, tree):
     revision = project.describe(name, paths, {k: v.encode() for k,v in files.items()})[1]
     receipt = dict(status="passed", revision=revision, checked="calculate", **scores)
     inputs, result = examples[0]
+    labels = job["inputs"].copy()
+    usage = ""
+    if sequence:
+        labels[-1] = f"сумма({labels[-1]})"
+        usage = f"Последний вход — от 0 до {MAX_ITEMS} чисел через пробел. Без них сумма равна 0.\n"
+        inputs = inputs[:-1] + inputs[-1]
     args = " ".join(map(str, inputs))
     files["README.txt"] = (f"{name}\nПорядок аргументов — {', '.join(job['inputs'])}.\n"
-                           f"Расчёт — {formula(tree, job['inputs'])}.\n"
+                           f"{usage}Расчёт — {formula(tree, labels)}.\n"
                            f"Целые числа от -{LIMIT} до {LIMIT} без ведущих нулей.\n"
                            f"python3 python/main.py {args}\n"
                            f"kotlinc kotlin/*.kt -include-runtime -d app.jar\njava -jar app.jar {args}\n"
@@ -388,7 +508,7 @@ def evaluate(stand, job, answers):
     tree = infer(size, examples, job.get("conditional", False))
     if isinstance(tree, dict):
         return tree, None
-    programs = {lang: sources(tree, size, lang) for lang in LANGUAGES}
+    programs = {lang: sources(tree, size, lang, "list" in job) for lang in LANGUAGES}
     try:
         boundary = mixed.checked_boundary(stand)
     except FileNotFoundError:
@@ -407,6 +527,8 @@ def evaluate(stand, job, answers):
             counts[lang] = sum(int32(v) and v == y for v, (_, y) in zip(result, rows, strict=True))
         if any(counts[lang] != len(rows) for lang in LANGUAGES):
             return dict(status="mismatch", **scores), None
+    if "list" in job:
+        scores["lengths"] = lengths(examples)
     if job.get("conditional"):
         scores["conditional"] = isinstance(tree, Branch)
         if isinstance(tree, Branch):

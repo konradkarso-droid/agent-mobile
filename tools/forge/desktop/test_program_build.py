@@ -27,6 +27,81 @@ class ProgramTest(unittest.TestCase):
         self.path.write_text(json.dumps(self.job))
         return run_order.run(self.root, self.path, self.out, json.dumps(answer) if answer else None)
 
+    def test_list_plan_requires_all_three_lengths_even_with_one_formula(self):
+        self.job = json.loads((project.HERE / "orders/list.json").read_bytes())
+        with patch("mixed.checked_boundary", return_value=None) as boundary:
+            first = self.submit()
+            q = first["question"]
+            self.assertEqual((q["length"], q["inputs"], q["variants"]), ("single", [2, [5]], 1))
+            self.assertEqual(self.submit([[2, [True]], -3])["status"], "rejected")
+            self.assertEqual(self.submit([q["inputs"], 100])["retry"]["question"], q)
+            self.assertEqual(self.submit(), first)
+            next_q = self.submit([q["inputs"], -3])["question"]
+            self.assertEqual(next_q["inputs"], [2, []])
+            self.assertEqual(self.submit()["question"], next_q)
+            boundary.assert_not_called()
+            self.assertEqual(self.submit([[2, []], 2])["reason"], "awaiting_resume")
+            boundary.assert_called_once()
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=[[58,6,-3,2]]*2 + [[77,2]]*2):
+            receipt = run_order.run(self.root, self.path, self.out, resume=True)
+        self.assertEqual(receipt["lengths"], dict(many=1, single=3, empty=4))
+        with zipfile.ZipFile(self.archive) as z:
+            self.assertIn("budget - сумма(expenses)", z.read("README.txt").decode())
+            self.assertNotIn(b"91, [-7", b"".join(z.read(n) for n in z.namelist()))
+            self.assertEqual(receipt, json.loads(z.read("receipt.json")))
+
+    def test_list_all_formulas_from_an_uninformative_pair(self):
+        import mixed_worker
+        for size, count in ((1, 1), (2, 4), (3, 26)):
+            self.assertEqual(len(build.rules(size)), count)
+            for tree in build.rules(size):
+                rows = [[[0] * (size-1) + [[0, 0]], 0]]
+                for _ in range(run_order.MAX_QUESTIONS):
+                    q = build.infer(size, rows)["question"]
+                    args = q["inputs"]
+                    self.assertTrue(build.valid_args(args, size, True))
+                    rows.append([args, build.value(tree, args)])
+                self.assertEqual(build.infer(size, rows), tree)
+                self.assertEqual(set(build.lengths(rows)), {"many", "single", "empty"})
+                tests = [["calculate", [100] * (size-1) + [items]]
+                         for items in ([], [-5], [100] * 64, [-100, 4, -4])]
+                result = mixed_worker.python_project(build.sources(tree, size, "python", True), tests)
+                for (_, args), answer in zip(tests, result, strict=True):
+                    self.assertTrue(build.fits(tree, args, answer))
+                    self.assertFalse(build.fits(tree, args, answer + 1))
+
+    def test_list_shape_and_private_control(self):
+        self.job = json.loads((project.HERE / "orders/list.json").read_bytes())
+        with patch("mixed.checked_boundary") as boundary:
+            for changes in (dict(conditional=True), dict(list="budget"), dict(list=True),
+                            dict(inputs=["x", "y", "z", "expenses"])):
+                with self.assertRaises(ValueError):
+                    build.validate(dict(self.job, **changes), [])
+            for invalid in (False, 1, [True], [-101], [1.0], [[2]], [5]*65):
+                with self.assertRaises(ValueError):
+                    build.validate(self.job, [[[1, invalid], 1]])
+            with self.assertRaises(ValueError):
+                build.validate(self.job, [self.job["examples"][0]])
+            first = self.submit()
+            self.job["control"][0][1] += 1
+            self.assertEqual(self.submit()["status"], "stale")
+            self.out = self.root / "different"
+            self.assertEqual(self.submit(), first)
+            boundary.assert_not_called()
+        self.job["examples"] += [[[2, [5]], -3], [[2, []], 2]]
+        self.out = self.root / "control"
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=[[58,6,-3,2]]*2 + [[77,2]]*2):
+            self.assertEqual(self.submit()["status"], "mismatch")
+            self.assertEqual(self.submit()["status"], "closed")
+        self.assertFalse((self.out / "result.zip").exists())
+
+    def test_list_reverse_detects_incorrect_total_before_execution(self):
+        self.job = json.loads((project.HERE / "orders/list.json").read_bytes())
+        self.job["examples"] += [[[2, [5]], -3], [[2, []], 2]]
+        with patch("program_build.sum", return_value=0, create=True), patch("mixed.checked_boundary") as boundary:
+            self.assertEqual(self.submit()["reason"], "board_disagreement")
+            boundary.assert_not_called()
+
     def test_reverse_does_not_inherit_a_wrong_decision_on_the_boundary(self):
         self.delivery()
         self.job["examples"].append([[7,7,5,49],49])

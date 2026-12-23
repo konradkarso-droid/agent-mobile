@@ -209,6 +209,7 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
     if len(names) > MAX_QUESTIONS or names != {f"question-{i+1}.json" for i in range(len(names))}:
         raise ValueError("Занятая папка")
     numeric = job["mode"] == "program"
+    sequence = "list" in job
     if (waiting or cancel or resume) and (not numeric or not names or resume and not waiting):
         return dict(status="rejected", reason="no_pending_program")
     if cancel and resume:
@@ -249,7 +250,7 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
                         break
                 else:
                     raise ValueError("Другой вопрос")
-            if not program_build.valid_args(inputs, len(inputs)) or expected["question"] != question:
+            if not program_build.valid_args(inputs, len(inputs), sequence) or expected["question"] != question:
                 raise ValueError("Повреждённый вопрос")
         elif not all(type(v) is str for v in inputs):
             raise ValueError("Повреждённое продолжение")
@@ -280,7 +281,7 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
         else:
             reply = json.loads(answer)
             if (type(reply) is not list or len(reply) != 2 or reply[0] != inputs
-                    or numeric and not program_build.valid_args(reply[0], len(inputs))):
+                    or numeric and not program_build.valid_args(reply[0], len(inputs), sequence)):
                 return dict(status="rejected", reason="wrong_question")
             answers = answers + [reply]
     elif answer is not None:
@@ -308,6 +309,9 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
                 stop["variants"] = q["variants"]
                 if q.get("purpose") == "boundary":
                     stop["missing"] = program_build.GAPS[q["gap"]]
+                if (q.get("purpose") == "list"
+                        and q["length"] not in program_build.lengths(job["examples"] + answers)):
+                    stop["missing"] = q["length"]
                 publish(fd, "closed.json", encode(dict(stop, order=key, answers=answers)))
             return stop
         publish(fd, f"question-{len(answers)+1}.json", encode(dict(
@@ -355,6 +359,9 @@ def main():
         if question.get("purpose") == "boundary":
             point = {-1: "на единицу ниже порога", 0: "на пороге", 1: "на единицу выше порога"}
             print(f"Проверка {point[question['gap']]}.", file=sys.stderr)
+        if question.get("purpose") == "list":
+            point = {"empty": "пустого списка", "single": "одного элемента", "many": "нескольких элементов"}
+            print(f"Проверка для {point[question['length']]}.", file=sys.stderr)
         hint = {"boolean": "true или false", "integer": "целое число или отмена"}.get(
             kind, "строка без кавычек, Enter для пустой")
         print(f"Что вернуть для {json.dumps(inputs, ensure_ascii=False)} ({hint})?", file=sys.stderr, flush=True)
