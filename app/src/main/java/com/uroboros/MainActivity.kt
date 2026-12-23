@@ -4376,7 +4376,7 @@ class MainActivity : AppCompatActivity() {
     /** Только явное согласие в приложении. В очереди ChatTasks согласие не хранится. */
     private fun confirmForge(
         text: String, id: String? = ForgeOrder.selectedId(text), selected: Uri? = null, task: String? = null,
-        stagedFile: Boolean = false, question: StagePlan.Question? = null,
+        stagedFile: Boolean = false, question: StagePlan.Question? = null, originalHash: String? = null,
     ) {
         val forge = processObjects.forge
         lifecycleScope.launch {
@@ -4450,7 +4450,7 @@ class MainActivity : AppCompatActivity() {
             }
             val input = try {
                 withContext(Dispatchers.IO) {
-                    forge.prepare(id, readSelected(), task, question, selected?.toString())
+                    forge.prepare(id, readSelected(), task, question, selected?.toString(), originalHash)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -4594,6 +4594,8 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton(if (repairing) "Подтвердить ремонт" else "Собрать") { _, _ ->
                     lifecycleScope.launch {
+                        val watch = if (input.searchRepair && selected != null && originalHash == null && !blocked())
+                            forge.dialogue.watchRepair(selected.toString()) else null
                         val reread = try {
                             if (selected != null && !blocked()) withContext(Dispatchers.IO) { readSelected() } else null
                         } catch (e: CancellationException) {
@@ -4602,7 +4604,7 @@ class MainActivity : AppCompatActivity() {
                             null
                         }
                         val lostAccess = selected != null && reread == null
-                        val started = !lostAccess && !blocked() && withContext(Dispatchers.IO) { forge.start(input, reread, task) }
+                        val started = !lostAccess && !blocked() && withContext(Dispatchers.IO) { forge.start(input, reread, task, watch) }
                         val answer = when {
                             started -> "Заказ $id передан Кузнице. Ход работы и результат — на экране Кузницы."
                             blocked() -> "Кузница не запущена. Проверьте стоп, переезд и активный прогон."
@@ -5683,7 +5685,11 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             processObjects.forge.observation.collect {
                 renderForge(it)
-                it.chatId?.let { id -> journal.showTask(id, "Кузница · задача Kotlin", it.chatStatus()) }
+                it.chatId?.let { id ->
+                    val question = processObjects.forge.dialogue.questionFor(id)
+                    journal.showTask(id, "Кузница · задача Kotlin", question ?: it.chatStatus())
+                    if (question != null) refreshSendWithoutModel()
+                }
                 if (boardVisible && (it.phase != ForgeTask.Phase.RUNNING || boardReady)) refreshForgeBoard()
             }
         }
@@ -6277,6 +6283,7 @@ class MainActivity : AppCompatActivity() {
             clearRunMetrics()
 
             val userText = binding.editTextInput.text.toString()
+            processObjects.forge.dialogue.dropWatch()
             val askedPromise = promiseQuestion?.takeIf { (row, _) ->
                 row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount
             }?.second
@@ -6358,7 +6365,7 @@ class MainActivity : AppCompatActivity() {
                         reply.task?.let { task ->
                             val uri = reply.selected?.let { Uri.parse(it) }
                             val id = if (uri == null) ForgeAdmission.TASK_ORDER else ForgeAdmission.REPAIR_ORDER
-                            confirmForge(userText, id, uri, task, question = reply.question)
+                            confirmForge(userText, id, uri, task, question = reply.question, originalHash = reply.originalHash)
                         }
                         return@setOnClickListener
                     }

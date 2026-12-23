@@ -9,6 +9,7 @@ import com.uroboros.will.StepTest
 import com.uroboros.will.ToteEngine
 import com.uroboros.will.ToteResult
 import com.uroboros.will.forge.ForgeAdmission
+import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.ForgeChoice
 import com.uroboros.will.forge.Counterexamples
 import com.uroboros.will.forge.LinkedChange
@@ -96,11 +97,23 @@ internal class ForgeTask(
 
     /** Чтение из APK на IO. Проверка не расходует попытку и не запускает TOTE. */
     fun prepare(id: String, selected: String? = null, task: String? = null,
-                question: StagePlan.Question? = null, document: String? = null): ForgeAdmission.Input {
+                question: StagePlan.Question? = null, document: String? = null,
+                originalHash: String? = null): ForgeAdmission.Input {
+        if (originalHash != null) {
+            require(id == ForgeAdmission.REPAIR_ORDER && selected != null &&
+                ForgeIntake.checklistRef(selected) == originalHash) {
+                "Файл изменился после вопроса. Выберите его заново."
+            }
+        }
         val history = probeOrder()
         val order = if (id == ForgeAdmission.REPAIR_ORDER && !document.isNullOrBlank())
             history?.forDocument(document) else history
         val input = ForgeAdmission.read(id, selected, task, graph, asset, fragments(), order, question)
+        if (originalHash != null) {
+            require(input.searchRepair && (input.search ?: ExampleSearch.from(input.spec, repair = true))?.program != null) {
+                "Уточнения не хватило для однозначного выбора. Опишите правило словами. Ремонт не запускал."
+            }
+        }
         return input.withEstimate(estimate?.invoke(input))
     }
 
@@ -157,7 +170,8 @@ internal class ForgeTask(
 
     /** Согласие относится к показанному снимку. Повторно читаем доверенный
      * источник, даже если переданная запись внутренне согласована. */
-    @Synchronized fun start(confirmed: ForgeAdmission.Input, reread: String? = null, task: String? = null): Boolean {
+    @Synchronized fun start(confirmed: ForgeAdmission.Input, reread: String? = null, task: String? = null,
+                            watch: ForgeDialogue.Watch? = null): Boolean {
         if (job?.isCompleted == false) return false
         val request = try {
             ForgeAdmission.read(confirmed.intake.orderId, reread, task, graph, asset, fragments(),
@@ -195,7 +209,15 @@ internal class ForgeTask(
             )
             when (val result = tote.run(null, "Кузница")) {
                 is ToteResult.Success -> publish { it.copy(phase = Phase.FINISHED, report = result.finalState) }
-                is ToteResult.HardStopped -> publish { it.copy(phase = Phase.STOPPED, report = result.lastState) }
+                is ToteResult.HardStopped -> {
+                    val report = result.lastState
+                    val chat = observation.value.chatId
+                    if (watch != null && report?.repairProbe != null && chat != null &&
+                        job?.isActive == true && watchdog.zone.value == SafetyZone.COMFORT && safeToWork()) {
+                        dialogue.afterStop(watch, chat, request, report)
+                    }
+                    publish { it.copy(phase = Phase.STOPPED, report = report) }
+                }
                 is ToteResult.Evacuated -> publish {
                     it.copy(phase = Phase.STOPPED, reason = result.reason, report = result.lastState,
                         thermal = if (watchdog.zone.value == SafetyZone.CRITICAL) Thermal.REFUSED else it.thermal)
