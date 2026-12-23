@@ -16,9 +16,9 @@ permissions:
 jobs:
   acceptance:
     runs-on: ubuntu-22.04
-    # Общий запас для двух серий P05 с отдельной JVM на каждую пробу.
-    # Таймаут самой пробы и число правок не меняются.
-    timeout-minutes: 20
+    # Сборка и все серии L01/P05 делят время одного задания.
+    # Пробы в отдельных JVM сохраняют свои ограничения.
+    timeout-minutes: 30
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       FORGE_STAND: ${{ github.workspace }}/stand
