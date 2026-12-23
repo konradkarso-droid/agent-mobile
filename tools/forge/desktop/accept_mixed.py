@@ -651,6 +651,70 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_paired_transfer_in_sandbox(self):
+        import calendar
+        import inspect
+        import paired_transfer
+        import project_lessons
+        import transfer_audit as bench
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            seed = bench.workspace(Path(os.environ["FORGE_STAND"]), root / "seed")
+            for source in bench.sources("python"):
+                result, _ = bench.run(seed, "python", source, "teach")
+                self.assertEqual(result["lesson_write"], "saved")
+            book = project_lessons.Book(seed, project_lessons.scope("audit", "python"))
+            before = book.access()
+
+            def measure(name, source, public, control):
+                folder = root / name
+                folder.mkdir()
+                paths = folder / "project.json", folder / "open.json", folder / "control.json"
+                paths[0].write_text(json.dumps(dict(project=name, languages=["python"], files=list(source))))
+                for path, text in source.items():
+                    (folder / path).write_text(text)
+                paths[1].write_text(json.dumps(public))
+                paths[2].write_text(json.dumps(control))
+                original = {p.name: p.read_bytes() for p in folder.iterdir()}
+                options = dict(stand=seed, group="audit")
+                preview = paired_transfer.audit(*paths, **options)
+                report = paired_transfer.audit(*paths, **options, confirm=preview["plan"])
+                self.assertEqual(book.access(), before)
+                self.assertEqual(original, {p.name: p.read_bytes() for p in folder.iterdir()})
+                self.assertEqual(report["status"], "measured", report)
+                pair = report["transfer"]
+                print("P05 paired", name, pair, flush=True)
+                return pair
+
+            # Берём функцию из установленной стандартной библиотеки CPython.
+            # Убираем только строку документации и портим одно сравнение в копии.
+            fn, = ast.parse(inspect.getsource(calendar.isleap)).body
+            self.assertIsNotNone(ast.get_docstring(fn))
+            _, result = fn.body
+            self.assertIsInstance(result, ast.Return)
+            fn.body = [result]
+            clean = ast.unparse(fn)
+            self.assertEqual(clean.count("year % 4 == 0"), 1)
+            damaged = clean.replace("year % 4 == 0", "year % 4 != 0")
+            def years(values):
+                return [["isleap", [y], calendar.isleap(y)] for y in values]
+            outside = measure("calendar_case", {"years.py": damaged}, years([2000, 1900, 2023, 2024]),
+                              years([1600, 1800, 2004, 2100, 2101]))
+            # Без применения урока обе стороны должны вести себя одинаково.
+            # Две остановки не считаем ни выигрышем, ни проверенной выдачей.
+            self.assertIn(outside["status"], (["no_progress"] * 2, ["verified"] * 2))
+            self.assertEqual(outside["trials"][0], outside["trials"][1])
+            self.assertEqual(outside["saved"], 0 if outside["outcome"] == "same" else None)
+            self.assertIsNone(outside["open_match"])
+            matched = measure("warehouse", {
+                "stock.py": "def boxes(count: int, pack: int) -> int: return count // pack",
+                "inventory.py": "from stock import boxes\ndef units(count: int, pack: int, loose: int) -> int:\n"
+                                "    packed = boxes(count, pack)\n    return packed - loose"},
+                [["units", [36,6,5], 221], ["units", [16,2,3], 35]], [["units", [12,4,2], 50]])
+            self.assertEqual(matched["outcome"], "same")
+            self.assertEqual(matched["trials"], [4, 3])
+            self.assertTrue(matched["open_match"])
+
     def test_transfer_audit_in_sandbox(self):
         import transfer_audit
         for language in ("python", "kotlin"):
