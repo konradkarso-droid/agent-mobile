@@ -61,6 +61,51 @@ class ExpenseProjectTest {
             "«Сделай мне программу»", "Сделай программу передач")) assertFalse(line, ChatTaskPlan.forgeBuildRequest(line))
     }
 
+    @Test fun platformFirstStillAsksForPurposeAndPreservesItAcrossTurns() {
+        val expected = requireNotNull(reply("$request с диаграммой")?.project).files(::read)
+        val direct = requireNotNull(reply("Сделай мне программу на телефоне для учёта расходов с диаграммой без интернета"))
+        assertEquals(expected, requireNotNull(direct.project).files(::read))
+        for (platform in listOf("На телефоне", "Android", "Для телефона", "На Андроиде")) {
+            val chat = ForgeDialogue()
+            fun say(text: String) = ChatTaskPlan.receiveForge(chat, text, ChatTaskPlan.forgeBuildRequest(text))
+            chat.askGoal("content://previous")
+            requireNotNull(say("Сделай мне программу"))
+            val prompt = requireNotNull(say("$platform без интернета."))
+            assertTrue(platform, "Что должна делать" in prompt.message && "Android" in prompt.message)
+            assertFalse("где" in prompt.message)
+            assertNull(prompt.task)
+            assertNull(prompt.selected)
+            assertNull(prompt.project)
+            val answer = requireNotNull(say("Учёт расходов с диаграммой"))
+            assertTrue("Отключить сеть" in answer.message)
+            assertEquals(expected, requireNotNull(answer.project).files(::read))
+            assertNull(answer.selected)
+            assertNull(answer.task)
+            assertFalse(chat.active)
+        }
+    }
+
+    @Test fun platformIsNotPurposeOrPermissionToBuildAnAndroidProject() {
+        val chat = ForgeDialogue()
+        fun say(text: String) = ChatTaskPlan.receiveForge(chat, text, ChatTaskPlan.forgeBuildRequest(text))
+        val desktop = requireNotNull(say("Сделай мне программу на компьютере"))
+        assertTrue("Что должна делать" in desktop.message && "компьютер" in desktop.message)
+        val answer = requireNotNull(say("Учитывать расходы"))
+        assertNull(answer.project)
+        assertTrue("компьютер" in answer.message)
+        assertFalse(chat.active)
+        for (line in listOf("Отмена", "Как дела?", "Поговорим о книгах", "На телефоне", "На ПК",
+            "На телефоне нет связи", "Программа тренировок", "Для расходов https://example.org")) {
+            requireNotNull(say("Сделай мне программу"))
+            requireNotNull(say("На телефоне"))
+            assertNull(line, say(line)?.project)
+            assertFalse(line, chat.active)
+            assertNull(say("Учёт расходов"))
+        }
+        assertNull(say("На телефоне"))
+        assertFalse(ChatTaskPlan.forgeBuildRequest("Сделай программу тренировок на телефоне"))
+    }
+
     @Test fun conversationalTrialReachesTheSameOfflineProjectBeforeGeneralPlanning() {
         val order = "Сделай мне приложение для учёта расходов на Android с диаграммой и возможностью работать без интернета."
         val direct = requireNotNull(reply(order))

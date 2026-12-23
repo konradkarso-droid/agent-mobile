@@ -79,24 +79,39 @@ internal class ApplicationPlan private constructor(
         // Вызывается после распознавания просьбы в чате. Пока известно
         // только, что нужен проект, нет оснований выбирать модули и пример.
         private val subjects = setOf("программу", "программа", "приложение", "apk", "апк")
+        private val platform = Regex("""(?:(?:на|для)\s+)?(?:телефон[ае]?|андроид[ае]?|android|компьютер[ае]?|пк|windows|linux|macos)""")
+
+        // Одно устройство может быть ответом на «где», но не на «что делать».
+        // Не принимаем произвольное предложение, в котором упомянут телефон.
+        fun platformOnly(text: String): Boolean =
+            platform.matches(disconnected.replace(TextFold.fold(text), " ").trim(' ', '.', '!', ','))
+
         fun needsPurpose(goal: String): Boolean {
-            val words = token.findAll(TextFold.fold(goal)).map { it.value }.toList()
-            return words.isNotEmpty() && words.indexOfFirst { it in subjects } == words.lastIndex
+            val text = TextFold.fold(goal)
+            val subject = token.findAll(text).firstOrNull { it.value in subjects } ?: return false
+            val tail = text.substring(subject.range.last + 1).trim(' ', '.', '!', ',', '\n', '\r', '\t')
+            return tail.isEmpty() || platformOnly(tail)
         }
 
-        fun design(goal: String, example: String? = null): ApplicationPlan {
-            val text = TextFold.fold(goal)
-            val words = token.findAll(text).map { it.value }.toList()
+        fun targetOf(goal: String): Target = targetOf(token.findAll(TextFold.fold(goal)).map { it.value }.toList())
+
+        private fun targetOf(words: List<String>): Target {
             val desktop = words.any { it.startsWith("десктоп") || it.startsWith("компьютер") ||
                 it in setOf("пк", "windows", "linux", "macos") }
             val phone = words.any { it.startsWith("телефон") || it.startsWith("андроид") ||
                 it in setOf("android", "apk", "апк") }
-            val target = when {
+            return when {
                 desktop && phone -> Target.BOTH
                 desktop -> Target.DESKTOP
                 phone -> Target.ANDROID
                 else -> Target.OPEN
             }
+        }
+
+        fun design(goal: String, example: String? = null): ApplicationPlan {
+            val text = TextFold.fold(goal)
+            val words = token.findAll(text).map { it.value }.toList()
+            val target = targetOf(words)
             val languages = words.mapIndexedNotNull { i, word ->
                 if (words.getOrNull(i - 1) in setOf("без", "не", "кроме")) null
                 else language[word] ?: word.takeIf { words.getOrNull(i - 1) == "на" &&

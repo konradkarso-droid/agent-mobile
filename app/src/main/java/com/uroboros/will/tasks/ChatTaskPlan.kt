@@ -4,6 +4,7 @@ import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.ApplicationPlan
 import com.uroboros.will.forge.ForgeOrder
 import com.uroboros.will.forge.KotlinModule
 import com.uroboros.will.forge.ExampleSearch
@@ -79,6 +80,10 @@ internal object ChatTaskPlan {
             tail.getOrNull(2) in setOf("расходов", "трат")) return true
         // Программа тренировок и уже поддержанные задачи на одну функцию — отдельные случаи.
         if (!words[subject].startsWith("программ")) return true
+        if (tail.first() in setOf("тренировок", "передач")) return false
+        if (ApplicationPlan.needsPurpose(goal)) return true
+        if (tail.first() == "на" && tail.getOrNull(1) in setOf("телефоне", "андроиде", "компьютере") &&
+            tail.getOrNull(2) in setOf("для", "чтобы")) return true
         if (tail.any { it in setOf("python", "питоне", "питон", "пайтоне", "android", "apk",
                 "телефон", "телефона", "компьютер", "компьютера", "десктопа", "пк", "windows", "linux") }) return true
         if (tail.any { it in setOf("число", "строку") } && tail.any { it == "kotlin" || it == "котлине" })
