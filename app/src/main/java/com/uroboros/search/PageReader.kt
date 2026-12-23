@@ -1,6 +1,9 @@
 package com.uroboros.search
 
 import com.uroboros.llm.ReplyLanguage
+import com.uroboros.llm.GenerationEnd
+import com.uroboros.memory.judge.JudgeGenerationException
+import com.uroboros.safety.SafetyZone
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -12,6 +15,53 @@ private const val BLOCK_CHARS = 4_200
 private const val OUTLINE_LIMIT = 24
 private const val SAMPLE_LIMIT = OUTLINE_LIMIT * 2
 internal const val UNCONFIRMED_READING = "В прочитанных фрагментах не удалось подтвердить ответ."
+
+/** Один результат одного явного чтения кода. Причину не берём из следующего вызова движка. */
+internal sealed interface CodeReading {
+    data class Answer(val text: String) : CodeReading
+    enum class Stop(val reason: String) : CodeReading {
+        BLOCKED("чтение остановлено"),
+        CRITICAL("сторож остановил работу в опасной зоне"),
+        LIMIT("сторож остановил расчёт по лимиту непрерывной работы"),
+        UNLOADED("модель не загружена"),
+        DICTIONARY("проверка текста недоступна"),
+        ENGINE("ошибка движка при генерации"),
+        CANCELLED("генерация прервана"),
+        UNKNOWN("движок не подтвердил завершение"),
+        EMPTY("модель вернула пустой ответ"),
+        REJECTED("ответ не прошёл проверку текста"),
+        CLEANED("после удаления ссылок и служебных знаков не осталось текста"),
+        TIMEOUT("чтение не уложилось в срок"),
+    }
+}
+
+// Только разовый запрос к репозиторию. Состояние проверяется под замком хода,
+// уже после очереди. В зоне утомления замедлением управляет сам движок.
+internal suspend fun readCodeOnce(
+    zone: SafetyZone, allowed: () -> Boolean, loaded: () -> Boolean,
+    generate: suspend () -> String, verify: (String) -> String?,
+): CodeReading {
+    currentCoroutineContext().ensureActive()
+    if (zone == SafetyZone.CRITICAL) return CodeReading.Stop.CRITICAL
+    if (!allowed()) return CodeReading.Stop.BLOCKED
+    if (!loaded()) return CodeReading.Stop.UNLOADED
+    val answer = try {
+        generate()
+    } catch (e: JudgeGenerationException) {
+        return when (e.end) {
+            GenerationEnd.WATCHDOG_CRITICAL -> CodeReading.Stop.CRITICAL
+            GenerationEnd.WATCHDOG_TIMEOUT -> CodeReading.Stop.LIMIT
+            GenerationEnd.ENGINE_ERROR -> CodeReading.Stop.ENGINE
+            GenerationEnd.CANCELLED, GenerationEnd.STOPPED_BY_CALLER -> CodeReading.Stop.CANCELLED
+            else -> CodeReading.Stop.UNKNOWN
+        }
+    }
+    currentCoroutineContext().ensureActive()
+    if (!allowed()) return CodeReading.Stop.BLOCKED
+    if (answer.isBlank()) return CodeReading.Stop.EMPTY
+    val accepted = verify(answer) ?: return CodeReading.Stop.REJECTED
+    return cleanAnswer(accepted)?.let(CodeReading::Answer) ?: CodeReading.Stop.CLEANED
+}
 
 /** Короткие материалы читаем сразу. Для длинных сначала выбираем разделы по карте. */
 internal class PageReader(
@@ -26,8 +76,11 @@ internal class PageReader(
                 .replace("«Сведений нет»", "«No evidence»")
         else instruction
 
-    suspend fun answerCode(query: String, excerpts: List<RepositoryExcerpt>): String? {
-        if (excerpts.isEmpty()) return null
+    suspend fun answerCode(
+        query: String, excerpts: List<RepositoryExcerpt>,
+        read: suspend (String, String) -> CodeReading,
+    ): CodeReading {
+        require(excerpts.isNotEmpty())
         val material = JSONArray()
         excerpts.forEachIndexed { index, excerpt ->
             material.put(JSONObject().put("source", index + 1)
@@ -36,7 +89,7 @@ internal class PageReader(
         val instruction = BASE + "Если сведений не хватает, прямо скажи об этом. " +
             SOURCE_COMMENT + " Ссылайся также на номера строк. " +
             "Если показанных фрагментов мало, укажи, каких сведений не хватает для ответа."
-        return infer(language(instruction, query), request(query, "фрагменты исходников", material))?.let(::cleanAnswer)
+        return read(language(instruction, query), request(query, "фрагменты исходников", material))
     }
 
     suspend fun alternative(query: String): String? {
