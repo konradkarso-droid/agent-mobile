@@ -2,7 +2,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 import alexander_session as agent
@@ -30,13 +30,13 @@ class SessionTest(unittest.TestCase):
         self.storage = mock.start()
         self.db = self.storage.return_value.Journal.return_value
 
-    def turn(self, lines):
+    def turn(self, lines, coordinator=None):
         answers = iter(lines)
         def read(text):
             self.log.append(text)
             item = next(answers)
             return item() if callable(item) else item
-        return agent.session(self.root, self.root, read, lambda: self.allowed, self.log.append)
+        return agent.session(self.root, self.root, read, lambda: self.allowed, self.log.append, coordinator=coordinator)
 
     def test_refusal_or_question_is_not_consent(self):
         with patch("run_order.evaluate") as run:
@@ -103,3 +103,79 @@ class SessionTest(unittest.TestCase):
             self.assertIn("Песочница", agent.explain(result))
             run.assert_not_called()
             self.assertFalse(list(self.state.iterdir()))
+
+    def test_owner_consent_precedes_gate_and_gate_can_refuse(self):
+        controller = Mock(mode="program")
+        with patch("run_order.evaluate") as run:
+            self.assertEqual(self.turn([*PROGRAM[1:], "Отмена"], controller)["status"], "cancelled")
+            controller.admit.assert_not_called()
+            for refusal in (False, None, "allow", 1, OSError("обрыв")):
+                controller.admit.side_effect = [refusal]
+                self.assertEqual(self.turn([*PROGRAM[1:], YES], controller)["status"], "denied")
+            run.assert_not_called()
+        controller.verify.assert_not_called()
+
+    def test_changed_task_and_terminal_after_gate(self):
+        control = Mock(mode="repair")
+        def revoke(*args):
+            self.allowed = False
+            return True
+        def change(*args):
+            (self.root / "Pick.kt").write_text("new")
+            return True
+        with patch("run_order.evaluate") as run:
+            control.admit.side_effect = change
+            self.assertEqual(self.turn([*REPAIR[1:], YES], control)["status"], "stale")
+            control.mode = "program"
+            control.admit.side_effect = revoke
+            self.assertEqual(self.turn([*PROGRAM[1:], YES], control)["status"], "cancelled")
+            run.assert_not_called()
+
+    def test_loss_after_dispatch_never_falls_back_or_publishes(self):
+        control = Mock(mode="program")
+        control.admit.return_value = True
+        control.verify.side_effect = EOFError("обрыв")
+        with patch("run_order.evaluate", return_value=(dict(status="passed"), b"archive")) as run:
+            result = self.turn([*PROGRAM[1:], YES], control)
+            self.assertEqual(result["status"], "unknown")
+            self.assertEqual(self.db.finish.call_args.args[1], "unknown")
+            run.assert_called_once()
+            self.assertFalse(list(self.state.iterdir()))
+
+    def test_clarification_has_a_new_admission_and_no_hidden_input(self):
+        control = Mock(mode="repair")
+        control.admit.side_effect = [True, False]
+        control.verify.return_value = True
+        question = dict(status="stopped", reason="needs_example", question=dict(inputs=["", "x"]))
+        with patch("run_order.evaluate", return_value=(question, None)) as run:
+            self.assertEqual(self.turn([*REPAIR[1:], YES, "x", YES], control)["status"], "denied")
+            run.assert_called_once()
+        first, second = [call.args for call in control.admit.call_args_list]
+        self.assertEqual(first[1], second[1])
+        self.assertNotEqual(first[2], second[2])
+        self.assertEqual(first[3:], (0, 1, 2))
+        self.assertEqual(second[3:], (1, 2, 2))
+        control.verify.assert_called_once_with("stopped", None, None)
+        self.assertNotIn("Ю", str(control.mock_calls))
+
+    def test_unknown_mode_is_not_a_standalone_dialogue(self):
+        control = Mock(mode=None)
+        self.assertEqual(self.turn([], control)["status"], "rejected")
+        self.storage.assert_not_called()
+        control.admit.assert_not_called()
+
+    def test_controller_gets_counts_before_publication(self):
+        control = Mock(mode="program")
+        control.admit.return_value = True
+        def verify(status, visible, hidden):
+            self.assertEqual(status, "passed")
+            self.assertEqual(visible, dict(total=3, kotlin=3, python=3))
+            self.assertEqual(hidden, dict(total=2, kotlin=2, python=2))
+            self.assertFalse(list(self.state.iterdir()))
+            return True
+        control.verify.side_effect = verify
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=[[39,19,25]]*2 + [[84,0]]*2):
+            result = self.turn([*PROGRAM[1:], YES], control)
+        self.assertEqual(result["status"], "passed")
+        self.assertTrue(Path(result["path"]).is_file())
+        control.verify.assert_called_once()
