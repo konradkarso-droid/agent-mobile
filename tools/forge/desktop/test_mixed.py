@@ -2808,6 +2808,60 @@ class CascadeLibraryTest(unittest.TestCase):
             self.assertEqual(run(1)["counts"], dict(both=1, pair=3))
 
 
+class DiscountCascadeTest(unittest.TestCase):
+    def test_open_refutation_is_not_control_failure_or_a_timeout(self):
+        import cascade_library as library
+        before = dict(status="verified", result="ok", lesson_write="refuted", trials=4,
+                      relays=[dict(reason="lesson", matched=False)])
+        after = dict(status="verified", result="ok", trials=3, corrections=[dict(reason="prefer_single")])
+        self.assertEqual(library.signal("single", before, after), "prevented")
+        for changed in (dict(status="control_failed"), dict(status="timeout"), dict(lesson_write=None),
+                        dict(relays=[dict(reason="lesson", matched=True)]), dict(trials=3)):
+            self.assertIsNone(library.signal("single", dict(before, **changed), after))
+        for changed in (dict(status="blocked"), dict(corrections=[]), dict(lesson_write="refuted")):
+            self.assertIsNone(library.signal("single", before, dict(after, **changed)))
+        self.assertEqual(library.signal("single", before, dict(after, result="other")), "harm")
+        self.assertEqual(library.advise({"single": {"1":["prevented"], "2":["prevented"],
+                                                    "3":["harm"]}}, "single", [])["action"], "keep")
+
+    def test_direct_negative_examples_only(self):
+        import cascade_discount as discount
+        for language in ("python", "kotlin"):
+            case = discount.order(language, "sample", [(2,2,2),(6,3,6),(18,3,4)], single=True)
+            del case["control"]
+            self.assertEqual(discount.classify(language, case), "single")
+            positive = discount.order(language, "sample", [(2,2,-2),(6,3,6),(18,3,4)], single=True)
+            self.assertEqual(discount.classify(language, positive), "unknown")
+            case["files"] = discount.bench.calculation(language, "sample", [])["files"]
+            self.assertEqual(discount.classify(language, case), "unknown")
+
+    def test_independent_libraries_and_two_orders(self):
+        import cascade_discount as discount
+        import cascade_library as library
+        import compare_lessons
+        def invoke(boundary, language, payload, parse):
+            files = payload["program"]
+            mapped = {"amounts.py": files["units.py"], "app.py": files["order.py"]}
+            return compare_lessons.simulate(boundary, language, dict(payload, program=mapped), parse)
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), patch("mixed.invoke", invoke):
+            root = Path(work)
+            report = discount.experiment(root, "python", root)
+            self.assertEqual(report["write"], "saved")
+            self.assertEqual(report["advice"]["allowance"]["action"], "review")
+            self.assertEqual(report["advice"]["charge"]["action"], "restore")
+            result = report["test"]
+            self.assertTrue(result["open_refuted"] and result["preserved"])
+            for tag in ("first", "next", "late"):
+                self.assertEqual(result[tag]["outcome"], "same")
+                self.assertEqual(result[tag]["trials"], [4,3])
+            self.assertEqual(result["next"]["decisions"], ["refuted", "supported"])
+            self.assertEqual(discount.experiment(root, "python", root)["write"], "unchanged")
+            self.assertEqual(library.Library(root, "python").rows, {"both":{}, "pair":{}})
+            rows = library.Library(root, "python", form=library.DISCOUNT).rows
+            self.assertEqual({state:len(values) for state,values in rows.items()}, {"single":2, "pair":2})
+            self.assertEqual(library.Library(root, "kotlin", form=library.DISCOUNT).rows, {"single":{}, "pair":{}})
+
+
 class CascadeRecoveryTest(unittest.TestCase):
     def test_require_open_evidence_for_restoring_pair(self):
         import cascade_recovery as recovery

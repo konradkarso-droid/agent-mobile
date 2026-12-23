@@ -44,7 +44,7 @@ def transfer_test(language, library, run_copy):
     return report
 
 
-def replay(stand, root, language, cases, damaged, record, snapshot, *, library=None, series=0):
+def restored_copy(stand, root, language, damaged, record, snapshot):
     section = project_lessons.scope("audit", language)
     # Отзываем ровно одну добавленную запись в отдельной копии. Замена
     # старой записи, иной источник или отсутствие записи прерывают опыт.
@@ -56,11 +56,16 @@ def replay(stand, root, language, cases, damaged, record, snapshot, *, library=N
         raise RuntimeError("Нет ожидаемого опровержения")
     if book.access(forget=record) != "forgotten" or path.read_bytes() != snapshot:
         raise RuntimeError("Изменились и другие записи")
-    restored = path.read_bytes()
+    return path.read_bytes()
+
+
+def replay(stand, root, language, cases, damaged, record, snapshot, *, library=None, series=0):
+    restored = restored_copy(stand, root, language, damaged, record, snapshot)
 
     def run_copy(case, mode, tag, variant, review, restore):
         folder = bench.workspace(stand, root / mode / tag / variant)
-        (folder / ".stand" / book.file).write_bytes(restored if restore else damaged)
+        book = project_lessons.Book(folder, project_lessons.scope("audit", language))
+        (book.home / book.file).write_bytes(restored if restore else damaged)
         answer, _ = bench.run(folder, language, case, "consult", self_correct=review)
         return answer
 
