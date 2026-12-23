@@ -60,6 +60,20 @@ internal object ChatTaskPlan {
 
     private fun projectGoal(text: String) = trial.replaceFirst(greeting.replaceFirst(text, ""), "")
 
+    /** Только черновик плана в приложении. Длинное описание проверяем
+     * целиком, не переносим этот допуск в запуск, ссылки и Telegram. */
+    fun projectDiscussion(text: String): String? {
+        if (text.length !in 1..com.uroboros.initiative.LocalTools.SCAN_LIMIT) return null
+        val goal = projectGoal(text.trim()).removeSuffix("?").trimEnd()
+        if (text.length <= 1600 && !text.trimEnd().endsWith('?')) return null
+        if ('?' in goal || quoted.containsMatchIn(goal) || SearchIntent.hasLink(goal) ||
+            ForgeOrder.mentionsOrder(goal) || Regex("""(?<!\p{L})(?:не|нельзя|стоп|отмен\p{L}*|если|никак\p{L}*|передумал\p{L}*)(?!\p{L})""").containsMatchIn(TextFold.fold(goal))) return null
+        val intent = Regex("""^(?:сделай|создай|разработай|спроектируй|напиши)\s+(?:мне\s+)?(?:приложение|программу)\s+(?:для|чтобы)\s+""")
+        val rest = TextFold.fold(goal).replaceFirst(intent, "")
+        if (rest == TextFold.fold(goal) || rest.none(Char::isLetter)) return null
+        return goal.takeIf { com.uroboros.memory.dream.CuriosityFollowUp.ownSpeech(it) }
+    }
+
     fun applicationRequest(text: String): Boolean {
         if (text.length !in 1..1600) return false
         val goal = projectGoal(text.trim())

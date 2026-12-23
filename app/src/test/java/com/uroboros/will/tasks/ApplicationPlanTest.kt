@@ -117,4 +117,16 @@ class ApplicationPlanTest {
         assertFalse(plan.describe().contains("перезапуска"))
         assertFalse(plan.steps.getValue("result").contains("диаграмм"))
     }
+
+    @Test fun longerBriefAndPoliteQuestionOnlyStartPlanning() {
+        val goal = "Сделай мне приложение для учёта расходов"
+        val brief = goal + ". " + "Покажи список по датам и категориям с итогом за месяц. ".repeat(32)
+        assertEquals(goal, ChatTaskPlan.projectDiscussion("$goal?"))
+        assertEquals(brief.trim(), ChatTaskPlan.projectDiscussion(brief))
+        assertNull(ChatTaskPlan.projectDiscussion(brief + "Не делай."))
+        assertNull(ChatTaskPlan.projectDiscussion(brief + "https://example.org"))
+        assertNull(ChatTaskPlan.projectDiscussion("Хочу приложение?"))
+        assertNull(ChatTaskPlan.projectDiscussion("Он сказал «$goal?»"))
+        assertFalse(ChatTaskPlan.forgeBuildRequest(brief))
+    }
 }

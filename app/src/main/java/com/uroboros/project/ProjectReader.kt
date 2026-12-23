@@ -40,6 +40,23 @@ class ProjectReader(private val open: () -> InputStream, private val memory: Pro
         }
     }
 
+    /** Самостоятельная проверка не закрывает и не записывает прогноз.
+     * Положительный результат означает лишь однозначный узел в этом снимке. */
+    internal suspend fun inspect(symbol: String?): String? = withContext(Dispatchers.IO) {
+        lock.withLock {
+            guard()
+            val graph = open().use(GraphSnapshot::read)
+            guard()
+            val text = if (symbol == null) ProjectStudy.answer(graph, "Исследуй себя").text else {
+                val root = graph.find(symbol).singleOrNull() ?: return@withLock null
+                if (root.file.test || root.node.partial || root.file.errors.isNotEmpty()) return@withLock null
+                graph.describe(root, graph.impact(root)).trim()
+            }
+            guard()
+            text
+        }
+    }
+
     suspend fun answer(text: String): String = withContext(Dispatchers.IO) {
         try {
             lock.withLock {
