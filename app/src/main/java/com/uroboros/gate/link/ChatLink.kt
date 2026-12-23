@@ -961,7 +961,7 @@ object ChatLink {
             val promises = if (docTask) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, job.sender.id,
                 objects.llmEngine, runCatching { SelfClaimReader.checker(app) }.getOrNull())
             val history = TaskConversation.telegram(upTo.map(::feedLine),
-                conditionAuthor(job, ChatPrefs.owner(app)?.key), installedAt(app),
+                conditionAuthor(job), installedAt(app),
                 promises?.let { ChatPromises.chatText(it, ::day) })
             val status = objects.tasks.submit(job.taskText ?: upTo.last().text, history, target, job.lineId, job.documentKey)
             val sent = sendTaskReply(app, target, status) { deferredSearchAllowed(app, target) }
@@ -1044,8 +1044,8 @@ object ChatLink {
     /** Имена колец, строки которых модель читает (AddressSorter.modelReads), — для запросов к ленте чата. */
     private val readRings: List<String> = AddressSorter.Ring.entries.filter(AddressSorter::modelReads).map { it.name }
 
-    private fun conditionAuthor(job: Job, owner: PersonKey?): String? = job.sender.id.takeIf {
-        job.place == Place.DIRECT && owner == job.sender && !job.senderIsBot
+    private fun conditionAuthor(job: Job): String? = job.sender.id.takeIf {
+        it.isNotBlank() && !job.senderIsBot && (job.place == Place.DIRECT || job.place == Place.GROUP)
     }
 
     private fun feedLine(l: ChatLine) = ChatFeed.Line(
@@ -1098,7 +1098,7 @@ object ChatLink {
             .asReversed().map(::feedLine)
         val agentNames = ChatPrefs.names(app)
         val head = ChatThread.head(before, window.lines.first().at, dictionary, agentNames, installedAt)
-        val conditionAuthor = conditionAuthor(job, owner?.key)?.takeIf {
+        val conditionAuthor = conditionAuthor(job)?.takeIf {
             window.lines.last().sender == it && window.lines.last().addressed
         }
         val conditions = ChatThread.conditions(before, window.lines.first().at, conditionAuthor, installedAt)

@@ -506,4 +506,18 @@ class ChatTasksTest {
         agent.amendContext(row, JSONArray().put("текст".repeat(600)))
         assertEquals(base, row.getString("context"))
     }
+    @Test fun `при смене автора переносим только его прежнее условие в той же ветке`() {
+        val first = telegramLine("Только локально.", "a").copy(signature = "Иван")
+        val second = first.copy(sender = "b", text = "С сетью.")
+        val before = listOf(first, second) + List(6) { telegramLine("Ход $it") }
+        for ((own, other) in listOf(first to second, second to first)) {
+            val current = own.copy(text = request)
+            fun history(asked: Boolean) = TaskConversation.telegram(
+                before + current.copy(addressed = asked), own.sender, null, null)
+            assertTrue(history(true).contains(own.text))
+            assertFalse(history(true).contains(other.text))
+            assertFalse(history(false).contains(own.text))
+        }
+    }
+
 }
