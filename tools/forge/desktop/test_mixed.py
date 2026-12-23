@@ -1101,6 +1101,63 @@ class ProjectRepairTest(unittest.TestCase):
             self.assertNotIn(question["request"].encode(), archive.read("receipt.json"))
         self.assertEqual(len(json.loads(self.args[1].read_text())), 2)
 
+    def test_dialogue_after_neutral_document_preserves_both_versions(self):
+        import zipfile
+        self.dialogue_fixture({"notes.txt": "volume(0,1,0) = 0"})
+        values = self.draw + [[0], [0], [52], [49], [48,18,0,49]]
+        failed, calls = self.attempt(values + [[0]], "control_failed")
+        self.assertEqual(calls.call_count, 11)
+        self.assertEqual(failed["before_answer"], 6)
+        self.events.clear()
+        report, run = self.attempt(values + [[25]], "verified")
+        self.assertEqual((report["before_answer"], report["evidence_trials"], report["trials"]), (6,4,8))
+        review, = report["corrections"]
+        self.assertEqual((review["selected"], review["number"], review["examples"]), ("pair",4,2))
+        question, approval = self.events
+        self.assertEqual(question["question"]["reason"], "tie")
+        self.assertEqual(question["question"]["inputs"], [12,3,13])
+        self.assertNotIn("predicted", str(question))
+        self.assertEqual((approval["trials"], approval["extra_trials"]), (6,2))
+        self.assertEqual([len(c.args[2]["tests"]) for c in run.call_args_list], [2]*5+[1]*4+[4,1])
+        for i in (0,1):
+            self.assertEqual(run.call_args_list[5+i].args[2]["program"], run.call_args_list[7+i].args[2]["program"])
+        self.assertEqual(run.call_args.args[2]["tests"], [["volume",[11,2,3]]])
+        with zipfile.ZipFile(self.root / "result.zip") as archive:
+            tests = json.loads(archive.read("tests.json"))
+            self.assertEqual(tests[-2:], [["volume",[0,1,0],0], approval["example"]])
+        self.assertEqual((self.parent / "notes.txt").read_text(), "volume(0,1,0) = 0")
+
+    def test_neutral_document_never_prompts_twice_or_exceeds_budget(self):
+        self.dialogue_fixture({"notes.txt": "volume(0,1,0) = 0"})
+        values = self.draw + [[0],[0]]
+        with patch("repair_project.TRIALS", 7):
+            self.attempt(values, "limit")
+        self.assertFalse(self.events)
+        self.attempt(values, "cancelled", clarify=lambda _:None)
+        for actual, reason in (([49,49], "tie"), ([51,52], "neither")):
+            self.events.clear()
+            result, run = self.attempt(values + [[n] for n in actual], "needs_example")
+            self.assertEqual(result["agent_question"]["reason"], reason)
+            self.assertEqual(len(self.events), 2)
+            self.assertEqual(run.call_count, 9)
+        def change(frame):
+            (self.parent / "notes.txt").write_text("volume(0,1,0) = 1")
+            return dict(request=frame["request"], confirm=frame["plan"])
+        self.attempt(values, "stale", approve=change)
+
+    def test_document_uses_all_remaining_slots_before_question(self):
+        self.dialogue_fixture({"notes.txt": "\n".join(f"volume(0,{i},0) = 0" for i in range(1,63))})
+        self.attempt(self.draw + [[0]*62, [0]*62], "example_limit")
+        self.assertFalse(self.events)
+
+    def test_document_already_covers_question_or_decides_alone(self):
+        self.dialogue_fixture({"notes.txt": "volume(12,3,13) = 49"})
+        result, run = self.attempt(self.draw + [[49],[49]], "needs_example")
+        self.assertIsNone(result["agent_question"]["inputs"])
+        self.assertEqual(run.call_count, 7)
+        self.attempt(self.draw + [[52], [49], [48,18,49], [25]], "verified")
+        self.assertFalse(self.events)
+
     def test_dialogue_rejects_replay_and_wrong_confirmation(self):
         self.dialogue_fixture()
         self.attempt(self.draw, "unconfirmed", approve=lambda f: dict(request=f["request"], confirm=self.plain))
