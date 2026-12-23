@@ -692,7 +692,16 @@ class WholeProjectTest(unittest.TestCase):
 
     def test_cascade_recovery_in_sandbox(self):
         import cascade_recovery
-        report = cascade_recovery.experiment(Path(os.environ["FORGE_STAND"]), "python")
+        with tempfile.TemporaryDirectory() as history:
+            report = cascade_recovery.experiment(Path(os.environ["FORGE_STAND"]), "python", library=Path(history))
+        learning = report["learning"]
+        self.assertEqual(learning["write"], "saved")
+        self.assertEqual(learning["counts"], {"both": 1, "pair": 2})
+        charge, length = learning["test"]["charge"], learning["test"]["length"]
+        self.assertEqual(charge["advice"]["action"], "restore")
+        self.assertEqual((charge["outcome"], charge["trials"]), ("same", [4, 3]))
+        self.assertEqual(length["advice"]["action"], "review")
+        self.assertEqual(length["status"], ["needs_example"] * 2)
         print("P05 recovery", json.dumps(report), flush=True)
         for group in report["results"].values():
             invoice = group["invoice"]

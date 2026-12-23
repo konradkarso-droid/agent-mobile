@@ -2707,6 +2707,107 @@ class LessonAuditTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class CascadeLibraryTest(unittest.TestCase):
+    def setUp(self):
+        import cascade_library as library
+        import transfer_audit as bench
+        self.module = library
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.book = library.Library(self.root, "python")
+        self.public = dict(bench.targets("python"))["invoice"]["public"]
+        self.other = [["subtotal",[21,3,2],65], ["subtotal",[32,4,3],131]]
+        self.unseen = [["charge",[36,6,5],221], ["charge",[16,2,3],35]]
+        self.keep = dict(status="verified", result="A", trials=4, lesson_decision="refuted")
+        self.fast = dict(status="verified", result="A", trials=3, lesson_decision="supported",
+                         relays=[dict(reason="lesson", matched=True)])
+
+    def test_duplicates_self_confirmation_and_harm(self):
+        def advise(public):
+            return self.module.advise(self.book.rows, "pair", public)
+        self.assertEqual(self.module.advise(self.book.rows, "unknown", [])["reason"], "outside")
+        renamed = [["name", *row[1:]] for row in reversed(self.public)]
+        renamed.extend([renamed[0], ["name", [0,1,0],0]])
+        for rows in (self.public, renamed):
+            self.assertEqual(self.book.observe("pair", rows, self.keep, self.fast), "faster")
+        self.assertEqual(advise(self.unseen)["action"], "abstain")
+        self.assertEqual(advise(self.unseen)["samples"], 1)
+        self.book.observe("pair", self.other, self.keep, self.fast)
+        self.assertEqual(advise(self.public)["action"], "abstain")
+        self.assertEqual(advise(self.unseen)["action"], "restore")
+        self.assertEqual(self.book.observe("pair", self.public, self.keep, dict(self.fast, result="B")), "harm")
+        self.assertEqual(advise(self.unseen)["action"], "keep")
+        self.assertEqual(advise(self.public)["reason"], "harm")
+        self.assertEqual(self.book.commit(), "saved")
+        loaded = self.module.Library(self.root, "python")
+        self.assertEqual(loaded.rows, self.book.rows)
+        self.assertEqual(self.module.Library(self.root, "kotlin").rows["pair"], {})
+
+    def test_missing_results_do_not_teach(self):
+        for status in ("blocked", "timeout", "needs_example", "limit"):
+            for state in ("both", "pair"):
+                self.assertEqual(self.book.observe(state, self.public, self.keep,
+                                                   dict(status=status, trials=0)), "unscored")
+        for change in (dict(trials=4), dict(relays=[]), dict(lesson_decision="insufficient")):
+            self.assertEqual(self.book.observe("pair", self.public, self.keep, dict(self.fast, **change)), "unscored")
+        self.assertEqual(self.book.commit(), "unchanged")
+        self.assertFalse(list(self.root.iterdir()))
+
+    def test_corruption_stale_writer_and_link_do_not_replace_history(self):
+        old = self.module.Library(self.root, "python")
+        self.book.observe("pair", self.public, self.keep, self.fast)
+        self.book.commit()
+        path = self.root / self.book.filename
+        raw = path.read_bytes()
+        old.observe("pair", self.other, self.keep, self.fast)
+        with self.assertRaises(RuntimeError):
+            old.commit()
+        self.assertEqual(path.read_bytes(), raw)
+        for data in (b'{"pair":{},"both":{},"both":{}}', b'{"both":{},"pair":{"x":["harm"]}}',
+                     raw.replace(b"faster",b"unknown"), b"x"*16385):
+            path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                self.module.Library(self.root, "python")
+            self.assertEqual(path.read_bytes(), data)
+        path.rename(self.root / "other")
+        path.symlink_to(self.root / "other")
+        with self.assertRaises(OSError):
+            self.module.Library(self.root, "python")
+
+    def test_held_out_orders_never_teach_and_failed_run_never_publishes(self):
+        import cascade_recovery as recovery
+        import compare_lessons
+        def invoke(boundary, language, payload, parse):
+            files = payload["program"]
+            mapped = {"amounts.py": files["units.py"], "app.py": files["order.py"]}
+            return compare_lessons.simulate(boundary, language, dict(payload, program=mapped), parse)
+        def run(series):
+            return recovery.experiment(self.root, "python", library=self.root, series=series)["learning"]
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", invoke):
+            first = run(0)
+            trial = first["test"]
+            self.assertEqual(first["signals"], dict(invoice="faster", subtotal="faster", scale="lost", area_plus="gained"))
+            self.assertEqual(first["counts"], dict(both=1, pair=2))
+            self.assertEqual(trial["charge"]["before"]["action"], "abstain")
+            self.assertEqual(trial["charge"]["advice"]["action"], "restore")
+            self.assertEqual((trial["charge"]["outcome"], trial["charge"]["trials"]), ("same", [4,3]))
+            self.assertEqual(trial["length"]["advice"]["action"], "review")
+            self.assertEqual(trial["length"]["status"], ["needs_example"] * 2)
+            path = self.root / self.book.filename
+            raw = path.read_bytes()
+            self.assertNotIn(self.module.sample(self.unseen).encode(), raw)
+            self.assertNotIn(b"invoice", raw)
+            with patch.object(recovery, "transfer_test", side_effect=RuntimeError("blocked")):
+                with self.assertRaises(RuntimeError):
+                    run(1)
+            self.assertEqual(path.read_bytes(), raw)
+            again = run(0)
+            self.assertEqual(again["write"], "unchanged")
+            self.assertEqual(again["test"]["charge"]["before"], trial["charge"]["advice"])
+            self.assertEqual(run(1)["counts"], dict(both=1, pair=3))
+
+
 class CascadeRecoveryTest(unittest.TestCase):
     def test_require_open_evidence_for_restoring_pair(self):
         import cascade_recovery as recovery
