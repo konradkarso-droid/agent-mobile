@@ -715,6 +715,20 @@ class WholeProjectTest(unittest.TestCase):
         self.assertTrue(stress["scale"]["remove"]["refuted"])
         self.assertEqual(stress["area_plus"]["scoped"]["status"], "control_failed")
 
+    def test_cascade_after_successful_issue(self):
+        import cascade_discount
+        with tempfile.TemporaryDirectory() as history:
+            report = cascade_discount.experiment(Path(os.environ["FORGE_STAND"]), "python", Path(history))
+        print("P05 open refutation", json.dumps(report), flush=True)
+        self.assertEqual(report["advice"]["allowance"]["action"], "review")
+        self.assertEqual(report["advice"]["charge"]["action"], "restore")
+        result = report["test"]
+        self.assertTrue(result["open_refuted"] and result["preserved"])
+        for tag in ("first", "next", "late"):
+            self.assertEqual(result[tag]["outcome"], "same")
+            self.assertEqual(result[tag]["trials"], [4,3])
+        self.assertEqual(result["next"]["decisions"], ["refuted", "supported"])
+
     def test_lesson_audit_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]))
