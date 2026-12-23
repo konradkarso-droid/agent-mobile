@@ -357,3 +357,64 @@ object ChatFeed {
         return if (ownerSignature == null) where else "$where «$ownerSignature» — мой владелец, отмечен на экране телефона."
     }
 }
+
+/**
+ * Контекст текстового поручения. Текущий запрос хранится отдельно и целиком.
+ * Права, запросы в сеть и решение о запуске по истории не определяются.
+ * Берём последние полные строки. Если граница отрезала условие, оставляем
+ * его в пределах того же бюджета согласно [ConversationConditions].
+ */
+internal object TaskConversation {
+    const val LIMIT = 2200
+    private const val HISTORY = ChatThread.HEAD_READ
+    private const val PARTIAL = "Часть истории не поместилась. При сомнении уточни условие."
+
+    private data class Row(val text: String, val authorWords: String? = null)
+
+    fun screen(turns: List<ConversationJournal.Turn>, now: Long, notes: List<String>): String {
+        val recent = turns.takeLast(HISTORY)
+        val episodes = Episodes.number(recent.map { Episodes.Point(it.at) } + Episodes.Point(now))
+        val current = recent.filterIndexed { i, _ -> episodes[i] == episodes.last() }
+        val rows = current.flatMap {
+            listOf(Row(it.question, it.question), Row(it.agentContent))
+        }
+        return pack(rows, current.takeLast(4).size * 2, notes)
+    }
+
+    /** Вызов только для одной ветки. Последняя строка — само поручение. */
+    fun telegram(
+        lines: List<ChatFeed.Line>, author: String?, installedAt: Long?, promises: String?,
+    ): String {
+        val read = lines.filter { it.isAgent || it.modelReads }.takeLast(HISTORY + 1)
+        val request = read.lastOrNull() ?: return ""
+        val episodes = ChatFeed.conversations(read.map { it.at }, installedAt)
+        val known = !author.isNullOrBlank() && request.addressed && !request.isAgent && request.sender == author
+        val rows = read.dropLast(1).mapIndexedNotNull { i, line ->
+            if (episodes[i] != episodes.last()) return@mapIndexedNotNull null
+            val words = line.text.takeIf { known && !line.isAgent && line.addressed && line.sender == author }
+            val name = if (line.isAgent) "агент" else line.signature
+            Row("$name: ${line.text}", words)
+        }
+        return pack(rows, 5, listOfNotNull(promises))
+    }
+
+    /** Пересчитываем после каждого вытеснения. Число шагов ограничено
+     * последними четырьмя ходами приложения или пятью строками Telegram. */
+    private fun pack(rows: List<Row>, count: Int, notes: List<String>): String {
+        val start = (rows.size - count).coerceAtLeast(0)
+        for (i in start..rows.size) {
+            val conditions = ConversationConditions.select(rows.take(i).mapNotNull { it.authorWords })
+            val text = buildList {
+                conditions.note()?.let { add(it) }
+                if (i > start) add(PARTIAL)
+                for (j in i until rows.size) if (rows[j].text.isNotBlank()) add(rows[j].text)
+            }
+            if (text.sumOf { it.length + 1L } > LIMIT + 1L) continue
+            val context = text.joinToString("\n")
+            val extra = notes.filter { it.isNotBlank() }.joinToString("\n")
+            return if (extra.length + context.length + 1 <= LIMIT)
+                listOf(extra, context).filter(String::isNotBlank).joinToString("\n") else context
+        }
+        return PARTIAL
+    }
+}
