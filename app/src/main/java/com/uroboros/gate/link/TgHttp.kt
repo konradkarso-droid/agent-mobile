@@ -36,9 +36,10 @@ class TgHttp(private val token: String) {
      */
     fun sendMessage(
         chatId: Long, text: String, replyTo: Long?, thread: Long?, disablePreview: Boolean = false,
+        quoteStart: Int? = null,
     ): GateBotApi.Reply {
         val url = GateBotApi.methodUrl(token, "sendMessage")
-        val body = GateBotApi.messageBody(chatId, text, replyTo, thread, disablePreview)
+        val body = GateBotApi.messageBody(chatId, text, replyTo, thread, disablePreview, quoteStart)
         var attempt = 1
         while (true) {
             try {

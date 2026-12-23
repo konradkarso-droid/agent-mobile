@@ -6491,7 +6491,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (presenceLock.isUnlocked && !isToteRunning && localProjectSafe() && result != null) {
                         journal.showDocumentReply(inquiry.header, result, draft?.name,
-                            lead = "Разобрал присланный код. Программу не запускал.")
+                            lead = ProjectInquiry.lead(result))
                         backToConversation()
                     } else Toast.makeText(this@MainActivity, "Разбор остановлен", Toast.LENGTH_SHORT).show()
                 }

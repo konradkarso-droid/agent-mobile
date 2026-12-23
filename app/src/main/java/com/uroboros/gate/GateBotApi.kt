@@ -278,6 +278,46 @@ object GateBotApi {
      */
     const val TEXT_LIMIT = 4096
 
+    data class ResultText(val text: String, val quoteStart: Int? = null)
+
+    /** Короткую реплику выбирает общий код ленты. Здесь только укладка
+     * в одно сообщение. Адреса берём из результата чтения, не из кода
+     * или ответа модели. У каждого адреса сохраняется якорь на строки. */
+    fun resultText(full: String, lead: String?, sources: List<String> = emptyList()): ResultText {
+        val body = full.trimEnd()
+        if (!lead.isNullOrBlank() && lead.length < TEXT_LIMIT) {
+            val details = if (body == lead || body.startsWith("$lead\n")) body.removePrefix(lead).trimStart() else body
+            if (details.isEmpty()) return ResultText(lead)
+            val prefix = "$lead\n\n"
+            if (prefix.length + details.length <= TEXT_LIMIT)
+                return ResultText(prefix + details, prefix.length)
+        } else if (body.length <= TEXT_LIMIT) return ResultText(body)
+
+        if (sources.isNotEmpty()) {
+            val summary = lead?.takeIf { it.isNotBlank() && it.length <= 200 }
+                ?.substringBefore(" Подробности можно раскрыть.")
+                ?: body.lineSequence().first().takeIf { it.length <= 200 && "://" !in it }
+                ?: "Получил результат."
+            val links = sources.distinct().filter { it.startsWith("https://") && it.none(Char::isWhitespace) }
+            val heading = "$summary\nПолный отчёт не помещается в сообщение."
+            val result = StringBuilder(heading)
+            val omitted = "\nЧасть адресов не поместилась."
+            for ((i, link) in links.withIndex()) {
+                val row = "\n[${i + 1}] $link"
+                if (result.length + row.length + (if (i == links.lastIndex) 0 else omitted.length) > TEXT_LIMIT) {
+                    result.append(omitted)
+                    break
+                }
+                result.append(row)
+            }
+            return ResultText(result.toString())
+        }
+        // Для текста без адресов сохраняем видимое начало и явно отмечаем предел.
+        if (body.length <= TEXT_LIMIT) return ResultText(body)
+        val suffix = "\n… Продолжение не помещается в сообщение."
+        return ResultText(body.take(TEXT_LIMIT - suffix.length).trimEnd { it.isHighSurrogate() || it.isWhitespace() } + suffix)
+    }
+
     /**
      * Тело `sendMessage` — форма `application/x-www-form-urlencoded`: текст
      * идёт как есть, без разметки (`parse_mode` не ставится — знаки `*` и `_`
@@ -286,12 +326,20 @@ object GateBotApi {
      */
     fun messageBody(
         chatId: Long, text: String, replyTo: Long?, thread: Long?, disablePreview: Boolean = false,
+        quoteStart: Int? = null,
     ): ByteArray {
         require(text.isNotEmpty() && text.length <= TEXT_LIMIT) { "текст пустой или длиннее $TEXT_LIMIT" }
         fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
         val parts = ArrayList<String>(4)
         parts += "chat_id=$chatId"
         parts += "text=" + enc(text)
+        if (quoteStart != null) {
+            // Telegram считает смещения в единицах UTF-16, как String.length.
+            // Чужой текст никогда не интерпретируется как HTML или Markdown.
+            require(quoteStart in 1 until text.length && text[quoteStart - 1] == '\n')
+            val length = text.length - quoteStart
+            parts += "entities=" + enc("""[{"type":"expandable_blockquote","offset":$quoteStart,"length":$length}]""")
+        }
         if (disablePreview) parts += "link_preview_options=" + enc("{\"is_disabled\":true}")
         if (thread != null) parts += "message_thread_id=$thread"
         if (replyTo != null && replyTo > 0) parts += "reply_parameters=" + enc("{\"message_id\":$replyTo,\"allow_sending_without_reply\":true}")

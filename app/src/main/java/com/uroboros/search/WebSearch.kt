@@ -130,7 +130,7 @@ internal data class SearchReply(
     val historySaved: Boolean = true,
     val hits: List<SearchHit> = emptyList(),
     val offersRefresh: Boolean = false,
-    // Только для свёрнутого результата на экране. Полный текст и доставка не меняются.
+    // Общая короткая реплика для ленты приложения и Telegram. Полный текст остаётся в результате.
     val screenLead: String? = null,
 )
 

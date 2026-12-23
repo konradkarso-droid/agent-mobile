@@ -263,7 +263,8 @@ internal class SearchPlatform(
                 val (text, link) = withTimeoutOrNull(REPOSITORY_LIMIT_MS) {
                     github.inspectGroup(repository, question, LemmaHolder.loaded) { stillAllowed() && !blocked() }
                 } ?: return@withContext refused("истекло время разбора проекта")
-                return@withContext SearchReply(text, sourceUrls = listOfNotNull(link))
+                val lead = link?.let { com.uroboros.project.ProjectInquiry.lead(text.substringAfter("\n$it\n", "")) }
+                return@withContext SearchReply(text, sourceUrls = listOfNotNull(link), screenLead = lead)
             }
             return@withContext readRepository(repository, question, repositoryScope) { stillAllowed() && !blocked() }
         }

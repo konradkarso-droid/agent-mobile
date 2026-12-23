@@ -28,6 +28,7 @@ internal class ChatTasks(
     private val sendFile: suspend (DeferredSearchTelegram, String, ByteArray, () -> Boolean) -> Boolean = { _, _, _, _ -> false },
     private val inferProse: suspend (String, String) -> String? = infer,
     private val modelId: () -> String? = { null },
+    private val deliverResult: suspend (DeferredSearchTelegram, String, () -> Boolean) -> Boolean = deliver,
 ) {
     @Synchronized fun hasAppFile() = completedAppFile() != null
 
@@ -539,7 +540,7 @@ internal class ChatTasks(
             val sent = if (document) {
                 val ext = row.getString("format")
                 sendFile(recipient, "result.$ext", DocumentText.write(ext, value)) { current() && safe() }
-            } else deliver(recipient, value) { current() && safe() }
+            } else deliverResult(recipient, value) { current() && safe() }
             if (!sent) return
         }
         synchronized(this) { if (current()) save(key, row.put("state", "done")) }

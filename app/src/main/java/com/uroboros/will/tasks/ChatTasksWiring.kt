@@ -54,11 +54,14 @@ internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope,
         ChatRecall.forTask(request, pool, LemmaHolder.loaded)
             .joinToString("\n") { it.content }.take(2400).ifBlank { null }
     }, search::taskEvidence, { recipient, text, safe ->
-        val sent = ChatLink.sendTaskReply(app, recipient, text, safe)
+        val sent = ChatLink.sendTaskReply(app, recipient, text, allowed = safe)
         sent.failure == null && sent.messageId != null
     }, judge, infer, hasAttachment = { key -> ChatDocumentStore.has(app, key) },
         attachment = { key -> ChatDocumentStore.latest(app, key) }, sendFile = { target, name, bytes, safe ->
             val sent = ChatLink.sendTaskFile(app, target, name, bytes, safe)
             sent.failure == null && sent.messageId != null
-        }, inferProse = inferProse, modelId = modelId)
+        }, inferProse = inferProse, modelId = modelId, deliverResult = { recipient, text, safe ->
+            val sent = ChatLink.sendTaskReply(app, recipient, text, finished = true, allowed = safe)
+            sent.failure == null && sent.messageId != null
+        })
 }

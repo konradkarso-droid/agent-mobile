@@ -8,6 +8,15 @@ internal class ProjectInquiry private constructor(
     val header: String, private val symbols: List<String>, private val files: Map<String, String>,
 ) {
     companion object {
+        // Только сформированный отчёт. Отказ разбора остаётся видимым.
+        fun lead(report: String): String? = when {
+            !report.startsWith("Kotlin · снимок ") -> null
+            "Разбор неполный." in report -> "Разобрал часть кода. Некоторые связи могли потеряться. Код не запускал."
+            "Выбор неоднозначен." in report -> "Нашёл несколько объявлений. Выбор неоднозначен. Код не запускал."
+            "в просмотренном коде не найдено." in report -> "В просмотренных файлах нашёл не всё. Код не запускал."
+            else -> "Разобрал видимые связи Kotlin. Код не запускал."
+        }
+
         const val MAX_BYTES = 64 * 1024
         private val kotlin = Regex("""(?m)^[ \t]*(?:(?:private|public|internal|open|data|suspend|inline)[ \t]+){0,6}(?:package|import|class|object|fun|interface)\s+""")
         private val identifier = Regex("""[\p{L}_][\p{L}\d_]*(?:\.[\p{L}_][\p{L}\d_]*)*""")

@@ -320,4 +320,59 @@ class GateBotApiTest {
         val u = parsed() // фикстура: документ, правка, группа, локация, большой файл
         assertTrue(u.all { it.message?.voice == null && it.message?.audio == null })
     }
+    @Test fun resultUsesTheSameLeadAndOneLiteralQuoteAfterEmoji() {
+        val lead = "🔎 Просмотрел 4 из 1154 файлов. Ответ модели недоступен — истёк срок."
+        val code = "75 | class Test<T> { /* * & _ ` : 🔎 */ }"
+        val source = "https://github.com/x/y/blob/123/File.kt#L75-L83"
+        val report = "GitHub · x/y\n\n" + code.repeat(6) + "\n[1] $source"
+        val preview = com.uroboros.llm.resultPreview(report, lead)
+        val message = GateBotApi.resultText(report, preview, listOf(source))
+        val form = GateBotApi.messageBody(-3, message.text, 28, 4, true, message.quoteStart)
+            .decodeToString().split("&").associate {
+                it.substringBefore("=") to URLDecoder.decode(it.substringAfter("="), "UTF-8")
+            }
+        assertEquals("$lead\n\n$report", form["text"])
+        val entities = org.json.JSONArray(form.getValue("entities"))
+        assertEquals(1, entities.length())
+        val entity = entities.getJSONObject(0)
+        assertEquals("expandable_blockquote", entity.getString("type"))
+        val start = entity.getInt("offset")
+        assertEquals(lead.length + 2, start)
+        assertEquals(report, message.text.substring(start, start + entity.getInt("length")))
+        assertEquals("4", form["message_thread_id"])
+        assertTrue("28" in form.getValue("reply_parameters"))
+        assertTrue("link_preview_options" in form)
+        assertFalse("parse_mode" in form)
+    }
+
+    @Test fun longCodeGivesWholeNumberedSourcesWithoutPartialUrls() {
+        val urls = (1..3).map { "https://github.com/user/repo/blob/abc/src/F$it.kt#L14-L20" }
+        val text = "Код".repeat(1500)
+        val result = GateBotApi.resultText(text, "Нашёл объявления.", urls)
+        assertNull(result.quoteStart)
+        assertTrue(result.text.startsWith("Нашёл объявления."))
+        assertTrue("не помещается" in result.text)
+        urls.forEachIndexed { i, url -> assertTrue("[${i + 1}] $url" in result.text) }
+        val large = GateBotApi.resultText(text, "Нашёл объявления.", urls + ("https://github.com/" + "a".repeat(4100)))
+        assertTrue(large.text.length <= GateBotApi.TEXT_LIMIT)
+        assertTrue("Часть адресов" in large.text)
+        assertFalse("aaaa" in large.text)
+    }
+
+    @Test fun shortMessagesAndPendingDecisionsStayVisible() {
+        val question = "Подтвердить заказ?"
+        val body = "Условия\n".repeat(12) + question
+        assertNull(com.uroboros.llm.resultPreview(body, question))
+        assertNull(com.uroboros.llm.resultPreview("Готово", "Готово"))
+        assertEquals(body, GateBotApi.resultText(body, null).text)
+        assertFalse("entities" in GateBotApi.messageBody(1, body, null, null).decodeToString())
+        assertTrue(runCatching { GateBotApi.messageBody(1, body, null, null, quoteStart = 2) }.isFailure)
+        val exact = GateBotApi.resultText("a".repeat(4093), "я")
+        assertEquals(4096, exact.text.length)
+        assertEquals(3, exact.quoteStart)
+        val long = GateBotApi.resultText("🙂".repeat(3000), null)
+        assertTrue(long.text.length <= GateBotApi.TEXT_LIMIT)
+        assertEquals(long.text, long.text.toByteArray().decodeToString())
+    }
+
 }
