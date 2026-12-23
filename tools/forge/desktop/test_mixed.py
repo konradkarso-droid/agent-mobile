@@ -391,14 +391,41 @@ class ProjectRepairTest(unittest.TestCase):
             self.assertNotIn("revisit", report)
             self.assertEqual(run.call_count, 3)
 
-    def test_revisit_does_not_cross_lines_or_ignore_other_regressions(self):
+    def test_partial_revisit_after_extracting_a_local(self):
+        values = self.predicate()
+        code = "def divisible(x):\n    rest = x % 3\n    return rest != 0"
+        source = self.args[0].parent / "app.py"
+        source.write_text(code)
+        plan = self.repair(*self.args)
+        report, run = self.attempt(values + [[True,False]] * 3, "verified", confirm=plan["plan"])
+        self.assertEqual(report["revisit"], dict(trial=3, matched=True, returned=[1]))
+        change, = report["changes"]
+        self.assertEqual((change["line"], change["old"], change["new"]), (3, "!=", "=="))
+        self.assertEqual(run.call_args.args[2]["program"]["app.py"], code.replace("!=", "=="))
+        self.assertEqual(source.read_text(), code)
+
+    def test_revisit_two_kotlin_sites_at_the_same_column(self):
+        import repair_project
+        code = b"fun check(x: Int): Boolean {\n    val a = x % 3\n    return  a != 0\n}"
+        src = {"Part.kt": code}
+        public = [["check", [6], True], ["check", [5], False]]
+        functions, paths = repair_project.analyze("kotlin", src, public)
+        repair_project.focus("kotlin", src, functions, paths, {0, 1})
+        (_, first), (_, other) = repair_project.candidates(functions, paths, {0, 1}, set())
+        sites = functions["check"][1]["sites"]
+        self.assertEqual(first["column"], other["column"])
+        self.assertTrue(repair_project.competing_edits([first], other, {1}, {0}, {0,1}, sites))
+        for extra in (dict(kind="edit"), dict(kind="call")):
+            self.assertFalse(repair_project.competing_edits([first], other, {1}, {0}, {0,1}, sites + [extra]))
+
+    def test_revisit_does_not_cross_functions_or_ignore_other_regressions(self):
         from repair_project import competing_edits
         first = dict(function="check", line=4, column=12)
         other = dict(first, column=18)
         for change in (dict(other, function="another"), dict(other, line=5), dict(other, action="swap_operands")):
-            self.assertFalse(competing_edits([first], change, {1}, {0}, {0,1}))
+            self.assertFalse(competing_edits([first], change, {1}, {0}, {0,1}, []))
         for remaining in ({0, 1}, {2}, {0, 2}, set()):
-            self.assertFalse(competing_edits([first], other, {1}, remaining, {0,1}))
+            self.assertFalse(competing_edits([first], other, {1}, remaining, {0,1}, []))
 
     def connected(self):
         # Одна правка меняет число, но ни одного расхождения не снимает.

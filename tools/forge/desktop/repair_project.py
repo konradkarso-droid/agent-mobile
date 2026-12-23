@@ -883,14 +883,19 @@ class Rejections:
         return False
 
 
-def competing_edits(changes, candidate, failed, remaining, initial):
-    """На той же строке вернулись только ошибки, снятые первой заменой."""
+def competing_edits(changes, candidate, failed, remaining, initial, sites):
+    """Вернулись только ошибки, снятые первой заменой."""
     if len(changes) != 1 or not remaining or not remaining.isdisjoint(failed) or not remaining <= initial:
         return False
     first = changes[0]
-    return ("action" not in first and "action" not in candidate
-            and first["function"] == candidate["function"] and first["line"] == candidate["line"]
-            and first["column"] != candidate["column"])
+    if "action" in first or "action" in candidate or first["function"] != candidate["function"]:
+        return False
+    if first["line"] == candidate["line"]:
+        return first["column"] != candidate["column"]
+    # Перенос в переменную меняет строки и может оставить одинаковые
+    # столбцы. Обе позиции уже взяты из sites одной функции. При наличии
+    # вызова или третьей операции не угадываем связь между строками.
+    return len(sites) == 2 and all(site["kind"] == "edit" for site in sites)
 
 
 def edited(original, changes):
@@ -936,7 +941,7 @@ def archive(name, files, original, sources, public, report):
         revisit = report["revisit"]
         outcome = ("вторая замена одна прошла все открытые примеры" if revisit["matched"]
                    else "отдельной замены оказалось недостаточно")
-        note.append(f'Вернул исходную строку для пробы № {revisit["trial"]}. {outcome.capitalize()}.')
+        note.append(f'Вернул исходную копию для пробы № {revisit["trial"]}. {outcome.capitalize()}.')
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
     if "before_answer" in report:
@@ -1058,7 +1063,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
-        plan = fingerprint([plan, "open-alternative-roles-6"])
+        plan = fingerprint([plan, "open-alternative-roles-7"])
     advice = None
     if cascade_library is not None:
         if role != "consult" or not self_correct or high_cost or urgent:
@@ -1432,7 +1437,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 # не продолжаем от новой частичной версии или по ответу контроля.
                 if (attempt is not None and corrections is not None and not (urgent or high_cost)
                         and "revisit" not in report and report["trials"] < TRIALS
-                        and competing_edits(changes, candidate, failed, remaining, initial_failed)):
+                        and competing_edits(changes, candidate, failed, remaining, initial_failed,
+                                            functions[candidate["function"]][1]["sites"])):
                     separate_trial, separate = probe(group, original_only=True)
                     matched = separate is not None and not separate[0]
                     report["revisit"] = dict(trial=separate_trial, matched=matched,
