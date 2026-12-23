@@ -61,7 +61,7 @@ jobs:
           bash tools/forge/desktop/build.sh
           bash tools/forge/desktop/build-units.sh
           cd tools/forge/desktop
-          python3 -B -m unittest -v test_stand.OrderTest test_project test_interface test_spectrum test_mixed test_mixed_repair test_dictionaries
+          python3 -B -m unittest -v test_stand.OrderTest test_project test_interface test_spectrum test_mixed test_mixed_repair test_dictionaries test_alexander_dialogue test_alexander_session
 
       - name: Кэш org.json
         uses: actions/cache@v4

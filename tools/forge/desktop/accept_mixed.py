@@ -411,6 +411,39 @@ class OrderAcceptance(unittest.TestCase):
         self.assertEqual(checked["contract"]["sha256"], report["contract"])
         return dest
 
+    def test_owner_conversation_to_program_and_repaired_copy(self):
+        import alexander_session
+        import stand
+        from test_alexander_session import PROGRAM, REPAIR, YES
+
+        root = Path(os.environ["FORGE_STAND"])
+        db = stand.module(root / "journal.py", stand.JOURNAL_SHA).Journal(root / ".stand/journal.sqlite3")
+        before = {p.name: p.read_bytes() for p in self.orders.iterdir()}
+        for commands, repair in (([*PROGRAM, YES], False), ([*REPAIR, YES, "x", YES], True)):
+            turns, shown = iter(commands), []
+            def read(prompt):
+                shown.append(prompt)
+                return next(turns)
+            report = alexander_session.session(root, self.orders, read, lambda: True, shown.append)
+            self.assertEqual(report["status"], "passed", report)
+            self.assertEqual(next(turns, None), None)
+            receipt = Path(report.pop("path"))
+            self.assertTrue(any("Я выполню это так" in s for s in shown))
+            self.assertEqual(db.receipt(receipt.parent.name)["state"], "passed")
+            with zipfile.ZipFile(receipt) as z:
+                self.assertEqual(report, json.loads(z.read("receipt.json")))
+                if repair:
+                    self.assertTrue(any("Добавить открытый ответ" in s for s in shown))
+                    self.assertEqual(report["repaired"], "kotlin")
+                    self.assertIn('if (a != "") a else b', z.read("Solution.kt").decode())
+                    self.assertEqual(z.read("solution.py"), before["pick.py"])
+                    self.assertNotIn("Ю", z.read("repair.txt").decode())
+                else:
+                    self.assertIn("kotlin/Main.kt", z.namelist())
+                    self.assertNotIn(b"17, 5, 3", b"".join(z.read(k) for k in z.namelist()))
+            self.assertEqual({p.name: p.read_bytes() for p in self.orders.iterdir()}, before)
+            print("Диалог", "ремонт" if repair else "программа", alexander_session.explain(report), flush=True)
+
     def test_program_from_examples_in_sandbox(self):
         path = self.orders / "program.json"
         job = json.loads(path.read_bytes())
