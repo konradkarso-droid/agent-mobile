@@ -220,7 +220,11 @@ def check_snapshot(root, snapshot, read_control, *, repair=False):
     digest = inspection["contract"]["sha256"]
     control = read_control()
     examples = cases(snapshot, digest, control)
-    boundary = checked_boundary(root)
+    try:
+        boundary = checked_boundary(root)
+    except FileNotFoundError:
+        # Стенд ещё не установлен. Не запускаем код вне него.
+        boundary = None
     if boundary is None:
         return dict(status="blocked")
     sources = snapshot[2]

@@ -105,6 +105,90 @@ class OrderTest(unittest.TestCase):
             self.assertIn(b'a if a != "" else b', sources["solution.py"])
         self.assertFalse((self.out / "result.zip").exists())
 
+    def test_build_different_questions_stop_before_sandbox(self):
+        question = run_order.mixed_repair.Question
+        with patch("mixed_repair.infer", side_effect=[question(("x", "y")), question(("", "x"))]), \
+                patch("mixed.check_snapshot", side_effect=AssertionError):
+            self.assertEqual(self.submit(), dict(status="stopped", reason="question_disagreement"))
+            self.assertFalse(any(self.out.iterdir()))
+
+    def test_build_waits_for_explicit_resume_and_control_can_close_it(self):
+        first = self.submit()
+        self.assertEqual(self.submit([first["question"]["inputs"], "нет"])["retry"]["accepted"], 0)
+        self.assertEqual(self.submit(), first)
+        second = self.submit([first["question"]["inputs"], "x"])
+        with patch("mixed.checked_boundary", side_effect=FileNotFoundError), patch("mixed.observe") as run:
+            blocked = self.submit([second["question"]["inputs"], "x"])
+            self.assertEqual(blocked, dict(status="blocked", reason="awaiting_resume", accepted=2))
+            run.assert_not_called()
+        for path in self.out.iterdir():
+            self.assertNotIn("СКРЫТО", path.read_text())
+        with patch("mixed.check_snapshot") as check:
+            self.assertEqual(self.submit(), blocked)
+            self.assertEqual(self.submit([second["question"]["inputs"], "x"])["status"], "rejected")
+            check.assert_not_called()
+            check.return_value = dict(status="mismatch", reason="control_only")
+            self.assertEqual(run_order.run(self.root, self.order, self.out, resume=True)["status"], "mismatch")
+            self.assertEqual(check.call_args.args[1][-1]["examples"][-1], [["", "x"], "x"])
+            self.assertEqual(self.submit()["status"], "closed")
+            self.assertEqual(check.call_count, 1)
+        self.assertFalse((self.out / "result.zip").exists())
+
+    def test_text_replay_rejects_another_question_and_another_input(self):
+        self.submit()
+        second = self.submit([["x", "y"], "x"])
+        path = self.out / "question-1.json"
+        original = path.read_bytes()
+        first = json.loads(original)
+        first["question"]["inputs"] = ["x", "z"]
+        path.write_text(json.dumps(first))
+        with patch("mixed.check_snapshot", return_value=dict(status="blocked")) as check:
+            self.assertEqual(self.submit()["status"], "rejected")
+            path.write_bytes(original)
+            self.assertEqual(self.submit([second["question"]["inputs"], "x"])["accepted"], 2)
+            ready = self.out / "ready-2.json"
+            saved = json.loads(ready.read_bytes())
+            saved["answers"][-1][0][1] = "подмена"
+            ready.write_text(json.dumps(saved))
+            self.assertEqual(run_order.run(self.root, self.order, self.out, resume=True)["status"], "rejected")
+            self.assertEqual(check.call_count, 1)
+
+    def test_repair_can_pause_between_questions_and_cancel_without_execution(self):
+        shutil.copytree(project.HERE / "orders", self.root, dirs_exist_ok=True)
+        self.order = self.root / "repair.json"
+        self.job = json.loads(self.order.read_bytes())
+        self.job["examples"] = [[["К", "К"], "К"]]
+        self.save()
+        with patch("mixed.checked_boundary", side_effect=[object(), None, object(), None]) as gate, \
+                patch("mixed.observe", side_effect=AssertionError):
+            first = self.submit()
+            self.assertEqual(first["question"]["inputs"], ["x", "y"])
+            self.assertEqual(self.submit([["x", "y"], "x"])["accepted"], 1)
+            second = run_order.run(self.root, self.order, self.out, resume=True)
+            self.assertEqual(second["question"]["inputs"], ["", "x"])
+            self.assertEqual(self.submit()["question"], second["question"])
+            self.assertEqual(self.submit([["", "x"], "x"])["accepted"], 2)
+            self.assertEqual(run_order.run(self.root, self.order, self.out, cancel=True)["status"], "cancelled")
+            self.assertEqual(gate.call_count, 4)
+            self.assertEqual(self.submit()["status"], "closed")
+        self.assertFalse((self.out / "result.zip").exists())
+        self.assertEqual(json.loads((self.out / "closed.json").read_bytes())["answers"],
+                         [[["x", "y"], "x"], [["", "x"], "x"]])
+
+    def test_text_cancel_and_stale_waiting_repair(self):
+        self.submit()
+        with patch("mixed.check_snapshot", side_effect=AssertionError):
+            self.assertEqual(run_order.run(self.root, self.order, self.out, cancel=True)["status"], "cancelled")
+        self.out = self.root / "repair"
+        shutil.copytree(project.HERE / "orders", self.root, dirs_exist_ok=True)
+        self.order = self.root / "repair.json"
+        with patch("mixed.checked_boundary", side_effect=[object(), None]) as gate:
+            self.assertEqual(self.submit()["question"]["inputs"], ["", "x"])
+            self.assertEqual(self.submit([["", "x"], "x"])["accepted"], 1)
+            (self.root / "Pick.kt").write_text("changed")
+            self.assertEqual(run_order.run(self.root, self.order, self.out, resume=True)["status"], "stale")
+            self.assertEqual(gate.call_count, 2)
+
     def test_no_control_in_inference_or_result_on_failure(self):
         with patch("run_order.build", wraps=run_order.build) as build:
             self.submit()
@@ -116,7 +200,7 @@ class OrderTest(unittest.TestCase):
     def test_stale_source_before_answer(self):
         shutil.copytree(project.HERE / "orders", self.root, dirs_exist_ok=True)
         self.order = self.root / "repair.json"
-        question = dict(status="stopped", reason="needs_example", question={"inputs": ["", "x"], "output": "text"})
+        question = dict(status="stopped", reason="needs_example", question={"inputs": ["", "x"], "output": "text", "focus": "empty_input"})
         with patch("mixed.check_snapshot", return_value=question) as check:
             self.assertEqual(self.submit(), question)
             (self.root / "Pick.kt").write_text("changed")
@@ -182,7 +266,7 @@ class OrderTest(unittest.TestCase):
                       repair=dict(path="Solution.kt", source=updated.decode(),
                                   revision=project.describe(job["project"], run_order.FILES, new)[1]),
                       open=dict(total=2, kotlin=2, python=2), control=dict(total=2, kotlin=2, python=2))
-        question = dict(status="stopped", reason="needs_example", question={"inputs": ["", "x"], "output": "text"})
+        question = dict(status="stopped", reason="needs_example", question={"inputs": ["", "x"], "output": "text", "focus": "empty_input"})
         with patch("mixed.check_snapshot", side_effect=[question, dict(result, witness=9),
                    dict(result, control=dict(total=2, kotlin=1, python=2)), result]):
             self.assertEqual(self.submit(), question)

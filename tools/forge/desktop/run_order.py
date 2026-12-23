@@ -69,6 +69,10 @@ def contract(job, sources, answers):
     return spec
 
 
+class InconsistentQuestion(ValueError):
+    pass
+
+
 def build(spec):
     """Генератор получает только открытые примеры и сигнатуру."""
     inputs, output = spec["inputs"], spec["output"]
@@ -78,11 +82,17 @@ def build(spec):
     if inputs == ["text"] and len(visible) == 1:
         (value,), _ = visible[0]
         return mixed_repair.Question(("",) if value else ("x",))
+    # Оба генератора должны согласиться, нужен ли вопрос и какой.
+    # Разные тексты готовых выражений позже проверяет Sandbox.
+    choices = {lang: mixed_repair.infer(lang, "a", "b", visible, check_empty=True)
+               for lang in FILES.values()}
+    if not all(isinstance(item, str) for item in choices.values()):
+        if choices["python"] != choices["kotlin"]:
+            raise InconsistentQuestion()
+        return choices["python"]
     sources = {}
     for file, lang in FILES.items():
-        expression = mixed_repair.infer(lang, "a", "b", visible, check_empty=True)
-        if not isinstance(expression, str):
-            return expression
+        expression = choices[lang]
         name = spec[lang]["name"]
         if lang == "kotlin":
             names = {"text": "String", "boolean": "Boolean"}
@@ -167,7 +177,10 @@ def evaluate(stand, job, sources, answers):
     mixed.cases((name, FILES, sources, spec), digest, dict(contract=digest, examples=job["control"]))
     repair = job["mode"] == "repair"
     if not repair:
-        proposal = build(spec)
+        try:
+            proposal = build(spec)
+        except InconsistentQuestion:
+            return dict(status="stopped", reason="question_disagreement"), None
         if isinstance(proposal, mixed_repair.Question):
             return dict(status="stopped", reason="needs_example", question=proposal.report(spec["output"])), None
         if proposal is None:
@@ -199,18 +212,52 @@ def publish(fd, filename, data):
         os.unlink(tmp, dir_fd=fd)
 
 
+def check_history(fd, job, sources, key, answers, question):
+    """Восстанавливаем вопросы build и repair по открытым данным без запуска проекта."""
+    spec = contract(job, sources, answers)
+    mixed.limits(spec, sources, spec["examples"])
+    repair = job["mode"] == "repair"
+    if repair:
+        # И ранний вопрос, и вопрос после исполнения выбирают один вход.
+        # Разбор объявлений определяет, нужны ли правила для пустой строки.
+        inspection = project.inspect_snapshot(job["project"], FILES, sources, spec,
+                                              choices=job["inputs"] == ["text", "text"])
+        if inspection["status"] != "declarations_match":
+            raise ValueError("Другие объявления")
+        check_empty = bool(inspection.get("priorities"))
+    for i, inputs in enumerate([row[0] for row in answers] + [question["inputs"]]):
+        previous = json.loads(project.read_file(fd, f"question-{i+1}.json", 32768),
+                              object_pairs_hook=project.unique)
+        visible = dict(spec, examples=job["examples"] + answers[:i])
+        expected = mixed_repair.question(visible, check_empty=check_empty) if repair else build(visible)
+        if (not isinstance(expected, mixed_repair.Question)
+                or previous["order"] != key or previous["answers"] != answers[:i]
+                or previous["question"] != expected.report(job["output"])
+                or list(expected.inputs) != inputs):
+            raise ValueError("Другая история уточнений")
+
+
 def advance(stand, order, fd, answer, *, cancel=False, resume=False):
     job, sources, key = load(order)
     names = set(os.listdir(fd))
     if "result.zip" in names or "closed.json" in names:
         return dict(status="closed")
-    waiting = "ready.json" in names
-    names.discard("ready.json")
+    # При ремонте Sandbox может понадобиться между двумя вопросами.
+    # Новый вопрос завершает предыдущее ожидание даже после сбоя процесса.
+    pending = {f"ready-{i}.json" for i in range(1, MAX_QUESTIONS + 1)}
+    if job["mode"] == "program":
+        pending = {"ready.json"}
+    saved_files = names.intersection(pending)
+    names -= saved_files
     if len(names) > MAX_QUESTIONS or names != {f"question-{i+1}.json" for i in range(len(names))}:
         raise ValueError("Занятая папка")
     numeric = job["mode"] == "program"
     sequence = "list" in job
-    if (waiting or cancel or resume) and (not numeric or not names or resume and not waiting):
+    checkpoint = "ready.json" if numeric else f"ready-{len(names)}.json"
+    waiting = checkpoint in saved_files
+    if not numeric and saved_files - {f"ready-{i+1}.json" for i in range(len(names))}:
+        raise ValueError("Нет вопроса для сохранённого ответа")
+    if (waiting or cancel or resume) and (not names or resume and not waiting):
         return dict(status="rejected", reason="no_pending_program")
     if cancel and resume:
         return dict(status="rejected")
@@ -252,21 +299,27 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
                     raise ValueError("Другой вопрос")
             if not program_build.valid_args(inputs, len(inputs), sequence) or expected["question"] != question:
                 raise ValueError("Повреждённый вопрос")
-        elif not all(type(v) is str for v in inputs):
-            raise ValueError("Повреждённое продолжение")
+        else:
+            check_history(fd, job, sources, key, answers, question)
         if waiting:
             # Восстанавливаем только открытый ответ. Никаких сохранённых
             # вердиктов или исходников для запуска из каталога ожидания.
-            saved = json.loads(project.read_file(fd, "ready.json", 32768), object_pairs_hook=project.unique)
+            saved = json.loads(project.read_file(fd, checkpoint, 32768), object_pairs_hook=project.unique)
             if saved["order"] != key:
                 return dict(status="stale")
             rows = saved["answers"]
-            program_build.validate(job, rows)
+            if numeric:
+                program_build.validate(job, rows)
+            else:
+                visible = contract(job, sources, rows)
+                mixed.limits(visible, sources, visible["examples"])
+                if job["mode"] == "build" and not isinstance(build(visible), dict):
+                    raise ValueError("Нет согласованного плана")
             if len(rows) != len(names) or rows[:-1] != answers or rows[-1][0] != inputs:
                 raise ValueError("Другой ответ")
             answers = rows
-            if isinstance(program_build.infer(len(inputs), job["examples"] + rows,
-                                              job.get("conditional", False)), dict):
+            if numeric and isinstance(program_build.infer(len(inputs), job["examples"] + rows,
+                                                          job.get("conditional", False)), dict):
                 raise ValueError("Нет согласованного плана")
         if cancel:
             if load(order)[2] != key:
@@ -290,13 +343,12 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
     report, archive = evaluate(stand, job, sources, answers)
     if load(order)[2] != key:
         return dict(status="stale")
-    if numeric and answers and report["status"] == "blocked":
+    if answers and report["status"] == "blocked":
         if not waiting:
-            publish(fd, "ready.json", encode(dict(order=key, answers=answers)))
+            publish(fd, checkpoint, encode(dict(order=key, answers=answers)))
         return dict(status="blocked", reason="awaiting_resume", accepted=len(answers))
-    if numeric and report.get("reason") == "no_rule" and answers:
-        # Последний ответ противоречит всем оставшимся правилам. Его
-        # не принимаем. Остаются тот же вопрос и все предыдущие ответы.
+    if answers and report.get("reason") in ("no_rule", "no_unique_rule", "no_unique_edit") and not waiting:
+        # Подобрать правило не удалось. Сохраняем вопрос и предыдущие ответы.
         report["retry"] = dict(question=question, accepted=len(answers)-1,
                                remaining=MAX_QUESTIONS-len(names))
     if archive is not None:
@@ -312,13 +364,13 @@ def advance(stand, order, fd, answer, *, cancel=False, resume=False):
                 if (q.get("purpose") == "list"
                         and q["length"] not in program_build.lengths(job["examples"] + answers)):
                     stop["missing"] = q["length"]
-                publish(fd, "closed.json", encode(dict(stop, order=key, answers=answers)))
+            publish(fd, "closed.json", encode(dict(stop, order=key, answers=answers)))
             return stop
         publish(fd, f"question-{len(answers)+1}.json", encode(dict(
             order=key, answers=answers, question=report["question"])))
     elif report["status"] == "mismatch":
         # Контроль не используется для подбора следующего варианта.
-        closed = dict(report, order=key, answers=answers) if numeric else report
+        closed = dict(report, order=key, answers=answers) if numeric or answers else report
         publish(fd, "closed.json", encode(closed))
     return report
 
@@ -348,7 +400,7 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--answer", help="Открытая пара [входы, ответ] в JSON")
     group.add_argument("--interactive", action="store_true", help="Уточнять результат в этом терминале")
-    group.add_argument("--cancel", action="store_true", help="Отменить программу, ожидающую ответа")
+    group.add_argument("--cancel", action="store_true", help="Отменить заказ, ожидающий ответа или Sandbox")
     group.add_argument("--resume", action="store_true", help="Повторить допуск в Sandbox с согласованными ответами")
     args = parser.parse_args()
     report = run(args.stand, args.order, args.out, args.answer, cancel=args.cancel, resume=args.resume)
@@ -389,8 +441,8 @@ def main():
                   "Каждый из них по отдельности может объяснить расхождение.", file=sys.stderr)
         else:
             print("Изменения одного примера недостаточно. Проверьте условия задачи.", file=sys.stderr)
-        if "retry" in report:
-            print("Ответ не принят. Можно вернуться к тому же вопросу или отменить заказ.", file=sys.stderr)
+    if "retry" in report:
+        print("Ответ не принят. Можно вернуться к тому же вопросу или отменить заказ.", file=sys.stderr)
     print(json.dumps(report, ensure_ascii=False))
     if report.get("reason") == "needs_example":
         return 2

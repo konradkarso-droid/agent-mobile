@@ -504,7 +504,12 @@ class OrderAcceptance(unittest.TestCase):
         first = self.submit("repair.json", code=2)
         self.assertEqual(first["question"]["inputs"], ["", "x"])
         self.assertFalse(self.archive.exists())
-        report = self.submit("repair.json", "--answer", '[["","x"],"x"]')
+        with patch.dict(os.environ, FORGE_STAND=str(self.root / "unavailable")):
+            blocked = self.submit("repair.json", "--answer", '[["","x"],"x"]', code=1)
+        self.assertEqual(blocked, dict(status="blocked", reason="awaiting_resume", accepted=1))
+        self.assertEqual(self.submit("repair.json", code=1), blocked)
+        self.assertFalse(self.archive.exists())
+        report = self.submit("repair.json", "--resume")
         dest = self.check_archive(report)
         self.assertEqual(report["repaired"], "kotlin")
         note = (dest / "repair.txt").read_text()
