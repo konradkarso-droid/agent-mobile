@@ -694,6 +694,19 @@ class WholeProjectTest(unittest.TestCase):
         import cascade_recovery
         with tempfile.TemporaryDirectory() as history:
             report = cascade_recovery.experiment(Path(os.environ["FORGE_STAND"]), "python", library=Path(history))
+            import compare_lessons
+            import transfer_audit
+            # В отдельном проекте виден совет полученной библиотеки.
+            # Ни книга уроков рабочего стенда, ни ответы контроля не нужны для совета.
+            root = Path(history)
+            folder = transfer_audit.workspace(Path(os.environ["FORGE_STAND"]), root / "observation")
+            case = transfer_audit.calculation("python", "length", [(8,4,32,64), (12,4,24,72), (20,4,3,15)])
+            observed = compare_lessons.run_project(folder, folder, role="consult", group="audit",
+                                                   cascade_library=root, **case)
+            self.assertEqual((observed["status"], observed["trials"]), ("needs_example", 4))
+            self.assertEqual(observed["cascade_advice"]["action"], "review")
+            self.assertEqual(observed["cascade_advice"]["mode"], "observe")
+            self.assertNotIn("lesson_write", observed)
         learning = report["learning"]
         self.assertEqual(learning["write"], "saved")
         self.assertEqual(learning["counts"], {"both": 1, "pair": 2})
