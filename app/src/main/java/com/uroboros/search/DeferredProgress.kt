@@ -3,6 +3,27 @@ package com.uroboros.search
 import java.text.DateFormat
 import java.util.Date
 
+internal data class DeferredSearchTelegram(
+    val botId: Long,
+    val chatId: Long,
+    val messageId: Long,
+    val consentId: String,
+    val ownerId: Long = chatId,
+    val threadId: Long? = null,
+) {
+    val requestId get() = "deferred:$botId:$chatId:$messageId"
+}
+
+/** Сохранённый разовый поиск и место, куда должен прийти ответ. */
+internal data class DeferredSearch(
+    val id: String,
+    val query: String,
+    val runAt: Long,
+    val channel: SearchChannel,
+    val telegram: DeferredSearchTelegram? = null,
+    val reply: String? = null,
+)
+
 /**
  * Для обещания «результат появится в истории» заранее известен путь.
  * До первого запуска нужны и запись поручения, и задание Android. Затем

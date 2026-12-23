@@ -32,6 +32,16 @@ class NewsSearchTest {
     }
 
     @Test
+    fun everyAliasKeepsItsOwnNamedSourceAndFeed() {
+        for (src in webSources) for (alias in src.aliases) {
+            val result = SearchRoute.parse("новости из $alias сегодня")
+            assertEquals(alias, src, result.source)
+            assertEquals(src.feedUrl, result.source?.feed.toString())
+        }
+        assertEquals(webSources.size, webFeeds.distinct().size)
+    }
+
+    @Test
     fun namedSourcesAndPeriodsKeepTheirScope() {
         val command = SearchCommand.fromOwnerWords("Найди на N+1 материалы о телескопах") as SearchCommand.Find
         val route = SearchRoute.parse(command.query, now)

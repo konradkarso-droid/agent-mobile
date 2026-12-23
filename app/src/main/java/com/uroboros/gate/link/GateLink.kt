@@ -16,6 +16,7 @@ import com.uroboros.gate.store.GateKeystoreOpener
 import com.uroboros.gate.store.GateKeystoreSigner
 import com.uroboros.gate.store.GateStore
 import com.uroboros.gate.store.GateTokenStore
+import com.uroboros.documents.ChatDocumentStore
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
 import com.uroboros.memory.EmergencyStop
@@ -382,7 +383,7 @@ object GateLink {
                     return
                 }
             }
-            ChatDocuments.attach(app, documentKey, name, contents, "tg:user:${m.fromId}", m.messageId)
+            ChatDocumentStore.attach(app, documentKey, name, contents, "tg:user:${m.fromId}", m.messageId)
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c
         } catch (e: Exception) {
@@ -390,7 +391,7 @@ object GateLink {
             return
         }
         note("Документ принят: $name")
-        val documentText = ChatDocuments.latest(app, documentKey)?.optString("text") ?: ""
+        val documentText = ChatDocumentStore.latest(app, documentKey)?.optString("text") ?: ""
         val text = m.text?.takeIf { it.isNotBlank() }
             ?: "[Приложен документ «$name», ${documentText.length} знаков]"
         ChatLink.heard(app, m.copy(doc = null, text = text), s.me)
