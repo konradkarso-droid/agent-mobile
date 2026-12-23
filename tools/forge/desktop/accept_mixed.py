@@ -1260,10 +1260,14 @@ class WholeProjectTest(unittest.TestCase):
         owner = Address("desktop", "box", "repair", "owner")
         other = Address("desktop", "box", "repair", "other")
         stand = Path(os.environ["FORGE_STAND"])
-        for last, status, trials in (("Отмена", "cancelled", 4), ("Подтверждаю", "verified", 6)):
+        for last, status, trials, evidence in (("Отмена", "cancelled", 4, ()),
+                                               ("Подтверждаю", "verified", 6, ()),
+                                               ("Подтверждаю", "verified", 8, ("notes.txt",))):
             with tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 paths = project_files(root)
+                if evidence:
+                    (paths[0].parent / evidence[0]).write_text("volume(0,1,0) = 0")
                 before = project.read_snapshot(paths[0])
                 answers = iter(("49", last))
 
@@ -1273,10 +1277,11 @@ class WholeProjectTest(unittest.TestCase):
                     self.assertTrue(chat.reply(owner, message, next(answers)))
 
                 chat = Conversation(owner, lambda who: who == owner, post)
-                plan = repair_project.repair(*paths, conversation=chat)
-                report = repair_project.repair(*paths, stand=stand, out=root, conversation=chat, confirm=plan["plan"])
+                plan = repair_project.repair(*paths, conversation=chat, evidence=evidence)
+                report = repair_project.repair(*paths, stand=stand, out=root, conversation=chat,
+                                               evidence=evidence, confirm=plan["plan"])
                 self.assertEqual(report["status"], status, report)
-                self.assertEqual((report["before_answer"], report["trials"]), (4, trials))
+                self.assertEqual((report["before_answer"], report["trials"]), (6 if evidence else 4, trials))
                 self.assertEqual((root / "result.zip").exists(), status == "verified")
                 self.assertEqual(before, project.read_snapshot(paths[0]))
 
