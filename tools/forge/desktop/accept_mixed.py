@@ -690,6 +690,22 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertEqual([before["next_decision"], after["next_decision"]], ["refuted", "supported"])
                 self.assertEqual([before["trials"], after["trials"]], [[3,4], [4,3]])
 
+    def test_cascade_recovery_in_sandbox(self):
+        import cascade_recovery
+        report = cascade_recovery.experiment(Path(os.environ["FORGE_STAND"]), "python")
+        print("P05 recovery", json.dumps(report), flush=True)
+        for group in report["results"].values():
+            invoice = group["invoice"]
+            self.assertEqual([invoice[k]["trials"] for k in ("keep", "remove", "scoped")], [4,3,3])
+            self.assertEqual(invoice["scoped"]["status"], "verified")
+            self.assertEqual(invoice["scoped"]["decision"], "supported")
+        for task in ("scale", "area_plus"):
+            self.assertEqual(report["results"]["review"][task]["scoped"]["status"], "needs_example")
+        stress = report["results"]["stress"]
+        self.assertEqual(stress["scale"]["scoped"]["status"], "verified")
+        self.assertTrue(stress["scale"]["remove"]["refuted"])
+        self.assertEqual(stress["area_plus"]["scoped"]["status"], "control_failed")
+
     def test_lesson_audit_in_sandbox(self):
         import lesson_audit
         report = lesson_audit.audit(Path(os.environ["FORGE_STAND"]))

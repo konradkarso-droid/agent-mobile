@@ -2707,6 +2707,63 @@ class LessonAuditTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class CascadeRecoveryTest(unittest.TestCase):
+    def test_require_open_evidence_for_restoring_pair(self):
+        import cascade_recovery as recovery
+        for language in ("python", "kotlin"):
+            cases = dict(recovery.bench.targets(language))
+            for tag, state in (("scale", "both"), ("area_plus", "both"), ("invoice", "pair"),
+                               ("scale_example", "single"), ("direct", "unknown")):
+                c = cases[tag]
+                del c["control"]
+                self.assertEqual(recovery.classify(language, c["name"], c["files"], c["public"]), state)
+            self.assertEqual(recovery.classify(language, "x", {}, []), "unknown")
+
+    def test_restore_one_refutation_only(self):
+        import cascade_recovery as recovery
+        import project_lessons as lessons
+        good = ["0"*64]*4 + [True]
+        bad = ["1"*64]*4 + [False]
+        with tempfile.TemporaryDirectory() as work:
+            for i, (record, before) in enumerate(((good, []), (bad, []), (["2"*64], [good]))):
+                with self.assertRaises(RuntimeError):
+                    recovery.replay(Path(work), Path(work) / str(i), "python", {},
+                                    json.dumps([good,bad]).encode(), lessons.digest(record),
+                                    json.dumps(before).encode())
+
+    def test_scoped_replay_and_price_without_review(self):
+        import cascade_recovery as recovery
+        import compare_lessons
+        def invoke(boundary, language, payload, parse):
+            files = payload["program"]
+            mapped = {"amounts.py": files["units.py"], "app.py": files["order.py"]}
+            return compare_lessons.simulate(boundary, language, dict(payload, program=mapped), parse)
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), patch("mixed.invoke", invoke):
+            root = Path(work)
+            folder = root / ".stand"
+            folder.mkdir()
+            memory = folder / recovery.project_lessons.Book(root, recovery.project_lessons.scope("audit", "python")).file
+            memory.write_bytes(b"untouched")
+            report = recovery.experiment(root, "python")
+            self.assertEqual([memory], list(folder.iterdir()))
+            self.assertEqual(memory.read_bytes(), b"untouched")
+        self.assertEqual(report["decisions"]["scale"], report["decisions"]["area_plus"])
+        for mode, runs in report["results"].items():
+            invoice = runs["invoice"]
+            self.assertEqual(invoice["scoped"], invoice["remove"])
+            self.assertEqual([invoice[k]["trials"] for k in ("keep", "scoped")], [4,3])
+            self.assertEqual(invoice["scoped"]["status"], "verified")
+            for tag in ("scale", "area_plus"):
+                self.assertEqual(runs[tag]["scoped"], runs[tag]["keep"])
+                if mode == "review":
+                    self.assertTrue(all(r["status"] == "needs_example" for r in runs[tag].values()))
+        stress = report["results"]["stress"]
+        self.assertTrue(stress["scale"]["remove"]["refuted"])
+        self.assertEqual(stress["scale"]["scoped"]["status"], "verified")
+        self.assertEqual(stress["area_plus"]["scoped"]["status"], "control_failed")
+        self.assertEqual(stress["area_plus"]["remove"]["status"], "verified")
+
+
 class TransferAuditTest(unittest.TestCase):
     def test_isolated_refutation_and_independent_control(self):
         import compare_lessons
