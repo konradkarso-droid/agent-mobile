@@ -7,17 +7,19 @@ import os
 import re
 import uuid
 
-import lesson_audit
 import project
 import project_lessons
 import run_order
 
 
-# Объявленные границы опыта на одной форме программы. Два разных набора
+# Объявленные границы опыта для каждой формы программы. Два разных набора
 # примеров ещё не доказывают переносимость на независимые внешние проекты.
 MIN_SUPPORT = 2
 LIMIT = 64
-SIGNALS = {"both": {"lost", "gained"}, "pair": {"faster", "harm"}}
+LOCAL = "quotient-minus"
+DISCOUNT = "direct-discount"
+SIGNALS = {"both": {"lost", "gained"}, "pair": {"faster", "harm"}, "single": {"prevented", "harm"}}
+FORMS = {LOCAL: ("both", "pair"), DISCOUNT: ("single", "pair")}
 
 
 def sample(public):
@@ -30,7 +32,19 @@ def sample(public):
 
 def signal(state, keep, remove):
     """Сравнение после исполнения. Сбой среды отсекается до этой точки."""
+    import lesson_audit
     pair = lesson_audit.comparison(keep, remove)
+    if state == "single":
+        # Здесь сравниваем обычный порядок без пересмотра и с ним.
+        # Одинаковая выдача не означает, что сохранился и урок.
+        if pair["outcome"] in ("different", "lost") and remove["status"] in ("verified", "control_failed"):
+            return "harm"
+        if (pair["outcome"] == "same" and keep.get("result") and keep.get("lesson_write") == "refuted"
+                and any(r["reason"] == "lesson" and r["matched"] is False for r in keep.get("relays", ()))
+                and not remove.get("lesson_write") and not remove.get("relays")
+                and any(r["reason"] == "prefer_single" for r in remove.get("corrections", ()))
+                and remove["trials"] < keep["trials"]):
+            return "prevented"
     if state == "both":
         # Только стресс-опыт. Одинаковые открытые примеры могут скрывать
         # разные требования. Учитываем обе стороны, даже при повторе.
@@ -57,17 +71,19 @@ def signal(state, keep, remove):
 def advise(rows, state, public):
     """Не выдаём знакомый пример за перенос и не голосуем большинством против отказа."""
     known = rows.get(state, {})
-    key = sample(public) if state in SIGNALS else None
+    key = sample(public) if state in rows else None
     other = [effects for identity, effects in known.items() if identity != key]
     effects = set().union(*other)
     action, reason = "abstain", "insufficient"
-    if state not in SIGNALS:
+    if state not in rows:
         reason = "outside"
     elif state == "both" and effects == SIGNALS["both"]:
         action, reason = "review", "opposite_outcomes"
-    elif state == "pair" and "harm" in set().union(*known.values()):
+    elif "harm" in set().union(*known.values()):
         # Даже на повторном заказе нельзя забывать известный вред.
         action, reason = "keep", "harm"
+    elif state == "single" and sum("prevented" in row for row in other) >= MIN_SUPPORT:
+        action, reason = "review", "open_refutation"
     elif state == "pair" and sum("faster" in row for row in other) >= MIN_SUPPORT:
         action, reason = "restore", "same_result_fewer_trials"
     return dict(action=action, reason=reason, samples=len(other))
@@ -76,11 +92,14 @@ def advise(rows, state, public):
 class Library:
     """Один файл на язык и версию развилки. Книга рабочих уроков сюда не входит."""
 
-    def __init__(self, directory, language):
+    def __init__(self, directory, language, *, form=LOCAL):
         if language not in ("python", "kotlin"):
             raise ValueError("Неизвестный язык")
         self.directory = directory
-        self.filename = f"cascade-quotient-minus-v1-{language}.json"
+        if form not in FORMS:
+            raise ValueError("Неизвестная форма")
+        self.states = FORMS[form]
+        self.filename = f"cascade-{form}-v1-{language}.json"
         fd = self.open()
         try:
             self.initial = self.read(fd)
@@ -95,9 +114,9 @@ class Library:
         try:
             raw = project.read_file(fd, self.filename, 16384)
         except FileNotFoundError:
-            return {state: {} for state in SIGNALS}
+            return {state: {} for state in self.states}
         data = json.loads(raw, object_pairs_hook=project.unique)
-        if not isinstance(data, dict) or set(data) != set(SIGNALS):
+        if not isinstance(data, dict) or set(data) != set(self.states):
             raise ValueError("Неизвестная структура библиотеки")
         for state, group in data.items():
             if not isinstance(group, dict) or len(group) > LIMIT:
@@ -110,7 +129,7 @@ class Library:
         return data
 
     def observe(self, state, public, keep, remove):
-        effect = signal(state, keep, remove)
+        effect = signal(state, keep, remove) if state in self.states else None
         if not effect:
             return "unscored"
         group = self.rows[state]

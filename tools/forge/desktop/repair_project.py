@@ -661,7 +661,7 @@ class RepairBoards:
         return fingerprint([shape, sorted(closer)]), change
 
     def moves(self, functions, used, *, urgent=False, high_cost=False, budget=TRIALS,
-              lessons=None, corrections=None, public=(), cloud=None, guard=None):
+              lessons=None, corrections=None, public=(), cloud=None, guard=None, on_fork=None):
         # Смотрим не дальше остатка бюджета. Одиночные кандидаты могут
         # впоследствии отпасть по истории отказов, это лишь прогноз очереди.
         singles = iter(candidates(functions, self.routes, self.failed, used))
@@ -740,6 +740,9 @@ class RepairBoards:
                      if a[1]["function"] != b[1]["function"] and left & right]
             review = None
             if reviewable and can_predict():
+                if (on_fork and len(ahead) == 3 and b == window[1]
+                        and [m for m, _ in self.singles] == window[:2]):
+                    on_fork(window, self.effects)
                 review = self_correction.review_fork(window, self.singles, self.effects, functions,
                                                      self.sources, self.baseline, self.expected, public)
             if len(self.failed) == 1 and review and review["reason"] != "ambiguous":
@@ -1020,7 +1023,7 @@ def observe(boundary, language, sources, suite):
 
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
            urgent=False, high_cost=False, teach=None, consult=None, self_correct=True,
-           evidence=(), on_question=None, clarify=None, approve=None, conversation=None):
+           evidence=(), on_question=None, clarify=None, approve=None, conversation=None, cascade_library=None):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
     if type(urgent) is not bool or type(high_cost) is not bool:
@@ -1041,6 +1044,14 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
         plan = fingerprint([plan, "open-alternative-roles-5"])
+    advice = None
+    if cascade_library is not None:
+        if role != "consult" or not self_correct or high_cost or urgent:
+            raise ValueError("Наблюдение доступно только при обычной сверке с группой уроков")
+        import cascade_advice
+        cascade_library = Path(cascade_library).absolute()
+        plan = fingerprint([plan, "P05-advice-1", str(cascade_library)])
+        advice = cascade_advice.abstain("no_fork")
     dialogue = clarify is not None or approve is not None
     if dialogue:
         if not (callable(clarify) and callable(approve)) or on_question is not None:
@@ -1079,6 +1090,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     if role:
         report["lesson_mode"] = role
     if confirm is None:
+        if cascade_library is not None:
+            report["cascade_mode"] = "observe"
         if stand is not None:
             # При планировании видна только область открытых входов.
             # Приоритет можно дать лишь после наблюдения исходной программы.
@@ -1118,8 +1131,20 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
 
     observations = None
 
+    def on_fork(window, effects):
+        nonlocal advice
+        advice = cascade_advice.observe(cascade_library, language, window, functions, original,
+                                        public, baseline, effects)
+
     def finish(result):
         status = result["status"]
+        # Совет сопровождает ответ стенда. Он не меняет архив, книгу уроков
+        # или выбор победителя. При отмене не возвращаем наблюдения.
+        if advice is not None and status in ("verified", "needs_example", "control_failed", "no_progress", "limit"):
+            note = advice
+            if note["action"] == "restore" and (not lessons or lessons.reason != "refuted"):
+                note = dict(note, action="abstain", reason="no_refutation")
+            result["cascade_advice"] = dict(note, mode="observe")
         if observations is not None and status in ("verified", "control_failed", "no_progress", "limit"):
             if status != "verified" and observations.spent:
                 result["cloud_priority"] = observations.decision
@@ -1321,7 +1346,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                                         budget=TRIALS - report["trials"],
                                         lessons=lessons if role == "consult" else None,
                                         corrections=corrections, public=public,
-                                        cloud=None if role else observations, guard=guard)
+                                        cloud=None if role else observations, guard=guard,
+                                        on_fork=on_fork if cascade_library is not None and not used else None)
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -1528,6 +1554,7 @@ def main():
     channel.add_argument("--dialogue", action="store_true", help="Принять одно уточнение и подтверждение через JSON-строки")
     parser.add_argument("--evidence", action="append", default=[],
                         help="Разрешённый открытый файл примеров относительно проекта. Можно повторить.")
+    parser.add_argument("--cascade-library", type=Path, help="С --consult показать совет без изменения ремонта")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--teach", help="Поделиться проверенной подсказкой в указанной группе")
     group.add_argument("--consult", help="Свериться с указанной группой и учитывать опровержения")

@@ -2707,6 +2707,123 @@ class LessonAuditTest(unittest.TestCase):
             run.assert_not_called()
 
 
+class CascadeAdviceTest(unittest.TestCase):
+    def setUp(self):
+        import cascade_library as library
+        import transfer_audit as bench
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.history = self.root / "history"
+        self.history.mkdir()
+        self.bench = bench
+        self.case = bench.calculation("python", "charge", [(36,6,5,221),(16,2,3,35),(12,4,2,50)])
+        bank = library.Library(self.history, "python")
+        bank.rows["pair"] = {"1"*64:["faster"], "2"*64:["faster"]}
+        bank.rows["both"] = {"3"*64:["gained","lost"]}
+        bank.commit()
+        self.file = self.history / bank.filename
+
+    @staticmethod
+    def invoke(boundary, language, payload, parse):
+        import compare_lessons
+        files = payload["program"]
+        mapped = {"amounts.py": files["units.py"], "app.py": files["order.py"]}
+        return compare_lessons.simulate(boundary, language, dict(payload, program=mapped), parse)
+
+    def test_refuted_lesson_keeps_order_memory_archive_and_control(self):
+        import compare_lessons
+        import project_lessons
+        import zipfile
+        bench = self.bench
+        raw = self.file.read_bytes()
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", side_effect=self.invoke) as runner:
+            seed = bench.workspace(self.root, self.root / "seed")
+            for source in bench.sources("python"):
+                bench.run(seed, "python", source, "teach")
+            bench.run(seed, "python", dict(bench.targets("python"))["scale"], "consult", self_correct=False)
+            book = project_lessons.Book(seed, project_lessons.scope("audit", "python"))
+            damaged = (book.home / book.file).read_bytes()
+            def attempt(label, library, case):
+                folder = bench.workspace(self.root, self.root / label)
+                path = folder / ".stand" / book.file
+                path.write_bytes(damaged)
+                runner.reset_mock()
+                result = compare_lessons.run_project(folder, folder, role="consult", group="audit",
+                                                     cascade_library=library, **case)
+                self.assertEqual(path.read_bytes(), damaged)
+                issued = folder / "charge_consult_out/result.zip"
+                archive = {}
+                if issued.exists():
+                    with zipfile.ZipFile(issued) as z:
+                        archive = {key:z.read(key) for key in z.namelist()}
+                return result, [call.args[2] for call in runner.call_args_list], archive
+            before, calls, archive = attempt("before", None, self.case)
+            after, probes, issued = attempt("after", self.history, self.case)
+            self.assertEqual(after.pop("cascade_advice")["action"], "restore")
+            self.assertEqual((after["status"], after["trials"], after["lesson_decision"]), ("verified",4,"refuted"))
+            self.assertEqual((after, probes, issued), (before, calls, archive))
+            self.assertTrue(archive)
+            wrong = dict(self.case, control=[["charge",[12,4,2],51]])
+            failed, _, rejected = attempt("wrong", self.history, wrong)
+            self.assertEqual(failed["status"], "control_failed")
+            self.assertFalse(rejected)
+            self.assertEqual(self.file.read_bytes(), raw)
+            self.file.write_bytes(b"damaged")
+            missing, probes, issued = attempt("broken", self.history, self.case)
+            self.assertEqual(missing.pop("cascade_advice")["reason"], "unavailable")
+            self.assertEqual((missing, probes, issued), (before, calls, archive))
+            self.assertEqual(self.file.read_bytes(), b"damaged")
+
+    def test_question_and_plan_cannot_be_bypassed(self):
+        import compare_lessons
+        import repair_project
+        folder = self.bench.workspace(self.root, self.root / "tie")
+        case = self.bench.calculation("python", "length", [(8,4,32,64),(12,4,24,72),(20,4,3,15)])
+        with patch("mixed.checked_boundary"), patch("mixed.invoke", self.invoke):
+            report = compare_lessons.run_project(folder, folder, role="consult", group="audit",
+                                                 cascade_library=self.history, **case)
+        self.assertEqual(report["status"], "needs_example")
+        self.assertEqual(report["cascade_advice"]["action"], "review")
+        self.assertEqual(report["corrections"][0]["remaining"], 2)
+        paths = folder / "length_consult/project.json", folder / "tests.json", folder / "controls.json"
+        with patch("cascade_library.Library", side_effect=AssertionError):
+            plan = repair_project.repair(*paths, consult="audit", cascade_library=self.history)
+            self.assertEqual(plan["cascade_mode"], "observe")
+            for directory in (None, self.root):
+                result = repair_project.repair(*paths, consult="audit", cascade_library=directory, confirm=plan["plan"])
+                self.assertEqual(result["status"], "stale")
+            for opts in ({}, dict(teach="audit"), dict(consult="audit", urgent=True),
+                         dict(consult="audit", high_cost=True), dict(consult="audit", self_correct=False)):
+                with self.assertRaises(ValueError):
+                    repair_project.repair(*paths, cascade_library=self.history, **opts)
+
+    def test_parameter_roles_and_mismatched_measurement(self):
+        import cascade_advice
+        import cascade_library as library
+        import repair_project as repair
+        for language in ("python","kotlin"):
+            case = self.bench.calculation(language, "allowance", [(30,6,-30,-150),(42,7,-42,-252),(16,4,-3,-12)], local=False)
+            src = {path:text.replace("allowance_base(a, b)", "allowance_base(b, a)").encode()
+                   for path,text in case["files"].items()}
+            public = [[name, [b,a,c], result] for name,(a,b,c),result in case["public"]]
+            functions, graph = repair.analyze(language, src, public)
+            repair.focus(language, src, functions, graph, {0,1})
+            window = list(repair.candidates(functions, graph, {0,1}, set()))
+            first, second, _ = window
+            effects = {(first[0], "*"):[210,336], (second[0], "+"):[-25,-36]}
+            book = library.Library(self.history, language, form=library.DISCOUNT)
+            book.rows["single"] = {"1"*64:["prevented"], "2"*64:["prevented"]}
+            book.commit()
+            def advise(rows):
+                return cascade_advice.observe(self.history, language, window, functions, src, rows, [35,48], effects)
+            self.assertEqual(advise(public)["action"], "review")
+            self.assertEqual(advise(case["public"])["reason"], "mismatch")
+            effects[first[0], "*"][1] = 337
+            with patch("cascade_library.Library", side_effect=AssertionError):
+                self.assertEqual(advise(public)["reason"], "mismatch")
+
+
 class CascadeLibraryTest(unittest.TestCase):
     def setUp(self):
         import cascade_library as library

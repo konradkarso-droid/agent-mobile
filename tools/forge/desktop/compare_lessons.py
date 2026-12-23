@@ -27,7 +27,7 @@ def run(root, stand, name, cases, role, kind="pair", *, self_correct=True):
 
 
 def run_project(root, stand, name, files, public, control, role, *, reference=None, self_correct=True,
-                language="python", group=None):
+                language="python", group=None, cascade_library=None):
     # Разные каталоги исключают срабатывание точной местной памяти.
     folder = name + "_" + (role or "plain")
     src = root / folder
@@ -43,6 +43,8 @@ def run_project(root, stand, name, files, public, control, role, *, reference=No
     original = {p: p.read_bytes() for p in [*src.iterdir(), *args[1:]]}
     options = {role: root.name if group is None else group} if role else {}
     options["self_correct"] = self_correct
+    if cascade_library is not None:
+        options["cascade_library"] = cascade_library
     plan = repair_project.repair(*args, **options)
     report = repair_project.repair(*args, stand=stand, confirm=plan["plan"], out=out, **options)
     if any(path.read_bytes() != content for path, content in original.items()):
