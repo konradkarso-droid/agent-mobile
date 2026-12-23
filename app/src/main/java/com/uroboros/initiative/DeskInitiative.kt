@@ -209,6 +209,15 @@ internal object LocalTools {
         return null
     }
 
+    /** Короткий отказ относится только к открытому вопросу. Смена темы
+     * остаётся обычной репликой. Отказ не означает оценку инструмента. */
+    fun declines(text: String): Boolean {
+        if (text.length !in 1..120) return false
+        val phrase = com.uroboros.util.TextFold.fold(text.trim()).trimEnd('.', '!')
+        return phrase in setOf("нет", "не надо", "нет, не надо", "не нужно", "не проверяй",
+            "ничего не проверяй", "отмена", "отмени", "отбой", "стоп")
+    }
+
     /** Ответ на уточнение принимается только для перечисленных вариантов. */
     fun resolve(text: String, options: List<Tool>): Choice.Read? {
         val phrase = own(text)?.trimEnd('.', '!') ?: return null

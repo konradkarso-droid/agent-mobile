@@ -5666,7 +5666,7 @@ class MainActivity : AppCompatActivity() {
             LocalTools.request(phrase) != null ||
             toolQuestion?.let { (row, ask) ->
                 row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount &&
-                    LocalTools.resolve(phrase, ask.options) != null
+                    (LocalTools.declines(phrase) || LocalTools.resolve(phrase, ask.options) != null)
             } == true ||
             processObjects.tasks.accepts(phrase) ||
             ownerSearch(phrase) != null ||
@@ -6395,6 +6395,15 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             toolQuestion = null
+            if (pendingTool != null && LocalTools.declines(userText) &&
+                processObjects.documentDraft.value == null && !processObjects.forge.dialogue.active &&
+                presenceLock.isUnlocked && !turns.busy.value && journal.pendingWeb == null && !isToteRunning) {
+                clearDeskOffer()
+                binding.editTextInput.text.clear()
+                journal.showDocumentReply(userText, "Хорошо, проверку пропускаю.", null)
+                backToConversation()
+                return@setOnClickListener
+            }
             val askedPromise = promiseQuestion?.takeIf { (row, _) ->
                 row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount
             }?.second

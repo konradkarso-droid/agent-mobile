@@ -161,6 +161,17 @@ class LocalToolsTest {
         assertNull(LocalTools.initiative(both, "Что случилось?", emptyList(), { 1 }, { false }))
     }
 
+    @Test fun declineOnlyAnswersPendingQuestion() {
+        for (text in listOf("Не надо", "Нет, не надо.", "Отбой!", " Не проверяй. ", "Отмена", "нет")) {
+            assertTrue(text, LocalTools.declines(text))
+            assertNull(text, LocalTools.request(text))
+            assertNull(text, LocalTools.resolve(text, listOf(forge, body)))
+        }
+        for (text in listOf("Нет?", "«не надо»", "Нет, проверь Кузницу", "Не надо. Как дела?",
+            "Он сказал не проверяй", "Приборы", "Нет" + " ".repeat(120)))
+            assertFalse(text, LocalTools.declines(text))
+    }
+
     @Test fun wholeLongMessageMatters() {
         val msg = "Ты снова путаешь автора сообщения. " + "Это происходит в группе. ".repeat(20)
         assertEquals(CuriosityFollowUp.Check.SPEAKER, CuriosityFollowUp.interest(msg, null, emptyList()) { 0 })
