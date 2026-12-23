@@ -552,7 +552,7 @@ class ConversationTurns(
          * потолку, число временно поднимают до 2000 и задают счётный вопрос;
          * после замера возвращают, потому что бюджет ленты считается отсюда же.
          */
-        const val ANSWER_TOKEN_LIMIT = 512
+        const val ANSWER_TOKEN_LIMIT = ReplyBudget.SCREEN
 
         /** Петля до потолка экрана — правило у [AnswerLadder.loopAtCeiling]. */
         fun loopAtCeiling(answer: String, predicted: Int): EchoCheck.Result? =

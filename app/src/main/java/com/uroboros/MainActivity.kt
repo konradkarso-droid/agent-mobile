@@ -69,6 +69,7 @@ import com.uroboros.llm.ConversationTurns
 import com.uroboros.llm.ConversationTimes
 import com.uroboros.llm.CONTEXT_SIZE
 import com.uroboros.llm.GenerationEnd
+import com.uroboros.llm.ReplyBudget
 import com.uroboros.llm.JournalArchiveTurn
 import com.uroboros.llm.JournalStore
 import com.uroboros.llm.GenerationThreads
@@ -320,6 +321,7 @@ class MainActivity : AppCompatActivity() {
      */
     private var journalDiskLine: String? = null
     private var lastMetricsLine: String? = null
+    private val replyMeter = ReplyBudget.Meter(ReplyBudget.SCREEN)
 
     /**
      * Прибор «Записи:» последнего хода — разрез записей на подписи и
@@ -7757,6 +7759,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     is ConversationTurns.Outcome.Ran -> outcome
                 }
+                val elapsed = System.currentTimeMillis() - startMs
                 val generationEnd = ran.generationEnd
                 val tokensSeen = ran.tokensSeen
                 val engineMetrics = ran.metrics
@@ -8029,17 +8032,21 @@ class MainActivity : AppCompatActivity() {
                 // ход до движка — итога нет, и строка так и скажет.
                 razvilkaLine = Razvilka.meterLine(razvilkaPlan, razvilkaOrder?.let { llmEngine.liveReadFor(it) })
                 lastSpeed = engineMetrics?.let { fmt1(it.tokensPerSecond.toDouble()) }
+                val sample = ReplyBudget.sample(ReplyBudget.SCREEN, engineMetrics?.tokensEvaluated,
+                    engineMetrics?.tokensPredicted, firstTokenAtMs, elapsed,
+                    com.uroboros.safety.DeviceSafetyWatchdog.HARD_TIMEOUT_MS, generationEnd,
+                    ran.glanced || ran.intercept != null)
                 lastMetricsLine = metricsReport(
                     metrics = engineMetrics,
                     breakdown = breakdown,
-                    wallMs = System.currentTimeMillis() - startMs,
+                    wallMs = elapsed,
                     firstTokenAtMs = firstTokenAtMs,
                     worstZone = worstZone,
                     generationEnd = generationEnd,
                     tokenLimit = ConversationTurns.ANSWER_TOKEN_LIMIT,
                     promptShape = promptShape,
                     reuseLine = reuseLine
-                )
+                ) + "\n" + replyMeter.record(llmEngine.loadFingerprint, sample)
                 renderMetricsPanel()
                 // Сбой посреди выдачи бросается после всех дел экрана — там же,
                 // где его бросил бы ход, пока жил здесь.
