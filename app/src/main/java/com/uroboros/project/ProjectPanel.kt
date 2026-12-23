@@ -56,7 +56,7 @@ internal class ProjectPanel(
             val hit = selected ?: return@setOnClickListener
             runQuery({
                 try {
-                    project.compareTest(hit) { activity.assets.open("project.graph.gz") }
+                    project.compareTest(hit) { activity.assets.open(GraphSnapshot.GRAPH_ASSET) }
                 } catch (_: java.io.IOException) {
                     "Не удалось прочитать граф агента"
                 }

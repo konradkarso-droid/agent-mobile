@@ -6,6 +6,8 @@ tools/project-graph/native.sh
 u=app/src/main/java/com/uroboros
 out=app/build/generated/project/assets
 mkdir -p "$out"
+# Удаляем ресурсы прежней сборки при обновлении без clean.
+rm -f "$out"/project.{graph,routes,tokens}.gz
 tools/forge/pack-orders.sh
 cp build/graph-src/core/LICENSE "$out/tree-sitter-LICENSE.txt"
 cp build/graph-src/fwcd/LICENSE "$out/fwcd-LICENSE.txt"
@@ -20,4 +22,4 @@ fi
   tools/project-graph/BuildGraph.kt -d build/graph-classes
 revision=$(git rev-parse HEAD 2>/dev/null || echo dirty)
 if [[ -n "$(git status --porcelain -- app/src docs/orders)" ]]; then revision=dirty; fi
-"${runner[@]}" BuildGraphKt "$revision" "$out/project.graph.gz"
+"${runner[@]}" BuildGraphKt "$revision" "$out"

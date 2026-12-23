@@ -23,7 +23,7 @@
 
 | Механизм | Что использовать повторно | Граница |
 |---|---|---|
-| Спектрометр кода | [LexemeSpectrum](app/src/main/java/com/uroboros/util/LexemeSpectrum.kt), LocalContinuation, KotlinTree, FragmentContracts, словарь project.tokens.gz. В Кузнице ShortlistStudy использует реальное предсказание | Есть работающий подбор продолжений и разбор формы. Совпадение формы или типов не доказывает правильность функции |
+| Спектрометр кода | [LexemeSpectrum](app/src/main/java/com/uroboros/util/LexemeSpectrum.kt), LocalContinuation, KotlinTree, FragmentContracts, словарь project.tokens.bin. В Кузнице ShortlistStudy использует реальное предсказание | Есть работающий подбор продолжений и разбор формы. Совпадение формы или типов не доказывает правильность функции |
 | Граф и прогноз | project/ProjectGraph, ProjectStudy, ProjectReader, memory/ProjectMemory. Поиск вызовов, сравнение, маршруты по типам, прогноз и сверка между редакциями | В APK один граф. Поиск GitHubRepository по ссылке существует отдельно |
 | Построение | [ForgeCore](app/src/main/java/com/uroboros/will/forge/ForgeCore.kt), Counterexamples, ShortlistStudy. Встречный поиск, отсев, выбор направления, повтор различающего входа | Конечные задачи и шаблоны. В D01 есть отдельный исполнитель для цепочек замен |
 | Постановка и исполнение | ChatTaskPlan, ForgeAdmission, ForgeTask, ToteEngine, ForgeRun, ForgeWiring, TermuxKotlinCompiler, ForgeArchive. Подтверждение, тепловой допуск, остановка, архив, ZIP | Сборка, сверка выражения, запуск программы и приёмка владельцем — разные события |
@@ -573,7 +573,7 @@ FORGE_F27_KOTLINC=1 bash gradlew --rerun-tasks :app:testDebugUnitTest --tests co
 
 ```bash
 kotlinc -cp build/graph-classes -Xfriend-paths="$(realpath build/graph-classes)" tools/project-graph/ContextStudy.kt -d build/context-study.jar
-kotlin -cp build/graph-classes:build/context-study.jar ContextStudyKt app/build/generated/project/assets/project.graph.gz
+kotlin -cp build/graph-classes:build/context-study.jar ContextStudyKt app/build/generated/project/assets/project.graph.bin
 ```
 
 Отдельная проверка на копии 8f67ea0. В TaskExamples.parse в разборе строкового контроля заменить StringExamples.rows(held) на StringExamples.rows(visible). В первых четырёх файлах прежнего списка forge-linked по полному пути прошли все 38 проверок. В новой четвёрке 3 из 34 проверок обнаружили подмену. Все три из RepairBoardsTest, поднятого по прямой связи. На исходнике без подмены оба набора прошли полностью. В полном списке из семи файлов этот тест был и раньше.
@@ -711,6 +711,8 @@ kotlin -cp build/graph-classes:build/context-study.jar ContextStudyKt app/build/
 
 
 ## Проверка собственного кода и пути из чата P03
+
+В выпуске №1999 упаковщик Android распаковал три ресурса и убрал расширение `.gz`. Чат не открывал граф, словарь и маршруты. Теперь [сборщик и читатели](app/src/main/java/com/uroboros/project/GraphSnapshot.kt) используют имена с расширением `.bin`, внутри остаётся gzip. [Сборка release](app/build.gradle.kts) сверяет все три ресурса в готовом APK с исходными байтами. На телефоне проверить самоисследование, поиск по типам и чтение графа Кузницей после обновления поверх прежней версии.
 
 В разблокированном приложении в зоне нормы без вложения попросить «Александр, исследуй себя» или «Изучи свой код». [Читатель](app/src/main/java/com/uroboros/project/ProjectReader.kt) открывает встроенный снимок этой сборки. Ожидаются редакция, число проверенных функций и до трёх примеров из разных файлов с местом проверки. Вопрос «Кто вызывает ProjectReader.answer?» проверяет путь от чата. При запрете устройства разбор недоступен. Нет запуска кода, обращения к модели, записи прогноза или изменения приложения. Проверка на физическом телефоне открыта.
 

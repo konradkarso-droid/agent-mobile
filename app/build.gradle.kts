@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -132,4 +134,22 @@ tasks.configureEach {
 tasks.withType<Test>().configureEach {
     dependsOn(buildProjectGraph)
     systemProperty("java.library.path", rootProject.file("build").absolutePath)
+}
+
+// Проверяем результат упаковки, пока сборка ещё может остановить публикацию.
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    val apk = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
+    val inputsDir = layout.buildDirectory.dir("generated/project/assets")
+    doLast {
+        ZipFile(apk.get().asFile).use { zip ->
+            for (name in listOf("project.graph.bin", "project.tokens.bin", "project.routes.bin")) {
+                val entry = checkNotNull(zip.getEntry("assets/$name")) { "В APK нет $name" }
+                val original = inputsDir.get().file(name).asFile.readBytes()
+                check(original.isNotEmpty() && zip.getInputStream(entry).use { it.readBytes() }.contentEquals(original)) {
+                    "Упаковка изменила ресурс $name"
+                }
+                println("Проверен ресурс APK $name, ${original.size} байт")
+            }
+        }
+    }
 }

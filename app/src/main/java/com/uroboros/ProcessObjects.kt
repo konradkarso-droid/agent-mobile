@@ -1,6 +1,7 @@
 package com.uroboros
 
 import com.uroboros.will.tasks.ChatTasks
+import com.uroboros.project.GraphSnapshot
 import com.uroboros.project.ProjectReader
 import com.uroboros.project.RepairStudy
 import com.uroboros.safety.SafetyZone
@@ -177,8 +178,8 @@ object ProcessObjects {
         val projectMemory = MemoryDatabase.getInstance(app).projectMemory()
         fun canStudy() = !EmergencyStop.isActive() && watchdog.zone.value == SafetyZone.COMFORT &&
             watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null
-        val project = ProjectReader({ app.assets.open("project.graph.gz") }, projectMemory,
-            { app.assets.open("project.tokens.gz") }, { app.assets.open("project.routes.gz") }, ::canStudy)
+        val project = ProjectReader({ app.assets.open(GraphSnapshot.GRAPH_ASSET) }, projectMemory,
+            { app.assets.open(GraphSnapshot.TOKENS_ASSET) }, { app.assets.open(GraphSnapshot.ROUTES_ASSET) }, ::canStudy)
         // Даже краткое подключение питания между частями прерывает
         // замер разряда. Используем действующую подписку на показания.
         val powerBreaks = java.util.concurrent.atomic.AtomicLong()
@@ -236,7 +237,7 @@ object ProcessObjects {
             app.assets.open("forge-orders/$name").use { it.readBytes().decodeToString(throwOnInvalidSequence = true) }
         }, graph = {
             check(canStudy()) { "Нет допуска устройства к чтению графа" }
-            app.assets.open("project.graph.gz").use(com.uroboros.project.GraphSnapshot::read).also {
+            app.assets.open(GraphSnapshot.GRAPH_ASSET).use(GraphSnapshot::read).also {
                 check(canStudy()) { "Допуск отозван при чтении графа" }
             }
         }, fragments = { fragments.entries }, probeOrder = { questions.order },
