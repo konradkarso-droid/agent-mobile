@@ -3325,49 +3325,19 @@ class MainActivity : AppCompatActivity() {
         renderMetricsPanel()
     }
 
-    /**
-     * Разговор упёрся в край.
-     *
-     * Почему диалог, а не молчаливая очистка. Укладки — переноса
-     * разговора в память записями — ещё нет, поэтому закрытие ленты
-     * означает, что собеседник обнуляется. Такое решение принимает
-     * человек, а не счётчик.
-     *
-     * Ходы при этом уходят в архив, а не стираются, — но для собеседника
-     * разницы нет: архив в запрос не идёт. Он спасает материал от потери,
-     * не память агента от обнуления.
-     *
-     * Почему нельзя просто продолжить. При `n_past >= n_ctx - 1` движок
-     * сам, посреди генерации, выбрасывает половину ленты и ничего об этом
-     * не сообщает. То есть выбор не между "остановиться" и "работать
-     * дальше", а между "остановиться явно" и "потерять середину
-     * разговора молча".
-     */
+    /** При отказе переноса нельзя предлагать очистить ту же ленту. */
     private fun showJournalFullDialog() {
         AlertDialog.Builder(this)
-            .setTitle("Лента заполнена")
+            .setTitle("Не удалось продолжить разговор")
             .setMessage(
-                "В разговоре ${journal.turnCount} ходов, занято " +
-                    "${journal.lastPromptTokens} из ${CONTEXT_SIZE} токенов. " +
-                    "Продолжать нельзя: движок начнёт молча выбрасывать середину разговора.\n\n" +
-                    "Начать заново — значит закрыть разговор: все ${journal.turnCount} ходов " +
-                    "уйдут в архив на этом устройстве и с экрана исчезнут. В разговор из " +
-                    "архива они не возвращаются — это хранилище, а не откат. Но свои прежние " +
-                    "слова агент в архиве находит: на вопрос о нём самом найденное подаётся " +
-                    "модели как его речь.\n\n" +
-                    "Набранный текст в память НЕ записан: он никуда не ушёл, значит " +
-                    "сказанным не считается. Нужно его запомнить — нажмите «Сохранить»."
+                "Не удалось безопасно закрыть заполненную ленту. Разговор и набранный текст остались на месте. " +
+                    "Вопрос не отправлен. Проверьте запись ленты на диск в разделе «Подробно»."
             )
-            .setPositiveButton("Закрыть и начать заново") { _, _ -> closeConversation() }
-            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Понятно", null)
             .show()
     }
 
-    /**
-     * Закрыть живой разговор: лента в памяти очищается, её ходы уходят в архив
-     * (это делает оповещение ленты, см. `journal.onCleared` в onCreate).
-     * Один путь закрытия для «Лента заполнена» и кнопки «Начать заново».
-     */
+    /** Только явное «Начать заново». Автоматический переход сохраняет поручения. */
     private fun closeConversation() {
         processObjects.forge.dialogue.clear()
         inquiryJob?.cancel()
@@ -3388,11 +3358,8 @@ class MainActivity : AppCompatActivity() {
     /**
      * Этот вопрос не влезет в остаток ленты.
      *
-     * ОТДЕЛЬНО ОТ [showJournalFullDialog], И ЭТО ГЛАВНОЕ В НЁМ. Там лента
-     * кончилась и лечение одно — закрыть разговор. Здесь место ещё есть,
-     * просто конкретный текст в него не помещается, и лечение другое:
-     * сократить сообщение. Слей их — и система предложила бы уничтожить
-     * разговор человеку, которому надо было убрать пару абзацев.
+     * Отдельный длинный вопрос не закрывает разговор. Если старая лента
+     * полна, проверяем размер на пустой до переноса.
      *
      * НИЧЕГО НЕ УНИЧТОЖАЕТ. Одна кнопка, никакого выбора: набранный текст
      * остаётся в поле, лента не тронута, ход не потрачен.
@@ -3411,12 +3378,11 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Вопрос не влезет")
             .setMessage(
-                "В разговоре занято ${journal.lastPromptTokens} из ${CONTEXT_SIZE} " +
-                    "токенов. При такой занятости мы пропускаем не больше $maxChars " +
-                    "знаков за один ход, а в этом — $contentChars.\n\n" +
+                "Запрос занимает $contentChars знаков с учётом подсказок и памяти. " +
+                    "Сейчас для него доступно до $maxChars знаков.\n\n" +
                     "Разговор цел, ход не потрачен, текст остался в поле. Сократите " +
                     "его и отправьте снова.\n\n" +
-                    "В память текст тоже НЕ записан: он никуда не ушёл, значит сказанным " +
+                "В память текст тоже НЕ записан: он никуда не ушёл, значит сказанным " +
                     "не считается. Нужно его запомнить — нажмите «Сохранить».\n\n" +
                     "Если записи памяти подложились к вопросу, они тоже считаются: " +
                     "в движок уходит вопрос вместе с ними."
@@ -5362,7 +5328,8 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Начать заново") { _, _ ->
                 // Спрашивается ещё раз: пока диалог висел, мог начаться ход.
                 if (restartBlocked()) return@setPositiveButton
-                if (journal.isEmpty && journal.screenTurns.value.isEmpty()) archiveSavedConversation() else closeConversation()
+                if (journal.isEmpty && journal.screenTurns.value.isEmpty() && journal.carry == null)
+                    archiveSavedConversation() else closeConversation()
             }
             .setNegativeButton("Отмена", null)
             .show()
@@ -6613,6 +6580,7 @@ class MainActivity : AppCompatActivity() {
             }
             if (outputFile || (document == null && processObjects.tasks.accepts(userText))) {
                 val history = journal.history()
+                val carry = journal.carry
                 val askedAt = System.currentTimeMillis()
                 lifecycleScope.launch {
                     val desk = try { withContext(Dispatchers.IO) { deskView.forAgent() } }
@@ -6621,7 +6589,7 @@ class MainActivity : AppCompatActivity() {
                     val initiative = InitiativeHolder.meter(InitiativeHolder.read(journal.history()))
                     val previousId = processObjects.tasks.appStatus.value?.id
                     val context = withContext(Dispatchers.Default) {
-                        TaskConversation.screen(history, askedAt, desk + initiative)
+                        TaskConversation.screen(history, askedAt, desk + initiative, carry)
                     }
                     val reply = processObjects.tasks.submit(userText, context,
                         appDocument = document, newAppAttachment = draft != null)
@@ -7429,6 +7397,15 @@ class MainActivity : AppCompatActivity() {
                     else -> SelfClaim.meter(claimFound.getOrThrow())
                 }
                 val documentBlock = document?.promptBlock(newAttachment = draft != null)
+                val pageAt = System.currentTimeMillis()
+                val pageFull = journal.roomLeft(CONTEXT_SIZE, ConversationTurns.ANSWER_TOKEN_LIMIT) <= 0
+                // Если переход удался, а ответа не было, первая реплика всё
+                // ещё нуждается в условиях. Успешный ход хранит их в userContent.
+                val conditions = if (pageFull || (ribbonNow.isEmpty() && journal.carry != null))
+                    TaskConversation.continuation(ribbonNow, pageAt, journal.carry) else null
+                val page = if (pageFull && conditions != null) ConversationTurns.Page(
+                    ribbonNow, ConversationJournal.Carry(pageAt, conditions.lines, conditions.skipped)
+                ) else null
                 val userContent = journal.composeUserContent(
                     userText, disputeText,
                     selfClaims = listOfNotNull(
@@ -7448,6 +7425,7 @@ class MainActivity : AppCompatActivity() {
                         ?: toldTeller?.let { CuriosityAsk.tellLine(it) }
                         ?: askedLeader?.let { CuriosityAsk.line(it) },
                     document = documentBlock,
+                    previousConditions = conditions?.note(),
                 )
                 // Записи — не в реплике, а сообщением агента перед ней (см.
                 // ConversationJournal.recallOf).
@@ -7664,6 +7642,16 @@ class MainActivity : AppCompatActivity() {
                 val razvilkaPlan = Razvilka.plan(userText, RazvilkaHolder.direction, RazvilkaHolder.etalon)
                 val razvilkaOrder = (razvilkaPlan as? Razvilka.Plan.Read)?.order
                 val outcome = turns.run(
+                    page = page,
+                    onArchived = { count ->
+                        expandedTurns.clear()
+                        expandedResults.retain(journal.screenTurns.value)
+                        navTurnIndex = -1
+                        journalRestoreLine = "Разговор продолжен. В архиве ещё $count ходов."
+                        checkpointActionLine = llmEngine.getStateCheckpointReport()
+                        checkpointDiskLine = llmEngine.getStateCheckpointDiskReport()
+                        lifecycleScope.launch { refreshJournalDiskLine() }
+                    },
                     content = userContent,
                     question = userText,
                     // ВСЕ найденные отбором — те же, что ушли модели. Новизну журнал

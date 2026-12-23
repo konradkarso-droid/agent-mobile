@@ -371,14 +371,39 @@ internal object TaskConversation {
 
     private data class Row(val text: String, val authorWords: String? = null)
 
-    fun screen(turns: List<ConversationJournal.Turn>, now: Long, notes: List<String>): String {
+    /** Только текущий эпизод. Для продолжения берём слова до архивации,
+     * без чтения из архива, без заголовков, вложений и служебных блоков. */
+    private fun screenEpisode(
+        turns: List<ConversationJournal.Turn>, now: Long, carry: ConversationJournal.Carry?,
+    ): Pair<ConversationJournal.Carry?, List<ConversationJournal.Turn>> {
         val recent = turns.takeLast(HISTORY)
-        val episodes = Episodes.number(recent.map { Episodes.Point(it.at) } + Episodes.Point(now))
-        val current = recent.filterIndexed { i, _ -> episodes[i] == episodes.last() }
+        val points = listOf(Episodes.Point(carry?.at)) + recent.map { Episodes.Point(it.at) } + Episodes.Point(now)
+        val episodes = Episodes.number(points)
+        val prior = carry?.takeIf { turns.size <= HISTORY && episodes.first() == episodes.last() }
+        return prior to recent.filterIndexed { i, _ -> episodes[i + 1] == episodes.last() }
+    }
+
+    fun continuation(
+        turns: List<ConversationJournal.Turn>, now: Long, carry: ConversationJournal.Carry?,
+    ): ConversationConditions {
+        val (prior, current) = screenEpisode(turns, now, carry)
+        return select(prior, current.map { it.question })
+    }
+
+    private fun select(prior: ConversationJournal.Carry?, words: List<String>): ConversationConditions {
+        val selected = ConversationConditions.select(prior?.words.orEmpty() + words)
+        return selected.copy(skipped = selected.skipped + (prior?.skipped ?: 0))
+    }
+
+    fun screen(
+        turns: List<ConversationJournal.Turn>, now: Long, notes: List<String>,
+        carry: ConversationJournal.Carry? = null,
+    ): String {
+        val (prior, current) = screenEpisode(turns, now, carry)
         val rows = current.flatMap {
             listOf(Row(it.question, it.question), Row(it.agentContent))
         }
-        return pack(rows, current.takeLast(4).size * 2, notes)
+        return pack(rows, current.takeLast(4).size * 2, notes, prior)
     }
 
     /** Вызов только для одной ветки. Последняя строка — само поручение. */
@@ -400,10 +425,12 @@ internal object TaskConversation {
 
     /** Пересчитываем после каждого вытеснения. Число шагов ограничено
      * последними четырьмя ходами приложения или пятью строками Telegram. */
-    private fun pack(rows: List<Row>, count: Int, notes: List<String>): String {
+    private fun pack(
+        rows: List<Row>, count: Int, notes: List<String>, prior: ConversationJournal.Carry? = null,
+    ): String {
         val start = (rows.size - count).coerceAtLeast(0)
         for (i in start..rows.size) {
-            val conditions = ConversationConditions.select(rows.take(i).mapNotNull { it.authorWords })
+            val conditions = select(prior, rows.take(i).mapNotNull { it.authorWords })
             val text = buildList {
                 conditions.note()?.let { add(it) }
                 if (i > start) add(PARTIAL)

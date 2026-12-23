@@ -240,20 +240,8 @@ class JournalStore(context: Context) : ArchiveTexts {
 
             val turns = ArrayList<ConversationJournal.Turn>(rows.size)
             for (row in rows) {
-                val records = parseRecords(row.recordsJson)
-                    ?: return@withContext LoadResult.Refused(
-                        "Сохранённый разговор повреждён — поднимать его нельзя."
-                    )
-                turns += ConversationJournal.Turn(
-                    userContent = row.userContent,
-                    agentContent = row.agentContent,
-                    question = row.question,
-                    records = records,
-                    selfNote = row.selfNote,
-                    at = row.at,
-                    dreamNote = row.dreamNote,
-                    recall = row.recall,
-                    rejected = row.rejected,
+                turns += decode(row) ?: return@withContext LoadResult.Refused(
+                    "Сохранённый разговор повреждён — поднимать его нельзя."
                 )
             }
 
@@ -351,29 +339,30 @@ class JournalStore(context: Context) : ArchiveTexts {
      * разбор при переносе дал бы порче одного хода власть отменить перенос
      * всего разговора.
      */
-    private fun moveToArchive(rows: List<JournalTurn>): Int {
+    private fun moveToArchive(rows: List<JournalTurn>, verify: Boolean = false): Int {
         val archiveIndex = archiveDao.nextArchiveIndex()
         val archivedAt = System.currentTimeMillis()
-        archiveDao.insertAll(
-            rows.map { row ->
-                JournalArchiveTurnRow(
-                    archiveIndex = archiveIndex,
-                    turnIndex = row.turnIndex,
-                    userContent = row.userContent,
-                    agentContent = row.agentContent,
-                    question = row.question,
-                    recordsJson = row.recordsJson,
-                    promptTokens = row.promptTokens,
-                    fingerprint = row.fingerprint,
-                    archivedAt = archivedAt,
-                    selfNote = row.selfNote,
-                    at = row.at,
-                    dreamNote = row.dreamNote,
-                    recall = row.recall,
-                    rejected = row.rejected,
-                )
-            }
-        )
+        val copy = rows.map { row ->
+            JournalArchiveTurnRow(
+                archiveIndex = archiveIndex,
+                turnIndex = row.turnIndex,
+                userContent = row.userContent,
+                agentContent = row.agentContent,
+                question = row.question,
+                recordsJson = row.recordsJson,
+                promptTokens = row.promptTokens,
+                fingerprint = row.fingerprint,
+                archivedAt = archivedAt,
+                selfNote = row.selfNote,
+                at = row.at,
+                dreamNote = row.dreamNote,
+                recall = row.recall,
+                rejected = row.rejected,
+            )
+        }
+        archiveDao.insertAll(copy)
+        // Исключение до очистки отменяет всю транзакцию, включая вставку.
+        if (verify) check(archiveDao.forVerification(archiveIndex) == copy)
         return archiveIndex
     }
 
@@ -438,8 +427,9 @@ class JournalStore(context: Context) : ArchiveTexts {
      * потерянный телефон уносит архив вместе с лентой. Копия наружу —
      * отдельное ручное действие человека, частью закрытия она не является.
      *
-     * ОДНА ТРАНЗАКЦИЯ, ЧЕТЫРЕ ДЕЙСТВИЯ. Прочитать ходы, взять номер
-     * архивации, вставить, очистить. Неделимость здесь не про порядок, а
+     * ОДНА ТРАНЗАКЦИЯ. При автоматическом переходе сначала сверить
+     * сохранённые ходы с [expected], после вставки прочитать копию обратно.
+     * При расхождении не очищать активную таблицу. Неделимость здесь не про порядок, а
      * про то, что промежуточных состояний быть не должно: очистка без
      * вставки — та самая безвозвратная потеря, вставка без очистки — один
      * разговор в двух местах сразу. Отказ на любом шаге откатывает всё, и
@@ -465,14 +455,21 @@ class JournalStore(context: Context) : ArchiveTexts {
      * @return сколько ходов закрыто и каким номером, либо «закрывать было
      *         нечего», либо причина отказа словами.
      */
-    suspend fun archive(): ArchiveResult = gate.withLock {
+    suspend fun archive(expected: List<ConversationJournal.Turn>? = null): ArchiveResult = gate.withLock {
         withContext(Dispatchers.IO) {
             runCatching {
                 db.runInTransaction<ArchiveResult> {
                     val rows = dao.all()
                     if (rows.isEmpty()) return@runInTransaction ArchiveResult.Empty
 
-                    val archiveIndex = moveToArchive(rows)
+                    if (expected != null && (rows.size != expected.size || rows.indices.any { i ->
+                            rows[i].turnIndex != i || decode(rows[i]) != expected[i]
+                        })) {
+                        return@runInTransaction ArchiveResult.Refused(
+                            "Лента на диске отличается от открытой. Разговор остался на месте."
+                        )
+                    }
+                    val archiveIndex = moveToArchive(rows, verify = expected != null)
                     dao.clearAll()
 
                     ArchiveResult.Archived(rows.size, archiveIndex)
@@ -541,6 +538,15 @@ class JournalStore(context: Context) : ArchiveTexts {
         withContext(Dispatchers.IO) {
             runCatching { Counts(dao.count(), archiveDao.count()) }.getOrNull()
         }
+    }
+
+    private fun decode(row: JournalTurn): ConversationJournal.Turn? {
+        val records = parseRecords(row.recordsJson) ?: return null
+        return ConversationJournal.Turn(
+            userContent = row.userContent, agentContent = row.agentContent,
+            question = row.question, records = records, selfNote = row.selfNote,
+            at = row.at, dreamNote = row.dreamNote, recall = row.recall, rejected = row.rejected,
+        )
     }
 
     /**

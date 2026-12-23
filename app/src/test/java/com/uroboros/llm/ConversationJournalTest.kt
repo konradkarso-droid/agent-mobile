@@ -33,6 +33,61 @@ import org.junit.Test
  * записей — подогрева и приборов — на каждом ходе.
  */
 class ConversationJournalTest {
+    @Test fun pageDoesNotClearBeforeVerifiedArchive() = kotlinx.coroutines.runBlocking {
+        val j = ConversationJournal()
+        j.appendTurn("Без сети.", "Понял.", "Без сети.", listOf("запись"))
+        j.notePromptTokens(8000)
+        val before = j.history()
+        val carry = ConversationJournal.Carry(1L, listOf("Без сети."), 0)
+        var calls = 0
+        assertFalse(j.turnPage(emptyList(), carry) { error("пустая") })
+        assertFalse(j.turnPage(listOf(before.single().copy(at = 2L)), carry) { error("чужая") })
+        assertFalse(j.turnPage(before, carry) { calls++; false })
+        assertEquals(1, calls)
+        assertEquals(before, j.history())
+        assertEquals(8000, j.lastPromptTokens)
+        assertNull(j.carry)
+        val web = j.beginWebTurn("вопрос", "ищу")!!
+        assertFalse(j.turnPage(before, carry) { error("поиск ещё идёт") })
+        j.dropLastWeb(web)
+    }
+
+    @Test fun pageKeepsScreenOnlyResultsAndNeverArchivesTwice() = kotlinx.coroutines.runBlocking {
+        val j = ConversationJournal()
+        j.appendTurn("Без сети.", "Понял.", "Без сети.", listOf("запись"))
+        j.notePromptTokens(8000)
+        j.showTask("abc", "Сделай", "Начал")
+        j.showDocumentReply("Текст", "Готово", "text.txt")
+        val before = j.history()
+        var clears = 0
+        j.onCleared = { clears++ }
+        val carry = ConversationJournal.Carry(1L, listOf("Без сети."), 0)
+        assertTrue(j.turnPage(before, carry) {
+            assertEquals(before, it)
+            assertEquals(before, j.history())
+            j.showTask("abc", "Сделай", "Проверяю", updateOnly = true)
+            true
+        })
+        assertEquals(0, clears)
+        assertTrue(j.isEmpty)
+        assertEquals(0, j.lastPromptTokens)
+        assertEquals(carry, j.carry)
+        assertEquals(listOf("запись"), j.unseenRecords(listOf("запись")))
+        assertEquals(listOf(0, 0), j.screenTurns.value.map { it.afterTurn })
+        assertEquals("Проверяю", (j.screenTurns.value.first() as ConversationJournal.Web).answer)
+        j.showTask("abc", "Сделай", "Готово", updateOnly = true, finished = true)
+        assertEquals("Готово", (j.screenTurns.value.first() as ConversationJournal.Web).answer)
+        assertFalse(j.turnPage(before, carry) { error("повтор") })
+        val indices = mutableListOf<Int>()
+        j.onTurnAppended = { index, _ -> indices.add(index) }
+        j.appendTurn("Дальше", "Да", "Дальше", emptyList())
+        assertEquals(listOf(0), indices)
+        j.clear()
+        assertNull(j.carry)
+        assertTrue(j.screenTurns.value.isEmpty())
+        assertEquals(1, clears)
+    }
+
 
     private val note = ConversationJournal.ANSWER_WITHOUT_SUPPORT
 

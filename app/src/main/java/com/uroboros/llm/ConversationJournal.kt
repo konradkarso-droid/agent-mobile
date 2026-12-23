@@ -489,6 +489,7 @@ class ConversationJournal {
         crossChannel: String? = null,
         selfClaims: String? = null,
         document: String? = null,
+        previousConditions: String? = null,
     ): String {
         val blocks = ArrayList<String>(8)
         if (turns.lastOrNull { !legacyNotice(it) }?.records?.isEmpty() == true) blocks += ANSWER_WITHOUT_SUPPORT
@@ -496,6 +497,7 @@ class ConversationJournal {
         // с пометкой о записях: обе о прошлом ответе. Строка от первого лица,
         // поэтому под меткой системы. Сверку делает память, сюда — готовая строка,
         // как у сверки расхождений ниже.
+        if (!previousConditions.isNullOrBlank()) blocks += previousConditions
         if (!selfClaims.isNullOrBlank()) blocks += toAgent(selfClaims)
         // Строка между каналами (gate.CrossChannel) — где ещё я говорил перед
         // этим. Она о том, что было до вопроса, а не о вопросе, поэтому первой
@@ -893,21 +895,44 @@ class ConversationJournal {
     fun fillPercent(contextSize: Int): Int =
         if (contextSize <= 0) 0 else (lastPromptTokens * 100 / contextSize)
 
-    /**
-     * Стирает ленту целиком.
-     *
-     * Сегодня это единственный выход при заполнении, и он честный ровно
-     * настолько, насколько человека предупредили заранее. Укладка —
-     * перенос разговора в память записями — спроектирована, но не
-     * написана; пока её нет, закрытие ленты означает, что собеседник
-     * обнуляется. Поэтому вызывать это молча, по счётчику, нельзя:
-     * решение принимает человек.
-     */
-    fun clear() {
+    /** Выдержки при смене страницы. Только этот процесс и эта беседа. */
+    data class Carry(val at: Long, val words: List<String>, val skipped: Int)
+
+    var carry: Carry? = null
+        private set
+
+    /** Вызывается под замком хода до приёма нового вопроса. Проверка диска
+     * и архив составляют одну транзакцию. onCleared повторно запустил бы архив.
+     * Экранные результаты в него не входят, поэтому оставляем их на экране.
+     * Текущий статус поручения мог обновиться за время записи. */
+    internal suspend fun turnPage(
+        expected: List<Turn>, next: Carry,
+        archive: suspend (List<Turn>) -> Boolean,
+    ): Boolean {
+        if (expected.isEmpty() || turns != expected || pendingWeb != null) return false
+        if (!archive(expected)) return false
+        val rows = _screenTurns.value.map {
+            when (it) {
+                is Web -> it.copy(afterTurn = 0, refreshOfferedAt = null)
+                is DocumentReply -> it.copy(afterTurn = 0)
+                is Hidden -> it.copy(afterTurn = 0)
+            }
+        }
+        reset(rows, next)
+        return true
+    }
+
+    private fun reset(rows: List<ScreenTurn>, next: Carry?) {
         turns.clear()
-        _screenTurns.value = emptyList()
         placedRecords.clear()
         lastPromptTokens = 0
+        carry = next
+        _screenTurns.value = rows
+    }
+
+    /** Ручное закрытие заканчивает разговор, включая перенос условий. */
+    fun clear() {
+        reset(emptyList(), null)
         onCleared?.invoke()
     }
 
