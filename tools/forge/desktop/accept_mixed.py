@@ -1345,6 +1345,32 @@ class WholeProjectTest(unittest.TestCase):
                         self.assertEqual(expected.encode(), z.read("project/" + path))
                 print("F33", language, "joint", result["trials"], flush=True)
 
+    def test_revisit_partial_in_sandbox(self):
+        import repair_project
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            src = folder / "src"
+            src.mkdir()
+            paths = src / "project.json", folder / "tests.json", folder / "controls.json"
+            paths[0].write_text(json.dumps(dict(project="calendar", languages=["python"], files=["years.py"])))
+            source = ("def leap(year):\n"
+                      "    return year % 4 != 0 and (year % 100 != 0 or year % 400 == 0)\n")
+            (src / "years.py").write_text(source)
+            paths[1].write_text('[["leap",[2000],true],["leap",[1900],false],'
+                                '["leap",[2023],false],["leap",[2024],true]]')
+            paths[2].write_text('[["leap",[1600],true],["leap",[1800],false],'
+                                '["leap",[2004],true],["leap",[2100],false],["leap",[2101],false]]')
+            plan = repair_project.repair(*paths)
+            report = repair_project.repair(*paths, confirm=plan["plan"], out=folder,
+                                           stand=Path(os.environ["FORGE_STAND"]))
+            self.assertEqual(report["status"], "verified", report)
+            self.assertEqual(report["revisit"], dict(matched=True, trial=3, returned=[1,4]))
+            self.assertEqual(report["trials"], 3)
+            self.assertEqual((src / "years.py").read_text(), source)
+            with zipfile.ZipFile(folder / "result.zip") as z:
+                self.assertEqual(z.read("project/years.py").decode(), source.replace("!=", "==", 1))
+                self.assertNotIn(b"2101", z.read("tests.json"))
+
     def test_same_method_in_two_classes(self):
         import repair_project
         sample = project.HERE / "shipping"

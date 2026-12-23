@@ -883,6 +883,16 @@ class Rejections:
         return False
 
 
+def competing_edits(changes, candidate, failed, remaining, initial):
+    """На той же строке вернулись только ошибки, снятые первой заменой."""
+    if len(changes) != 1 or not remaining or not remaining.isdisjoint(failed) or not remaining <= initial:
+        return False
+    first = changes[0]
+    return ("action" not in first and "action" not in candidate
+            and first["function"] == candidate["function"] and first["line"] == candidate["line"]
+            and first["column"] != candidate["column"])
+
+
 def edited(original, changes):
     # Все координаты относятся к оригиналу. Справа налево длина замены не сдвигает соседей.
     result = original.copy()
@@ -922,6 +932,11 @@ def archive(name, files, original, sources, public, report):
             f'Подробно проверил {report["focus"]["functions"]} функций '
             f'в {report["focus"]["files"]} файлах.',
             "До ремонта расходились примеры № " + ", ".join(map(str, report["failed_before"])) + "."]
+    if "revisit" in report:
+        revisit = report["revisit"]
+        outcome = ("вторая замена одна прошла все открытые примеры" if revisit["matched"]
+                   else "отдельной замены оказалось недостаточно")
+        note.append(f'Вернул исходную строку для пробы № {revisit["trial"]}. {outcome.capitalize()}.')
     if report["skipped"]:
         note.append(f'По предыдущим отказам пропущено повторных проб — {report["skipped"]}.')
     if "before_answer" in report:
@@ -1043,7 +1058,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
     if self_correct and role != "teach":
-        plan = fingerprint([plan, "open-alternative-roles-5"])
+        plan = fingerprint([plan, "open-alternative-roles-6"])
     advice = None
     if cascade_library is not None:
         if role != "consult" or not self_correct or high_cost or urgent:
@@ -1314,14 +1329,19 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         observations = function_history.History(
             stand, manifest, revision, language, functions, project_name=name,
             sources=original, routes=routes, public=public, baseline=baseline)
+        initial_failed = failed
+        first_probes = {}
         while failed:
             boards = RepairBoards(routes, failed, baseline, history, current, [row[2] for row in public])
-            cache = {}
+            cache = {} if changes else first_probes
 
-            def probe(group, omission=False):
-                # Снимок и открытый набор неизменны только до принятия правки.
+            def probe(group, omission=False, *, original_only=False):
+                # Только для пересмотра первой замены возвращаемся к исходному снимку.
+                # Не смешиваем ответы на одну и ту же пробу в разных редакциях.
+                store = first_probes if original_only else cache
+                previous = initial_failed if original_only else failed
                 key = tuple(sorted((site, edit["new"]) for site, edit in group))
-                if key not in cache:
+                if key not in store:
                     if report["trials"] >= TRIALS:
                         raise Stop("limit")
                     report["trials"] += 1
@@ -1331,15 +1351,15 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                         report["pair_trials"] += 1
                     elif len(group) > 2:
                         report["chain_trials"] += 1
-                    edits = changes + [item for _, item in group]
+                    edits = ([] if original_only else changes) + [item for _, item in group]
                     outcome = check(edited(original, edits), public, trial=True)
-                    cache[key] = report["trials"], outcome
+                    store[key] = report["trials"], outcome
                     if observations is not None and outcome is not None:
                         wrong = outcome[0]
-                        verdict = ("regression" if wrong - failed else "no_progress" if wrong == failed
+                        verdict = ("regression" if wrong - previous else "no_progress" if wrong == previous
                                    else "partial" if wrong else "open_match")
                         observations.record(public, edits, verdict)
-                return cache[key]
+                return store[key]
 
             def moves():
                 call = call_mirror.proposal(language, current, functions, public, failed, baseline, routes)
@@ -1407,6 +1427,21 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                 if pair_key and (
                         remaining - failed or (failed - remaining).isdisjoint(common)):
                     history.reject(pair_key)
+                # Вторая замена устранила весь остаток, но отменила часть первого
+                # успеха. Проверяем её одну до записи отказа. Ни при каких условиях
+                # не продолжаем от новой частичной версии или по ответу контроля.
+                if (attempt is not None and corrections is not None and not (urgent or high_cost)
+                        and "revisit" not in report and report["trials"] < TRIALS
+                        and competing_edits(changes, candidate, failed, remaining, initial_failed)):
+                    separate_trial, separate = probe(group, original_only=True)
+                    matched = separate is not None and not separate[0]
+                    report["revisit"] = dict(trial=separate_trial, matched=matched,
+                                             returned=numbers(remaining))
+                    if matched:
+                        changes.clear()
+                        used.clear()
+                        failed = initial_failed
+                        remaining, values = separate
                 if remaining - failed:
                     if attempt is not None:
                         rejected.remember(attempt, current, remaining - failed)
@@ -1505,6 +1540,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         return finish(report)
     except Stop as stop:
         result = dict(status=str(stop), trials=report["trials"], skipped=rejected.skipped)
+        if "revisit" in report and str(stop) not in ("stale", "revoked"):
+            result["revisit"] = report["revisit"]
         if "before_answer" in report:
             result["before_answer"] = report["before_answer"]
         if supplied or dialogue:
