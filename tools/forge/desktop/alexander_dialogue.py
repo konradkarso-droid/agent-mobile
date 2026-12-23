@@ -130,7 +130,7 @@ class Conversation:
                 self.pending = self.response = None
 
 
-def terminal():
+def terminal_io():
     """Вход только из активного терминала текущего пользователя Linux."""
     import os
     import select
@@ -153,18 +153,31 @@ def terminal():
         except OSError:
             return False
 
-    def post(route, ticket, text):
+    def read(text, timeout):
+        if not permitted(address):
+            return None
         # Вставленная вместе с числом следующая строка не подтверждает план.
         termios.tcflush(fd, termios.TCIFLUSH)
         print("Александр —", text, file=sys.stderr, flush=True)
         try:
-            if select.select([fd], [], [], chat.timeout)[0]:
+            if select.select([fd], [], [], timeout)[0]:
                 data = os.read(fd, 4097)
-                if data.endswith(b"\n") and chat.reply(route, ticket, data.decode("utf-8")):
-                    return
+                if data.endswith(b"\n") and permitted(address):
+                    return data[:-1].decode("utf-8")
         except (KeyboardInterrupt, UnicodeError):
             pass
-        chat.close()
+        return None
+
+    return address, permitted, read
+
+
+def terminal():
+    address, permitted, read = terminal_io()
+
+    def post(route, ticket, text):
+        answer = read(text, chat.timeout)
+        if answer is None or not chat.reply(route, ticket, answer):
+            chat.close()
 
     chat = Conversation(address, permitted, post)
     return chat

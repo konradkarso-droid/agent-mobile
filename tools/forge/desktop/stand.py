@@ -94,7 +94,7 @@ def solve(job):
 
 
 def command(boundary, path, worker=WORKER):
-    # Как в helene_bridge.py стенда, меняем только файл обработчика.
+    # Как в model_bridge.py стенда, меняем только файл обработчика.
     # Аргументы изоляции, ограничения ресурсов и сетевая печать остаются штатными.
     args = boundary.command(path, script=True)
     index = args.index(str(boundary.SERVE))

@@ -36,7 +36,7 @@ jobs:
         with:
           persist-credentials: false
           repository: konradkarso-droid/local-agent-stand
-          ref: b51455f7cdf877b0f891e9f5e5933295362b2b0a
+          ref: d6e01a4c3685173515bb5f501919aa3c2b710629
           path: stand
       - uses: actions/setup-python@v5
         with:
