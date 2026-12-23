@@ -437,4 +437,33 @@ class ProjectGraphTest {
         assertEquals(ForgeRun.Stop.LIMIT,run(failed).stop)
         assertEquals(listOf(true,false),db.repairs.map { it.compiled })
     }
+
+    @Test fun testProposalRequiresBothPathsAndIsWithdrawnWhenTheTestChanges() = runBlocking {
+        val target = file("Check.kt", "inspect", "Check", "body")
+        val proxy = file("Check.kt", "accept", "Check", "helper",
+            listOf(ProjectGraph.Site("inspect", "", 4))).functions.single().copy(start = 4)
+        val pair = target.copy(functions = target.functions + proxy)
+        val test = file("app/src/test/java/CheckTest.kt", "ok", "CheckTest", "test",
+            listOf(ProjectGraph.Site("accept", "Check", 12)))
+        val site = ProjectGraph.Site("inspect", "Check", 34)
+        val app = file("App.kt", "run", "App", "app", listOf(site))
+        fun suggest(vararg files: ProjectGraph.FileNode) =
+            ProjectStudy.testChange(ProjectGraph("agent", "v", files.toList()), "Check", "inspect")
+        val change = requireNotNull(suggest(pair, test, app))
+        assertTrue("CheckTest.kt:12" in change.detail && "App.kt:34" in change.detail)
+        assertNull(suggest(pair, test))
+        assertNull(suggest(pair, app))
+        assertNull(suggest(pair, test, app.copy(errors = listOf(1))))
+        assertNull(suggest(pair, test, app, target.copy(path = "Other.kt")))
+        assertNull(suggest(pair, test.copy(functions = listOf(test.functions.single().copy(
+            calls = test.functions.single().calls + site))), app))
+        var allowed = true
+        var opened = 0
+        val reader = ProjectReader({ opened++; bytes(ProjectGraph("agent", "v", listOf(pair, test, app))).inputStream() },
+            Store()) { allowed }
+        repeat(2) { assertEquals(change, reader.testChange("Check", "inspect")) }
+        allowed = false
+        assertTrue(runCatching { reader.testChange("Check", "inspect") }.isFailure)
+        assertEquals(1, opened)
+    }
 }

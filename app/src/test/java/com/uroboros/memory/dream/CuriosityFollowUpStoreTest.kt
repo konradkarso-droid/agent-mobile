@@ -77,4 +77,23 @@ class CuriosityFollowUpStoreTest {
         assertTrue(store().closed(next))
         assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
     }
+
+    @Test fun onlyOwnerRatingChangesPriorityForThatSkillAndItExpires() {
+        val topic = CuriosityFollowUp.Check.REPAIR
+        val offer = DeskInitiative.Offer(DeskInitiative.Kind.TEST_CHANGE, "proof1", "Детали", check = topic)
+        assertFalse(store().rate(offer, true, now))
+        assertTrue(store().claim(offer, now))
+        assertEquals(0, store().weight(topic, now))
+        assertTrue(store().rate(offer, true, now + 1))
+        assertFalse(store().rate(offer, false, now + 2))
+        assertEquals(1, store().weight(topic, now + 3))
+        assertEquals(0, store().weight(CuriosityFollowUp.Check.SPEAKER, now + 3))
+        assertFalse(store().claim(offer, now + 4))
+        val changed = offer.copy(identity = "proof2")
+        assertTrue(store().claim(changed, now + 5))
+        assertTrue(store().rate(changed, false, now + 6))
+        assertEquals(-1, store().weight(topic, now + 7))
+        assertEquals(0, store().weight(topic, now + 7 + Promises.TERM_MS))
+        assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
+    }
 }

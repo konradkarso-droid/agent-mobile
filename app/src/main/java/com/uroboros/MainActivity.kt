@@ -990,7 +990,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Снимок уже нужен прибору. Не опрашиваем память по таймеру или на каждом показании батареи. */
-    private suspend fun refreshDesk(reply: DeskInitiative.Reply? = null, suggest: Boolean = false) {
+    private suspend fun refreshDesk(reply: DeskInitiative.Reply? = null, suggest: Boolean = false,
+                                    previous: String? = null, recent: List<String> = emptyList()) {
         val generation = deskGeneration
         try {
             val now = System.currentTimeMillis()
@@ -1003,9 +1004,21 @@ class MainActivity : AppCompatActivity() {
                 deskReason = "Предложение · жду нового хода без встречного вопроса"
                 return
             }
-            deskOffer = DeskInitiative.choose(reply, snapshot.promises, snapshot.curiosity, now) {
+            val usual = DeskInitiative.choose(reply, snapshot.promises, snapshot.curiosity, now) {
                 curiosityFollowUps.offered(CuriosityFollowUp.SCREEN, it)
             }
+            // Только после завершённого хода владельца. Другие поводы и
+            // ожидающий ответа вопрос не вытесняем новой проверкой кода.
+            val idea = if (usual == null && reply?.before != null && reply.searchAllowed &&
+                testOfferAllowed()) {
+                DeskInitiative.suggestTest(reply.turn.question, previous, recent,
+                    { curiosityFollowUps.weight(it, now) }) { owner, helper ->
+                    if (curiosityAskMarker.awaiting() || generation != deskGeneration || !testOfferAllowed()) null
+                    else processObjects.project.testChange(owner, helper)
+                }
+            } else null
+            if (generation != deskGeneration || deskOffer != null) return
+            deskOffer = usual ?: idea?.takeIf { testOfferAllowed() }
             deskReason = if (deskOffer == null) "Предложение · нет нового повода" else "Предложение · жду допуска"
             renderDeskOffer()
         } catch (e: CancellationException) {
@@ -1015,6 +1028,10 @@ class MainActivity : AppCompatActivity() {
             deskReason = "Предложение · доска недоступна"
         }
     }
+
+    private fun testOfferAllowed() = boardAllowed() && localProjectSafe() && feedShowsConversation() &&
+        !isToteRunning && !processObjects.forge.dialogue.active && binding.editTextInput.text.isBlank() &&
+        journal.pendingWeb == null && processObjects.documentDraft.value == null
 
     private fun renderDeskOffer() {
         val offer = deskOffer ?: return
@@ -1028,6 +1045,7 @@ class MainActivity : AppCompatActivity() {
         val promise = offer.promise
         if (promise != null && (!feedShowsConversation() || binding.editTextInput.text.isNotBlank() || journal.pendingWeb != null ||
                 processObjects.documentDraft.value != null)) return
+        if (offer.check != null && !testOfferAllowed()) return
         val fresh = runCatching { curiosityFollowUps.claim(offer) }.getOrNull()
         if (fresh != true) {
             clearDeskOffer()
@@ -1043,6 +1061,7 @@ class MainActivity : AppCompatActivity() {
             if (feedShowsConversation()) backToConversation()
             return
         }
+        if (offer.check != null) journal.showDocumentReply("", offer.detail, null)
         deskReason = "Предложение · ${offer.kind.title}"
         button.text = "${offer.kind.title} →"
         button.setOnClickListener {
@@ -1075,6 +1094,18 @@ class MainActivity : AppCompatActivity() {
             if (!current()) return@launch
             val dialog = AlertDialog.Builder(this@MainActivity).setTitle(offer.kind.title)
                 .setMessage(message).setNegativeButton("Закрыть", null)
+            if (offer.check != null) {
+                if (!testOfferAllowed()) return@launch
+                fun rate(useful: Boolean) {
+                    if (!current() || !testOfferAllowed()) return
+                    val saved = runCatching { curiosityFollowUps.rate(offer, useful) }.getOrDefault(false)
+                    deskReason = if (saved) "Предложение · оценка учтена для этой темы"
+                        else "Предложение · оценку не удалось записать"
+                    renderMetricsPanel()
+                }
+                dialog.setPositiveButton("Полезно") { _, _ -> rate(true) }
+                    .setNeutralButton("Не подходит") { _, _ -> rate(false) }
+            }
             val query = offer.query
             if (query != null) dialog.setPositiveButton("Сверить без сети") { _, _ ->
                 lifecycleScope.launch lookup@{
@@ -7815,7 +7846,8 @@ class MainActivity : AppCompatActivity() {
                         !SearchIntent.forbidsSearch(userText), claimFound?.getOrNull()?.firstOrNull(),
                     )
                     refreshDesk(reflection, suggest = plain && promiseFollowUp == null && askedGap == null &&
-                        askedLeader == null && toldTeller == null && homeTell == null && selfGapLine == null)
+                        askedLeader == null && toldTeller == null && homeTell == null && selfGapLine == null,
+                        previous = previousForCuriosity, recent = ribbonQuestions.takeLast(4))
                     // Ход состоялся: двери стареют на ход, принесённое
                     // этим ходом получает свою (см. DreamDoor).
                     DreamDoor.afterTurn(brought.map { it.id })

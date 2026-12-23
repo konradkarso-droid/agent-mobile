@@ -35,12 +35,34 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
     /** Один показ на повод. У обещания та же отметка, что в обычном ходе экрана.
      * Показ гипотезы о сне не означает, что агент задал вопрос в разговоре. */
     fun claim(offer: DeskInitiative.Offer, now: Long = System.currentTimeMillis()): Boolean = synchronized(lock) {
-        val id = offer.promise?.let { key(CuriosityFollowUp.SCREEN, it) }
-            ?: digest("desk/${offer.kind}\n${offer.identity}")
+        val id = offerKey(offer)
         val last = prefs.getLong(id, -1L)
         if (last >= 0 && now - last <= Promises.TERM_MS) return false
         write(id, now)
         true
+    }
+
+    private fun offerKey(offer: DeskInitiative.Offer) = offer.promise?.let { key(CuriosityFollowUp.SCREEN, it) }
+        ?: digest("desk/${offer.kind}\n${offer.identity}")
+
+    /** Только явная оценка показанного предложения. Сохраняем время и
+     * отпечаток вида проверки, без текста, пути, исходников и ответа модели. */
+    fun rate(offer: DeskInitiative.Offer, useful: Boolean, now: Long = System.currentTimeMillis()): Boolean =
+        synchronized(lock) {
+            val topic = offer.check ?: return false
+            if (offer.kind != DeskInitiative.Kind.TEST_CHANGE) return false
+            val shown = prefs.getLong(offerKey(offer), -1L)
+            val rated = digest("rated/${offer.identity}")
+            if (shown < 0 || now - shown !in 0..Promises.TERM_MS || prefs.getLong(rated, -1L) >= shown) return false
+            write(rated, now)
+            write(digest("test-change/$topic/$useful"), now)
+            true
+        }
+
+    fun weight(topic: CuriosityFollowUp.Check, now: Long = System.currentTimeMillis()): Int = synchronized(lock) {
+        fun last(useful: Boolean) = prefs.getLong(digest("test-change/$topic/$useful"), -1L)
+            .takeIf { it >= 0 && now - it in 0..Promises.TERM_MS } ?: -1L
+        last(true).compareTo(last(false))
     }
 
     private fun write(id: String, now: Long) {
