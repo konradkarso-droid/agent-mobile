@@ -2,6 +2,7 @@ package com.uroboros.llm
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -995,4 +996,33 @@ class ReplyBudgetTest {
         assertEquals(1020, journal.maxContentChars(ReplyBudget.CONTEXT, ReplyBudget.SCREEN))
         assertEquals(7000, journal.lastPromptTokens)
     }
+    @Test fun projectedCapacityAndActualLimitAreIndependent() {
+        fun telegram(prompt: Int) = sample(prompt = prompt, count = 300, limit = 300)
+        assertEquals(512, telegram(7679).projected)
+        assertEquals(511, telegram(7680).projected)
+        assertEquals(300, telegram(7679).reserve)
+        assertEquals(300, telegram(7680).reserve)
+        assertEquals(300, sample(count = 300, limit = 300, elapsed = 300000).projected)
+        assertEquals(0, sample(count = 300, limit = 300, start = 300000, elapsed = 300001).projected)
+        assertNull(sample(count = 301, limit = 300).projected)
+    }
+
+    @Test fun projectionCountsOnlyMeasurableHitsAtTheLimit() {
+        val meter = ReplyBudget.Meter(300)
+        fun record(row: ReplyBudget.Sample) = meter.record("one", row)
+        val full = sample(count = 300, limit = 300)
+        assertTrue(record(sample(limit = 300)).contains("нет замеров"))
+        assertTrue(record(full).contains("1 из 1"))
+        record(sample(count = 300, limit = 300, end = GenerationEnd.WATCHDOG_TIMEOUT))
+        record(sample(count = 300, limit = 300, retry = true))
+        record(sample(count = 300, limit = 300, start = null))
+        val report = record(sample(prompt = 7680, count = 300, limit = 300))
+        assertTrue(report.contains("у предела 5"))
+        assertTrue(report.contains("1 из 2"))
+        assertTrue(report.contains("без расчёта 3"))
+        repeat(32) { record(sample(limit = 300)) }
+        assertTrue(record(full).contains("1 из 1"))
+        assertTrue(meter.record("two", sample(limit = 300)).contains("нет замеров"))
+    }
+
 }
