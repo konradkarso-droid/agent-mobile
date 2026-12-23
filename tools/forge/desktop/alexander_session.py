@@ -83,12 +83,16 @@ def examples(ask, n, numeric, group):
     return rows
 
 
-def discuss(ask, folder):
-    goal = ask("Что сделать? Могу собрать калькулятор, написать строковую функцию или починить её копию.")
-    mode = direction(goal)
-    if mode is None:
-        mode = direction(ask("Уточни, пожалуйста. Нужен калькулятор, строковая функция или ремонт функции?"))
-    if mode is None:
+def discuss(ask, folder, *, coordinator=None):
+    if coordinator is None:
+        goal = ask("Что сделать? Могу собрать калькулятор, написать строковую функцию или починить её копию.")
+        mode = direction(goal)
+        if mode is None:
+            mode = direction(ask("Уточни, пожалуйста. Нужен калькулятор, строковая функция или ремонт функции?"))
+    else:
+        # Инициатор передаёт только выбор инструмента. Условия и согласие получаем здесь.
+        mode = coordinator.mode
+    if mode not in ("program", "repair", "build"):
         raise ValueError("Не удалось выбрать задачу")
     job = dict(mode=mode, project="local")
     numeric = mode == "program"
@@ -151,6 +155,8 @@ def explain(report):
     if status == "stopped" and report.get("reason") == "both_failed":
         return "Ошиблись обе версии. Нужен отдельный пример для проверки общей причины."
     return {
+        "denied": "Александр не разрешил этот шаг. Заказ остановлен.",
+        "unknown": "Исход шага не подтверждён. Сверь квитанцию по номеру заказа. Повтора не будет.",
         "cancelled": "Остановился. Архив не выдан.",
         "blocked": "Песочница недоступна. Проверь изоляцию через start.py --check-host.",
         "stale": "Исходники изменились. Нужно сверить новый план.",
@@ -162,7 +168,7 @@ def explain(report):
     }.get(status, "Нет подтверждённого результата. Проверь условия задания.")
 
 
-def session(root, folder, read, allowed, show):
+def session(root, folder, read, allowed, show, *, coordinator=None):
     """Один план, одно согласие. После изменения примеров спрашиваем заново."""
     def ask(text):
         if not allowed():
@@ -183,7 +189,7 @@ def session(root, folder, read, allowed, show):
     report = dict(status="rejected")
     try:
         try:
-            job, sources, detail = discuss(ask, folder)
+            job, sources, detail = discuss(ask, folder, coordinator=coordinator)
         except (ValueError, OSError):
             return dict(status="rejected", reason="intake")
         confirm(plan(job, detail))
@@ -205,7 +211,25 @@ def session(root, folder, read, allowed, show):
             if read_sources(folder, job) != sources:
                 report = dict(status="stale")
                 break
+            if coordinator is not None:
+                # После уточнения меняется задание. Старый допуск не переносится на новый пример.
+                turn = hashlib.sha256(bytes.fromhex(digest) + run_order.encode(answers)).hexdigest()
+                report = dict(status="denied")
+                if coordinator.admit(db, key, turn, len(answers),
+                                     len(job["examples"]) + len(answers), len(job["control"])) is not True:
+                    break
+                if not allowed():
+                    raise Cancelled()
+                if read_sources(folder, job) != sources:
+                    report = dict(status="stale")
+                    break
+                report = dict(status="unknown")
             result, archive = run_order.evaluate(root, job, sources, answers)
+            if coordinator is not None:
+                # В общий цикл уходят только счётчики. Контрольные входы и ответы туда не попадут.
+                if coordinator.verify(result["status"], result.get("open"), result.get("control")) is not True:
+                    break
+                report = dict(status="rejected")
             if not allowed():
                 raise Cancelled()
             if read_sources(folder, job) != sources:
@@ -234,11 +258,14 @@ def session(root, folder, read, allowed, show):
                     "Ответь «Подтверждаю» или «Отмена».")
             answers.append([inputs, value])
     except (Cancelled, KeyboardInterrupt):
-        report = dict(status="cancelled")
+        if report["status"] != "unknown":
+            report = dict(status="cancelled")
     except subprocess.TimeoutExpired:
-        report = dict(status="timeout")
-    except (ValueError, KeyError, TypeError, OSError, RuntimeError, sqlite3.Error):
-        report = dict(status="rejected")
+        if report["status"] != "unknown":
+            report = dict(status="timeout")
+    except (ValueError, KeyError, TypeError, OSError, EOFError, RuntimeError, sqlite3.Error):
+        if report["status"] not in ("denied", "unknown"):
+            report = dict(status="rejected")
     finally:
         if journal is not None:
             summary = {k: report[k] for k in ("status", "reason", "revision", "open", "control", "repaired")
