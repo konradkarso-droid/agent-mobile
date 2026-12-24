@@ -1407,21 +1407,33 @@ class WholeProjectTest(unittest.TestCase):
         owner = Address("desktop", "box", "repair", "owner")
         other = Address("desktop", "box", "repair", "other")
         stand = Path(os.environ["FORGE_STAND"])
-        for last, status, trials, evidence in (("Отмена", "cancelled", 4, ()),
-                                               ("Подтверждаю", "verified", 6, ()),
-                                               ("Подтверждаю", "verified", 8, ("notes.txt",))):
+        for answer, last, status, trials, evidence in (
+            ("51", "Отмена", "cancelled", 4, ()),
+            ("51", "Подтверждаю", "verified", 6, ()),
+            ("51", "Подтверждаю", "verified", 8, ("notes.txt",)),
+            ("Без изменений", "Подтверждаю", "verified", 6, ()),
+        ):
             with tempfile.TemporaryDirectory() as work:
                 root = Path(work)
                 paths = project_files(root)
                 if evidence:
                     (paths[0].parent / evidence[0]).write_text("volume(0,1,0) = 0")
                 before = project.read_snapshot(paths[0])
-                answers = iter(("49", last))
+                unchanged = answer == "Без изменений"
+                if unchanged:
+                    paths[2].write_text('[["volume",[18,3,4],24]]')
+                answers = iter((answer, last))
 
                 def post(route, message, text):
                     self.assertEqual(route, owner)
                     self.assertFalse(chat.reply(other, message, "52"))
-                    self.assertTrue(chat.reply(owner, message, next(answers)))
+                    reply = next(answers)
+                    if reply == answer:
+                        self.assertIn("volume(12, 3, 12) было 48", text)
+                        self.assertIn("volume(13, 3, 12)", text)
+                    else:
+                        self.assertIn(f"volume(13, 3, 12) = {48 if unchanged else 51}", text)
+                    self.assertTrue(chat.reply(owner, message, reply))
 
                 chat = Conversation(owner, lambda who: who == owner, post)
                 plan = repair_project.repair(*paths, conversation=chat, evidence=evidence)
@@ -1430,6 +1442,8 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertEqual(report["status"], status, report)
                 self.assertEqual((report["before_answer"], report["trials"]), (6 if evidence else 4, trials))
                 self.assertEqual((root / "result.zip").exists(), status == "verified")
+                if status == "verified":
+                    self.assertEqual(report["corrections"][0]["selected"], "single" if unchanged else "pair")
                 self.assertEqual(before, project.read_snapshot(paths[0]))
 
     def test_pair_across_files_in_sandbox(self):
