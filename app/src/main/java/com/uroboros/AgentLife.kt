@@ -128,7 +128,46 @@ object AgentLife {
         val lastAt = (reading as? ComaCause.Reading.Exits)?.list?.firstOrNull()?.atMs
         // Замер памяти перед прошлой смертью — было ли «мало» (safety.MemoryPressure.beforeComa).
         val before = lastAt?.let { com.uroboros.safety.MemoryPressure.beforeComa(com.uroboros.safety.MemoryWatch.beforeDeath(context), it) }
-        return ComaCause.lines(reading, ::moment) + (before?.let { "\n$it" } ?: "")
+        val native = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            reading is ComaCause.Reading.Exits && reading.list.any { it.kind == ComaCause.Kind.CRASH_NATIVE }
+        ) "Стек нативного сбоя доступен с Android 12" else nativeText
+        return listOfNotNull(ComaCause.lines(reading, ::moment), before, native?.takeIf { it.isNotEmpty() })
+            .joinToString("\n")
+    }
+
+    @Volatile
+    private var nativeText: String? = null
+
+    /**
+     * Только на потоке ввода-вывода. Читаем два последних нативных сбоя
+     * основного процесса для сравнения мест падения. В кэше только строки
+     * для экрана. Отсутствие снимка у одного сбоя не скрывает второй.
+     */
+    @Synchronized
+    internal fun readNativeCrashes(context: Context) {
+        if (nativeText != null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val name = context.packageName
+        val exits = try {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            am.getHistoricalProcessExitReasons(name, 0, 0)
+                .filter { it.processName == name && it.reason == ApplicationExitInfo.REASON_CRASH_NATIVE }
+                .sortedByDescending { it.timestamp }
+                .take(2)
+        } catch (_: Exception) {
+            nativeText = "Не удалось запросить у Android снимки нативных сбоев"
+            return
+        }
+        nativeText = exits.joinToString("\n") { exit ->
+            val summary = try {
+                exit.traceInputStream?.use { NativeCrash.read(it, exit.pid) }
+                    ?: "Android не отдал снимок"
+            } catch (_: Exception) {
+                "не удалось прочитать снимок"
+            }
+            val time = SimpleDateFormat("dd.MM HH:mm:ss", Locale.US).format(Date(exit.timestamp))
+            "Нативный сбой $time · $summary"
+        }
     }
 
     /**

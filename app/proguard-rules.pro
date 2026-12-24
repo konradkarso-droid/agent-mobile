@@ -27,3 +27,8 @@
 
 # Имена JNI у локального синтаксического анализатора.
 -keep class com.uroboros.project.KotlinTree { *; }
+
+# Обратный вызов из sherpa находится в приложении, вне пакета tts_lib.
+-keep class com.uroboros.audio.android.RuslanCallback {
+    public java.lang.Integer invoke(float[]);
+}
