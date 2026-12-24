@@ -125,6 +125,36 @@ internal object ForgeCore {
         }
     }
 
+    /**
+     * L1. Сравнение двух проведённых проб при смене одного условия.
+     * Ключ задаёт общую задачу, редакцию и способ наблюдения. Вызывающая
+     * сторона перечисляет все переменные условия. Скрытых различий этот
+     * расчёт обнаружить не может. Источники и исходные пробы сохраняются.
+     */
+    object MatchedProbe {
+        data class Trial<K : Any, F : Any>(
+            val key: K, val source: String, val conditions: Map<F, String>, val failed: Boolean?,
+        )
+
+        enum class Effect { INCOMPARABLE, UNOBSERVED, BOTH_PASS, BOTH_FAIL, APPEARED, CLEARED }
+
+        fun <K : Any, F : Any> compare(a: Trial<K, F>, b: Trial<K, F>, change: F): Effect {
+            if (a.key != b.key || a.source.isBlank() || b.source.isBlank() || a.source == b.source ||
+                a.conditions.keys != b.conditions.keys || change !in a.conditions ||
+                a.conditions.values.any { it.isBlank() } || b.conditions.values.any { it.isBlank() } ||
+                a.conditions[change] == b.conditions[change] ||
+                a.conditions.any { (key, value) -> key != change && b.conditions[key] != value })
+                return Effect.INCOMPARABLE
+            if (a.failed == null || b.failed == null) return Effect.UNOBSERVED
+            return when {
+                a.failed && b.failed -> Effect.BOTH_FAIL
+                a.failed -> Effect.CLEARED
+                b.failed -> Effect.APPEARED
+                else -> Effect.BOTH_PASS
+            }
+        }
+    }
+
     enum class Decision { UNIQUE, AMBIGUOUS, EXHAUSTED, BUDGET }
     data class Selection(val decision: Decision, val picks: List<Int>, val nodes: Int, val rejected: Int)
 
