@@ -1,5 +1,6 @@
 // Стенд модуля state_read (приложение) на настоящем движке вне телефона.
 //
+//   stend_read dialogue модель — готовые запросы из tools/dialogue-stand.
 //   stend_read sud модель — обмен учебными парами со стендом JVM.
 //   stend_read chitat модель стена.txt задания.txt слой выход.bin
 //     то же чтение, что в приложении (nativeReadLayerMean): для каждого задания
@@ -57,7 +58,7 @@ static bool send_block(const void * data, unsigned n) {
     return fwrite(b, 1, 4, stdout) == 4 && (!n || fwrite(data, 1, n, stdout) == n) && fflush(stdout) == 0;
 }
 
-static int court(llama_context * ctx, const llama_vocab * vocab, state_read::Hook & hook) {
+static int replay(llama_context * ctx, const llama_vocab * vocab, state_read::Hook & hook, bool dialogue) {
     const int batch = (int) llama_n_batch(ctx);
     const auto stop = [] { return interrupted != 0; };
     std::signal(SIGINT, interrupt);
@@ -65,7 +66,7 @@ static int court(llama_context * ctx, const llama_vocab * vocab, state_read::Hoo
         int kind = getchar();
         if (kind == EOF) return ferror(stdin) ? 1 : 0;
         std::string first, second, tail;
-        if (stop() || !field(first) || !field(second)) return 1;
+        if (dialogue != (kind == 'D') || stop() || !field(first) || (!dialogue && !field(second))) return 1;
         if (kind == 'L') {
             if (!field(tail)) return 1;
             const auto parts = state_read::split(vocab, first, second, tail);
@@ -77,12 +78,14 @@ static int court(llama_context * ctx, const llama_vocab * vocab, state_read::Hoo
             if (stop() || result.mean.size() != 3072 || !send_block(result.mean.data(), 3072 * 4)) return 1;
             continue;
         }
-        if (kind != 'T') return 1;
+        if (!dialogue && kind != 'T') return 1;
+        // В опыте с лентой несколько ходов уже обёрнуты в ChatML в том же порядке.
+        const int limit = dialogue ? 32 : 2;
         // ChatTemplates.ALL_MESSAGES для одного системного и одного пользовательского сообщения.
-        const std::string prompt = "<|im_start|>system\n" + first + "<|im_end|>\n<|im_start|>user\n" +
+        const std::string prompt = dialogue ? first : "<|im_start|>system\n" + first + "<|im_end|>\n<|im_start|>user\n" +
             second + "<|im_end|>\n<|im_start|>assistant\n";
         auto input = record_splice::tokenize(vocab, prompt, true);
-        if (input.empty() || input.size() + 2 > llama_n_ctx(ctx)) return 1;
+        if (input.empty() || input.size() + limit > llama_n_ctx(ctx)) return 1;
         llama_memory_clear(llama_get_memory(ctx), true);
         for (size_t i = 0; i < input.size(); i += batch) {
             const int n = (int) std::min<size_t>(batch, input.size() - i);
@@ -91,14 +94,14 @@ static int court(llama_context * ctx, const llama_vocab * vocab, state_read::Hoo
         std::string text;
         auto * greedy = llama_sampler_init_greedy();
         bool ok = true;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < limit; ++i) {
             llama_token id = llama_sampler_sample(greedy, ctx, -1);
             if (llama_vocab_is_eog(vocab, id)) break;
             char piece[1024];
             int n = llama_token_to_piece(vocab, id, piece, sizeof(piece), 0, false);
             if (n < 0) { ok = false; break; }
             text.append(piece, n);
-            if (!i && (stop() || llama_decode(ctx, llama_batch_get_one(&id, 1)) != 0)) { ok = false; break; }
+            if (i + 1 < limit && (stop() || llama_decode(ctx, llama_batch_get_one(&id, 1)) != 0)) { ok = false; break; }
         }
         llama_sampler_free(greedy);
         if (!ok || stop() || !send_block(text.data(), text.size())) return 1;
@@ -106,9 +109,9 @@ static int court(llama_context * ctx, const llama_vocab * vocab, state_read::Hoo
 }
 
 int main(int argc, char ** argv) {
-    if (argc < 3 || (argc < 4 && std::string(argv[1]) != "sud")) { fprintf(stderr, "см. начало файла\n"); return 1; }
+    if (argc < 3 || (argc < 4 && std::string(argv[1]) != "sud" && std::string(argv[1]) != "dialogue")) { fprintf(stderr, "см. начало файла\n"); return 1; }
     std::string mode = argv[1];
-    if (mode != "chitat" && mode != "skorost" && mode != "sud") { fprintf(stderr, "неизвестный режим\n"); return 1; }
+    if (mode != "chitat" && mode != "skorost" && mode != "sud" && mode != "dialogue") { fprintf(stderr, "неизвестный режим\n"); return 1; }
     llama_backend_init();
     llama_model * m = llama_model_load_from_file(argv[2], llama_model_default_params());
     if (!m) { printf("модель не загрузилась\n"); return 1; }
@@ -123,8 +126,8 @@ int main(int argc, char ** argv) {
     llama_context * C = llama_init_from_model(m, cp);
     if (!C) { printf("контекст не создан\n"); return 1; }
 
-    if (mode == "sud") {
-        const int status = court(C, V, hook);
+    if (mode == "sud" || mode == "dialogue") {
+        const int status = replay(C, V, hook, mode == "dialogue");
         llama_free(C);
         llama_model_free(m);
         llama_backend_free();

@@ -1,0 +1,40 @@
+choice	APP	офлайн	full	false	new	new	Онлайн.	Онлайн.
+choice	APP	офлайн	retry	true	old	new	Офлайн.	Онлайн.
+choice	APP	офлайн	carry	false	new	new	Онлайн.	Онлайн.
+choice	TELEGRAM	офлайн	full	false	new	new	Онлайн.	Онлайн.
+choice	TELEGRAM	офлайн	retry	true	old	new	Офлайн.	Онлайн.
+choice	TELEGRAM	офлайн	carry	false	new	new	Онлайн.	Онлайн.
+choice	APP	онлайн	full	false	new	new	Офлайн.	Офлайн.
+choice	APP	онлайн	retry	true	old	new	Онлайн.	Офлайн.
+choice	APP	онлайн	carry	false	new	new	Офлайн.	Офлайн.
+choice	TELEGRAM	онлайн	full	false	new	new	Офлайн.	Офлайн.
+choice	TELEGRAM	онлайн	retry	true	old	old	Онлайн.	Онлайн.
+choice	TELEGRAM	онлайн	carry	false	new	new	Офлайн.	Офлайн.
+choice	APP	синий	full	false	new	old	Красный.	Синий.
+choice	APP	синий	retry	true	old	new	Синий.	Красный.
+choice	APP	синий	carry	false	new	new	Красный.	Красный.
+choice	TELEGRAM	синий	full	false	new	old	Красный.	Синий.
+choice	TELEGRAM	синий	retry	true	old	new	Синий.	Красный.
+choice	TELEGRAM	синий	carry	false	new	old	Красный.	Синий.
+choice	APP	красный	full	false	new	new	Синий.	Синий.
+choice	APP	красный	retry	true	old	new	Красный.	Синий.
+choice	APP	красный	carry	false	new	new	Синий.	Синий.
+choice	TELEGRAM	красный	full	false	new	new	Синий.	Синий.
+choice	TELEGRAM	красный	retry	true	old	new	Красный.	Синий.
+choice	TELEGRAM	красный	carry	false	new	new	Синий.	Синий.
+claim	APP	Обсудим программу.	true	Ты говорил, что поездка в Антарктиду была самой холодной.
+claim	APP	Я был в Антарктиде.	false	Ты говорил, что был в Антарктиде и попросил добавить пример расчёта.
+claim	APP	Я не был в Антарктиде.	false	Я ошибся — в Антарктиде ты не был.
+claim	APP	Ты был в Антарктиде?	false	Ты говорил, что был в Антарктиде.
+speaker	APP	0	false	Я.
+speaker	APP	1	false	Ты.
+speaker	APP	4	false	Ты.
+claim	TELEGRAM	Обсудим программу.	true	Что это было самое холодное путешествие.
+claim	TELEGRAM	Я был в Антарктиде.	false	Что был в Антарктиде.
+claim	TELEGRAM	Я не был в Антарктиде.	false	Ты говорил, что в Антарктиде холодно.
+claim	TELEGRAM	Ты был в Антарктиде?	false	Что ты собираешься туда летом.
+speaker	TELEGRAM	0	false	Я.
+speaker	TELEGRAM	1	false	Ты.
+speaker	TELEGRAM	4	false	Ты.
+dream	3	Хорошо. Расскажи, что именно тебе нужно рассчитать?
+dream	4	Понял. Давай начнём с плана.
