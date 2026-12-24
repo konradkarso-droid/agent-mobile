@@ -30,6 +30,7 @@ internal object CourtLearning {
         val available: Boolean, val checked: Int = 0, val varied: Int = 0,
         val gains: Int = 0, val losses: Int = 0, val waiting: Int = 0,
         val vetoed: Int = 0, val incomplete: Int = 0, val unmatched: Int = 0,
+        val spectrumAvailable: Boolean = false, val opposite: Int = 0, val together: Int = 0, val ordered: Int = 0,
     ) {
         val applicable get() = checked + waiting + vetoed + incomplete
 
@@ -38,7 +39,7 @@ internal object CourtLearning {
             when {
                 !available -> append("нет данных для сверки.")
                 checked > 0 -> {
-                    append("проверено $checked, оба состояния встретились снова в $varied.")
+                    append("проверено $checked, различие подтвердилось в $varied.")
                     append("\nИз них замечено заранее $gains. Ложных тревог $losses.")
                     append("\nСовпадений без опыта ${checked - varied}, с опытом ${checked - varied + gains - losses}.")
                 }
@@ -47,6 +48,10 @@ internal object CourtLearning {
             }
             if (available && applicable + unmatched > 0)
                 append("\nСверка по переписке возможна для $applicable из ${applicable + unmatched} прогнозов.")
+            if (available && !spectrumAvailable) append("\nСпектрометр · векторы не загружены.")
+            if (spectrumAvailable) {
+                append("\nСпектрометр · разные направления $opposite, одно направление $together, разные уровни $ordered.")
+            }
             if (waiting > 0) append("\nЖдут сообщений с номером, версией или датой · $waiting.")
             if (vetoed > 0) append("\nСверка не прошла · $vetoed.")
             if (incomplete > 0) append("\nЗа пределами выборки · $incomplete.")
@@ -129,7 +134,7 @@ internal object CourtLearning {
         var misses = 0
         var gains = 0
         var losses = 0
-        var independent = Independent(witness != null)
+        var independent = Independent(witness != null, spectrumAvailable = witness?.spectrumAvailable == true)
         // Исходные реплики не могут служить последующей проверкой.
         val roots = prior.mapNotNull { current[it.key] }.flatMap { listOf(it.firstId, it.secondId) }
         val reserved = roots.toMutableSet()
@@ -171,6 +176,9 @@ internal object CourtLearning {
                         else -> {
                             events.add(Event(proof.at, n, if (proof.varied) Signal.ATTENTION else Signal.ORDINARY))
                             copy(checked = checked + 1, varied = varied + (if (proof.varied) 1 else 0),
+                                opposite = opposite + (if (proof.relation == CourtDirection.Relation.OPPOSITE) 1 else 0),
+                                together = together + (if (proof.relation == CourtDirection.Relation.SAME) 1 else 0),
+                                ordered = ordered + (if (proof.relation == CourtDirection.Relation.ORDERED) 1 else 0),
                                 gains = this.gains + (if (proof.varied && f.warned) 1 else 0),
                                 losses = this.losses + (if (!proof.varied && f.warned) 1 else 0))
                         }

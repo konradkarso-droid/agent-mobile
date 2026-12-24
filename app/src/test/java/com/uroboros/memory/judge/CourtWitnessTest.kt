@@ -3,6 +3,7 @@ package com.uroboros.memory.judge
 import com.uroboros.memory.ConfidenceLevel
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
+import com.uroboros.memory.nav.MeaningVectors
 import com.uroboros.memory.nav.Place
 import com.uroboros.memory.nav.TestVerbs
 import java.io.ByteArrayOutputStream
@@ -19,10 +20,11 @@ class CourtWitnessTest {
     private fun build(i: Long, success: Boolean) = line(i, "Сборка №$i ${if (success) "" else "не "}прошла.")
     private fun ticket(start: Long) = JudgeVerdict(start, start + 1, print, "1", "1",
         MemoryJudge.Verdict.DISPUTE.name, start * 10 + 12, 1)
-    private fun source(rows: List<Sticker>, later: List<Sticker>, key: String? = owner) =
-        CourtWitness(TestVerbs.lemmas, key, rows, later) { true }
+    private fun source(
+        rows: List<Sticker>, later: List<Sticker>, key: String? = owner, vectors: MeaningVectors? = null,
+    ) = CourtWitness(TestVerbs.lemmas, key, rows, later, vectors) { true }
 
-    private inner class Session {
+    private inner class Session(private val vectors: MeaningVectors? = null) {
         val records = mutableListOf<Sticker>()
         val later = mutableListOf<Sticker>()
         val decisions = mutableListOf<JudgeVerdict>()
@@ -41,7 +43,148 @@ class CourtWitnessTest {
         }
         fun replay(now: Long, candidates: List<CourtLearning.Candidate> = emptyList()) =
             CourtLearning.observe(print, forecasts, decisions, candidates, now,
-                source(records, later.reversed())).also { forecasts = it.forecasts }
+                source(records, later.reversed(), vectors = vectors)).also { forecasts = it.forecasts }
+    }
+
+    private fun observed(a: String, b: String, facts: List<String>, vectors: MeaningVectors? = TestVerbs.vectors): Session {
+        val s = Session(vectors)
+        s.add(ticket(1), line(1, a), line(2, b))
+        facts.forEachIndexed { n, text -> s.later.add(line(n + 3L, "2026-03-0${n + 1} $text")) }
+        return s
+    }
+
+    private fun movement(bits: String, a: String = "выросла", b: String = "снизилась") =
+        listOf(a, b, b, a).mapIndexed { i, verb ->
+            val to = if (bits[i] == '1') 25 else 15
+            "Температура $verb с 20 до $to градусов."
+        }
+
+    @Test fun directionFollowsTheNumbersAndKeepsTheWordOnControl() {
+        val second = listOf("снизилась" to "1001", "возросла" to "1111")
+        for ((word, expected) in second) {
+            for (i in 0..15) {
+                val bits = i.toString(2).padStart(4, '0')
+                val s = observed("Температура выросла.", "Температура $word.", movement(bits, b = word))
+                val report = s.replay(90)
+                val r = report.independent
+                check(report.evaluated == 0 && r.spectrumAvailable && r.checked == r.opposite + r.together)
+                when {
+                    bits != expected -> check(r.vetoed == 1) { "$word $bits $r" }
+                    bits == "1001" -> check(r.opposite == 1 && r.varied == 1) { "$bits $r" }
+                    else -> check(r.together == 1 && r.varied == 0) { "$bits $r" }
+                }
+            }
+        }
+    }
+
+    @Test fun directionLearningStaysWithTheSameSubjectAndDoesNotGradeTheJudge() {
+        val s = Session(TestVerbs.vectors)
+        val warnings = mutableListOf<Boolean>()
+        for (n in 0..3) {
+            val i = n * 10L + 1
+            val roots = listOf("Температура выросла.", "Температура снизилась.")
+            val start = s.add(ticket(i), line(i, roots[n % 2]), line(i + 1, roots[1 - n % 2]))
+            warnings.add(start.forecasts.last().warned)
+            movement("1001").forEachIndexed { k, text ->
+                s.later.add(line(i + 2 + k, "2026-03-" + (10 + 4 * n + k) + " " + text))
+            }
+            val result = s.replay(i * 10 + 60)
+            check(result.evaluated == 0 && result.independent.opposite == n + 1) { result.independent }
+            check(s.replay(i * 10 + 61) == result)
+        }
+        check(warnings == listOf(false, false, false, true)) { warnings }
+        val next = s.add(ticket(41), line(41, "Цена выросла."), line(42, "Цена снизилась."))
+        check(!next.forecasts.last().warned && next.independent.gains == 1)
+        s.decisions[0] = s.decisions[0].copy(humanVerdict = HumanVerdict.CONFIRMED.name, reviewedAt = 430)
+        val manual = s.replay(440)
+        check(manual.evaluated == 1 && manual.independent.opposite == 3)
+    }
+
+    @Test fun semanticAffinityAloneCannotSupplyADirection() {
+        val a = "Температура поднялась."
+        val b = "Температура упала."
+        val facts = movement("1001", "поднялась", "упала")
+        val missing = observed(a, b, facts, null).replay(90).independent
+        check(!missing.spectrumAvailable && missing.checked == 0 && missing.unmatched == 1)
+        check(observed(a, b, facts).replay(90).independent.opposite == 1)
+        check(observed(a, "Температура возросла.", movement("1111", "поднялась", "возросла"))
+            .replay(90).independent.together == 1)
+        for (other in listOf("Температура изменилась.", "Температура сохранилась.", "Температура замерла.",
+            "Загрузка упала.", "Температура не упала.", "Температура упала?", "Температура упала с 25 до 20 градусов.")) {
+            val r = observed(a, other, facts).replay(90).independent
+            check(r.applicable == 0) { "$other $r" }
+        }
+        val bare = listOf(a, b, b, a)
+        check(observed(a, b, bare).replay(90).independent.waiting == 1)
+    }
+
+    @Test fun controlsNeedSeparateSourcesAndConsistentUnits() {
+        val a = "Температура выросла."
+        val b = "Температура снизилась."
+        val facts = movement("1001")
+        fun sample(last: String) = observed(a, b, facts.take(3) + last)
+        for (last in listOf("Температура выросла с 10 до 15 рублей.", "Температура выросла с 8 до 8 градусов.",
+            "Температура изменилась с 11 до 16 градусов.", "Температура снизилась с 15 до 11 градусов.")) {
+            val s = sample(last)
+            s.later.add(line(7, "2026-03-05 " + facts.last()))
+            check(s.replay(90).independent.vetoed == 1) { last }
+        }
+        val mixed = sample("Температура выросла с 10% до 15 градусов.")
+        mixed.later.add(line(7, "2026-03-05 " + facts.last()))
+        check(mixed.replay(90).independent.vetoed == 1)
+        val duplicate = sample(facts.last())
+        check(duplicate.replay(90).independent.opposite == 1)
+        duplicate.later.add(line(10, "2026-03-02 Температура снизилась с 20 до 12 градусов."))
+        check(duplicate.replay(120).independent.vetoed == 1)
+        val combined = observed(a, b, facts.take(2))
+        combined.later.add(line(5, "2026-03-03 температура снизилась с 22 до 17 градусов, а " +
+            "2026-03-04 температура выросла с 21 до 25 градусов."))
+        check(combined.replay(90).independent.vetoed == 1)
+        val other = sample(facts.last())
+        other.later[3] = other.later.last().copy(source = SourceKind.AGENT_INFERRED.name)
+        check(other.replay(90).independent.waiting == 1)
+    }
+
+    @Test fun unitsPercentAndNegativeDecimalsAreComparedExactly() {
+        val up = "Заряд увеличился с 55% до 56%."
+        val down = "Заряд уменьшился с 53% до 51%."
+        val pct = listOf(up, down, down, up)
+        check(observed(up, down, pct).replay(90).independent.opposite == 1)
+        for (invalid in listOf("102%", "56", "56% метров", "5.2.1%", "1e2%")) {
+            val r = observed(up, down, pct.take(3) + up.replace("56%", invalid)).replay(90).independent
+            check(r.checked == 0) { invalid }
+        }
+        val a = "Температура выросла с -0,25 до -0.24 градуса."
+        val b = "Температура снизилась с 1 до -3 градусов."
+        check(observed(a, b, listOf(a, b, b, a)).replay(90).independent.opposite == 1)
+        check(observed(a, b, movement("0110")).replay(90).independent.vetoed == 1)
+    }
+
+    @Test fun temperatureRequiresDisjointRangesAndIndependentOrder() {
+        val hot = "Батарея горячая, 41 градус."
+        val cold = "Батарея холодная, 22 градуса."
+        fun report(last: String) = observed(hot, cold, listOf(hot.replace("41", "43"),
+            cold.replace("22", "30"), cold.replace("22", "20"), last)).replay(90).independent
+        val good = report("Батарея горячая, 36 градусов.")
+        check(good.ordered == 1 && good.varied == 1 && "разные уровни 1" in good.summary()) { good }
+        for (v in listOf(19, 20, 28, 30))
+            check(report("Батарея горячая, $v градусов.").vetoed == 1)
+        val reversed = listOf(hot.replace("41", "11"), cold, cold, hot.replace("41", "11"))
+        check(observed(reversed.first(), cold, reversed).replay(90).independent.vetoed == 1)
+        for (word in listOf("красная", "мокрая", "новая", "вкусная"))
+            check(observed(hot, cold.replace("холодная", word), emptyList()).replay(90).independent.applicable == 0)
+    }
+
+    @Test fun vectorsExpandTheTopicButNotByTasteOrPhase() {
+        val a = "Вода горячая, 72 градуса."
+        val b = "Вода ледяная, 2 градуса."
+        val r = observed(a, b, listOf(b, a, a, b)).replay(90).independent
+        check(r.ordered == 1) { r }
+        for (word in listOf("вкусная", "прозрачная", "мутная", "питьевая", "сладкая", "соленая"))
+            check(observed(a, "Вода $word, 24 градуса.", emptyList()).replay(90).independent.applicable == 0) { word }
+        for (word in listOf("прекратилась", "началась", "превысила", "остановилась", "удвоилась"))
+            check(observed("Скорость выросла.", "Скорость $word.", emptyList())
+                .replay(90).independent.applicable == 0) { word }
     }
 
     @Test fun noGradeCanLearnPredictAndLoseAnAdvantage() {
@@ -438,6 +581,8 @@ class CourtWitnessTest {
             .first { it.resolve("pary_sud.json").isFile }
         var supported = 0
         var reached = 0
+        var withSpectrum = 0
+        var reachedWithSpectrum = 0
         val files = listOf("pary_sud.json" to listOf("1", "2", "3"),
             "pary_repliki.json" to listOf("spor", "razv", "sogl", "nesv"))
         for ((file, groups) in files) {
@@ -448,7 +593,17 @@ class CourtWitnessTest {
                     val p = rows.getJSONArray(i)
                     val a = line(1, p.getString(0))
                     val b = line(2, p.getString(1))
-                    if (source(listOf(a, b), emptyList()).group(ticket(1)) == null) continue
+                    val ordinary = source(listOf(a, b), emptyList()).group(ticket(1))
+                    val enhanced = source(listOf(a, b), emptyList(), vectors = TestVerbs.vectors).group(ticket(1))
+                    if (ordinary != null) check(ordinary == enhanced)
+                    if (enhanced != null) {
+                        check(key == "1" || key == "spor") { "$file / $key / $i" }
+                        withSpectrum++
+                        if (JudgeSieve.ring(a.content, b.content) != null) reachedWithSpectrum++
+                        val r = Session(TestVerbs.vectors).add(ticket(1), a, b).independent
+                        check(r.waiting == 1 && r.checked == 0)
+                    }
+                    if (ordinary == null) continue
                     check(key == "1" || key == "spor") { "$file / $key / $i" }
                     supported++
                     if (JudgeSieve.ring(a.content, b.content) != null) reached++
@@ -457,6 +612,7 @@ class CourtWitnessTest {
                 }
             }
         }
+        check(withSpectrum >= 26 && reachedWithSpectrum >= 23) { "$withSpectrum / $reachedWithSpectrum" }
         check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
