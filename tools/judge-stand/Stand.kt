@@ -288,6 +288,20 @@ fun main(args: Array<String>) {
         "--absence" -> print(AbsenceStudy.run(comparison.shadow))
         "--revisions" -> print(RevisionStudy.replay(comparison, File(args[1])))
         "--late" -> print(LateStudy.demo(comparison) + LateStudy.cycles())
+        "--lessons" -> {
+            try {
+                require(args.size == 2)
+                val data = System.`in`.readNBytes(1024 * 1024 + 1)
+                require(data.size <= 1024 * 1024)
+                val text = data.decodeToString(throwOnInvalidSequence = true)
+                print(LessonReplay.run(File(args[1]).toPath(), comparison.shadow,
+                    text.reader().buffered().lineSequence()))
+            } catch (_: Exception) {
+                System.err.println("Пакет отклонён. Проверьте журнал, порядок номеров, формат полей и доступ к файлу.")
+                kotlin.system.exitProcess(2)
+            }
+        }
+        "--reconsider" -> print(LessonStudy.demo() + LessonStudy.experiment())
         "--learning" -> print(QuestionStudy.describe())
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
@@ -295,6 +309,7 @@ fun main(args: Array<String>) {
             AbsenceStudy.run(comparison.shadow)
             RevisionStudy.verify(comparison)
             LateStudy.demo(comparison)
+            LessonStudy.demo()
             stand.checkCollision()
             forgeDemo(comparison, directions)
             check(CourtBoards.Stop.FIT.text in stand.demo())
