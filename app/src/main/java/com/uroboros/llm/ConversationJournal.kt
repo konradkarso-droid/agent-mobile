@@ -319,26 +319,12 @@ class ConversationJournal {
         return last
     }
 
-    // Только готовый результат получает короткую реплику. Промежуточный план,
-    // остановка и запрос согласия целиком остаются в ленте независимо от размера.
-    private fun preview(full: String, lead: String?): String? {
-        if (lead.isNullOrBlank() || (full.length <= 200 && full.lineSequence().take(5).count() <= 4)) return null
-        if (lead.trimEnd().endsWith('?')) return null
-        val first = lead.trim().lineSequence().first().trim()
-        val sentence = if (first.length <= 160) first else first.substringBefore(". ").let {
-            if (it.length < first.length) "$it." else first
-        }
-        // Не режем слово, адрес или исходник посередине и не просим модель о пересказе.
-        return sentence.takeIf { it.length in 1..160 && "://" !in it && '|' !in it && '`' !in it }
-            ?: "Подготовил результат. Подробности можно раскрыть."
-    }
-
     fun showTask(id: String, question: String, status: String, updateOnly: Boolean = false, finished: Boolean = false) {
         val rows = _screenTurns.value
         val previous = rows.filterIsInstance<Web>().lastOrNull { it.taskId == id }
         if (updateOnly && previous == null) return
         val row = Web(previous?.afterTurn ?: turns.size, question, "", answer = status, taskId = id,
-            preview = if (finished) preview(status, status) else null)
+            preview = if (finished) resultPreview(status, status) else null)
         _screenTurns.value = if (previous == null) rows + row else rows.map { if (it === previous) row else it }
     }
 
@@ -354,7 +340,7 @@ class ConversationJournal {
     ) {
         _screenTurns.value = _screenTurns.value.map {
             if (it === turn) turn.copy(answer = answer, sourceUrls = sourceUrls, refreshOfferedAt = refreshOfferedAt,
-                preview = if (refreshOfferedAt == null) preview(answer, lead) else null) else it
+                preview = if (refreshOfferedAt == null) resultPreview(answer, lead) else null) else it
         }
     }
 
@@ -365,7 +351,7 @@ class ConversationJournal {
     }
 
     fun showDocumentReply(question: String, answer: String, attachmentName: String?, lead: String? = null) {
-        _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName, preview(answer, lead))
+        _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName, resultPreview(answer, lead))
     }
 
     fun dropLastDocumentReply(turn: DocumentReply): Boolean {
@@ -1172,4 +1158,18 @@ internal fun resultSource(line: String, sources: List<String>): String? {
         else -> line
     }
     return url.takeIf { it.startsWith("https://") && it in sources }
+}
+
+// Только готовый результат получает короткую реплику. Промежуточный план,
+// остановка и запрос согласия целиком остаются в ленте независимо от размера.
+internal fun resultPreview(full: String, lead: String?): String? {
+    if (lead.isNullOrBlank() || (full.length <= 200 && full.lineSequence().take(5).count() <= 4)) return null
+    if (lead.trimEnd().endsWith('?')) return null
+    val first = lead.trim().lineSequence().first().trim()
+    val sentence = if (first.length <= 160) first else first.substringBefore(". ").let {
+        if (it.length < first.length) "$it." else first
+    }
+    // Не режем слово, адрес или исходник посередине и не просим модель о пересказе.
+    return sentence.takeIf { it.length in 1..160 && "://" !in it && '|' !in it && '`' !in it }
+        ?: "Подготовил результат. Подробности можно раскрыть."
 }

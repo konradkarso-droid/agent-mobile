@@ -315,6 +315,28 @@ class ChatTasksTest {
         assertEquals(2, calls.get())
     }
 
+    @Test fun onlyTheCompletedTextReceivesTheResultLayout() = runBlocking {
+        val target = DeferredSearchTelegram(7, -8, 24, "grant", 42, 11)
+        val results = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val worker = ChatTasks(this, guard, store, { true }, { true },
+            { _, _ -> "Запись о выборе" }, { _, _ -> error("Сеть закрыта") },
+            { recipient, text, safe ->
+                check(recipient == target && safe())
+                progress.add(text)
+                true
+            }, { "1" }, { _, material -> if (material.contains("материалы")) "Итог" else plan },
+            deliverResult = { recipient, text, safe ->
+                check(recipient == target && safe())
+                results.add(text)
+                true
+            })
+        worker.submit(request, "", target)
+        until { state("tg:7:-8/11") == "done" }
+        assertEquals(2, progress.size)
+        assertTrue(progress.all { it.startsWith("План\n") })
+        assertEquals(listOf("Итог"), results.toList())
+    }
+
     @Test fun groupTopicsKeepIndependentPlansAndReplyAddresses() = runBlocking {
         val worker = tasks(this) { if (it.contains("материалы")) "Итог" else plan }
         for (thread in listOf(11L, 22L)) {

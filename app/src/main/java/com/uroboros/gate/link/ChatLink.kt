@@ -95,6 +95,7 @@ import com.uroboros.search.GitHubTarget
 import com.uroboros.search.LinkAdmission
 import com.uroboros.search.SearchIntent
 import com.uroboros.search.SearchReply
+import com.uroboros.llm.resultPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -568,10 +569,11 @@ object ChatLink {
                     )
                 }
                 if (!reply.duplicate && ownerAllowed()) {
-                    val text = reply.text.take(GateBotApi.TEXT_LIMIT).trimEnd { it.isWhitespace() || it.isHighSurrogate() }
+                    val message = reply.forTelegram()
                     val sent = sendReply(
-                        app, m.chatId, text, m.messageId, null, ActionProvenance.CODE,
-                        disablePreview = true, stillAllowed = { ownerAllowed() && ChatPrefs.consent(app) != null },
+                        app, m.chatId, message.text, m.messageId, null, ActionProvenance.CODE,
+                        disablePreview = true, quoteStart = message.quoteStart,
+                        stillAllowed = { ownerAllowed() && ChatPrefs.consent(app) != null },
                     )
                     sent.failure?.let { GateLink.note("Веб-поиск: ответ не отправлен — $it") }
                     val replyId = sent.messageId
@@ -599,11 +601,19 @@ object ChatLink {
         ChatPrefs.owner(app)?.key?.id == GateTelegram.userKey(target.ownerId).id &&
             ChatPrefs.consent(app)?.id == target.consentId
 
+    private fun SearchReply.forTelegram(): GateBotApi.ResultText {
+        val lead = if (offersRefresh) null else resultPreview(chatText, screenLead)
+        return GateBotApi.resultText(text, lead, sourceUrls)
+    }
+
     internal suspend fun sendTaskReply(
-        app: Context, target: DeferredSearchTelegram, text: String, allowed: () -> Boolean,
-    ) = sendReply(app, target.chatId, text.take(GateBotApi.TEXT_LIMIT).trimEnd(Char::isHighSurrogate),
-        target.messageId, target.threadId, ActionProvenance.MODEL_OUTPUT, disablePreview = true,
-        stillAllowed = { allowed() && deferredSearchAllowed(app, target) }, botId = target.botId)
+        app: Context, target: DeferredSearchTelegram, text: String, finished: Boolean = false, allowed: () -> Boolean,
+    ): GateLink.TextSent {
+        val result = GateBotApi.resultText(text, if (finished) resultPreview(text, text) else null)
+        return sendReply(app, target.chatId, result.text, target.messageId, target.threadId,
+            ActionProvenance.MODEL_OUTPUT, disablePreview = true, quoteStart = result.quoteStart,
+            stillAllowed = { allowed() && deferredSearchAllowed(app, target) }, botId = target.botId)
+    }
 
     internal suspend fun sendTaskFile(app: Context, target: DeferredSearchTelegram, name: String, bytes: ByteArray, allowed: () -> Boolean) =
         sendReply(app, target.chatId, "", target.messageId, target.threadId, ActionProvenance.MODEL_OUTPUT,
@@ -664,10 +674,10 @@ object ChatLink {
                 )
                 if (reply.sourceUrls.isEmpty()) linkFailed.incrementAndGet() else linkOpened.incrementAndGet()
                 if (stillAllowed()) {
-                    val text = reply.text.take(GateBotApi.TEXT_LIMIT).trimEnd { it.isWhitespace() || it.isHighSurrogate() }
+                    val message = reply.forTelegram()
                     val sent = sendReply(
-                        app, m.chatId, text, m.messageId, m.threadId, ActionProvenance.CODE,
-                        disablePreview = true, stillAllowed = ::stillAllowed,
+                        app, m.chatId, message.text, m.messageId, m.threadId, ActionProvenance.CODE,
+                        disablePreview = true, quoteStart = message.quoteStart, stillAllowed = ::stillAllowed,
                     )
                     sent.failure?.let { GateLink.note("Ссылка (${w.name}): ответ не отправлен — $it") }
                 } else {
@@ -928,15 +938,18 @@ object ChatLink {
                 (post.url == null || (job.place == Place.GROUP && links != null &&
                     links.id == post.linksGrant && ChatPrefs.groupLinks(app)?.id == post.linksGrant))
             if (!allowed()) return "доступ к проекту изменился"
-            val text = if (post.url != null) {
+            val message = if (post.url != null) {
                 val report = objects.search.followLink(LinkOrigin.GROUP, post.url, post.question,
                     consent = links, stillAllowed = ::allowed, groupProject = true)
                 if (report.sourceUrls.isEmpty()) linkFailed.incrementAndGet() else linkOpened.incrementAndGet()
-                report.text
-            } else post.inquiry?.answer(::allowed) ?: return "разбор остановлен"
+                report.forTelegram()
+            } else {
+                val report = post.inquiry?.answer(::allowed) ?: return "разбор остановлен"
+                GateBotApi.resultText(report, resultPreview(report, ProjectInquiry.lead(report)))
+            }
             if (!allowed()) return "ответ о проекте отменён"
-            val sent = sendReply(app, job.chatId, text.take(GateBotApi.TEXT_LIMIT).trimEnd { it.isHighSurrogate() },
-                job.messageId, job.thread, ActionProvenance.CODE, disablePreview = true,
+            val sent = sendReply(app, job.chatId, message.text,
+                job.messageId, job.thread, ActionProvenance.CODE, disablePreview = true, quoteStart = message.quoteStart,
                 stillAllowed = ::allowed, botId = post.bot)
             return sent.failure ?: "отправил разбор проекта"
         }
@@ -1782,6 +1795,7 @@ object ChatLink {
         app: Context, chatId: Long, text: String, messageId: Long, thread: Long?,
         provenance: ActionProvenance, disablePreview: Boolean = false, stillAllowed: () -> Boolean = { true },
         botId: Long? = null, file: Pair<String, ByteArray>? = null, voiceBytes: ByteArray? = null,
+        quoteStart: Int? = null,
     ): GateLink.TextSent = sendLock.withLock {
         val consent = ChatPrefs.consent(app)
         val verdict = GatedAction.evaluate(
@@ -1803,7 +1817,7 @@ object ChatLink {
         require(file == null || voiceBytes == null) { "document and voice cannot share one send" }
         val sent = when {
             voiceBytes != null -> GateLink.sendVoice(chatId, voiceBytes, messageId, thread, botId)
-            else -> GateLink.sendText(chatId, text, messageId, thread, disablePreview, botId, file)
+            else -> GateLink.sendText(chatId, text, messageId, thread, disablePreview, botId, file, quoteStart)
         }
         if (sent.failure == null) lastSent[chatId] = System.currentTimeMillis()
         sent

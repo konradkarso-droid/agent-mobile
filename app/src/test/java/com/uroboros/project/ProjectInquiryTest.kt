@@ -7,6 +7,14 @@ class ProjectInquiryTest {
     private val source = "object Box { fun value() = 1 }\nfun use() = Box.value()"
     private val question = "Кто вызывает Box.value?"
 
+    @Test fun reportLeadDoesNotMaskErrorsOrAmbiguity() {
+        assertNull(ProjectInquiry.lead("Не удалось выделить функции Kotlin в просмотренном коде."))
+        val prefix = "Kotlin · снимок 123\n"
+        assertTrue(ProjectInquiry.lead(prefix + "Выбор неоднозначен.")!!.contains("неоднозначен"))
+        assertTrue(ProjectInquiry.lead(prefix + "Разбор неполный.")!!.contains("часть"))
+        assertTrue(ProjectInquiry.lead(prefix + "Объявление · get")!!.contains("не запускал"))
+    }
+
     @Test fun onlyAnExplicitQuestionCanSelectCode() {
         assertNull(ProjectInquiry.targets("НЕ показывай код Box.value"))
         assertNull(ProjectInquiry.targets("Запусти код и покажи результат"))

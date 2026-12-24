@@ -518,13 +518,13 @@ object GateLink {
      */
     fun sendText(
         chatId: Long, text: String, replyTo: Long?, thread: Long?, disablePreview: Boolean = false,
-        botId: Long? = null, file: Pair<String, ByteArray>? = null,
+        botId: Long? = null, file: Pair<String, ByteArray>? = null, quoteStart: Int? = null,
     ): TextSent {
         val s = ready() ?: return TextSent(null, "канал не готов (нет токена, нет службы или аварийный стоп)")
         if (botId != null && s.me.id != botId) return TextSent(null, "бот изменился")
         val r = try {
             if (file != null) s.http.sendDocument(chatId.toString(), file.first, file.second, replyTo, thread)
-            else s.http.sendMessage(chatId, text, replyTo, thread, disablePreview)
+            else s.http.sendMessage(chatId, text, replyTo, thread, disablePreview, quoteStart)
         } catch (e: IOException) {
             return TextSent(null, e.message ?: "сеть")
         } catch (e: IllegalArgumentException) {
