@@ -595,6 +595,41 @@ class CourtWitnessTest {
         check(other.replay(100).independent.vetoed == 1)
     }
 
+    @Test fun rolesAndCalendarPreserveTheSpeakerAndTheMeaningOfTheDate() = withPhoneWords {
+        verify("Мы познакомились в 2010 году", "Мы познакомились в 2019 году")
+        verify("Мы с тобой знакомы месяц", "Мы с тобой знакомы год",
+            "Мы с тобой знакомы один месяц", "Мы с тобой знакомы 12 месяцев")
+        verify("Мы говорили о снах", "О снах мы не говорили", "О снах мы говорили", "Мы не говорили о снах")
+        verify("Тренировки по фехтованию у меня по вторникам", "Тренировки по фехтованию у меня только по четвергам")
+        verify("Лекции у тебя по субботам", "Лекции у тебя только по средам")
+    }
+
+    @Test fun aSharedWordOrYearDoesNotResolveMissingPeople() = withPhoneWords {
+        val missing = listOf(
+            "Мы познакомились в 2010 году" to "Мы расстались в 2019 году",
+            "Мы познакомились в 2010 году" to "Они познакомились в 2019 году",
+            "Мы с тобой знакомы год" to "Мы с тобой знакомы двенадцать месяцев",
+            "Мы с тобой знакомы год" to "Мы с тобой знакомы 365 дней",
+            "Мы с тобой знакомы год" to "Мы с ним знакомы месяц",
+            "Мы говорили о снах" to "О снах я не говорил",
+            "Мы говорили о снах" to "Мы говорили не о снах",
+            "Мы говорили о снах" to "О людях мы не говорили",
+            "Мы говорили о снах" to "О снах мы не говорили?",
+            "Лекции у тебя по средам" to "Лекции у тебя только по средам",
+            "Лекции у тебя по средам" to "Лекции у меня только по пятницам",
+            "Лекции у тебя по средам" to "Лекции у тебя иногда по пятницам",
+            "Лекции по физике у меня по средам" to "Лекции по химии у меня только по пятницам",
+        )
+        for ((a, b) in missing) check(group(a, b) == null && group(b, a) == null) { "$a / $b" }
+    }
+
+    @Test fun aThirdYearBlocksTheLessonEvenWhenAnotherPairWouldPass() = withPhoneWords {
+        val a = "Мы познакомились в 2010 году."
+        val b = "Мы познакомились в 2019 году."
+        val s = observed(a, b, listOf(a, b, b, "Мы познакомились в 2011 году.", a))
+        check(s.replay(90).independent.vetoed == 1)
+    }
+
     @Test fun changingSpellingAndNumberFormsCanAlsoReachControl() {
         val samples = listOf(
             listOf("В комнате одна лампа", "В комнате пять ламп", "В комнате 1 лампа", "В комнате 5 ламп"),
@@ -779,7 +814,7 @@ class CourtWitnessTest {
                 }
             }
         }
-        check(withSpectrum >= 37 && reachedWithSpectrum >= 34) { "$withSpectrum / $reachedWithSpectrum" }
+        check(withSpectrum >= 41 && reachedWithSpectrum >= 38) { "$withSpectrum / $reachedWithSpectrum" }
         check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
