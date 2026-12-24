@@ -55,7 +55,7 @@ class ComaCauseTest {
     @Test
     fun `при равном счёте выше та причина, что случилась позже`() {
         val text = ComaCause.lines(Reading.Exits(listOf(exit(2, Kind.CRASH_NATIVE), exit(1, Kind.LOW_MEMORY))), moment)
-        assertEquals("Из последних 2: сбой движка 1, память 1", text.lines().last())
+        assertEquals("Из последних 2: нативный сбой 1, память 1", text.lines().last())
     }
 
     @Test

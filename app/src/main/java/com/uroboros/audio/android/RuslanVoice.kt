@@ -103,18 +103,29 @@ object RuslanVoice {
 
         private fun synthesize(phrase: String, cancelled: () -> Boolean): Engines.Spoken {
             if (cancelled()) return Engines.Spoken.silent("отменено")
-            var aborted = false
-            val audio = tts.generateWithCallback(phrase) {
-                if (cancelled()) {
-                    aborted = true
-                    0
-                } else 1
-            }
+            val callback = RuslanCallback(cancelled)
+            val audio = tts.generateWithCallback(phrase, callback = callback)
             // Отмена посреди синтеза — не молчание прибора: пустой звук без
             // жалобы, конвейер знает, что отменил сам (договор TtsEngine).
-            if (aborted) return Engines.Spoken.silent("отменено")
+            if (callback.aborted) return Engines.Spoken.silent("отменено")
             if (audio.samples.isEmpty()) return Engines.Spoken.silent("синтез не дал звука")
             return Engines.Spoken.of(audio.samples, audio.sampleRate)
         }
+    }
+}
+
+/**
+ * sherpa-onnx/jni/offline-tts.cc ищет через GetMethodID именно
+ * invoke([F)Ljava/lang/Integer;. У обычной лямбды после R8 может остаться
+ * только invoke(Object). Сохраняем точный вход в app/proguard-rules.pro.
+ * У каждой фразы своя отмена, отсчёты здесь не удерживаем.
+ */
+internal class RuslanCallback(private val cancelled: () -> Boolean) : (FloatArray) -> Int {
+    var aborted = false
+        private set
+
+    override fun invoke(samples: FloatArray): Int {
+        if (!aborted) aborted = cancelled()
+        return if (aborted) 0 else 1
     }
 }

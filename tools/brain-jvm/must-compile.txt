@@ -2,6 +2,7 @@
 # Список строится командой --refresh; руками править только удаление.
 ComaCause.kt
 HangPlace.kt
+NativeCrash.kt
 audio/AudioGate.kt
 audio/AudioKind.kt
 audio/Decimate3.kt

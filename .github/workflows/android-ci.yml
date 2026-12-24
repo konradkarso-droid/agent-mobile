@@ -116,6 +116,9 @@ jobs:
       - name: Build Release APK
         run: ./gradlew assembleRelease --no-daemon --parallel
 
+      - name: Проверка входа JNI для голоса после R8
+        run: bash tools/audio/check-ruslan.sh app/build/outputs/apk/release/app-release.apk
+
       # Читаемый глазами ответ на вопрос «сколько теперь весит агент». Число
       # должно быть перед глазами в каждом прогоне: размер APK — часть условий,
       # под которые проектируется система, как батарея и тепло.

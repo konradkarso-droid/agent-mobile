@@ -8200,11 +8200,13 @@ class MainActivity : AppCompatActivity() {
         // разрешает.
         bodyFailure = AgentService.live(applicationContext)
         renderMetricsPanel()
-        // Снимок потоков последнего «завис» — файл, который отдаёт система:
-        // читается не здесь, а на потоке ввода-вывода, и строка в «Комах»
-        // перерисовывается, когда он прочитан. Прочитанный второй раз не читается.
+        // Снимки нативных сбоев и зависания Android отдаёт файлами.
+        // Читаем в фоне и обновляем «Комы» после разбора.
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) { AgentLife.readHang(applicationContext) }
+            withContext(Dispatchers.IO) {
+                AgentLife.readNativeCrashes(applicationContext)
+                AgentLife.readHang(applicationContext)
+            }
             renderMetricsPanel()
         }
     }
