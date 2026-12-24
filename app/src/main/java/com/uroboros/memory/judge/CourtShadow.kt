@@ -59,6 +59,16 @@ internal class CourtShadow {
         val questions: List<Question>, val misses: Int, val flaggedMisses: Int,
         val confirmed: Int, val flaggedConfirmed: Int, val elapsedMs: Long, val stop: String?,
     ) {
+        /** Рядом со спором показываем только вопрос про эту пару. Уточнение
+         * общей ссылки, оценка владельца и догадки о дате сюда не попадают. */
+        fun prompt(first: Long, second: Long): String? {
+            val q = questions.firstOrNull { it.first == first && it.second == second } ?: return null
+            return when (q.check) {
+                ForgeReview.Check.WHO, ForgeReview.Check.WHEN -> q.check.question
+                else -> null
+            }
+        }
+
         // Только агрегаты. Номера записей и тексты не переживают сеанс.
         fun summary() = buildString {
             append("Проверено оснований $checked из $candidates · вопросов ${questions.size}")

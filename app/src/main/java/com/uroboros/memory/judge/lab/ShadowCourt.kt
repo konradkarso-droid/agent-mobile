@@ -96,6 +96,21 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
         return context.alternatives(a, b, people, sameDay)
     }
 
+    /** Общая дата не установлена. Выбираем только вопрос, не утверждаем,
+     * что дни разные, и не подставляем день сохранения записи или сообщения.
+     * Координаты участников проверяются до сравнения действия. */
+    fun missingContext(a: Sticker, b: Sticker, votes: String): ContextReview.Axis? {
+        if (votes != "11" || !statement(a) || !statement(b) ||
+            a.place !in listOf(null, Place.SCREEN.name)) return null
+        return when (people.inspect(a, b)) {
+            PersonReview.Note.DIFFERENT -> ContextReview.Axis.WHO.takeIf { context.sameAction(a, b) }
+            PersonReview.Note.SAME -> ContextReview.Axis.WHEN.takeIf {
+                actionTime.split(a.content, b.content) != null
+            }
+            else -> null
+        }
+    }
+
     /** Проверяем основание уже заявленного спора. Смена даты может
      * сделать обе фразы верными, но не доказывает, что так и случилось.
      * Поэтому единственный выход здесь — вопрос на стенде. */
