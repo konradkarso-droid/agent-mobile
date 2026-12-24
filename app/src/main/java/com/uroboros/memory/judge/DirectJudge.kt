@@ -73,7 +73,13 @@ object DirectJudge {
     const val SIEVE_THRESHOLD = 0.30
 
     /** Пару дальше, печатному судье: «спорят» хоть в одном порядке не ниже порога. */
-    fun keep(pForward: Double, pBackward: Double): Boolean = max(pForward, pBackward) >= SIEVE_THRESHOLD
+    fun keep(pForward: Double, pBackward: Double): Boolean =
+        !valid(pForward, pBackward) || max(pForward, pBackward) >= SIEVE_THRESHOLD
+
+    /** Отсеивать можно лишь по двум измеренным долям. Сравнение NaN
+     * с порогом ложно даже тогда, когда второе чтение показало спор. */
+    internal fun valid(forward: Double, backward: Double): Boolean =
+        forward.isFinite() && backward.isFinite() && forward in 0.0..1.0 && backward in 0.0..1.0
 
     /**
      * Эталон: пары, ответ на которые известен. Взяты из учебного набора
@@ -93,6 +99,8 @@ object DirectJudge {
      * словами для экрана, и сито в этом прогоне выключено.
      */
     fun etalonRefusal(disputeF: Double, disputeB: Double, unrelatedF: Double, unrelatedB: Double): String? {
+        if (!valid(disputeF, disputeB) || !valid(unrelatedF, unrelatedB))
+            return "неверное числовое показание на эталоне"
         val seen = "спор ${share(disputeF)}/${share(disputeB)}, несвязанные ${share(unrelatedF)}/${share(unrelatedB)}"
         return when {
             minOf(disputeF, disputeB) < ETALON_DISPUTE_MIN -> "эталон не узнан ($seen) — направление не от этой модели?"
@@ -124,7 +132,7 @@ class DirectJudgeDirections private constructor(
     private val bias: FloatArray,
 ) {
 
-    /** Доля ответа «спорят» для состояния [x]; null — состояние не той ширины. */
+    /** Доля ответа «спорят» для состояния [x]; null — неверная ширина или сбой вычисления. */
     fun pDispute(x: FloatArray): Double? {
         if (x.size != width) return null
         val logits = DoubleArray(weights.size) { k ->
@@ -133,9 +141,12 @@ class DirectJudgeDirections private constructor(
             for (j in 0 until width) s += w[j] * ((x[j] - mu[j]) / sd[j]).toDouble()
             s
         }
+        // Даже при конечных входах вычитание или деление в Float может
+        // переполниться. Обычные показания считаем в масштабе обучения.
+        if (logits.any { !it.isFinite() }) return null
         val top = logits.max()
         val e = logits.map { exp(it - top) }
-        return e[0] / e.sum()
+        return (e[0] / e.sum()).takeIf { it.isFinite() && it in 0.0..1.0 }
     }
 
     /** Итог разбора файла: направление или причина, почему его нет. */
@@ -167,14 +178,16 @@ class DirectJudgeDirections private constructor(
                 val parts = rows[key]?.split(' ')?.filter { it.isNotEmpty() } ?: return null
                 if (parts.size != n) return null
                 val out = FloatArray(n)
-                for (i in 0 until n) out[i] = parts[i].toFloatOrNull() ?: return null
+                for (i in 0 until n) {
+                    out[i] = parts[i].toFloatOrNull()?.takeIf { it.isFinite() } ?: return null
+                }
                 return out
             }
-            val mu = numbers("mu", width) ?: return Parsed.Bad("строка mu не той длины")
-            val sd = numbers("sd", width) ?: return Parsed.Bad("строка sd не той длины")
+            val mu = numbers("mu", width) ?: return Parsed.Bad("строка mu неверной длины или содержит ошибочное число")
+            val sd = numbers("sd", width) ?: return Parsed.Bad("строка sd неверной длины или содержит ошибочное число")
             if (sd.any { it <= 0f }) return Parsed.Bad("в sd не положительное число")
-            val weights = WEIGHT_KEYS.map { numbers(it, width) ?: return Parsed.Bad("строка $it не той длины") }
-            val bias = numbers("b", WEIGHT_KEYS.size) ?: return Parsed.Bad("строка b не той длины")
+            val weights = WEIGHT_KEYS.map { numbers(it, width) ?: return Parsed.Bad("строка $it неверной длины или содержит ошибочное число") }
+            val bias = numbers("b", WEIGHT_KEYS.size) ?: return Parsed.Bad("строка b неверной длины или содержит ошибочное число")
             return Parsed.Ok(DirectJudgeDirections(version, layer, width, mu, sd, weights.toTypedArray(), bias))
         }
     }

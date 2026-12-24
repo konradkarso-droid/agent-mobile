@@ -61,17 +61,27 @@ class DirectSieve(
     private var readMs = 0L
 
     override suspend fun begin() {
+        // При ошибке файла его версия неизвестна. Не списываем
+        // прежние показания как принадлежащие другой версии.
+        if (directions == null) return
         store.forgetOtherSieves(fingerprint)
         store.forgetSievesOfDeletedStickers()
     }
 
-    override suspend fun dropped(firstId: Long, secondId: Long): Boolean =
-        store.get(firstId, secondId, fingerprint)?.kept == false
+    override suspend fun dropped(firstId: Long, secondId: Long): Boolean {
+        if (directions == null) return false
+        val old = store.get(firstId, secondId, fingerprint) ?: return false
+        return !old.kept && DirectJudge.valid(old.pForward, old.pBackward)
+    }
 
     override suspend fun decide(first: Sticker, second: Sticker): SieveDecision {
         off?.let { return SieveDecision.Off(it) }
         val d = directions ?: return SieveDecision.Off("направления нет")
-        store.get(first.id, second.id, fingerprint)?.let { return if (it.kept) SieveDecision.Keep else SieveDecision.Drop }
+        store.get(first.id, second.id, fingerprint)?.let {
+            if (!DirectJudge.valid(it.pForward, it.pBackward))
+                return switchOff("ошибка числа в сохранённом показании")
+            return if (it.kept) SieveDecision.Keep else SieveDecision.Drop
+        }
 
         if (etalon == null) {
             val (a, b) = DirectJudge.ETALON_DISPUTE
@@ -141,8 +151,10 @@ class DirectSieve(
     /** Доля «спорят» для пары в порядке «[first], потом [second]». */
     private suspend fun share(d: DirectJudgeDirections, first: String, second: String): Share =
         when (val r = read(DirectJudge.WALL, DirectJudge.head(first), DirectJudge.tail(second), d.layer)) {
-            is LayerRead.Read -> d.pDispute(r.mean)?.let { Share.Ok(it) }
-                ?: Share.Fail("состояние ширины ${r.mean.size}, а направление на ${d.width}")
+            is LayerRead.Read -> when {
+                r.mean.size != d.width -> Share.Fail("состояние ширины ${r.mean.size}, а направление на ${d.width}")
+                else -> d.pDispute(r.mean)?.let { Share.Ok(it) } ?: Share.Fail("ошибка числа при чтении слоя")
+            }
             is LayerRead.Stopped -> Share.Stop(r.end)
             is LayerRead.Failed -> Share.Fail("чтение не удалось: ${r.why}")
         }

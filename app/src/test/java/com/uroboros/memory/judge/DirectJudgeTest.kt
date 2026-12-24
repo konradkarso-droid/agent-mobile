@@ -74,6 +74,26 @@ class DirectJudgeTest {
         assertTrue(DirectJudge.keep(0.0, 0.9))
     }
 
+    @Test fun numericFailureIsNeverAConfidentDrop() {
+        for (x in listOf(Double.NaN, Double.NEGATIVE_INFINITY, Double.POSITIVE_INFINITY, -0.01, 1.01)) {
+            assertTrue(DirectJudge.keep(x, 0.0))
+            assertTrue(DirectJudge.keep(0.0, x))
+            assertNotNull(DirectJudge.etalonRefusal(x, 0.97, 0.01, 0.02))
+            assertNotNull(DirectJudge.etalonRefusal(0.97, 0.97, x, 0.02))
+        }
+        // Конечные числа, но вычитание в исходной точности переполняется.
+        val d = ok(file(mu = "-3.4e38 0"))
+        assertNull(d.pDispute(floatArrayOf(3.4e38f, 0f)))
+    }
+
+    @Test fun nonFiniteCalibrationRejectedBeforeFirstRead() {
+        for (x in listOf("NaN", "Infinity", "-Infinity", "1e90")) {
+            for (data in listOf(file(mu = "0 $x"), file(sd = "$x 1"),
+                    file(spor = "$x 1"), file(b = "0 $x 0")))
+                assertTrue(DirectJudgeDirections.parse(data) is DirectJudgeDirections.Parsed.Bad)
+        }
+    }
+
     @Test
     fun `подача ровно та, на которой учили`() {
         // Форма — часть механизма (см. шапку DirectJudge): тест держит её от
