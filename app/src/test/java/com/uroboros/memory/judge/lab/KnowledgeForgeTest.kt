@@ -162,6 +162,11 @@ class KnowledgeForgeTest {
         check(inquiry.next(control = control).learned)
         for ((i, scope) in listOf(key.copy(topic = "иная"), key.copy(author = "иной"),
             key.copy(conversation = "заново")).withIndex()) check(run(3L + i * 2, scope).first?.question == Check.WHO)
+        for (id in listOf(70L, 80L)) {
+            val study = run(id)
+            check(study.first?.question == Check.WHO)
+            check(checkNotNull(study.inquiry).confirm(id, Check.WHEN).learned)
+        }
         val second = run(9)
         check(second.first?.question == Check.WHEN && second.first.hinted)
         check(!checkNotNull(second.inquiry).next(facts, control).learned)
@@ -169,6 +174,110 @@ class KnowledgeForgeTest {
         check(!checkNotNull(run(13).inquiry).next(facts.map { it.copy(source = it.source + 30, same = false) },
             control.map { it.copy(source = it.source + 30, same = false) }).learned)
         check(run(15).first?.question == Check.WHO)
-        check(s.texts == 16)
+        check(s.texts == 20)
+    }
+
+    private val axes = listOf(Check.WHO, Check.WHEN, Check.WHAT)
+
+    private fun ForgeReview.Inquiry.confirm(id: Long, cause: Check): ForgeReview.Report {
+        fun facts(offset: Int) = axes.mapIndexed { i, axis -> Proof(axis, axis != cause, id + offset + i) }
+        return next(facts(2), facts(5))
+    }
+
+    @Test fun comparisonLosesPriorityOnHarmAndCannotLearnFromReusedProof() {
+        val review = ForgeReview(court.shadow)
+        fun trial(id: Long, expect: Check, cause: Check, source: Long = id, scope: StreamKey = key) {
+            val round = review.Inquiry(scope, setOf(id, id + 1), axes)
+            val first = round.next()
+            check(first.question == expect && first.hinted == (expect != Check.WHO))
+            val report = round.confirm(source, cause)
+            check(report.learned == (source == id))
+            check(round.next() == report)
+        }
+        trial(10, Check.WHO, Check.WHEN)
+        trial(20, Check.WHO, Check.WHEN)
+        trial(30, Check.WHO, Check.WHEN, source = 20)
+        trial(40, Check.WHO, Check.WHEN)
+        trial(50, Check.WHO, Check.WHEN)
+        trial(60, Check.WHO, Check.WHEN, scope = key.copy(author = "другой"))
+        trial(70, Check.WHO, Check.WHEN, scope = key.copy(author = "другой"))
+        trial(80, Check.WHEN, Check.WHO)
+        trial(90, Check.WHO, Check.WHEN)
+        trial(100, Check.WHO, Check.WHEN)
+        trial(110, Check.WHO, Check.WHEN)
+        trial(120, Check.WHEN, Check.WHEN)
+    }
+
+    /** Проверяем первый вопрос, не угадывание вердикта. В каждом случае
+     * причина открывается после выбора. Источники у всех случаев разные. */
+    private fun hits(sequence: String, delayed: Boolean, control: Boolean = true): Int {
+        val review = ForgeReview(court.shadow)
+        var pending: (() -> Unit)? = null
+        var hits = 0
+        sequence.forEachIndexed { index, digit ->
+            val id = 10L * (index + 1)
+            val round = review.Inquiry(key, setOf(id, id + 1), axes)
+            val first = round.next().question
+            val cause = axes[digit.digitToInt()]
+            if (first == cause) hits++
+            pending?.invoke()
+            if (control) {
+                val feedback = { check(round.confirm(id, cause).learned) }
+                if (delayed) pending = feedback else feedback()
+            } else {
+                val facts = axes.mapIndexed { i, axis -> Proof(axis, axis != cause, id + 2 + i) }
+                check(round.next(facts).result.stop == Stop.NO_CONTROL)
+            }
+        }
+        pending?.invoke()
+        return hits
+    }
+
+    @Test fun changingAndDelayedEvidenceCanHelpOrHurt() {
+        val cases = mapOf(
+            "1".repeat(24) to (21 to 19), "01".repeat(12) to (12 to 21),
+            "000011112222".repeat(2) to (13 to 9), "111022222020111202010002" to (7 to 8),
+        )
+        for ((sequence, expected) in cases) {
+            check(hits(sequence, false) == expected.first)
+            check(hits(sequence, true) == expected.second)
+            check(hits(sequence, false, control = false) == sequence.count { it == '0' })
+        }
+    }
+
+    @Test fun evidenceSeenBeforeTheFirstQuestionDoesNotCountAsAWin() {
+        val review = ForgeReview(court.shadow)
+        for (id in listOf(10L, 20L, 30L)) {
+            val round = review.Inquiry(key, setOf(id, id + 1), axes)
+            check(round.confirm(id, Check.WHEN).learned)
+        }
+        check(review.Inquiry(key, setOf(40, 41), axes).next().question == Check.WHO)
+    }
+
+    private data class Score(var total: Int = 0, var better: Int = 0, var worse: Int = 0) {
+        fun add(result: Int, ordinary: Int) {
+            total += result
+            if (result > ordinary) better++
+            if (result < ordinary) worse++
+        }
+    }
+
+    @Test fun allSixStepCyclesComparedToOrdinaryOrder() {
+        for (delayed in listOf(false, true)) {
+            val last = Score()
+            val guarded = Score()
+            for (i in 0 until 729) {
+                val sequence = i.toString(3).padStart(6, '0').repeat(4)
+                val ordinary = sequence.count { it == '0' }
+                val lag = if (delayed) 2 else 1
+                val previous = sequence.indices.count { k ->
+                    sequence[k] == (sequence.getOrNull(k - lag) ?: '0')
+                }
+                last.add(previous, ordinary)
+                guarded.add(hits(sequence, delayed), ordinary)
+            }
+            check(last == if (delayed) Score(5832, 272, 360) else Score(5832, 286, 348)) { last }
+            check(guarded == if (delayed) Score(6926, 260, 26) else Score(6614, 222, 100)) { guarded }
+        }
     }
 }
