@@ -137,6 +137,8 @@ object ChatFeed {
         val at: Long = 0,
         /** Ключ того, кто написал (ChatLine.sender); пусто — не из базы. */
         val sender: String = "",
+        /** Обращение человека к агенту. Простого допуска строки в окно недостаточно. */
+        val addressed: Boolean = false,
     )
 
     /** Цена строки в окне: буквы текста и подписи и два знака на «: » или перенос. Мера — в шапке, «ГДЕ ВСТАЁТ НАЧАЛО». */
@@ -216,6 +218,7 @@ object ChatFeed {
         tail: String?,
         prochnost: String?,
         recall: String? = null,
+        earlierConditions: String? = null,
     ): List<Pair<String, String>> {
         val lines = window.lines
         require(lines.isNotEmpty() && !lines.last().isAgent) { "последней должна быть реплика собеседника" }
@@ -228,6 +231,9 @@ object ChatFeed {
                 blocks += ConversationJournal.toAgent(place)
                 if (!head.isNullOrBlank()) blocks += ConversationJournal.toAgent(head)
             }
+            // Прежние слова — в изменяемой части текущего сообщения собеседника.
+            // Они не получают системную подпись и не меняют начало снимка.
+            if (last && !earlierConditions.isNullOrBlank()) blocks += earlierConditions
             // Строка прочности — последней перед текущей репликой: её «ниже» указывает на неё.
             val notes = if (last) listOfNotNull(tail?.takeIf { it.isNotBlank() }, prochnost?.takeIf { it.isNotBlank() }) else emptyList()
             if (notes.isNotEmpty()) {
