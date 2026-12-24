@@ -3,6 +3,9 @@ package com.uroboros.memory.judge
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
+import com.uroboros.memory.nav.Meaning
+import com.uroboros.memory.nav.SemanticFeatures
+import com.uroboros.memory.nav.TestVerbs
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import java.util.concurrent.Executors
@@ -15,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,7 +95,131 @@ class JudgeRunTest {
             assertEquals(pair, expected == null, run.hasPending("case"))
             assertEquals(pair, if (expected == null) 0 else 1, saved.size)
             assertEquals(pair, expected, saved.singleOrNull()?.verdict)
+            if (expected != null) assertEquals(pair, saved.single().let { it.forward + it.backward })
             assertEquals(pair, if (pair == "11") 1 else 0, report.disputes)
+        }
+    }
+
+    /** Наибольшая очередь для десяти записей одной темы. Все старые
+     * вердикты неопределённые. В ответ на новый факт модель получает
+     * только новые двойки, контекст третьей записи в запрос не попадает. */
+    @Test fun measureUnclearPairsWhenNewInformationArrives() = runBlocking {
+        val history = records(List(12) { "tg:user:1" }).mapIndexed { i, row ->
+            row.copy(content = when (i) {
+                10 -> "Лимонад остыл."
+                11 -> "Корабль стоит у второго причала."
+                else -> "Корабль стоит у причала номер ${i + 1}."
+            })
+        }
+        val calls = mutableListOf<String>()
+        val llm = object : MemoryJudge.Llm {
+            override suspend fun answer(system: String, request: String): String {
+                calls += request
+                if (history.last().content !in request) return "4"
+                return if (history[0].content in request) "1" else "2"
+            }
+        }
+        val rows = history.take(10).toMutableList()
+        val run = judge(rows, { true }, llm)
+        assertEquals(45, run.run("case", 60_000).judged)
+        assertEquals(90, calls.size)
+        val old = saved.toList()
+        assertEquals(45, old.size)
+        assertTrue(old.all { it.forward == "4" && it.backward == "4" && it.verdict == "NO_DISPUTE" })
+        calls.clear()
+        assertFalse(run.hasPending("case"))
+        assertEquals(RunOutcome.NOTHING_TO_JUDGE, run.run("case", 60_000).outcome)
+        rows += history[10]
+        assertEquals(RunOutcome.NOTHING_TO_JUDGE, run.run("case", 60_000).outcome)
+        assertTrue(calls.isEmpty())
+        rows += history.last()
+        val report = run.run("case", 60_000)
+        assertEquals(10, report.judged)
+        assertEquals(1, report.disputes)
+        assertEquals(0, report.remaining)
+        val expected = history.take(10).flatMap {
+            listOf(MemoryJudge.request(it.content, history.last().content),
+                MemoryJudge.request(history.last().content, it.content))
+        }
+        assertEquals(expected.sorted(), calls.sorted())
+        assertEquals(old, saved.take(old.size))
+        assertEquals(55, saved.size)
+        assertEquals(RunOutcome.NOTHING_TO_JUDGE, run.run("case", 60_000).outcome)
+        assertEquals(20, calls.size)
+        println("M04 old=${old.size} new=${report.judged} calls=${calls.size} pending=${report.remaining}")
+    }
+
+    /** Реальная очередь по общему слову даёт шанс и уточнению, и соседней
+     * теме. Четвёрку можно узнать по цифрам сохранённого решения. */
+    @Test fun topicMatchDoesNotDetermineWhichInformationWasMissing() = runBlocking {
+        for (next in listOf("С мая я работаю только по первой субботе месяца.", "По субботам я хожу в бассейн.")) {
+            saved.clear()
+            val old = records(List(2) { "tg:user:1" }).toMutableList()
+            old[1] = old[1].copy(content = "Я не работаю по субботам.")
+            var calls = 0
+            val llm = object : MemoryJudge.Llm {
+                override suspend fun answer(system: String, request: String): String {
+                    calls++
+                    return when (calls) {
+                        1 -> "1"
+                        2 -> "4"
+                        else -> {
+                            assertTrue(next in request)
+                            "2"
+                        }
+                    }
+                }
+            }
+            val run = judge(old, { true }, llm)
+            assertEquals(1, run.run("case", 60_000).judged)
+            val original = saved.single()
+            assertEquals("14", original.forward + original.backward)
+            assertEquals("NO_DISPUTE", original.verdict)
+            old += old.first().copy(id = 3, createdAt = 300, content = next)
+            assertEquals(next, 2, run.run("case", 60_000).judged)
+            assertEquals(6, calls)
+            assertEquals(original, saved.first())
+            assertEquals(setOf(1L to 3L, 2L to 3L), saved.drop(1).map { it.firstId to it.secondId }.toSet())
+        }
+    }
+
+    /** Совместимые свойства тоже могут быть разными. Даже узкое правило
+     * предлагает кандидата, но не устанавливает противоречие. */
+    @Test fun differentAdjectivesMayDescribeTheSameCat() {
+        assertNull(JudgeSieve.ring("Кот белый.", "Кот пушистый."))
+        assertTrue("twoWords" in alternatives("Кот белый.", "Кот пушистый."))
+    }
+
+    /** Прибавка к обычному отбору. Словарь и векторы загружаются в тесте,
+     * на рабочее решение фильтра и на число запросов не влияют. */
+    private val features by lazy { SemanticFeatures(TestVerbs.vectors, TestVerbs.lemmas) }
+    private val tokens = Regex("""[\p{L}]+""")
+
+    private fun nouns(text: String): List<SemanticFeatures.Word> {
+        val forms = tokens.findAll(text.lowercase()).map { it.value }
+            .filter { it.length >= 3 && it !in com.uroboros.memory.STOP_WORDS }
+        return features.words(forms.asIterable()).filter { it.noun }
+    }
+
+    private fun adjectives(text: String) = tokens.findAll(text.lowercase())
+        .flatMap { TestVerbs.lemmas.analyze(it.value).asSequence() }
+        .filter { it.partOfSpeech in setOf("ADJF", "ADJS") && "Apro" !in it.tags }
+        .map { it.lemma }.toSet()
+
+    private fun alternatives(a: String, b: String): Set<String> {
+        val left = nouns(a)
+        val right = nouns(b)
+        val adjectiveA = adjectives(a)
+        val adjectiveB = adjectives(b)
+        val shared = left.any { x -> right.any { y -> x.lemma == y.lemma } }
+        return buildSet {
+            if (left.any { x -> x.surface.length == 3 && right.any { it.surface == x.surface } }) add("shortNoun")
+            if (shared) add("noun")
+            if (shared && (adjectiveA - adjectiveB).isNotEmpty() && (adjectiveB - adjectiveA).isNotEmpty()) {
+                add("attribute")
+                if (tokens.findAll(a).count() == 2 && tokens.findAll(b).count() == 2) add("twoWords")
+            }
+            if (left.any { x -> right.any { y -> features.score(x, y) >= Meaning.NOUN_CLOSE } }) add("vector")
         }
     }
 
@@ -109,6 +238,8 @@ class JudgeRunTest {
         var total = 0
         var disputes = 0
         var missed = 0
+        val addedDisputes = sortedMapOf<String, Int>()
+        val addedOthers = sortedMapOf<String, Int>()
         for ((file, groups) in listOf(
             "pary_sud.json" to listOf("1", "2", "3"),
             "pary_repliki.json" to listOf("spor", "razv", "sogl", "nesv"),
@@ -120,6 +251,7 @@ class JudgeRunTest {
                 var lexical = 0
                 var excluded = 0
                 var extra = 0
+                val added = sortedMapOf<String, Int>()
                 for (i in 0 until group.length()) {
                     saved.clear()
                     val pair = group.getJSONArray(i)
@@ -136,6 +268,9 @@ class JudgeRunTest {
                     if (report.outsideSieve == 1) {
                         val shared = shortWords(rows[0].content).intersect(shortWords(rows[1].content))
                         if (shared.isNotEmpty()) extra++
+                        for (name in alternatives(rows[0].content, rows[1].content)) {
+                            added[name] = (added[name] ?: 0) + 1
+                        }
                     }
                     lexical += report.outsideSieve
                     excluded += notStatement
@@ -143,15 +278,21 @@ class JudgeRunTest {
                     arrived += report.judged
                 }
                 total += group.length()
-                if (key == "1" || key == "spor") {
+                val dispute = key == "1" || key == "spor"
+                val sums = if (dispute) addedDisputes else addedOthers
+                for ((name, count) in added) sums[name] = (sums[name] ?: 0) + count
+                if (dispute) {
                     disputes += group.length()
                     missed += group.length() - arrived
                 }
-                println("M04 $file $key reached=$arrived lexical=$lexical excluded=$excluded extra=$extra total=${group.length()}")
+                println("M04 $file $key reached=$arrived lexical=$lexical excluded=$excluded extra=$extra added=$added total=${group.length()}")
             }
         }
         assertEquals(233, total)
         assertEquals(75, disputes)
+        assertEquals(14, missed)
+        assertEquals(mapOf("shortNoun" to 2, "noun" to 3, "attribute" to 2, "twoWords" to 2, "vector" to 6), addedDisputes)
+        assertEquals(mapOf("shortNoun" to 2, "noun" to 5, "attribute" to 2, "vector" to 14), addedOthers)
         println("M04 disputes=$disputes missedBeforeModel=$missed")
     }
 
