@@ -30,6 +30,7 @@ import com.uroboros.gate.ChatAddress
 import com.uroboros.gate.ChatReply
 import com.uroboros.gate.ChatRevive
 import com.uroboros.gate.ChatThread
+import com.uroboros.gate.TaskConversation
 import com.uroboros.gate.ChatTurnMeter
 import com.uroboros.gate.GateBotApi
 import com.uroboros.gate.GateTelegram
@@ -955,13 +956,14 @@ object ChatLink {
         }
         job.taskTarget?.let { target ->
             if (GateLink.activeBotId() != target.botId || !deferredSearchAllowed(app, target)) return "поручение остановлено: разрешение изменилось"
-            val history = upTo.dropLast(1).filter { it.isAgent || it.ring in readRings }.takeLast(5).joinToString("\n") { it.name + ": " + it.text }
             val docTask = ChatDocuments.requested(job.taskText.orEmpty(), job.documentKey?.endsWith(":empty") == false)
             if (!docTask) ensureModel(app, objects)
             val promises = if (docTask) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, job.sender.id,
                 objects.llmEngine, runCatching { SelfClaimReader.checker(app) }.getOrNull())
-            val status = objects.tasks.submit(job.taskText ?: upTo.last().text,
-                listOfNotNull(history, promises?.let { ChatPromises.chatText(it, ::day) }).joinToString("\n"), target, job.lineId, job.documentKey)
+            val history = TaskConversation.telegram(upTo.map(::feedLine),
+                conditionAuthor(job, ChatPrefs.owner(app)?.key), installedAt(app),
+                promises?.let { ChatPromises.chatText(it, ::day) })
+            val status = objects.tasks.submit(job.taskText ?: upTo.last().text, history, target, job.lineId, job.documentKey)
             val sent = sendTaskReply(app, target, status) { deferredSearchAllowed(app, target) }
             return sent.failure ?: "Поручение: $status"
         }
@@ -1042,6 +1044,10 @@ object ChatLink {
     /** Имена колец, строки которых модель читает (AddressSorter.modelReads), — для запросов к ленте чата. */
     private val readRings: List<String> = AddressSorter.Ring.entries.filter(AddressSorter::modelReads).map { it.name }
 
+    private fun conditionAuthor(job: Job, owner: PersonKey?): String? = job.sender.id.takeIf {
+        job.place == Place.DIRECT && owner == job.sender && !job.senderIsBot
+    }
+
     private fun feedLine(l: ChatLine) = ChatFeed.Line(
         isAgent = l.isAgent,
         signature = l.signature,
@@ -1092,9 +1098,8 @@ object ChatLink {
             .asReversed().map(::feedLine)
         val agentNames = ChatPrefs.names(app)
         val head = ChatThread.head(before, window.lines.first().at, dictionary, agentNames, installedAt)
-        val conditionAuthor = job.sender.id.takeIf {
-            job.place == Place.DIRECT && owner?.key == job.sender && !job.senderIsBot &&
-                window.lines.last().sender == it && window.lines.last().addressed
+        val conditionAuthor = conditionAuthor(job, owner?.key)?.takeIf {
+            window.lines.last().sender == it && window.lines.last().addressed
         }
         val conditions = ChatThread.conditions(before, window.lines.first().at, conditionAuthor, installedAt)
         val previous = if (window.startsConversation) ChatThread.previous(before, dictionary, agentNames, installedAt) else null

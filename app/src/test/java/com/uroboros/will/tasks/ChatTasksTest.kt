@@ -1,6 +1,7 @@
 package com.uroboros.will.tasks
 
 import com.uroboros.documents.ChatDocuments
+import com.uroboros.gate.TaskConversation
 import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.safety.SafetyZone
 import com.uroboros.search.DeferredSearchTelegram
@@ -425,5 +426,84 @@ class ChatTasksTest {
             "Мне бы сравнить два варианта в интернете", "Сравни HTTP и HTTPS")) {
             assertNull(line, ChatTaskPlan.conversationGoal(line))
         }
+    }
+
+    private fun screenTurn(text: String, answer: String = "Ответ", at: Long = 1L) =
+        com.uroboros.llm.ConversationJournal.Turn(text, answer, text, at = at)
+
+    private fun telegramLine(text: String, who: String = "a", sent: Long = 1L, agent: Boolean = false) =
+        com.uroboros.gate.ChatFeed.Line(agent, who, text, true, at = sent, sender = who, addressed = !agent)
+
+    @Test fun `обе ленты сохраняют условие за границей недавней истории`() {
+        val early = "Пишем без сети."
+        val turns = listOf(screenTurn(early)) + List(6) { screenTurn("Ход $it") }
+        val lines = listOf(telegramLine(early)) + List(6) { telegramLine("Ход $it") } + telegramLine(request)
+        for (text in listOf(TaskConversation.screen(turns, 2, emptyList()),
+            TaskConversation.telegram(lines, "a", null, null))) {
+            assertTrue(text.contains(early))
+            assertTrue(text.contains("Ход 5"))
+            assertFalse(text.contains(request))
+            assertTrue(text.length <= 2200)
+        }
+        assertFalse(TaskConversation.telegram(lines, "b", null, null).contains(early))
+        assertFalse(TaskConversation.telegram(lines, null, null, null).contains(early))
+        assertFalse(TaskConversation.screen(emptyList(), 2, emptyList()).contains(early))
+    }
+
+    @Test fun `лимит не отсекает отрицание и не портит пару UTF16`() {
+        val early = "Не отправляй исходник."
+        val answer = "😀".repeat(1099)
+        val context = TaskConversation.screen(listOf(screenTurn(early, answer)), 2, emptyList())
+        assertTrue(context.contains(early))
+        assertTrue(context.length <= 2200)
+        assertFalse(context.contains("😀"))
+        assertTrue(context.contains("уточни"))
+        val tooLong = TaskConversation.screen(listOf(screenTurn("не " + "слово ".repeat(600) + "отправляй")), 2, emptyList())
+        assertFalse(tooLong.contains("отправляй"))
+        assertTrue(tooLong.contains("не видна"))
+    }
+
+    @Test fun `прошлый разговор и слова агента не становятся условиями человека`() {
+        val old = "Решили без сети."
+        val late = 4L * 3600000
+        assertFalse(TaskConversation.screen(listOf(screenTurn(old)), late, emptyList()).contains(old))
+        val lines = listOf(telegramLine(old), telegramLine(request, sent = late))
+        assertFalse(TaskConversation.telegram(lines, "a", null, null).contains(old))
+        assertFalse(TaskConversation.telegram(lines, "a", 100, null).contains(old))
+        val history = listOf(telegramLine(old, agent = true), telegramLine(old, "b")) +
+            List(6) { telegramLine("Тема $it") } + telegramLine(request)
+        assertFalse(TaskConversation.telegram(history, "a", null, null).contains(old))
+    }
+
+    @Test fun `при исправлении плана и проверке черновика условие остаётся в материале`() = runBlocking {
+        val condition = "Без внешнего сервера."
+        val history = TaskConversation.screen(listOf(screenTurn(condition)) + List(6) { screenTurn("Выбор $it") }, 3, emptyList())
+        val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val worker = tasks(this, judge = { inputs += it; "1" }) {
+            inputs += it
+            when (inputs.size) {
+                1 -> "не план"
+                2 -> plan
+                else -> "Результат"
+            }
+        }
+        worker.submit(request, history)
+        until { state() == "done" || state() == "paused" }
+        assertEquals("done", state())
+        assertEquals(4, inputs.size)
+        assertTrue(inputs.all { it.contains(condition) })
+    }
+
+    @Test fun `уточнение не заменяет условия чужим результатом и не накапливает повторы`() {
+        val agent = tasks(CoroutineScope(Dispatchers.Unconfined)) { error("модель не нужна") }
+        val base = "Только локальный режим."
+        val row = JSONObject().put("context", base)
+        agent.amendContext(row, JSONArray().put("первый"))
+        assertTrue(row.getString("context").contains("первый"))
+        agent.amendContext(row, JSONArray().put("второй"))
+        assertFalse(row.getString("context").contains("первый"))
+        assertTrue(row.getString("context").startsWith(base))
+        agent.amendContext(row, JSONArray().put("текст".repeat(600)))
+        assertEquals(base, row.getString("context"))
     }
 }

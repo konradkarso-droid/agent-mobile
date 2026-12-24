@@ -2,6 +2,7 @@ package com.uroboros.will.tasks
 
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.documents.DocumentText
+import com.uroboros.gate.TaskConversation
 import com.uroboros.search.*
 import com.uroboros.will.*
 import com.uroboros.will.forge.ForgeIntake
@@ -136,6 +137,16 @@ internal class ChatTasks(
 
     private val forgePause = "Кузница не запущена. Укажите один заказ и подтвердите сборку в чате приложения."
 
+    /** При уточнении прошлый результат дополняет исходный контекст, если
+     * влезает целиком. Старые дополнения не накапливаются при повторе. */
+    internal fun amendContext(row: JSONObject, results: JSONArray) {
+        val context = row.optString("context")
+        val base = context.take(row.optInt("originalContextSize", context.length).coerceIn(0, context.length))
+        val prior = results.toString()
+        row.put("originalContextSize", base.length)
+        row.put("context", if (base.length + prior.length + 1 <= TaskConversation.LIMIT) base + "\n" + prior else base)
+    }
+
     @Synchronized fun submit(
         text: String, context: String, target: DeferredSearchTelegram? = null, lineId: Long? = null, sourceKey: String? = null,
         appDocument: ChatDocuments.Attachment? = null, newAppAttachment: Boolean = false,
@@ -161,7 +172,7 @@ internal class ChatTasks(
                 "resume", "amend" -> {
                     if (action == "amend") {
                         val previous = old.getJSONArray("results")
-                        if (previous.length() > 0) old.put("context", previous.toString().take(2200))
+                        if (previous.length() > 0) amendContext(old, previous)
                         if (old.getString("request").length + text.length > 2400) return "Уточнение слишком длинное для одного плана."
                         old.put("request", old.getString("request") + "\nУточнение: " + text)
                         if (old.optBoolean("ask")) old.put("clarification", text)
@@ -182,7 +193,7 @@ internal class ChatTasks(
                 return "Уже выполняю поручение. " + status(old)
             }
         }
-        val row = JSONObject().put("request", text).put("context", context.takeLast(2200))
+        val row = JSONObject().put("request", text).put("context", context.takeIf { it.length <= TaskConversation.LIMIT } ?: "История не поместилась целиком.")
             .put("events", old?.optJSONArray("events") ?: JSONArray())
             .put("id", UUID.randomUUID().toString()).put("state", "work").put("results", JSONArray())
             .put("intakeMissing", intakeMissing())
@@ -369,7 +380,7 @@ internal class ChatTasks(
                 if (plan == null && raw != null) {
                     if (!cooled()) return
                     val raw2 = infer(ChatTaskPlan.repairInstruction(raw, queries.size),
-                        JSONObject().put("поручение", request).toString())
+                        JSONObject().put("поручение", request).put("контекст", row.getString("context")).toString())
                     plan = raw2?.let { ChatTaskPlan.validate(it, queries.size) }
                     raw = raw2
                 }

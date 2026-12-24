@@ -189,6 +189,7 @@ import com.uroboros.will.TermuxKotlinCompiler
 import com.uroboros.will.tasks.KotlinCodingTask
 import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.tasks.ChatTaskPlan
+import com.uroboros.gate.TaskConversation
 import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeChoice
 import com.uroboros.will.forge.StagePlan
@@ -6611,14 +6612,18 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (outputFile || (document == null && processObjects.tasks.accepts(userText))) {
-                val context = journal.history().takeLast(4).joinToString("\n") { it.question + "\n" + it.agentContent }
+                val history = journal.history()
+                val askedAt = System.currentTimeMillis()
                 lifecycleScope.launch {
                     val desk = try { withContext(Dispatchers.IO) { deskView.forAgent() } }
                     catch (e: kotlinx.coroutines.CancellationException) { throw e }
                     catch (_: Exception) { listOf("Доска обещаний и пробелов сейчас недоступна.") }
                     val initiative = InitiativeHolder.meter(InitiativeHolder.read(journal.history()))
                     val previousId = processObjects.tasks.appStatus.value?.id
-                    val reply = processObjects.tasks.submit(userText, (desk + initiative + context).joinToString("\n"),
+                    val context = withContext(Dispatchers.Default) {
+                        TaskConversation.screen(history, askedAt, desk + initiative)
+                    }
+                    val reply = processObjects.tasks.submit(userText, context,
                         appDocument = document, newAppAttachment = draft != null)
                     if (outputFile && previousId != processObjects.tasks.appStatus.value?.id) {
                         draft?.let { markDocumentSent(it) }
