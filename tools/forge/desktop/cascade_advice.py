@@ -1,4 +1,4 @@
-"""P05. Чтение опыта после двух открытых проб. В очередь правок совет не передаётся."""
+"""Прогноз F33 и отдельный совет P05 после двух открытых проб. Очередь правок сохраняется."""
 
 import ast
 import re
@@ -63,33 +63,54 @@ def shape(functions, sources, parent, child):
     return (library.LOCAL if local else library.DISCOUNT), roles
 
 
-def observe(directory, language, window, functions, sources, public, baseline, effects):
-    """Только открытые входы. Проба зависимости и проба суммы должны объяснить каждую строку."""
+def inspect_fork(language, window, functions, sources, public, baseline, effects):
+    """До испытания финальных правок. Контроль и книга уроков сюда не передаются."""
+    (first, child), (second, parent), (third, rival) = window
+    if (second != third or child["old"] != ("//" if language == "python" else "/")
+            or child["new"] != "*" or parent["new"] != "+" or rival["new"] != "*"):
+        return abstain("outside")
+    name = parent["function"]
+    info = shape(functions, sources, name, child["function"])
+    if not info:
+        return abstain("outside")
+    form, roles = info
+    normalized = []
+    for target, args, expected in public:
+        if target != name or len(args) != 3 or not all(map(int32, args)):
+            return abstain("outside")
+        normalized.append([name, [args[i] for i in roles], expected])
+    prediction = cascade_observer.forecast(name, normalized, True)
+    if prediction.state == "unknown":
+        return abstain("insufficient_examples")
+    measured = zip(normalized, baseline, effects[first, "*"], effects[second, "+"], strict=True)
+    for (_, (a, b, c), _), x, y, z in measured:
+        if not all(map(int32, (x, y, z))) or (x, y, z) != (a//b-c, a*b-c, a//b+c):
+            return abstain("mismatch")
+    return dict(name=name, form=form, roles=roles, rows=normalized, prediction=prediction)
+
+
+def anticipate(language, window, functions, sources, public, baseline, effects):
     try:
-        (first, child), (second, parent), (third, rival) = window
-        if (second != third or child["old"] != ("//" if language == "python" else "/")
-                or child["new"] != "*" or parent["new"] != "+" or rival["new"] != "*"):
+        info = inspect_fork(language, window, functions, sources, public, baseline, effects)
+        if "prediction" in info and info["prediction"].state == "both":
+            return dict(risk="open_tie", function=info["name"], roles=info["roles"],
+                        probe=cascade_observer.change_probe(info["name"], public, info["roles"]))
+    except (ValueError, RecursionError, SyntaxError, KeyError, TypeError, IndexError):
+        pass
+    return None
+
+
+def observe(directory, language, window, functions, sources, public, baseline, effects):
+    """Для совета P05 остаются прежние области двух учебных групп."""
+    try:
+        info = inspect_fork(language, window, functions, sources, public, baseline, effects)
+        if "prediction" not in info:
+            return info
+        form, normalized, prediction = info["form"], info["rows"], info["prediction"]
+        if any((form == library.DISCOUNT) != (row[1][2] < 0) for row in normalized):
             return abstain("outside")
-        name = parent["function"]
-        info = shape(functions, sources, name, child["function"])
-        if not info:
-            return abstain("outside")
-        form, roles = info
-        normalized = []
-        for target, args, expected in public:
-            if target != name or len(args) != 3 or not all(map(int32, args)):
-                return abstain("outside")
-            row = [args[i] for i in roles]
-            if (form == library.DISCOUNT and row[2] >= 0) or (form == library.LOCAL and row[2] < 0):
-                return abstain("outside")
-            normalized.append([name, row, expected])
-        prediction = cascade_observer.forecast(name, normalized, True)
-        if prediction.state == "unknown" or prediction.errors < 2:
+        if prediction.errors < 2:
             return abstain("insufficient_examples")
-        measured = zip(normalized, baseline, effects[first, "*"], effects[second, "+"], strict=True)
-        for (_, (a, b, c), _), x, y, z in measured:
-            if not all(map(int32, (x, y, z))) or (x, y, z) != (a//b-c, a*b-c, a//b+c):
-                return abstain("mismatch")
         rows = library.Library(directory, language, form=form).rows
         return dict(library.advise(rows, prediction.state, normalized), form=form, state=prediction.state)
     except (OSError, ValueError, RecursionError, SyntaxError, KeyError, TypeError, IndexError):

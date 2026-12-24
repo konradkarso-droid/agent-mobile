@@ -959,6 +959,11 @@ def archive(name, files, original, sources, public, report):
     if "before_answer" in report:
         note.append(f'До уточнения выполнено проб — {report["before_answer"]}. '
                     f'После подтверждения ответа — {report["evidence_trials"]}.')
+    if "cascade_forecast" in report:
+        risk = report["cascade_forecast"]
+        note.append(f'После пробы № {risk["at_trial"]} предсказана ничья двух правок.')
+        if risk["exposed_lesson"]:
+            note.append("Выбор по одному совпадению мог лишить следующий заказ проверенной подсказки.")
     for review in report.get("corrections", []):
         if review["reason"] == "ambiguous":
             if "selected" in review:
@@ -1090,7 +1095,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             raise ValueError("Для диалога нужны обработчики вопроса и подтверждения")
         plan = fingerprint([plan, "F33-dialogue-1"])
         if conversation is not None:
-            plan = fingerprint([plan, "F33-conversation-1", conversation.address.keys()])
+            plan = fingerprint([plan, "F33-conversation-2", conversation.address.keys()])
     if (evidence or dialogue) and (not self_correct or role == "teach" or high_cost or urgent):
         raise ValueError("Открытые источники доступны для обычной самопроверки Python и Kotlin")
     evidence = tuple(evidence)
@@ -1165,13 +1170,32 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
 
     observations = None
 
+    forecast = None
+
     def on_fork(window, effects):
-        nonlocal advice
-        advice = cascade_advice.observe(cascade_library, language, window, functions, original,
-                                        public, baseline, effects)
+        nonlocal advice, forecast
+        import cascade_advice
+        forecast = cascade_advice.anticipate(language, window, functions, original, public, baseline, effects)
+        if forecast is not None:
+            # Прогноз фиксируется до проб обеих итоговых копий. Ничья грозит
+            # ошибкой при выборе по первому успеху, но не доказывает её.
+            forecast.update(at_trial=report["trials"], outcome="unobserved", exposed_lesson=False)
+            if role == "consult" and len(failed) >= 2:
+                # Только чтение. prefer выбрал бы урок ещё до реальных проб.
+                pattern = boards.lesson_pattern(lessons.section, window[:2], functions)
+                forecast["exposed_lesson"] = lessons.decision(pattern) == "supported"
+        if cascade_library is not None:
+            advice = cascade_advice.observe(cascade_library, language, window, functions, original,
+                                            public, baseline, effects)
+
+    def record_forecast(result):
+        if forecast is not None:
+            result["cascade_forecast"] = {key: forecast[key] for key in ("risk", "at_trial", "outcome", "exposed_lesson")}
 
     def finish(result):
         status = result["status"]
+        if status in ("needs_example", "control_failed", "no_progress", "limit"):
+            record_forecast(result)
         # Совет сопровождает ответ стенда. Он не меняет архив, книгу уроков
         # или выбор победителя. При отмене не возвращаем наблюдения.
         if advice is not None and status in ("verified", "needs_example", "control_failed", "no_progress", "limit"):
@@ -1309,6 +1333,13 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
             compare(entries)
         if review["remaining"] == 2:
             question = review["question"]
+            # Только в адресованной беседе. Числовой протокол и вопросы без
+            # беседы остаются прежними. Измеренная ничья обязательна.
+            if (conversation is not None and forecast and forecast["outcome"] == "matched"
+                    and forecast["function"] == function and forecast["roles"] == review["roles"]):
+                probe = forecast["probe"]
+                if probe and not any(e["row"][:2] == [function, probe["inputs"]] for e in entries):
+                    question = review["question"] = probe
             # Если обе копии уже прошли этот вход, вопрос о нём бесполезен.
             if question and any(e["row"][:2] == [function, question["inputs"]] for e in entries):
                 question = None
@@ -1393,7 +1424,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                                         lessons=lessons if role == "consult" else None,
                                         corrections=corrections, public=public,
                                         cloud=None if role else observations, guard=guard,
-                                        on_fork=on_fork if cascade_library is not None and not used else None)
+                                        on_fork=on_fork if not used else None)
                 for move in swaps:
                     if "mirror" not in move[1]:
                         yield (move,), None
@@ -1430,6 +1461,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     rival, single = boards.alternative
                     rival_trial, rival_outcome = probe(rival)
                     guard()
+                    if forecast is not None and rival_outcome is not None:
+                        forecast["outcome"] = "diverged" if rival_outcome[0] else "matched"
                     if rival_outcome is not None and not rival_outcome[0]:
                         function = single[1]["function"]
                         review = corrections[-1]
@@ -1545,6 +1578,7 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
         report["pair_history_available"] = history.available
         report["cloud_priority"] = observations.decision
         report.update(status="verified", changes=changes, skipped=rejected.skipped, result=project.describe(name, files, current)[1])
+        record_forecast(report)
         data = archive(name, files, original, current, public, report)
         guard()
         fd = os.open(out, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

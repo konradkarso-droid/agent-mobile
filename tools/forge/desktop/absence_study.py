@@ -23,16 +23,11 @@ def question(public):
     name = public[0][0]
     if cascade_observer.forecast(name, public, True).state != "both":
         return None
-    for _, (a, b, c), anchor in public:
-        for x in (a + 1, a - 1):
-            args = [x, b, c]
-            if any(row[1] == args for row in public):
-                continue
-            # Та же арифметика, границы Int и запрет отрицательного делимого.
-            state = cascade_observer.forecast(name, [[name, args, anchor]], True).state
-            if state in ("single", "pair"):
-                return [name, args, anchor], state
-    return None
+    probe = cascade_observer.change_probe(name, public, (0, 1, 2))
+    if probe is None:
+        return None
+    stable = "single" if probe["predicted_single"] == probe["unchanged"] else "pair"
+    return [name, probe["inputs"], probe["unchanged"]], stable
 
 
 def narrow(probe, unchanged):

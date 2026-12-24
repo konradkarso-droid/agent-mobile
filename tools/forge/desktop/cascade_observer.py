@@ -1,6 +1,6 @@
-"""P05. Оценка последствий только для учебной развилки из transfer_audit.
+"""P05 и F33. Оценка последствий для развилки с целым частным.
 
-Прогноз использует открытые строки до запуска. Отчёт не возвращается доскам.
+Прогноз использует только открытые строки. Контроль не участвует в выборе вопроса.
 В библиотеке остаются группы исходов без исходников, входов и ответов.
 """
 
@@ -27,6 +27,50 @@ class Forecast:
         return self.state == "both" and self.errors >= 2 and not self.review
 
 
+def predictions(a, b, c):
+    """Только общая область Python и Kotlin. Нельзя скрывать переполнение a*b."""
+    if not all(map(int32, (a, b, c))) or a < 0 or b <= 0:
+        return None
+    base = a // b
+    original, single, pair = base - c, base * c, a * b + c
+    if not all(map(int32, (a * b, original, single, pair))):
+        return None
+    return original, single, pair
+
+
+def change_probe(name, public, roles):
+    """Сосед, где одна версия обязана сохранить открытый ответ.
+
+    У пары при неизменных b и c из разности уходит c. У одиночной
+    выносим общий множитель, но не делим на него (он может быть нулём).
+    Проверяем также обе полные формулы на новом входе.
+    """
+    if sorted(roles) != [0, 1, 2]:
+        return None
+    for target, args, anchor in public:
+        if target != name or len(args) != 3 or not int32(anchor):
+            continue
+        a, b, c = (args[i] for i in roles)
+        initial = predictions(a, b, c)
+        if not initial or initial[1:] != (anchor, anchor):
+            continue
+        for delta in (1, -1):
+            x = a + delta
+            values = predictions(x, b, c)
+            if values is None:
+                continue
+            single, pair = values[1:]
+            changes = ((x // b - a // b) * c, delta * b)
+            if changes != (single - anchor, pair - anchor) or (changes[0] == 0) == (changes[1] == 0):
+                continue
+            sample = list(args)
+            sample[roles[0]] = x
+            if not any(row[:2] == [name, sample] for row in public):
+                return dict(function=name, inputs=sample, predicted_single=single, predicted_pair=pair,
+                            reference=list(args), unchanged=anchor)
+    return None
+
+
 def forecast(name, public, review):
     """Только известная форма (a // b) - c и её аналог на Kotlin."""
     unknown = Forecast("unknown", 0, 0, (), review)
@@ -37,15 +81,10 @@ def forecast(name, public, review):
     for target, args, expected in public:
         if target != name or len(args) != 3 or not all(map(int32, (*args, expected))):
             return unknown
-        a, b, c = args
-        # Вне общей области двух языков округление или переполнение
-        # могут дать разные прогнозы. Это отсутствие данных.
-        if a < 0 or b <= 0:
+        values = predictions(*args)
+        if values is None:
             return unknown
-        base = a // b
-        original, single, pair = base - c, base * c, a * b + c
-        if not all(map(int32, (a * b, original, single, pair))):
-            return unknown
+        original, single, pair = values
         errors += original != expected
         masks.append(int(single == expected) | (int(pair == expected) << 1))
 
