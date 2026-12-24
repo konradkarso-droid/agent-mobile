@@ -125,6 +125,17 @@ interface JudgeVerdictDao {
     )
     suspend fun observedDisputes(fingerprint: String, dispute: String, path: String, limit: Int): List<JudgeVerdict>
 
+    /** Только последующие первичные сообщения, ограниченный срез.
+     * Лишняя строка позволяет отличить обрезанную историю от молчания. */
+    @Query(
+        "SELECT * FROM stickers WHERE createdAt > :after AND reviewPending = 0 AND rejectedAt IS NULL " +
+            "AND basedOnId IS NULL AND source = :source AND confidence = :confidence " +
+            "AND (place IS NULL OR place = :screen OR (place = :direct AND speaker = :owner)) " +
+            "AND length(content) BETWEEN 1 AND :maxChars ORDER BY id DESC LIMIT :limit"
+    )
+    suspend fun laterObservations(after: Long, source: String, confidence: String,
+                                  screen: String, direct: String, owner: String?, maxChars: Int, limit: Int): List<Sticker>
+
     @Query("SELECT * FROM stickers WHERE id IN (:ids) AND reviewPending = 0 " +
         "AND rejectedAt IS NULL AND length(content) <= :maxChars")
     suspend fun shadowTexts(ids: List<Long>, maxChars: Int): List<Sticker>

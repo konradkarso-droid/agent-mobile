@@ -10,7 +10,7 @@ import com.uroboros.memory.nav.Place
 import java.security.MessageDigest
 import java.util.Base64
 
-/** Прогноз оценки владельца после сохранения спора. У промаха неизвестна
+/** Прогноз риска после сохранения спора. У промаха неизвестна
  * причина. Поэтому нельзя превращать отметку человека в ответ «кто» или
  * «когда». Очередь, вопрос на экране и вердикт не зависят от прогноза. */
 internal object CourtLearning {
@@ -21,26 +21,55 @@ internal object CourtLearning {
     data class Forecast(
         val key: String, val group: String, val at: Long, val proposedBy: String?,
         val warned: Boolean, val firstReview: Long? = null,
+        val sample: String? = null,
     )
+
+    /** Автоматический контроль отвечает на другой вопрос. Ни один его
+     * исход не является отметкой владельца или подтверждением вердикта. */
+    data class Independent(
+        val available: Boolean, val checked: Int = 0, val varied: Int = 0,
+        val gains: Int = 0, val losses: Int = 0, val waiting: Int = 0,
+        val vetoed: Int = 0, val incomplete: Int = 0,
+    ) {
+        fun summary() = buildString {
+            append("Без оценок · ")
+            when {
+                !available -> append("нет данных для сверки.")
+                checked > 0 -> {
+                    append("проверено $checked, оба состояния встретились снова в $varied.")
+                    append("\nИз них замечено заранее $gains. Ложных тревог $losses.")
+                    append("\nСовпадений без опыта ${checked - varied}, с опытом ${checked - varied + gains - losses}.")
+                }
+                waiting + vetoed + incomplete == 0 -> append("нет подходящих прогнозов.")
+                else -> append("пока нет проверенных прогнозов.")
+            }
+            if (waiting > 0) append("\nНе хватает сообщений с номером или датой · $waiting.")
+            if (vetoed > 0) append("\nСверка не прошла · $vetoed.")
+            if (incomplete > 0) append("\nЗа пределами выборки · $incomplete.")
+        }
+    }
 
     data class Result(
         val forecasts: List<Forecast>, val evaluated: Int, val misses: Int,
         val gains: Int, val losses: Int, val shared: Int, val ignored: Int,
+        val independent: Independent,
     ) {
         fun summary() = buildString {
-            append("Обучение · прогнозов ${forecasts.size}, проверено $evaluated")
+            appendLine("Обучение · прогнозов ${forecasts.size}")
+            appendLine(independent.summary())
+            append("С оценкой владельца · $evaluated")
             if (evaluated > 0) {
                 val ordinary = evaluated - misses
                 append("\nСовпало с оценкой владельца · без опыта $ordinary, с опытом ${ordinary + gains - losses}.")
                 append("\nЗаранее замечено промахов $gains из $misses · ложных предупреждений $losses.")
             } else if (forecasts.isEmpty()) append(". Пока нет подходящих новых споров.")
-            else append(". Жду последующих оценок владельца.")
+            else append(". Отметка необязательна.")
             if (shared > 0) append("\nС общими записями пропущено $shared.")
             if (ignored > 0) append("\nБез прогноза до оценки или с неверным временем · $ignored.")
         }
     }
 
-    private fun digest(vararg parts: String): String {
+    internal fun digest(vararg parts: String): String {
         val bytes = parts.joinToString("") { "${it.length}:$it" }.toByteArray()
         return Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
     }
@@ -70,15 +99,18 @@ internal object CourtLearning {
     private fun key(row: JudgeVerdict) = digest(row.loadFingerprint, row.firstId.toString(),
         row.secondId.toString(), row.judgedAt.toString())
 
-    private val outcomes = listOf(HumanVerdict.CONFIRMED, HumanVerdict.MISS)
-    private data class Event(val at: Long, val number: Int, val outcome: HumanVerdict? = null)
+    private enum class Signal { ORDINARY, ATTENTION }
+    private val outcomes = Signal.entries.toList()
+    private data class Event(val at: Long, val number: Int, val outcome: Signal? = null)
 
-    /** Сначала воспроизводим только ранее сделанные прогнозы. Источник
-     * оценки — текущая строка суда. Снятая отметка убирает поддержку,
+    /** Сначала воспроизводим только ранее сделанные прогнозы. Отметка
+     * владельца имеет приоритет над косвенным наблюдением и не суммируется
+     * с ним. Снятая отметка убирает ручную поддержку,
      * изменённая занимает прежнее место. Сами прогнозы остаются прежними.
      * Пакет новых пар целиком открывается до получения их оценок. */
     fun observe(
         print: String, prior: List<Forecast>, rows: List<JudgeVerdict>, candidates: List<Candidate>, now: Long,
+        witness: CourtWitness? = null,
     ): Result {
         require(rows.size <= CourtShadow.SNAPSHOT_LIMIT && prior.size <= CourtShadow.SNAPSHOT_LIMIT)
         require(now > 0 && prior.all { it.at <= now && (it.firstReview ?: it.at) <= now })
@@ -86,7 +118,6 @@ internal object CourtLearning {
             it.verdict == MemoryJudge.Verdict.DISPUTE.name && it.forward == "1" && it.backward == "1" &&
             it.judgedAt in 1..now }.associateBy(::key)
         val forecasts = mutableListOf<Forecast>()
-        val used = mutableSetOf<Long>()
         val events = mutableListOf<Event>()
         var ignored = 0
         var shared = 0
@@ -94,31 +125,59 @@ internal object CourtLearning {
         var misses = 0
         var gains = 0
         var losses = 0
+        var independent = Independent(witness != null)
+        // Исходные реплики не могут служить последующей проверкой.
+        val roots = prior.mapNotNull { current[it.key] }.flatMap { listOf(it.firstId, it.secondId) }
+        val reserved = roots.toMutableSet()
+        require(reserved.size == roots.size)
         for (f in prior) {
             val row = current[f.key] ?: continue
-            require(used.add(row.firstId) && used.add(row.secondId))
             val n = forecasts.size
             events.add(Event(f.at, n))
-            val mark = outcomes.singleOrNull { it.name == row.humanVerdict }
+            val mark = when (row.humanVerdict) {
+                HumanVerdict.CONFIRMED.name -> Signal.ORDINARY
+                HumanVerdict.MISS.name -> Signal.ATTENTION
+                else -> null
+            }
+            // Резервируем входы и для случаев с оценкой. Иначе её появление
+            // передало бы уже использованный контроль другому прогнозу.
+            val trial = witness?.assess(row, f, now, reserved)
             val reviewed = row.reviewedAt
             if (mark != null && reviewed != null && reviewed > f.at && reviewed < now) {
                 val at = f.firstReview ?: reviewed
                 forecasts.add(f.copy(firstReview = at))
                 events.add(Event(at, n, mark))
                 evaluated++
-                if (mark == HumanVerdict.MISS) {
+                if (mark == Signal.ATTENTION) {
                     misses++
                     if (f.warned) gains++
                 } else if (f.warned) losses++
-            } else {
-                if (row.humanVerdict != HumanVerdict.UNREVIEWED.name || reviewed != null) ignored++
+            } else if (row.humanVerdict != HumanVerdict.UNREVIEWED.name || reviewed != null) {
+                ignored++
                 forecasts.add(f)
+            } else {
+                val proof = trial?.proof
+                forecasts.add(if (proof != null) f.copy(sample = proof.stamp) else f)
+                independent = with(independent) {
+                    when {
+                        trial == null -> this
+                        trial.incomplete -> copy(incomplete = incomplete + 1)
+                        trial.veto || proof == null && f.sample != null -> copy(vetoed = vetoed + 1)
+                        proof == null -> copy(waiting = waiting + 1)
+                        else -> {
+                            events.add(Event(proof.at, n, if (proof.varied) Signal.ATTENTION else Signal.ORDINARY))
+                            copy(checked = checked + 1, varied = varied + (if (proof.varied) 1 else 0),
+                                gains = this.gains + (if (proof.varied && f.warned) 1 else 0),
+                                losses = this.losses + (if (!proof.varied && f.warned) 1 else 0))
+                        }
+                    }
+                }
             }
         }
 
-        val histories = mutableMapOf<String, LessonHistory<HumanVerdict>>()
+        val histories = mutableMapOf<String, LessonHistory<Signal>>()
         fun history(group: String) = histories.getOrPut(group) {
-            LessonHistory(StreamKey(group, print, "оценка спора"), outcomes, outcomes.toSet())
+            LessonHistory(StreamKey(group, print, "наблюдение"), outcomes, outcomes.toSet())
         }
         val ids = forecasts.indices.associateBy { forecasts[it].key }
         // При совпавших часах не даём подсказку из одновременного ответа.
@@ -129,7 +188,7 @@ internal object CourtLearning {
             val index = event.number.toLong()
             if (event.outcome != null) memory.finish(index, event.outcome)
             else memory.open(index, f.proposedBy?.let {
-                LessonHistory.Hint(ids[it]?.toLong() ?: -1L, HumanVerdict.MISS)
+                LessonHistory.Hint(ids[it]?.toLong() ?: -1L, Signal.ATTENTION)
             })
         }
 
@@ -141,19 +200,20 @@ internal object CourtLearning {
                 ignored++
                 continue
             }
-            if (row.firstId in used || row.secondId in used) {
+            if (row.firstId in reserved || row.secondId in reserved) {
                 shared++
                 continue
             }
-            used.add(row.firstId)
-            used.add(row.secondId)
-            val memory = history(candidate.group)
-            val proposed = memory.hint?.takeIf { it.value == HumanVerdict.MISS }?.let {
+            reserved.add(row.firstId)
+            reserved.add(row.secondId)
+            val group = witness?.group(row) ?: candidate.group
+            val memory = history(group)
+            val proposed = memory.hint?.takeIf { it.value == Signal.ATTENTION }?.let {
                 forecasts[it.pair.toInt()].key
             }
             val warned = memory.open(forecasts.size.toLong()).first() == 1
-            forecasts.add(Forecast(key, candidate.group, now, proposed, warned))
+            forecasts.add(Forecast(key, group, now, proposed, warned))
         }
-        return Result(forecasts, evaluated, misses, gains, losses, shared, ignored)
+        return Result(forecasts, evaluated, misses, gains, losses, shared, ignored, independent)
     }
 }

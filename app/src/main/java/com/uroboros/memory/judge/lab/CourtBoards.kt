@@ -2,7 +2,7 @@ package com.uroboros.memory.judge.lab
 
 import com.uroboros.will.forge.ForgeCore
 
-/** Только испытательный стенд. Результат — совместимость версии с данными
+/** На стенде и в наблюдателе телефона. Результат — совместимость версии с данными
  * заданного опыта. Он не подтверждает правоту автора и не правит память. */
 internal object CourtBoards {
     data class Version(val name: String, val answers: String) {
