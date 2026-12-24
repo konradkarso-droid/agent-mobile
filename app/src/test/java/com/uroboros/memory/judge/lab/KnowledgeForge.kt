@@ -62,6 +62,25 @@ internal class KnowledgeForge(
 
     private fun available(row: Sticker) = row.id > 0 && !row.reviewPending && row.rejectedAt == null
 
+    private fun unavailable(row: Sticker) = !available(row) || records[row.id]?.let { it != row } == true
+
+    private fun problem(case: RevisionCourt.Case) = when {
+        stopped -> RevisionCourt.Gap.STOPPED
+        (case.decisions + case.question).any { unavailable(it.row) } -> RevisionCourt.Gap.SOURCE
+        else -> RevisionCourt.problem(case)
+    }
+
+    fun forecast(case: RevisionCourt.Case, visible: List<RevisionCourt.Line>?) =
+        if (problem(case) != null) RevisionCourt.Forecast.UNKNOWN else RevisionCourt.forecast(case, visible)
+
+    /** Отдельная проверка ответа по явной поправке. Не расходует сеанс
+     * модели, не подменяет submit, не превращает пробел в одобрение. */
+    fun checkReply(case: RevisionCourt.Case, answer: RevisionCourt.Line, replyTo: Long): RevisionCourt.Result {
+        problem(case)?.let { return RevisionCourt.Result.open(it) }
+        if (unavailable(answer.row)) return RevisionCourt.Result.open(RevisionCourt.Gap.SOURCE)
+        return RevisionCourt.inspect(case, answer, replyTo)
+    }
+
     suspend fun submit(
         a: Sticker, b: Sticker, key: StreamKey, month: YearMonth, sameDay: Boolean = false,
     ) = process(Input(a, b, key, month, sameDay), null)
