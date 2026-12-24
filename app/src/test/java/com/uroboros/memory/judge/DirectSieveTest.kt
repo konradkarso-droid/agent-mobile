@@ -77,6 +77,23 @@ class DirectSieveTest {
 
     private fun sieve(store: Store, r: Reader) = DirectSieve(directions, store, "fp", r::read)
 
+    /** Диагностика M04. Не закрепляем сбойное число как допустимую
+     * причину снятия пары. Единственное хранилище принадлежит тесту. */
+    @Test fun observeInvalidReadings() = runBlocking {
+        for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            val store = Store()
+            val r = reader { _, _ -> LayerRead.Read(floatArrayOf(x)) }
+            val filter = sieve(store, r)
+            val decision = filter.decide(sticker(1, "А"), sticker(2, "Б"))
+            assertTrue(r.reads >= 5)
+            val marked = filter.dropped(1, 2)
+            val rejected = DirectJudge.etalonRefusal(
+                x.toDouble(), x.toDouble(), x.toDouble(), x.toDouble(),
+            ) != null
+            println("M04 input=$x decision=${decision.javaClass.simpleName} cachedDrop=$marked invalidReferenceRejected=$rejected")
+        }
+    }
+
     @Test
     fun `уверенное «не спорят» отбрасывается и запоминается`() = runBlocking {
         val store = Store()

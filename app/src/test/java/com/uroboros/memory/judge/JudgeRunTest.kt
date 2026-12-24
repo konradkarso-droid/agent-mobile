@@ -48,6 +48,113 @@ class JudgeRunTest {
         Sticker(id = i.toLong() + 1, content = "Я работаю по субботам.", createdAt = 100L + i, source = SourceKind.USER_STATED.name, speaker = speaker)
     }
 
+    /** Ни устройство, ни рабочие DAO здесь не открываются. Ограничение относится
+     * к каждой отдельной записи, а ответ судьи проверяет оба порядка. */
+    @Test fun lengthLimitIsPerMemoryRecord() = runBlocking {
+        val rows = records(List(3) { "tg:user:1" }).mapIndexed { i, item ->
+            item.copy(content = item.content.padEnd(1499 + i, 'а'))
+        }
+        val requests = mutableListOf<String>()
+        val llm = object : MemoryJudge.Llm {
+            override suspend fun answer(system: String, request: String): String {
+                requests += request
+                return "2"
+            }
+        }
+        val report = judge(rows, { true }, llm).run("length", 60_000)
+        assertEquals(listOf(3L), report.tooLong)
+        assertEquals(1, report.judged)
+        assertEquals(listOf(
+            MemoryJudge.request(rows[0].content, rows[1].content),
+            MemoryJudge.request(rows[1].content, rows[0].content),
+        ), requests)
+    }
+
+    /** Фиксируем действующее правило повторного рассмотрения. Изменение его
+     * требует отдельного решения, включая судьбу уже сохранённых вердиктов. */
+    @Test fun voteAndPendingAreMeasuredSeparately() = runBlocking {
+        for (pair in listOf("11", "14", "41", "44", "12", "21", "1?", "?1")) {
+            saved.clear()
+            var calls = 0
+            val mock = object : MemoryJudge.Llm {
+                override suspend fun answer(system: String, request: String) = pair[calls++].toString()
+            }
+            val run = judge(records(listOf("owner", "owner")), { true }, mock)
+            val report = run.run("case", 60_000)
+            val expected = when {
+                '?' in pair -> null
+                pair == "11" -> "DISPUTE"
+                else -> "NO_DISPUTE"
+            }
+            assertEquals(pair, 2, calls)
+            assertEquals(pair, expected == null, run.hasPending("case"))
+            assertEquals(pair, if (expected == null) 0 else 1, saved.size)
+            assertEquals(pair, expected, saved.singleOrNull()?.verdict)
+            assertEquals(pair, if (pair == "11") 1 else 0, report.disputes)
+        }
+    }
+
+    /** Только наблюдение над отвергнутыми парами, без второго вызова суда.
+     * Ровно три буквы, без сокращения слов до основы. */
+    private fun shortWords(text: String): Set<String> =
+        text.lowercase().split(Regex("""[^\p{L}\p{N}]+"""))
+            .filter { it.length == 3 && it.all(Char::isLetter) && it !in com.uroboros.memory.STOP_WORDS }
+            .mapTo(mutableSetOf()) { com.uroboros.util.TextFold.fold(it) }
+
+    /** Все учебные пары из репозитория проходят отдельно, с одним автором.
+     * Печатный ответ фиксирован. Здесь измеряется только проход до судьи. */
+    @Test fun measureTrainingPairsBeforeModel() = runBlocking {
+        val folder = listOf("../docs/pryamoy_sud", "docs/pryamoy_sud").map { java.io.File(it) }
+            .first { it.resolve("pary_sud.json").isFile }
+        var total = 0
+        var disputes = 0
+        var missed = 0
+        for ((file, groups) in listOf(
+            "pary_sud.json" to listOf("1", "2", "3"),
+            "pary_repliki.json" to listOf("spor", "razv", "sogl", "nesv"),
+        )) {
+            val data = org.json.JSONObject(folder.resolve(file).readText())
+            for (key in groups) {
+                val group = data.getJSONArray(key)
+                var arrived = 0
+                var lexical = 0
+                var excluded = 0
+                var extra = 0
+                for (i in 0 until group.length()) {
+                    saved.clear()
+                    val pair = group.getJSONArray(i)
+                    val rows = records(listOf("owner", "owner")).mapIndexed { n, row ->
+                        row.copy(content = pair.getString(n))
+                    }
+                    val report = judge(rows, { true }).run("case", 60_000)
+                    assertEquals(if (report.judged == 0) RunOutcome.NOTHING_TO_JUDGE
+                        else RunOutcome.COMPLETED, report.outcome)
+                    assertTrue(report.tooLong.isEmpty())
+                    val notStatement = if (report.onlyQuestions.isNotEmpty() ||
+                        report.onlyRequests.isNotEmpty() || report.onlySocial.isNotEmpty()) 1 else 0
+                    assertEquals("$file $key $i", 1, report.judged + report.outsideSieve + notStatement)
+                    if (report.outsideSieve == 1) {
+                        val shared = shortWords(rows[0].content).intersect(shortWords(rows[1].content))
+                        if (shared.isNotEmpty()) extra++
+                    }
+                    lexical += report.outsideSieve
+                    excluded += notStatement
+                    assertEquals(report.judged, saved.size)
+                    arrived += report.judged
+                }
+                total += group.length()
+                if (key == "1" || key == "spor") {
+                    disputes += group.length()
+                    missed += group.length() - arrived
+                }
+                println("M04 $file $key reached=$arrived lexical=$lexical excluded=$excluded extra=$extra total=${group.length()}")
+            }
+        }
+        assertEquals(233, total)
+        assertEquals(75, disputes)
+        println("M04 disputes=$disputes missedBeforeModel=$missed")
+    }
+
     private val saved = mutableListOf<JudgeVerdict>()
 
     private fun stickers(records: List<Sticker>) = proxy(StickerDao::class.java) { method, _ ->

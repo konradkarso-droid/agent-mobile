@@ -236,6 +236,16 @@ class MirrorLevelsTest {
     private fun measure(text: String, reply: String, prior: String = "") =
         requireNotNull(MirrorLevels.measure(listOf(guess(text, prior = prior)), reply, 10, dictionary, null))
 
+    @Test fun longIncomingReplySkipsOnlyTheAdditionalLevelMeasurement() {
+        val prediction = "Расскажи про рубанки и стамески"
+        for (size in 1499..1501) {
+            val reply = "Хочу про рубанки и стамески. ".padEnd(size, 'а')
+            assertNotNull(Mirror.check(prediction, emptySet(), 0, reply)?.fulfilledWords)
+            val observation = MirrorLevels.measure(listOf(guess(prediction)), reply, 10, dictionary, null)
+            assertEquals(size <= 1500, observation != null)
+        }
+    }
+
     @Test fun topicTypeAndSurfaceAreDistinct() {
         val topicOnly = measure("Где рубанок?", "Мастер работает рубанком.")
         assertEquals("1000-", topicOnly)
