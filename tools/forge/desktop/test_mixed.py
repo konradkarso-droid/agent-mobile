@@ -3608,6 +3608,52 @@ class TransferAuditTest(unittest.TestCase):
                     transfer_audit.run(Path("."), "kotlin", {"name":"demo"}, "consult")
 
 
+class AbsenceStudyTest(unittest.TestCase):
+    def test_equal_output_is_information_only_after_a_real_comparison(self):
+        import absence_study as study
+        probe = study.question([["drawing", [12, 3, 12], 48]])
+        self.assertEqual(probe, (["drawing", [13, 3, 12], 48], "single"))
+        self.assertEqual(study.narrow(probe, True), ("single", probe[0]))
+        self.assertEqual(study.narrow(probe, False), ("pair", None))
+        for answer in (None, 0, "", "нет"):
+            self.assertEqual(study.narrow(probe, answer), ("both", None))
+        # На нулевой строке рост первого аргумента меняет только сумму.
+        self.assertEqual(study.question([["f", [0, 1, 0], 0]]), (["f", [1, 1, 0], 0], "single"))
+        for rows in ([], [["f", [1, 0, 0], 0]], [["f", [12, 3, 12], 50]],
+                     [["f", [2, 1, 2], 4]], [["f", [2147483648, 2, 1], 0]]):
+            self.assertIsNone(study.question(rows))
+        self.assertEqual(study.narrow(None, True), ("both", None))
+
+    def test_order_of_which_operand_to_ask_about(self):
+        import absence_study as study
+        data = study.grid()
+        self.assertEqual(103, data["ties"])
+        self.assertEqual(data["ties"], data["old_exact_split"])
+        self.assertEqual(0, data["old_change_split"])
+        self.assertEqual(data["ties"], data["new_change_split"])
+        self.assertEqual(0, data["wrong"])
+        self.assertEqual(206, data["missing_kept_both"])
+        self.assertEqual(103, data["silence_as_same_wrong"])
+
+    def test_first_missing_link_and_repair_are_separate_from_control(self):
+        import absence_study as study
+        runs = study.cascade()
+        self.assertEqual("hit", runs["no_review"]["forecast"])
+        self.assertEqual(4, runs["no_review"]["next_trials"])
+        self.assertEqual("control_rejected", runs["valid_pair"]["first_gap"])
+        self.assertEqual("extra_trials", runs["valid_pair"]["reverse_gap"])
+        self.assertIsNone(study.first_gap({"score": "unscored"}))
+        for tag in ("no_witness", "changed"):
+            self.assertEqual("needs_example", runs[tag]["status"])
+        self.assertEqual("verified", runs["same"]["status"])
+        self.assertEqual("control_failed", runs["false_witness"]["status"])
+        for tag in ("same", "no_witness", "changed", "false_witness"):
+            self.assertFalse(runs[tag]["changed_book"])
+            self.assertEqual("verified", runs[tag]["next_status"])
+            self.assertEqual("supported", runs[tag]["next_lesson"])
+            self.assertEqual(3, runs[tag]["next_trials"])
+
+
 class CascadeObserverTest(unittest.TestCase):
     def test_only_exact_answers_and_omissions_in_the_forecast(self):
         import cascade_observer as observer
