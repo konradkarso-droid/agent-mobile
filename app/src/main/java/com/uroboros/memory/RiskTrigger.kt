@@ -30,6 +30,10 @@ object RiskTrigger {
         "девяносто" to "90", "сто" to "100"
     )
 
+    /** Для разбора составных чисел по словам без второго словаря.
+     * Печатная форма самой записи и правила отбора пар остаются прежними. */
+    internal fun wordNumber(word: String): Int? = WORD_NUMBERS[word]?.toInt()
+
     // Ordered longest-first so the longest matching suffix is stripped.
     // Deliberately crude (no dictionary, no morphology) — this is cheap
     // friction toward the reviewPending checkpoint, not a linguistic tool.

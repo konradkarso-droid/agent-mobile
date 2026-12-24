@@ -45,8 +45,13 @@ internal class CourtWitness(
     init {
         require(originals.size <= 2 * CourtShadow.SNAPSHOT_LIMIT && later.size <= CourtShadow.SNAPSHOT_LIMIT + 1)
     }
+    private val phrases = CourtPhrases(words)
     private val sources = originals.associateBy { it.id }
     private val parsed = mutableMapOf<Long, Phrase?>()
+    private data class Statement(val tokens: List<String>, val state: Pair<String, Boolean>?)
+    // Совпадение фразы не переносит автора, дату и разрешение на чтение.
+    // Сохраняется лишь разбор слов до конца текущего снимка.
+    private val statements = mutableMapOf<String, Statement>()
     private val window = later.sortedByDescending { it.id }.distinctBy { it.id }
     private val cutoff = window.getOrNull(CourtShadow.SNAPSHOT_LIMIT)?.id
     private val facts by lazy {
@@ -79,52 +84,12 @@ internal class CourtWitness(
                 if (f.point == null || f.state?.first != state.first) null else Reading(f.point, f.state.second, f.row)
             }
         }
-        // Сокращаем только дословно одинаковые части до и после одной
-        // замены. Прежние координаты и обе альтернативы остаются в ключе.
-        // Сходство формулировок не доказывает тождество двух предметов.
-        val x = a.tokens
-        val y = b.tokens
-        if (x.any { it in ambiguous } || y.any { it in ambiguous }) return null
-        if (x.size != y.size) {
-            val (short, long) = if (x.size < y.size) x to y else y to x
-            val no = long.indices.singleOrNull { long[it] == "не" } ?: return null
-            if (no == 0 || no >= long.lastIndex || "не" in short ||
-                long.filterIndexed { i, _ -> i != no } != short ||
-                words.analyze(long[no + 1]).none { it.partOfSpeech in listOf("VERB", "ADJS", "PRTS") }) return null
-            return subject("отрицание/${long.joinToString(" ")}") { f ->
-                if (f.point == null) null else when (f.tokens) {
-                    short -> Reading(f.point, true, f.row)
-                    long -> Reading(f.point, false, f.row)
-                    else -> null
-                }
-            }
+        val contrast = phrases.compare(a.tokens, b.tokens) ?: return null
+        return subject(contrast.key) match@{ f ->
+            val point = f.point ?: return@match null
+            val value = contrast.read(f.tokens) ?: return@match null
+            Reading(point, value.sign, f.row)
         }
-        val pos = x.indices.singleOrNull { x[it] != y[it] } ?: return null
-        if (pos == 0 || !x.indices.any { i -> i != pos && words.analyze(x[i]).any {
-                it.partOfSpeech == "NOUN" || it.partOfSpeech == "VERB" } }) return null
-        val type = category(x[pos]) ?: return null
-        if (type != category(y[pos])) return null
-        val values = listOf(x[pos], y[pos]).sorted()
-        val frame = x.toMutableList().apply { set(pos, "_") }.joinToString(" ")
-        return subject("слово/$frame/${values.joinToString("/")}") { f ->
-            val t = f.tokens
-            if (f.point == null || t.size != x.size || x.indices.any { it != pos && x[it] != t[it] }) null
-            else when (t[pos]) {
-                values[0] -> Reading(f.point, false, f.row)
-                values[1] -> Reading(f.point, true, f.row)
-                // Третье значение на том же месте нельзя записать в одно из двух.
-                else -> if (category(t[pos]) == type) Reading(f.point, null, f.row) else null
-            }
-        }
-    }
-
-    private fun category(value: String): String? {
-        val n = amount.matchEntire(value)
-        if (n != null) return "число/" + n.groupValues[1]
-        val variants = words.analyze(value)
-        if (variants.any { "Name" in it.tags || "Surn" in it.tags || "Patr" in it.tags }) return null
-        return variants.map { it.partOfSpeech }.filter { it in listOf("ADJF", "NOUN", "ADJS") }
-            .distinct().singleOrNull()
     }
 
     /** Старые прогнозы сохраняют исходную область применимости. */
@@ -190,18 +155,16 @@ internal class CourtWitness(
         val numbered = numberedSubject.matchEntire(body)
         val number = numbered?.groupValues?.get(2).orEmpty()
         val plain = if (numbered == null) body else numbered.groupValues[1] + " " + numbered.groupValues[3]
-        val tokens = plain.removeSuffix("!").split(' ').map {
-            val suffix = amount.matchEntire(it)?.groupValues?.get(1)
-            if (suffix == null) it else
-                it.removeSuffix(suffix).replace(',', '.').toBigDecimal().stripTrailingZeros().toPlainString() + suffix
+        val (tokens, state) = statements.getOrPut(plain) {
+            val tokens = phrases.tokens(plain) ?: return null
+            val state = state(tokens)
+            val kind = SentenceKind.of(plain)
+            // «Дверь» по одному окончанию похожа на просьбу. Существительное
+            // и проверенное сказуемое разрешают только эту неоднозначность.
+            if (kind.kind != SentenceKind.Kind.STATEMENT && !(state != null &&
+                kind.kind == SentenceKind.Kind.REQUEST && kind.certainty == SentenceKind.Certainty.DOUBTFUL)) return null
+            Statement(tokens, state)
         }
-        if (tokens.size !in 2..10 || tokens.any { !token.matches(it) }) return null
-        val state = state(tokens)
-        val kind = SentenceKind.of(plain)
-        // «Дверь» по одному окончанию похожа на просьбу. Существительное
-        // и проверенное сказуемое разрешают только эту неоднозначность.
-        if (kind.kind != SentenceKind.Kind.STATEMENT && !(state != null &&
-            kind.kind == SentenceKind.Kind.REQUEST && kind.certainty == SentenceKind.Certainty.DOUBTFUL)) return null
         if (period != null && listOf(date, version, number).any { it.isNotEmpty() }) return null
         if (!ForeignSpeech.allOwn(row.content)) return null
         val point = when {
@@ -256,10 +219,6 @@ internal class CourtWitness(
             """(?:(?:(\d{4}-\d\d-\d\d|\d\d\.\d\d\.\d{4})(?: в (\d\d:\d\d))?|в версии ([1-9]\d{0,7}(?:\.\d{1,5}){0,3})) )?(.+)"""
         )
         private val numberedSubject = Regex("""([а-я]+) [№#] ?([1-9]\d{0,8}) (.+)""")
-        private val amount = Regex("""(?:0|[1-9]\d{0,8})(?:[.,]\d{1,5})?(%?)""")
-        private val token = Regex("""[а-яa-z]+|—|${amount.pattern}""")
-        private val ambiguous = setOf("он", "она", "они", "оно", "ты", "вы", "мы", "это", "вчера",
-            "сегодня", "завтра", "сейчас", "здесь", "там", "или", "если", "бы", "возможно", "может")
         // Если словарь допускает два разбора («открыт»), оба должны
         // означать одно и то же состояние. Двойное отрицание оставляем.
         private val opposite = mapOf(

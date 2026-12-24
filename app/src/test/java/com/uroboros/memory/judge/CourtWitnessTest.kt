@@ -256,7 +256,6 @@ class CourtWitnessTest {
     }
 
     @Test fun cancellationPreservesUnitsActorAndPolarity() {
-        fun group(a: String, b: String) = source(listOf(line(1, a), line(2, b)), emptyList()).group(ticket(1))
         check(group("Ставка 7.5.", "Ставка 7,50.") == null)
         check(group("Ставка 7.5%.", "Ставка 9.") == null)
         val rate = checkNotNull(group("Ставка 7.5.", "Ставка 9."))
@@ -266,6 +265,172 @@ class CourtWitnessTest {
         check(group("Я живу в Туле.", "Я живу в Омске?") == null)
         check(group("Я работаю по субботам.", "Я не работаю по субботам.") != null)
         check(group("Я работаю по субботам.", "Я не работаю по четвергам.") == null)
+    }
+
+    private fun group(a: String, b: String) = source(listOf(line(1, a), line(2, b)), emptyList()).group(ticket(1))
+
+    /** Синтетическое продолжение проверяет прохождение обеих досок,
+     * реальных наблюдений и правоты исходного вердикта не устанавливает. */
+    private fun verify(first: String, second: String, a: String = first, b: String = second) {
+        val key = checkNotNull(group(first, second)) { "$first / $second" }
+        check(key == group(second, first) && key == group(a, b)) { "$first / $second / $a / $b" }
+        val s = Session()
+        val initial = s.add(ticket(1), line(1, first), line(2, second))
+        check(initial.independent.waiting == 1 && initial.independent.checked == 0) { initial }
+        listOf(a, b, b, a).forEachIndexed { n, value -> s.later.add(line(n + 3L, value)) }
+        check(s.replay(70).independent.checked == 0)
+        listOf(a, b, b, a).forEachIndexed { n, value ->
+            s.later.add(line(n + 8L, "2026-03-0${n + 1} $value"))
+        }
+        check(s.replay(130).independent.varied == 1) { "$first / $second" }
+    }
+
+    @Test fun changingSpellingAndNumberFormsCanAlsoReachControl() {
+        val samples = listOf(
+            listOf("В комнате одна лампа", "В комнате пять ламп", "В комнате 1 лампа", "В комнате 5 ламп"),
+            listOf("Ремонт занял сорок две минуты", "Ремонт занял двадцать пять минут", "Ремонт занял 42 минуты", "Ремонт занял 25 минут"),
+            listOf("Рейс вылетает в 9 утра", "Рейс вылетает в 9 вечера", "Рейс вылетает в девять утра", "Рейс вылетает в девять вечера"),
+            listOf("Брата зовут Николай", "Брата зовут Алексей"),
+            listOf("Ты выбрал модель 8B", "Ты выбрал модель 14B"),
+            listOf("Ты потратил два часа", "Ты потратил шесть часов", "Ты потратил 2 часа", "Ты потратил 6 часов"),
+            listOf("Я пишу на Rust", "Я пишу на Java"),
+            listOf("Посылка уже пришла", "Посылка ещё не пришла"),
+            listOf("Отчёт отправлен", "Отчёт так и не отправлен"),
+            listOf("Стол белый", "Стол чёрный"),
+            listOf("На складе 35 коробок", "На складе 1 коробка", "На складе тридцать пять коробок", "На складе одна коробка"),
+            listOf("Программа вывела один результат", "Программа вывела четыре результата", "Программа вывела 1 результат", "Программа вывела 4 результата"),
+        )
+        for (pair in samples) verify(pair[0], pair[1], pair[pair.size - 2], pair.last())
+    }
+
+    @Test fun newFormsKeepUnitsOwnersAndQuestionsApart() {
+        val skip = listOf(
+            "Ты потратил два часа" to "Я потратил шесть часов",
+            "Брата зовут Николай" to "Отца зовут Алексей",
+            "Брата зовут Николай" to "Брата зовут Николай?",
+            "В комнате одна лампа" to "В комнате 1 лампа",
+            "Ремонт занял сорок две минуты" to "Ремонт занял 42 минуты",
+            "Ремонт занял 3 минуты" to "Ремонт занял 3 часа",
+            "Ремонт занял 3 минуты" to "Ремонт занял 180 секунд",
+            "Рейс вылетает в девять утра" to "Рейс вылетает в 9 утра",
+            "Рейс вылетает в 9 утра" to "Рейс вылетает в 9 утра?",
+            "Рейс вылетает в 9 утра" to "Поезд вылетает в 9 вечера",
+            "Ты выбрал модель 8B" to "Ты выбрал модель 8M",
+            "Ты выбрал модель 8B" to "Я выбрал модель 14B",
+            "Ты выбрал модель 8B" to "Ты выбрал модель 8b",
+            "Я пишу на Rust" to "Он пишет на Java",
+            "Я пишу на Rust" to "Я пишу на rust",
+            "Посылка уже пришла" to "Вторая посылка ещё не пришла",
+            "Посылка уже пришла" to "Посылка ещё не пришла?",
+            "Отчёт отправлен" to "Отчёт может быть не отправлен",
+            "Отчёт отправлен" to "Второй отчёт так и не отправлен",
+            "У меня было два кота" to "У неё было пять котов",
+            "Я позвал Сергея" to "Я позвал Олега",
+            "Заряд 8%" to "Заряд 8",
+            "Заряд 8%" to "Заряд 8,0%",
+            "Модель работает" to "Модель судьи не работает",
+            "Ушло 3,5 часа" to "Ушло 3.5 минуты",
+            "На складе 1 коробка" to "На складе 2 коробки",
+            "Я позвал тебя" to "Ты позвал меня",
+            "Я не согласен с тобой" to "Ты со мной согласен",
+            "Мне нравится твой ответ" to "Тебе мой ответ не нравится",
+            "Я не согласен с тобой" to "Я согласен не с тобой",
+            "Мой любимый цвет — синий" to "Любимый цвет у тебя красный",
+            "Я живу в Туле" to "В Туле я живу",
+            "Моя машина синего цвета" to "Моя машина синяя",
+            "Я с тобой не согласен" to "Я не согласен с тобой",
+        )
+        for ((a, b) in skip) {
+            check(group(a, b) == null && group(b, a) == null) { "$a / $b" }
+        }
+    }
+
+    @Test fun sameRolesWithReorderedWordsAndColours() {
+        verify("Я согласен с тобой", "Я с тобой не согласен", "Я с тобой согласен", "Я не согласен с тобой")
+        verify("Мне нравится твой юмор", "Твой юмор мне не нравится",
+            "Твой юмор мне нравится", "Мне не нравится твой юмор")
+        verify("Я живу в Туле", "В Омске я живу", "В Туле я живу", "Я живу в Омске")
+        verify("Мой любимый цвет — зелёный", "Любимый цвет у меня синий",
+            "Любимый цвет у меня зелёный", "Мой любимый цвет — синий")
+        verify("Моя машина синего цвета", "Моя машина красная", "Моя машина синяя", "Моя машина красного цвета")
+    }
+
+    @Test fun amountAndSubjectAreCheckedTogetherInBothDirections() {
+        val nouns = listOf(
+            "файл файла файлов",
+            "пакет пакета пакетов",
+            "стул стула стульев",
+            "этаж этажа этажей",
+            "лист листа листов",
+            "человек человека человек",
+            "ребёнок ребёнка детей",
+            "ключ ключа ключей",
+            "экран экрана экранов",
+            "проект проекта проектов",
+            "поезд поезда поездов",
+            "заказ заказа заказов",
+            "сервер сервера серверов",
+            "диск диска дисков",
+            "ящик ящика ящиков",
+            "датчик датчика датчиков",
+            "пункт пункта пунктов",
+            "шаг шага шагов",
+            "узел узла узлов",
+            "снимок снимка снимков",
+        )
+        val amounts = listOf(1, 2, 5)
+        val rows = nouns.map { forms ->
+            forms.split(" ").mapIndexed { i, t -> "В списке ${amounts[i]} $t." }
+        }
+        for ((index, forms) in rows.withIndex()) {
+            for ((i, j) in listOf(0 to 1, 0 to 2, 1 to 2)) {
+                val key = checkNotNull(group(forms[i], forms[j])) { forms }
+                check(key == group(forms[j], forms[i]))
+                for ((k, other) in rows.withIndex()) if (k != index) {
+                    check(group(forms[i], other[j]) == null) { "${forms[i]} / ${other[j]}" }
+                }
+            }
+        }
+    }
+
+    @Test fun sameUnitWithThirdQuantityStopsTheLesson() {
+        val s = Session()
+        s.add(ticket(1), line(1, "Ремонт занял один час."), line(2, "Ремонт занял пять часов."))
+        listOf("1 час", "5 часов", "три часа", "один час", "пять часов").forEachIndexed { n, v ->
+            s.later.add(line(n + 3L, "2026-03-0${n + 1} ремонт занял $v."))
+        }
+        val r = s.replay(90).independent
+        check(r.vetoed == 1 && r.checked == 0 && r.applicable == 1)
+    }
+
+    @Test fun coverageUsesOnlyUnmarkedForecastsAndNeverCountsThemTwice() {
+        val s = Session()
+        s.start(1)
+        val r = s.add(ticket(3), line(3, "Я живу в Туле."), line(4, "Он живёт в Омске."))
+        check(r.independent.applicable == 1 && r.independent.unmatched == 1)
+        check("для 1 из 2 прогнозов" in r.summary())
+        s.decisions[0] = ticket(1).copy(humanVerdict = HumanVerdict.CONFIRMED.name, reviewedAt = 50)
+        val marked = s.replay(60)
+        check(marked.evaluated == 1 && marked.independent.applicable == 0 && marked.independent.unmatched == 1)
+    }
+
+    @Test fun repeatedTextInFullWindowDoesNotReuseEvidence() {
+        fun numbered(id: Long): Sticker {
+            val duration = if (id % 2 == 0L) "два часа" else "шесть часов"
+            return line(id, "В версии $id ремонт занял $duration")
+        }
+        val roots = (1L..192L).map(::numbered)
+        val later = (301L..396L).map(::numbered)
+        val rows = roots.chunked(2).map { ticket(it.first().id) }
+        val candidates = roots.chunked(2).map { (a, b) ->
+            checkNotNull(CourtLearning.candidate(a, b, null, owner))
+        }
+        val opened = CourtLearning.observe(print, emptyList(), rows, candidates, 2300, source(roots, emptyList()))
+        check(opened.independent.waiting == 96)
+        val result = CourtLearning.observe(print, opened.forecasts, rows, emptyList(), 4100, source(roots, later))
+        check(result.independent.checked == 24 && result.independent.varied == 24)
+        check(result.independent.waiting == 72 && result.independent.applicable == 96)
+        check(result.forecasts.mapNotNull { it.sample }.distinct().size == 24)
     }
 
     @Test fun historicalPairsCanOnlyOpenAnObservationNeverTeachByThemselves() {
@@ -288,11 +453,11 @@ class CourtWitnessTest {
                     supported++
                     if (JudgeSieve.ring(a.content, b.content) != null) reached++
                     val result = Session().add(ticket(1), a, b)
-                    check(result.independent.checked == 0 && result.evaluated == 0)
+                    check(result.independent.waiting == 1 && result.independent.checked == 0 && result.evaluated == 0)
                 }
             }
         }
-        check(supported >= 9 && reached >= 8) { "$supported / $reached" }
+        check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
     @Test fun journalRestartOldFormatAndReadOnlyReport() {
