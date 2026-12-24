@@ -37,6 +37,7 @@ internal object ObshchStudy {
             appendLine("${i+1}. ${x.a} / ${x.b}")
             appendLine("${x.kind.title} · ${r.vote.forward ?: '?'}${r.vote.backward ?: '?'} · $share · " +
                 "контекст ${r.context} · ещё проверить ${if (r.extra) "да" else "нет"}")
+            r.recheck?.let { appendLine("Встречная проверка времени · $it") }
             x to r
         }
         for (dispute in listOf(true, false)) {
@@ -46,6 +47,7 @@ internal object ObshchStudy {
                 "развилка при двух единицах ${rows.count { it.caution }}, дополнительно ${rows.count { it.extra }}, " +
                 "без показания ${rows.count { it.meter.share == null }}, " +
                 "не прочитано ${rows.count { it.vote.verdict == MemoryJudge.Verdict.UNREADABLE }}.")
+            appendLine("Встречных вопросов о времени после разбора контекста ${rows.count { it.recheck != null }}.")
             val selected = samples.filter { (x, _) -> x.kind.dispute == dispute &&
                 JudgeSieve.ring(x.a, x.b) != null }.map { it.second }
             appendLine("Из них с общими словами ${selected.size}, две единицы ${selected.count { it.disputed }}, " +

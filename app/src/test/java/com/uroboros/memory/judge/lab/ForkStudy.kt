@@ -38,7 +38,8 @@ internal object ForkStudy {
         "Ты ещё не перевёл вторую страницу инструкции.", "Да, первую страницу инструкции ты уже перевёл.",
     )
 
-    data class Reading(val vote: MemoryJudge.Judgement, val context: List<ContextReview.Axis>, val meter: ForkMeter.Reading) {
+    data class Reading(val vote: MemoryJudge.Judgement, val context: List<ContextReview.Axis>, val meter: ForkMeter.Reading,
+                       val recheck: String? = null) {
         val disputed get() = vote.verdict == MemoryJudge.Verdict.DISPUTE
         // Слабое показание на споре — повод проверить контекст. Сильное
         // встречается и на согласии. Ни то ни другое не меняет вердикт.
@@ -50,7 +51,9 @@ internal object ForkStudy {
         val vote = MemoryJudge.judge(llm, a, b)
         val agent = CourtStudy.row(1, a).copy(source = SourceKind.AGENT_INFERRED.name)
         val owner = CourtStudy.row(2, b)
-        val context = court.questions(agent, owner, "${vote.forward}${vote.backward}", sameDay = true)
-        return Reading(vote, context, meter)
+        val votes = "${vote.forward}${vote.backward}"
+        val context = court.questions(agent, owner, votes, sameDay = true)
+        val recheck = if (context.isEmpty()) court.actionTimeChallenge(agent, owner, votes, sameDay = true) else null
+        return Reading(vote, context, meter, recheck)
     }
 }
