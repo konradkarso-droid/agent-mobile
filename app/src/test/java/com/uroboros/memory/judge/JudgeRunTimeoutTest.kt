@@ -1,8 +1,11 @@
 package com.uroboros.memory.judge
 
 import com.uroboros.llm.GenerationEnd
+import com.uroboros.llm.LayerRead
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
+import com.uroboros.memory.judge.lab.CourtComparison
+import com.uroboros.memory.judge.lab.CourtStudy
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.runBlocking
@@ -64,6 +67,34 @@ class JudgeRunTimeoutTest {
         assertEquals(3, saved.map { it.firstId to it.secondId }.distinct().size)
         assertTrue(report.direct.orEmpty().contains("ошибка числа"))
         assertFalse(run.hasPending("test"))
+    }
+
+    @Test fun skippedReverseLayerNeverReplacesTextVotesOrBypassesProtection() = runBlocking {
+        val raw = java.io.File("src/main/assets/judge/pryamoy_sud.txt").takeIf { it.isFile }
+            ?.readText() ?: java.io.File("app/src/main/assets/judge/pryamoy_sud.txt").readText()
+        val (high, low) = CourtStudy.exampleLayer(raw)
+        val cache = CourtComparison.Scratch()
+        var reads = 0
+        val filter = DirectSieve(DirectJudgeDirections.parse(raw), cache, "fp", true) { _, _, _, _ ->
+            LayerRead.Read(if (++reads in 3..4) low else high)
+        }
+        var calls = 0
+        val run = judge(filter) {
+            when (++calls) {
+                4 -> "2"
+                6 -> throw JudgeGenerationException("критическая зона", GenerationEnd.WATCHDOG_CRITICAL)
+                else -> "1"
+            }
+        }
+        val report = run.run("test", 60_000)
+        assertEquals(8, reads)
+        assertEquals(2, filter.skippedReads)
+        assertEquals(6, calls)
+        assertEquals(listOf("11", "12"), saved.map { it.forward + it.backward })
+        assertEquals(listOf("DISPUTE", "NO_DISPUTE"), saved.map { it.verdict })
+        assertEquals(RunOutcome.INTERRUPTED, report.outcome)
+        assertEquals(1, report.remaining)
+        assertTrue(run.hasPending("test"))
     }
 
     @Test fun noFallbackAfterBudgetWasSpentReadingTheLayer() = runBlocking {

@@ -35,7 +35,7 @@ interface PairSieve {
 }
 
 /**
- * Сито прямого судьи: эталон, чтение пары в двух порядках, хранение решения.
+ * Сито прямого судьи: эталон, чтение пары, хранение полных показаний.
  * Правила — в [DirectJudge]; здесь только порядок шагов и учёт.
  *
  * Перед первым новым чтением в прогоне сито проверяет эталон: четыре чтения
@@ -50,8 +50,14 @@ class DirectSieve(
     private val store: JudgeSieveDao,
     /** Отпечаток модели и направления вместе, см. [SieveReading]. */
     private val fingerprint: String,
+    private val shortcut: Boolean,
     private val read: suspend (wall: String, head: String, tail: String, layer: Int) -> LayerRead,
 ) : PairSieve {
+
+    constructor(
+        parsed: DirectJudgeDirections.Parsed, store: JudgeSieveDao, fingerprint: String,
+        read: suspend (wall: String, head: String, tail: String, layer: Int) -> LayerRead,
+    ) : this(parsed, store, fingerprint, false, read)
 
     private var directions: DirectJudgeDirections? = (parsed as? DirectJudgeDirections.Parsed.Ok)?.directions
     private var off: String? = (parsed as? DirectJudgeDirections.Parsed.Bad)?.let { "направление не прочитано: ${it.why}" }
@@ -60,7 +66,9 @@ class DirectSieve(
     private var droppedPairs = 0
     private var readMs = 0L
 
-    // Только замер. Эталон, первая полная пара и кеш не входят в прогноз.
+    // Эталон, первая полная пара и кеш не входят ни в прогноз, ни в пропуски.
+    internal var skippedReads = 0
+        private set
     internal var layerCalls = 0
         private set
     internal var optionalReads = 0
@@ -112,6 +120,16 @@ class DirectSieve(
             is Share.Stop -> return SieveDecision.Stop(r.end)
             is Share.Fail -> return switchOff(r.why)
         }
+        // DirectJudge.keep берёт максимум. Если первая доля уже достигла
+        // порога, вторая не изменит передачу печатному судье. Первую новую
+        // пару читаем целиком. Для отсева и кеша нужны обе реальные доли.
+        val redundant = readPairs > 0 && forward >= DirectJudge.SIEVE_THRESHOLD
+        if (shortcut && redundant) {
+            skippedReads++
+            readPairs++
+            readMs += System.currentTimeMillis() - startedAt
+            return SieveDecision.Keep
+        }
         val reverseStart = System.nanoTime()
         val backward = when (val r = share(d, second.content, first.content)) {
             is Share.Ok -> r.p
@@ -133,7 +151,7 @@ class DirectSieve(
                 spentMs = spent,
             )
         )
-        if (readPairs > 0 && forward >= DirectJudge.SIEVE_THRESHOLD) {
+        if (redundant) {
             optionalReads++
             optionalNs += reverseNs
         }
