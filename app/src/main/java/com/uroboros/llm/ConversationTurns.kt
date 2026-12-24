@@ -512,6 +512,18 @@ class ConversationTurns(
             onThird = onThird,
             onGlance = onGlance,
         )
+        // Берём только окончательный ответ разговора. Номер основания
+        // относится к ходу в ленте, другие источники запроса не оцениваем.
+        val accepted = ran.kept
+        if (appended && !ran.hidden && !ran.glanced && ran.haltedBy == null && ran.failure == null &&
+            ran.generationEnd == GenerationEnd.COMPLETED && accepted != null) {
+            val repeat = ran.intercept?.takeIf { it.replaced }?.cause as? AnswerLadder.Cause.Repeat
+            ChoiceMeter.screen.record("screen", question, accepted, false, repeat?.without.orEmpty()) {
+                journal.history().dropLast(1).mapIndexed { i, t ->
+                    com.uroboros.memory.nav.ChoiceTrace.Line("screen", t.question, i)
+                }
+            }
+        }
         // Стена ставится в начале запроса разговора (LlmEngine.applyWall), то
         // есть уже случилась или не случилась к этому месту.
         val wallChange = engine.takeAppliedWallChange()

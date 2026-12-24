@@ -40,6 +40,7 @@ def main():
     sources += [HERE / 'JournalStub.kt', HERE / 'Stand.kt', HERE / 'CourtSession.kt', HERE / 'FalconStudy.kt',
                 HERE / 'AbsenceStudy.kt', HERE / 'RevisionStudy.kt', HERE / 'ForgeDemo.kt', HERE / 'ForgeCases.kt', HERE / 'ForgeBench.kt', HERE / 'ObshchStudy.kt', HERE / 'WordStudy.kt']
     sources += sorted(p for p in LAB.glob('*.kt') if not p.name.endswith('Test.kt'))
+    sources += [HERE / "RevisionScenes.kt", HERE / "RevisionDialogue.kt"]
     OUT.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT.parent) as tmp:
         jar = Path(tmp) / 'stand.jar'

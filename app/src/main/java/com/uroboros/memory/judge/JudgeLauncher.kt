@@ -278,7 +278,7 @@ class JudgeLauncher(
     internal suspend fun shadowDetail(modelIdentity: String): String = withContext(Dispatchers.Default) {
         val print = fingerprint(modelIdentity)
         val last = JudgeRunStatus.shadowLine(app, shadowKey(print)) ?: "Замеров нового прогона пока нет."
-        val title = "$last\n\nПо сохранённым решениям сейчас\n"
+        val title = com.uroboros.llm.ChoiceMeter.summary() + "\n\n$last\n\nПо сохранённым решениям сейчас\n"
         val blocked = title + "Проверка приостановлена защитой телефона."
         if (!allowed()) return@withContext blocked
         val shadow = CourtShadow()

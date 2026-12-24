@@ -1,5 +1,6 @@
 package com.uroboros.llm
 
+import com.uroboros.memory.nav.ChoiceTrace
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -1089,6 +1090,43 @@ class ConversationJournal {
          * Записано здесь, чтобы предложение не всплыло снова как новое.
          */
         const val CHARS_PER_TOKEN_FLOOR = 1.5
+    }
+}
+
+/** Только суммы за жизнь процесса. Ни реплики, ни ключи авторов, ни
+ * связь с прежним ходом после проверки в приборе не остаются. */
+internal class ChoiceMeter {
+    private val counts = LongArray(ChoiceTrace.Match.entries.size)
+    private var omitted = 0L
+    private var failures = 0L
+
+    fun record(author: String, question: String, answer: String, group: Boolean,
+               without: Set<Int>, history: () -> List<ChoiceTrace.Line>) {
+        try {
+            if (!ChoiceTrace.accepts(question)) return
+            val result = ChoiceTrace.check(history(), author, question, answer, group) ?: return
+            synchronized(this) {
+                counts[result.match.ordinal]++
+                if (result.basis != null && result.basis in without) omitted++
+            }
+        } catch (_: Exception) {
+            // Отказ прибора не может прервать выдачу выбранного ответа.
+            synchronized(this) { failures++ }
+        }
+    }
+
+    @Synchronized fun detail(): String {
+        fun n(kind: ChoiceTrace.Match) = counts[kind.ordinal]
+        return "совпало ${n(ChoiceTrace.Match.CURRENT)}, прежний выбор ${n(ChoiceTrace.Match.PREVIOUS)}, " +
+            "иной ответ ${n(ChoiceTrace.Match.DIFFERENT)}, неясно ${n(ChoiceTrace.Match.OPEN)}. " +
+            "Убран ход с выбором $omitted. Сбоев $failures."
+    }
+
+    companion object {
+        val screen = ChoiceMeter()
+        val telegram = ChoiceMeter()
+        fun summary() = "Выбор в диалоге за этот запуск (только наблюдение)\n" +
+            "Приложение · ${screen.detail()}\nTelegram · ${telegram.detail()}"
     }
 }
 
