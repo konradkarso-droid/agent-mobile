@@ -2,6 +2,8 @@ package com.uroboros.memory.judge
 
 import android.content.Context
 import android.net.Uri
+import android.os.Process
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import com.uroboros.llm.LlmEngine
 import com.uroboros.memory.EmergencyStop
@@ -174,20 +176,24 @@ class JudgeLauncher(
      * Прогон собирается на каждый вызов: у прямого судьи состояние прогона
      * (эталон, счёт прочитанного) и отпечаток, зависящий от модели.
      */
-    private suspend fun sieve(modelIdentity: String) =
-        DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean)
+    private suspend fun sieve(modelIdentity: String, meter: JudgeCallMeter? = null) =
+        DirectSieve(directions, sieveRows, directFingerprint(modelIdentity)) { wall, head, tail, layer ->
+            meter?.begin(JudgeStage.DIRECT)
+            engine.readLayerMean(wall, head, tail, layer)
+        }
 
-    private fun run(direct: DirectSieve, shadow: CourtShadow? = null): JudgeRun {
+    private fun run(direct: DirectSieve, shadow: CourtShadow? = null, meter: JudgeCallMeter? = null): JudgeRun {
         val printed = EngineJudgeLlm(engine, work = Work.JUDGE)
         val counted = object : MemoryJudge.Llm {
             override suspend fun answer(system: String, request: String): String {
                 shadow?.textRequest()
+                meter?.begin(JudgeStage.PRINTED)
                 return printed.answer(system, request)
             }
         }
         return JudgeRun(
             engine::withDeterministicSampling, stickers, verdicts, counted, timeouts, direct,
-            shadow = shadow, ownerKey = ownerKey,
+            shadow = shadow, meter = meter, ownerKey = ownerKey,
         )
     }
 
@@ -217,10 +223,13 @@ class JudgeLauncher(
     ): String {
         carry(modelIdentity)
         val shadow = CourtShadow()
-        val direct = sieve(modelIdentity)
+        val meter = JudgeCallMeter(DeviceSafetyWatchdog.HARD_TIMEOUT_MS) {
+            JudgeCallMeter.Reading(SystemClock.elapsedRealtime(), Process.getElapsedCpuTime())
+        }
+        val direct = sieve(modelIdentity, meter)
         val print = fingerprint(modelIdentity)
         val before = temperature()
-        val report = run(direct, shadow).run(print, budgetMs, onProgress)
+        val report = run(direct, shadow, meter).run(print, budgetMs, onProgress)
         if (report.outcome == RunOutcome.COMPLETED || report.outcome == RunOutcome.INTERRUPTED) {
             // Модель уже освобождена. Ошибка прибора не меняет исход разбора.
             try {
@@ -230,6 +239,11 @@ class JudgeLauncher(
                 } else "Суд прерван или сработала защита. Разбор оснований пропущен."
                 val text = "Суд · ${report.spentMs} мс · новых вердиктов ${report.judged}\n" +
                     shadow.cost(direct.layerCalls, direct.optionalReads, direct.optionalNs / 1_000_000) +
+                    report.deferredByCpu.lastOrNull()?.let { last ->
+                        "\nМало времени процессора. Отложено пар без штрафа — ${report.deferredByCpu.size}. " +
+                            "Последняя такая остановка (${last.stage.label}). " +
+                            "За ${last.elapsedMs} мс весь процесс получил ${last.cpuMs} мс CPU."
+                    }.orEmpty() +
                     "\nБатарея до и после суда · $before → $after\n" + summary
                 JudgeRunStatus.saveShadow(app, shadowKey(print), text)
             } catch (e: CancellationException) {
@@ -409,6 +423,9 @@ class JudgeLauncher(
         val perPair = if (report.judged > 0) report.spentMs / report.judged else 0
         return buildString {
             append(head)
+            if (report.deferredByCpu.isNotEmpty()) {
+                append(" Мало времени процессора. Отложено пар без штрафа — ").append(report.deferredByCpu.size).append(".")
+            }
             if (report.sentToManual > 0) {
                 append(" На ручной суд после второй отсечки: ").append(report.sentToManual).append(".")
             }

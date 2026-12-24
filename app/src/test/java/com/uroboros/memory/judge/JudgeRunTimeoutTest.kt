@@ -171,23 +171,152 @@ class JudgeRunTimeoutTest {
     @Test
     fun criticalZoneEndsTheRunAndKeepsAnIncompletePairPending() = runBlocking {
         var calls = 0
-        val report = judge {
+        val clock = Clock()
+        val report = judge(meter = clock.meter) {
             calls++
+            clock.advance(300_000, 0)
             throw JudgeGenerationException("критическая зона", GenerationEnd.WATCHDOG_CRITICAL)
         }.run("test", 60_000)
 
         assertEquals(RunOutcome.INTERRUPTED, report.outcome)
         assertTrue(report.interruptedBy.orEmpty().contains("опасной зоне"))
         assertEquals(1, calls)
+        assertTrue(report.deferredByCpu.isEmpty())
+        assertTrue(timeouts.all().isEmpty())
         assertEquals(3, report.remaining)
         assertTrue(report.deferredByTimeout.isEmpty())
         assertTrue(saved.isEmpty())
     }
 
-    private fun judge(sieve: PairSieve? = null, answer: () -> String) = JudgeRun(
+    private class Clock {
+        var elapsed = 900_000L
+        var cpu = 100_000L
+        val meter = JudgeCallMeter(300_000) { JudgeCallMeter.Reading(elapsed, cpu) }
+
+        fun advance(wallMs: Long, cpuMs: Long) {
+            elapsed += wallMs
+            cpu += cpuMs
+        }
+    }
+
+    @Test fun directPauseLeavesOnePairForTheNextRunAndDoesNotRetryIt() = runBlocking {
+        val clock = Clock()
+        val seen = mutableSetOf<Pair<Long, Long>>()
+        val sieve = object : PairSieve {
+            override suspend fun begin() = Unit
+            override suspend fun dropped(firstId: Long, secondId: Long) = false
+            override suspend fun decide(first: Sticker, second: Sticker): SieveDecision {
+                assertTrue(seen.add(first.id to second.id))
+                clock.meter.begin(JudgeStage.DIRECT)
+                if (seen.size > 1) return SieveDecision.Keep
+                clock.advance(300_000, 2_000)
+                return SieveDecision.Stop(GenerationEnd.WATCHDOG_TIMEOUT)
+            }
+            override fun report() = "прямое чтение"
+        }
+        var calls = 0
+        val run = judge(sieve, clock.meter) { calls++; "2" }
+        val report = run.run("test", 60_000)
+        assertEquals(3, seen.size)
+        assertEquals(4, calls)
+        assertEquals(2, report.judged)
+        assertEquals(1, report.remaining)
+        assertEquals(JudgeCpuPause(JudgeStage.DIRECT, 300_000, 2_000), report.deferredByCpu.single())
+        assertTrue(report.deferredByTimeout.isEmpty())
+        assertTrue(timeouts.all().isEmpty())
+        assertTrue(run.hasPending("test"))
+        assertEquals(1, judge { "2" }.run("test", 60_000).judged)
+        assertEquals(3, saved.size)
+    }
+
+    @Test fun reversePauseDoesNotCountTheFirstAnswerOrChangeAPreviousTimeout() = runBlocking {
+        var calls = 0
+        judge {
+            if (++calls == 1) throw JudgeGenerationException("лимит", GenerationEnd.WATCHDOG_TIMEOUT)
+            "2"
+        }.run("test", 60_000)
+        val old = timeouts.all().single()
+        val clock = Clock()
+        repeat(2) {
+            calls = 0
+            val report = judge(meter = clock.meter) {
+                if (++calls == 1) {
+                    clock.advance(20_000, 60_000)
+                    "1"
+                } else {
+                    clock.advance(1_159_000, 22_000)
+                    throw JudgeGenerationException("лимит", GenerationEnd.WATCHDOG_TIMEOUT)
+                }
+            }.run("test", 60_000)
+            assertEquals(2, calls)
+            assertEquals(1, report.remaining)
+            assertEquals(0, report.sentToManual)
+            assertTrue(report.deferredByTimeout.isEmpty())
+            assertEquals(JudgeCpuPause(JudgeStage.PRINTED, 1_159_000, 22_000), report.deferredByCpu.single())
+            assertEquals(old, timeouts.all().single())
+            assertEquals(2, saved.size)
+        }
+        val next = judge(meter = clock.meter) {
+            clock.advance(300_000, 30_000)
+            throw JudgeGenerationException("лимит", GenerationEnd.WATCHDOG_TIMEOUT)
+        }.run("test", 60_000)
+        assertEquals(1, next.sentToManual)
+        assertTrue(next.deferredByCpu.isEmpty())
+    }
+
+    @Test fun aPauseRequiresTwoValidReadingsOfTheSameCallAndTheFullLimit() {
+        fun pause(wall: Long, cpu: Long): JudgeCpuPause? {
+            val clock = Clock()
+            clock.meter.begin(JudgeStage.PRINTED)
+            clock.advance(wall, cpu)
+            return clock.meter.takePause(JudgeStage.PRINTED)
+        }
+        assertEquals(null, pause(299_999, 0))
+        assertEquals(null, pause(-1, 0))
+        assertEquals(null, pause(300_000, -1))
+        assertEquals(null, pause(300_000, 30_000))
+        assertEquals(null, pause(900_000, 40_000))
+        assertEquals(null, pause(300_000, 700_000))
+        assertEquals(29_999L, pause(300_000, 29_999)?.cpuMs)
+        val clock = Clock()
+        clock.meter.begin(JudgeStage.DIRECT)
+        clock.advance(300_000, 0)
+        assertEquals(null, clock.meter.takePause(JudgeStage.PRINTED))
+        assertEquals(null, clock.meter.takePause(JudgeStage.DIRECT))
+        clock.meter.begin(JudgeStage.DIRECT)
+        clock.advance(300_000, 0)
+        assertEquals(0L, clock.meter.takePause(JudgeStage.DIRECT)?.cpuMs)
+        assertEquals(null, clock.meter.takePause(JudgeStage.DIRECT))
+    }
+
+    @Test fun failedMeasurementLeavesTheUsualTimeoutRuleInForce() = runBlocking {
+        var attempt = 0
+        val meter = JudgeCallMeter(300_000) {
+            when (++attempt) {
+                1 -> JudgeCallMeter.Reading(5, 5)
+                2 -> error("Нет показаний")
+                else -> null
+            }
+        }
+        val report = judge(meter = meter) {
+            throw JudgeGenerationException("лимит", GenerationEnd.WATCHDOG_TIMEOUT)
+        }.run("test", 60_000)
+        assertTrue(report.deferredByCpu.isEmpty())
+        assertEquals(3, report.deferredByTimeout.size)
+        assertEquals(3, timeouts.all().size)
+    }
+
+    private fun judge(
+        sieve: PairSieve? = null,
+        meter: JudgeCallMeter? = null,
+        answer: () -> String,
+    ) = JudgeRun(
         { it() }, stickers, verdicts, object : MemoryJudge.Llm {
-            override suspend fun answer(system: String, request: String) = answer()
-        }, timeouts, sieve,
+            override suspend fun answer(system: String, request: String): String {
+                meter?.begin(JudgeStage.PRINTED)
+                return answer()
+            }
+        }, timeouts, sieve, meter = meter,
     )
 
     private class MemoryTimeouts : JudgeTimeoutDao {

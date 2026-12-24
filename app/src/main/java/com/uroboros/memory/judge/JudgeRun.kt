@@ -87,6 +87,8 @@ data class JudgeRunReport(
     /** Пары, отложенные до следующего прогона после потолка одного обращения. */
     val deferredByTimeout: List<Pair<Long, Long>> = emptyList(),
     val sentToManual: Int = 0,
+    /** Без новой отсечки в хранилище. Отдельно от [deferredByTimeout]. */
+    val deferredByCpu: List<JudgeCpuPause> = emptyList(),
 )
 
 /**
@@ -139,8 +141,9 @@ data class JudgeRunReport(
  * из памяти не уходит; её номер называется в отчёте каждого прогона.
  *
  * Слишком длинные записи исключает [MAX_RECORD_CHARS]. Если на допустимой
- * длине одно обращение достигло потолка, пара откладывается. После второй
- * отсечки она ждёт решения человека. Прогон проверяет остальные пары.
+ * длине одно обращение достигло потолка, пара откладывается. Отсечки
+ * с малым временем процессора ([JudgeCallMeter]) не засчитываются. После
+ * двух засчитанных отсечек пара ждёт человека. Прогон проверяет остальные пары.
  *
  * Продолжение с места держится на хранилище вердиктов: разобранная пара — это
  * пара, у которой есть строка. Отдельного курсора нет намеренно, он был бы
@@ -170,6 +173,7 @@ class JudgeRun internal constructor(
      */
     private val selfWord: (Sticker) -> Boolean = { OwnCorrection.aboutSelf(it.content) },
     private val shadow: CourtShadow? = null,
+    private val meter: JudgeCallMeter? = null,
     /** Ключ владельца в канале — для разделения слов разных людей (см. шапку). */
     private val ownerKey: () -> String? = { null },
 ) {
@@ -222,9 +226,15 @@ class JudgeRun internal constructor(
         var interruptedBy: String? = null
         var sawWork = false
         val deferredByTimeout = mutableListOf<Pair<Long, Long>>()
+        val deferredByCpu = mutableListOf<JudgeCpuPause>()
         var sentToManual = 0
 
         suspend fun noteTimeout(firstId: Long, secondId: Long, stage: JudgeStage) {
+            meter?.takePause(stage)?.let {
+                // Первую отсечку прошлого прогона, если она была, тоже не трогаем.
+                deferredByCpu += it
+                return
+            }
             val timeout = JudgeTimeout(firstId, secondId, stage, System.currentTimeMillis())
             if (timeouts.record(timeout)) {
                 sentToManual++
@@ -348,6 +358,7 @@ class JudgeRun internal constructor(
             direct = direct?.report(),
             deferredByTimeout = deferredByTimeout,
             sentToManual = sentToManual,
+            deferredByCpu = deferredByCpu,
         )
     }
 
