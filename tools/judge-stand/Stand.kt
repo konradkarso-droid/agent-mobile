@@ -1,6 +1,11 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.llm.LayerRead
 import com.uroboros.llm.WordDamage
+import com.uroboros.memory.judge.DirectJudge
+import com.uroboros.memory.judge.DirectJudgeDirections
+import com.uroboros.memory.judge.MemoryJudge
+import com.uroboros.memory.nav.MeaningVectors
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.PersonForm
 import com.uroboros.memory.nav.Razvilka
@@ -18,12 +23,41 @@ private const val OPEN = "Я не работал 2026-05-02.\nЯ работал 
 private const val CONTROL = "Я работал 2026-06-20."
 private fun asset(name: String) = checkNotNull(CourtStudy::class.java.classLoader.getResourceAsStream(name))
 
-private class Stand(private val court: ShadowCourt) {
+private class Stand(private val court: ShadowCourt, private val comparison: CourtComparison) {
+    private var snapshot: SessionResult? = null
+    private var votes = "44"
+    private val example by lazy {
+        CourtStudy.exampleLayer(asset(DirectJudge.ASSET).bufferedReader().use { it.readText() })
+    }
+
+    private fun simulation(a: String, b: String, month: YearMonth): CourtComparison.Result {
+        var index = 0
+        val collision = votes == "miss"
+        val digits = if (collision) "11" else votes
+        val llm = object : MemoryJudge.Llm {
+            override suspend fun answer(system: String, request: String) = digits[index++].toString()
+        }
+        if (!collision) return immediate { comparison.compare(a, b, month, null, if (votes == "—") null else llm) }
+        var n = 0
+        return immediate {
+            comparison.compare(a, b, month, ForkMeter.MODEL, llm) { _, _, _, _ ->
+                LayerRead.Read(if (n++ < 2) example.first else example.second)
+            }
+        }
+    }
+
     fun evaluate(a: String, b: String, start: String, observations: String, control: String): String {
         val month = runCatching { YearMonth.parse(start.trim()) }.getOrNull()
             ?.takeIf { it.year in 1900..9998 } ?: return "Введите месяц в виде 2026-05."
-        val read = court.read(CourtStudy.row(1, a.trim()), CourtStudy.row(2, b.trim()), "44", month)
-        val s = read.schedule ?: return read.reason.message + "\nСравнение графиков не запущено."
+        val loaded = snapshot
+        val result = if (loaded == null) simulation(a.trim(), b.trim(), month) else {
+            if (loaded.a != a || loaded.b != b || month != loaded.month)
+                return "Пара или месяц изменены. Откройте снимок снова или выберите учебные ответы."
+            loaded.result
+        }
+        val overview = result.describe()
+        val read = result.reading ?: return overview.trim()
+        val s = read.schedule ?: return overview + read.reason.message
         val dates = s.dates
         fun rows(text: String) = text.lineSequence().filter { it.isNotBlank() }.take(65).toList()
         val known = rows(observations)
@@ -34,7 +68,7 @@ private class Stand(private val court: ShadowCourt) {
         val held = hidden.mapIndexedNotNull { i, value -> court.evidence(s, CourtStudy.row(100L + i, value), true) }
         val complete = count == known.size && held.size == hidden.size
         val report = CourtBoards.examine(s.versions, s.open, open.flatten(), if (complete) held else emptyList())
-        return buildString {
+        return overview + "\n" + buildString {
             appendLine("Доска А    •    Из ${s.versions.size} версий осталось ${report.remaining.size}")
             if (report.remaining.isNotEmpty()) appendLine(report.remaining.joinToString("   /   "))
             appendLine("Доска Б    •    Учтено строк $count из ${known.size}")
@@ -50,6 +84,12 @@ private class Stand(private val court: ShadowCourt) {
     }
 
     fun demo() = evaluate(CourtStudy.FIRST, CourtStudy.SECOND, "2026-05", OPEN, CONTROL)
+
+    fun checkCollision() {
+        votes = "miss"
+        check("Расхождение" in demo() && "Доска" !in demo())
+        votes = "44"
+    }
 
     fun panel(): JPanel {
         val canvas = Color(244, 247, 248)
@@ -76,10 +116,56 @@ private class Stand(private val court: ShadowCourt) {
         val open = field(OPEN, 3)
         val held = field(CONTROL, 3)
         val start = JTextField("2026-05", 8).apply { font = first.font }
-        val answer = field("", 9).apply { isEditable = false; foreground = accent }
+        val answer = field("", 12).apply { isEditable = false; foreground = accent }
         fun run() {
             answer.text = evaluate(first.text, second.text, start.text, open.text, held.text)
             answer.caretPosition = 0
+        }
+        val orders = ('1'..'4').flatMap { x -> ('1'..'4').map { y -> "$x$y" } }.filter { it != "44" }
+        val options = listOf("44", "—", "miss") + orders
+        val choices = JComboBox(options.map {
+            when (it) {
+                "—" -> "Без модели"
+                "miss" -> "Пример пропуска"
+                else -> "Опыт   ${it[0]} / ${it[1]}"
+            }
+        }.toTypedArray())
+        choices.toolTipText = "Сначала А и Б, затем Б и А. 1 — спор, 2 — согласие, 3 — разные темы, 4 — мало сведений."
+        val status = label("Учебные ответы заданы вручную. Модель не запущена.", 13)
+        choices.addActionListener {
+            if (choices.selectedIndex >= 0) {
+                snapshot = null
+                votes = options[choices.selectedIndex]
+                status.text = when (votes) {
+                    "—" -> "Только отбор и спектрометр."
+                    "miss" -> "Имитация пропуска. Оба ответа и показания слоя заданы искусственно."
+                    else -> "Учебные ответы заданы вручную. Модель не запущена."
+                }
+                run()
+            }
+        }
+        val load = JButton("Снимок…").apply {
+            addActionListener {
+                val picker = JFileChooser()
+                if (picker.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return@addActionListener
+                val file = picker.selectedFile
+                val data = try {
+                    require(file.isFile && file.length() in 1..160000L)
+                    file.inputStream().buffered().use { CourtSession.run(it, comparison) }
+                } catch (_: Exception) {
+                    answer.text = CourtSession.INVALID + " Предыдущие поля оставлены без изменений."
+                    return@addActionListener
+                }
+                choices.selectedIndex = -1
+                snapshot = data
+                first.text = data.a
+                second.text = data.b
+                start.text = data.month.toString()
+                open.text = ""
+                held.text = ""
+                status.text = "Повтор снимка   /   Заявленные веса ${data.model.take(12)}…   /   Модель не запущена"
+                run()
+            }
         }
         val compare = JButton("Сравнить").apply {
             font = label("").font
@@ -101,8 +187,8 @@ private class Stand(private val court: ShadowCourt) {
             border = EmptyBorder(20, 22, 18, 22)
             add(JPanel(GridLayout(0, 1, 0, 3)).apply {
                 isOpaque = false
-                add(label("Суд при неопределённости", 22))
-                add(label("Учебный режим   /   Один автор   /   Ответы 4 и 4 заданы   /   Без записи в память", 13))
+                add(label("Сравнение судей   /   Один автор", 22))
+                add(status)
             }, BorderLayout.NORTH)
             add(JPanel(BorderLayout(0, 12)).apply {
                 isOpaque = false
@@ -113,13 +199,15 @@ private class Stand(private val court: ShadowCourt) {
                     add(block("Открытые факты по одному в строке", open))
                     add(block("Контроль из отдельного источника", held))
                 }, BorderLayout.NORTH)
-                add(block("Проверка двух досок", answer))
+                add(block("Результат опыта    ·    Без записи в память", answer))
             })
             add(JPanel(FlowLayout(FlowLayout.LEFT, 8, 0)).apply {
                 isOpaque = false
                 add(compare)
                 add(clear)
-                add(label("Первый месяц"))
+                add(choices)
+                add(load)
+                add(label("Месяц"))
                 add(start)
             }, BorderLayout.SOUTH)
         }
@@ -148,10 +236,27 @@ fun main(args: Array<String>) {
     PersonForm.words = asset("word_stencil6.bin").use { WordDamage.read(it) }
     val raw = asset(Razvilka.ASSET).bufferedReader().use { it.readText() }
     val meter = ForkMeter((RazvilkaDirection.parse(raw) as RazvilkaDirection.Parsed.Ok).direction)
-    val stand = Stand(ShadowCourt(lexicon))
+    val directions = asset(DirectJudge.ASSET).bufferedReader().use { it.readText() }
+    val vectors = asset("meaning_vectors.bin").use { MeaningVectors.read(it) }
+    val comparison = CourtComparison(lexicon, vectors, DirectJudgeDirections.parse(directions))
+    val stand = Stand(ShadowCourt(lexicon), comparison)
     when (args.firstOrNull()) {
+        "--session", "--compare" -> {
+            val connected = args[0] == "--session"
+            val input = if (connected) System.`in` else File(args[1]).inputStream()
+            val data = try {
+                input.buffered().use { CourtSession.run(it, comparison, if (connected) System.out else null) }
+            } catch (_: Exception) {
+                System.err.println(CourtSession.INVALID)
+                kotlin.system.exitProcess(2)
+            }
+            val text = data.result.describe() + (data.result.reading?.reason?.message ?: "")
+            if (connected) println("done\t" + java.util.Base64.getEncoder().encodeToString(text.toByteArray()))
+            else print(text)
+        }
         "--test" -> {
             CourtStudy.run(lexicon, raw)
+            stand.checkCollision()
             check(CourtBoards.Stop.FIT.text in stand.demo())
             check(CourtBoards.Stop.VETO.text in stand.evaluate(CourtStudy.FIRST, CourtStudy.SECOND,
                 "2026-05", OPEN, "Я не работал 2026-06-20."))
@@ -164,12 +269,14 @@ fun main(args: Array<String>) {
             println("Проверки стенда прошли.")
         }
         "--replay" -> replay(File(args[1]), meter)
-        "--demo" -> println(stand.demo() + "\n" + meter.describe(null))
-        else -> if (GraphicsEnvironment.isHeadless()) println(stand.demo()) else SwingUtilities.invokeLater {
+        "--demo" -> println("Учебный пример. Показания 4 / 4 заданы вручную.\n" + stand.demo() + "\n" + meter.describe(null))
+        else -> if (GraphicsEnvironment.isHeadless()) println("Учебный пример. Модель не запущена.\n" + stand.demo()) else SwingUtilities.invokeLater {
             JFrame("Александр  /  Стенд суда").apply {
                 defaultCloseOperation = JFrame.EXIT_ON_CLOSE
                 contentPane = stand.panel()
                 pack()
+                val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
+                setSize(minOf(width, bounds.width), minOf(height, bounds.height))
                 setLocationRelativeTo(null)
                 isVisible = true
             }

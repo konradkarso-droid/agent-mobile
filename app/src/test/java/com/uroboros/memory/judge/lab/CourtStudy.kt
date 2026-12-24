@@ -111,6 +111,17 @@ internal object CourtStudy {
         println("Из 384 прогонов $pending ждут контроля, $unsupported отклонены.")
     }
 
+    /** Искусственные отклики по обе стороны обученной оси. Масштаб
+     * объявлен для проверки проводки. Близости реальных пар он не оценивает. */
+    fun exampleLayer(raw: String): Pair<FloatArray, FloatArray> {
+        val fields = raw.lines().filter { it.substringBefore(' ') in setOf("mu","sd","w_spor") }
+            .associate { it.substringBefore(' ') to it.substringAfter(' ').split(' ').filter(String::isNotBlank).map(String::toFloat) }
+        fun state(k: Float) = FloatArray(3072) { i ->
+            fields.getValue("mu")[i] + k * fields.getValue("sd")[i] * fields.getValue("w_spor")[i]
+        }
+        return state(100f) to state(-100f)
+    }
+
     private fun meter(raw: String) {
         val d = (RazvilkaDirection.parse(raw) as RazvilkaDirection.Parsed.Ok).direction
         check(d.layer == 21 && d.width == 3072 && d.version == 1)
