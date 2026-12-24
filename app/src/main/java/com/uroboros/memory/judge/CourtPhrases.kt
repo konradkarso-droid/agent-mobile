@@ -118,7 +118,12 @@ internal class CourtPhrases(private val words: LemmaDictionary) {
         return out
     }
 
-    fun compare(x: List<String>, y: List<String>): Contrast? {
+    private val polarity = CourtPolarity(words)
+
+    fun compare(x: List<String>, y: List<String>): Contrast? =
+        literal(x, y) ?: polarity.compare(x, y)
+
+    private fun literal(x: List<String>, y: List<String>): Contrast? {
         if (x == y || x.any { it in ambiguous } || y.any { it in ambiguous }) return null
         fun people(t: List<String>) = t.filter { it in PersonForm.FIRST_PRONOUNS || it in PersonForm.SECOND_PRONOUNS }
         if (people(x) != people(y)) return null
