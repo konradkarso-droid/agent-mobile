@@ -18,9 +18,10 @@ internal class CourtPhrases(private val words: LemmaDictionary) {
     class Contrast(val key: String, val read: (List<String>) -> Value?)
 
     private val bounds = CourtBounds(words)
+    private val sense = CourtSense(words)
 
     fun tokens(plain: String): List<String>? {
-        if (", " in plain) bounds.remainder(plain)?.let { return it }
+        if (", " in plain) (bounds.remainder(plain) ?: sense.annotated(plain))?.let { return it }
         val raw = plain.removeSuffix("!").split(' ')
         if (raw.size !in 2..10) return null
         val tokens = raw.map {
@@ -126,12 +127,22 @@ internal class CourtPhrases(private val words: LemmaDictionary) {
     private val roles = CourtRoles(words)
 
     fun compare(x: List<String>, y: List<String>): Contrast? =
-        if (bounds.explicit(x) || bounds.explicit(y)) bounds.compare(x, y)
+        if (x == y || sense.equivalent(x, y)) null
+        else if (bounds.explicit(x) || bounds.explicit(y)) bounds.compare(x, y)
         else literal(x, y) ?: polarity.compare(x, y) ?: bounds.compare(x, y)
-            ?: links.compare(x, y) ?: roles.compare(x, y)
+            ?: links.compare(x, y) ?: roles.compare(x, y) ?: paraphrase(x, y)
+
+    private fun paraphrase(x: List<String>, y: List<String>): Contrast? {
+        val a = sense.read(x) ?: return null
+        val b = sense.read(y) ?: return null
+        if (a.frame != b.frame || a.value == b.value) return null
+        return choice("пересказ-1/${a.frame}", a.value, b.value) { t ->
+            sense.read(t)?.takeIf { it.frame == a.frame }?.value
+        }
+    }
 
     private fun literal(x: List<String>, y: List<String>): Contrast? {
-        if (x == y || x.any { it in ambiguous } || y.any { it in ambiguous }) return null
+        if (x.any { it in ambiguous } || y.any { it in ambiguous }) return null
         fun people(t: List<String>) = t.filter { it in PersonForm.FIRST_PRONOUNS || it in PersonForm.SECOND_PRONOUNS }
         if (people(x) != people(y)) return null
         if (x.size != y.size) return if (x.size < y.size) negation(x, y) else negation(y, x)

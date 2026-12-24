@@ -197,6 +197,7 @@ memory/judge/CourtPolarity.kt
 memory/judge/CourtBounds.kt
 memory/judge/CourtLinks.kt
 memory/judge/CourtRoles.kt
+memory/judge/CourtSense.kt
 memory/judge/DirectJudge.kt
 memory/judge/DirectSieve.kt
 memory/judge/JudgeGenerationException.kt

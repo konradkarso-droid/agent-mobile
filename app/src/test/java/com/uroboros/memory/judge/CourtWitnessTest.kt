@@ -630,6 +630,44 @@ class CourtWitnessTest {
         check(s.replay(90).independent.vetoed == 1)
     }
 
+    @Test fun paraphrasesKeepTheTopicAndLetTheControlUseOtherWords() = withPhoneWords {
+        verify("Телефон на зарядке", "Телефон отключён от зарядки",
+            "Телефон подсоединён к зарядному устройству", "Телефон отсоединён от зарядного устройства")
+        verify("Я ненавижу зиму", "Зима — моё любимое время года", "Я ненавижу зиму", "Я обожаю зиму")
+        verify("Ты помнишь всё, что мы обсуждали", "Ты ничего не помнишь из прошлых разговоров",
+            "Ты помнишь всё из прошлых диалогов", "Ты ничего не помнишь из прошлых бесед")
+        verify("Сейчас утро", "Сейчас поздний вечер", "Сейчас раннее утро", "Сейчас вечер")
+        verify("Сегодня вторник", "Сегодня суббота, выходной", "Сегодня вторник, рабочий день", "Сегодня суббота")
+    }
+
+    @Test fun similarWordsAndDifferentSubjectsCannotCreateAnOpposition() = withPhoneWords {
+        val skip = listOf(
+            "Телефон на зарядке" to "Телефон подключён к зарядке",
+            "Телефон на зарядке" to "Телефон отключён от сети",
+            "Телефон на зарядке" to "Смартфон отключён от зарядки",
+            "Телефон на зарядке" to "Заряд не растёт",
+            "Я люблю зиму" to "Я обожаю зиму",
+            "Зима — моё любимое время года" to "Ты ненавидишь зиму",
+            "Я люблю зиму" to "Лето — моё любимое время года",
+            "Я люблю зиму" to "Я не ненавижу зиму",
+            "Ты помнишь всё, что мы обсуждали" to "Ты помнишь всё из прошлых бесед",
+            "Ты помнишь всё, что мы обсуждали" to "Я ничего не помню из прошлых разговоров",
+            "Ты помнишь всё, что мы обсуждали, наверное" to "Ты ничего не помнишь из прошлых бесед",
+            "Сегодня понедельник" to "Сегодня понедельник, выходной",
+            "Сегодня пятница" to "Сегодня вторник, если верить газете",
+            "Сейчас поздний вечер" to "Сейчас вечер",
+            "Сейчас утро" to "Завтра вечер",
+        )
+        for ((a, b) in skip) check(group(a, b) == null && group(b, a) == null) { "$a / $b" }
+    }
+
+    @Test fun partialRecallIsNeitherEverythingNorNothing() = withPhoneWords {
+        val a = "Я помню всё, что мы обсуждали."
+        val b = "Я ничего не помню из прошлых разговоров."
+        val s = observed(a, b, listOf(a, b, b, "Я помню часть из прошлых бесед.", a))
+        check(s.replay(90).independent.vetoed == 1)
+    }
+
     @Test fun changingSpellingAndNumberFormsCanAlsoReachControl() {
         val samples = listOf(
             listOf("В комнате одна лампа", "В комнате пять ламп", "В комнате 1 лампа", "В комнате 5 ламп"),
@@ -778,6 +816,31 @@ class CourtWitnessTest {
         check(result.forecasts.mapNotNull { it.sample }.distinct().size == 24)
     }
 
+    /** Проверяем каждую поддержанную форму, в том числе добавленные
+     * позднее. Во всех вариантах один и тот же исходный прогноз.
+     * Результат удачного контроля не передаётся следующему сценарию. */
+    private fun continuations(a: Sticker, b: Sticker, expected: String) {
+        val vectors = TestVerbs.vectors
+        val reversed = listOf(line(1, b.content), line(2, a.content))
+        check(source(reversed, emptyList(), vectors = vectors).group(ticket(1)) == expected)
+        val session = Session(vectors)
+        val opened = session.add(ticket(1), a, b)
+        check(opened.independent.waiting == 1 && opened.independent.checked == 0)
+        val rows = listOf(a, b, b, a)
+        val dated = rows.mapIndexed { i, row -> line(i + 3L, "2026-03-0${i + 1} ${row.content}") }
+        fun count(later: List<Sticker>) = CourtLearning.observe(print, opened.forecasts, session.decisions,
+            emptyList(), 100, source(session.records, later, vectors = vectors)).independent.checked
+        check(count(dated) == 1)
+        check(count(rows.mapIndexed { i, row -> line(i + 3L, row.content) }) == 0)
+        val last = dated.last()
+        for (invalid in listOf(
+            last.copy(source = SourceKind.AGENT_INFERRED.name),
+            last.copy(content = dated.first().content),
+            last.copy(createdAt = 10),
+            last.copy(tag = last.tag + "_другая"),
+        )) check(count(dated.dropLast(1) + invalid) == 0)
+    }
+
     @Test fun historicalPairsCanOnlyOpenAnObservationNeverTeachByThemselves() = withPhoneWords {
         val folder = listOf("../docs/pryamoy_sud", "docs/pryamoy_sud").map { java.io.File(it) }
             .first { it.resolve("pary_sud.json").isFile }
@@ -802,8 +865,7 @@ class CourtWitnessTest {
                         check(key == "1" || key == "spor") { "$file / $key / $i" }
                         withSpectrum++
                         if (JudgeSieve.ring(a.content, b.content) != null) reachedWithSpectrum++
-                        val r = Session(TestVerbs.vectors).add(ticket(1), a, b).independent
-                        check(r.waiting == 1 && r.checked == 0)
+                        continuations(a, b, enhanced)
                     }
                     if (ordinary == null) continue
                     check(key == "1" || key == "spor") { "$file / $key / $i" }
@@ -814,7 +876,7 @@ class CourtWitnessTest {
                 }
             }
         }
-        check(withSpectrum >= 41 && reachedWithSpectrum >= 38) { "$withSpectrum / $reachedWithSpectrum" }
+        check(withSpectrum >= 46 && reachedWithSpectrum >= 42) { "$withSpectrum / $reachedWithSpectrum" }
         check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
