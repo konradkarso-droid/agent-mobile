@@ -217,10 +217,10 @@ class PersonFormTest {
 
     @Test
     fun `по словарю — незнакомое слово решается по окончанию`() {
-        // «гуглю» в словаре нет: таблица и трафарет, как раньше.
-        assertEquals(PersonForm.ofSentence("Гуглю рецепты"), run {
+        // «обсужляю» в словаре нет: таблица и трафарет, как раньше.
+        assertEquals(PersonForm.ofSentence("Обсужляю рецепты"), run {
             PersonForm.lemmas = null
-            try { PersonForm.ofSentence("Гуглю рецепты") } finally { TestVerbs.install() }
+            try { PersonForm.ofSentence("Обсужляю рецепты") } finally { TestVerbs.install() }
         })
     }
 
@@ -276,7 +276,7 @@ class PersonFormTest {
      */
     @Test
     fun `незнакомое слово на -у — не ясно, знакомое не-глагол — ничего`() {
-        assertEquals(setOf(Person.UNCLEAR), PersonForm.ofSentence("Гуглю это"))
+        assertEquals(setOf(Person.FIRST), PersonForm.ofSentence("Гуглю это"))
         assertEquals(setOf(Person.UNCLEAR), PersonForm.ofSentence("Обсужляю это"))
         assertEquals(setOf(Person.NONE), PersonForm.ofSentence("Какая температуру"))
         // Другое лицо в предложении есть — сомнение его не перебивает.
@@ -288,7 +288,8 @@ class PersonFormTest {
     fun `без трафарета нет в таблице — не глагол`() {
         PersonForm.words = null
         try {
-            assertEquals(setOf(Person.NONE), PersonForm.ofSentence("Гуглю это"))
+            assertEquals(setOf(Person.NONE), PersonForm.ofSentence("Обсужляю это"))
+            assertEquals(setOf(Person.FIRST), PersonForm.ofSentence("Гуглю это"))
             assertTrue(Person.FIRST in PersonForm.ofSentence("Да, скоро ложусь"))
         } finally {
             TestVerbs.install()

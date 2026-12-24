@@ -76,7 +76,7 @@ class LemmaDictionaryTest {
 
     @Test
     fun `незнакомое слово молчит, без догадки`() {
-        for (w in listOf("сплетенить", "людьмами", "кэп", "дебажить", "hello", "", "12", "рубанок!", "  ")) {
+        for (w in listOf("сплетенить", "людьмами", "кэп", "дебажжыть", "hello", "", "12", "рубанок!", "  ")) {
             assertTrue("«$w» не должно разбираться", dictionary.analyze(w).isEmpty())
             assertFalse(dictionary.knows(w))
         }

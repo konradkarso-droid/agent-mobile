@@ -269,7 +269,7 @@ fun main(args: Array<String>) {
             if (connected) println("done\t" + java.util.Base64.getEncoder().encodeToString(text.toByteArray()))
             else print(text)
         }
-        "--words" -> wordStudy(lexicon, File(args[1]), File(args[2]))
+        "--words" -> wordStudy(File(args[1]), File(args[2]), File(args[3]), File(args[4]), File(args[5]))
         "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), series())
         "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series()))
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
