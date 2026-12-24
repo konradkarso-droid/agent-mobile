@@ -251,6 +251,8 @@ fun main(args: Array<String>) {
     val stand = Stand(ShadowCourt(lexicon), comparison)
     fun series() = when (args.drop(1)) {
         emptyList<String>() -> FalconStudy.Series.MAIN
+        listOf("fast") -> FalconStudy.Series.FAST
+        listOf("fork") -> FalconStudy.Series.FORK
         listOf("gaps") -> FalconStudy.Series.GAPS
         listOf("context") -> FalconStudy.Series.CONTEXT
         listOf("people") -> FalconStudy.Series.PEOPLE
@@ -272,7 +274,8 @@ fun main(args: Array<String>) {
         }
         "--words" -> wordStudy(File(args[1]), File(args[2]), File(args[3]), File(args[4]), File(args[5]))
         "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), series())
-        "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series()))
+        "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series(),
+            directions, meter, ShadowCourt(lexicon)))
         "--learning" -> print(QuestionStudy.describe())
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
