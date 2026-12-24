@@ -29,8 +29,10 @@ internal object CourtLearning {
     data class Independent(
         val available: Boolean, val checked: Int = 0, val varied: Int = 0,
         val gains: Int = 0, val losses: Int = 0, val waiting: Int = 0,
-        val vetoed: Int = 0, val incomplete: Int = 0,
+        val vetoed: Int = 0, val incomplete: Int = 0, val unmatched: Int = 0,
     ) {
+        val applicable get() = checked + waiting + vetoed + incomplete
+
         fun summary() = buildString {
             append("Без оценок · ")
             when {
@@ -43,7 +45,9 @@ internal object CourtLearning {
                 waiting + vetoed + incomplete == 0 -> append("нет подходящих прогнозов.")
                 else -> append("пока нет проверенных прогнозов.")
             }
-            if (waiting > 0) append("\nНе хватает сообщений с номером или датой · $waiting.")
+            if (available && applicable + unmatched > 0)
+                append("\nСверка по переписке возможна для $applicable из ${applicable + unmatched} прогнозов.")
+            if (waiting > 0) append("\nЖдут сообщений с номером, версией или датой · $waiting.")
             if (vetoed > 0) append("\nСверка не прошла · $vetoed.")
             if (incomplete > 0) append("\nЗа пределами выборки · $incomplete.")
         }
@@ -160,7 +164,7 @@ internal object CourtLearning {
                 forecasts.add(if (proof != null) f.copy(sample = proof.stamp) else f)
                 independent = with(independent) {
                     when {
-                        trial == null -> this
+                        trial == null -> if (available) copy(unmatched = unmatched + 1) else this
                         trial.incomplete -> copy(incomplete = incomplete + 1)
                         trial.veto || proof == null && f.sample != null -> copy(vetoed = vetoed + 1)
                         proof == null -> copy(waiting = waiting + 1)
@@ -206,7 +210,13 @@ internal object CourtLearning {
             }
             reserved.add(row.firstId)
             reserved.add(row.secondId)
-            val group = witness?.group(row) ?: candidate.group
+            // Отчёт по только что открытым прогнозам не ждёт второго
+            // запуска. Будущих наблюдений в этом же снимке быть не может.
+            val supported = witness?.group(row)
+            if (witness != null) independent = with(independent) {
+                if (supported != null) copy(waiting = waiting + 1) else copy(unmatched = unmatched + 1)
+            }
+            val group = supported ?: candidate.group
             val memory = history(group)
             val proposed = memory.hint?.takeIf { it.value == Signal.ATTENTION }?.let {
                 forecasts[it.pair.toInt()].key

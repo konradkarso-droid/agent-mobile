@@ -114,6 +114,8 @@ internal object ChoiceTrace {
         "черный" to "черный", "черным" to "черный", "черного" to "черный",
         "зеленый" to "зеленый", "зеленым" to "зеленый", "зеленого" to "зеленый",
     )
+    internal fun isColourLemma(word: String): Boolean = colours[word] == word
+
     private val fields = mapOf(
         "фон" to colours, "цвет" to colours,
         "режим" to listOf("онлайн", "офлайн").associateWith { it },
