@@ -3,6 +3,10 @@ package com.uroboros.llm
 import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -318,6 +322,9 @@ class ConversationTurns(
         ) : Outcome()
     }
 
+    /** Снимок для сверки под замком. Служба эту заявку не создаёт. */
+    data class Page(val expected: List<ConversationJournal.Turn>, val carry: ConversationJournal.Carry)
+
     /**
      * Провести ход: реплика [content] уходит в движок вслед за лентой, ответ
      * ложится в ленту парой с ней.
@@ -369,9 +376,32 @@ class ConversationTurns(
         onGlance: () -> Unit = {},
         liveRead: LiveReadOrder? = null,
         questionForScreen: String = question,
+        page: Page? = null,
+        onArchived: (Int) -> Unit = {},
     ): Outcome {
         var closedIndex: Int? = null
         val outcome = locked {
+            if (page != null) {
+                // Только экран и только до приёма первого токена. Никакого
+                // повторного входа в отправку, инструменты или лестницу.
+                if (gate(journal, content, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall) != Outcome.JournalFull)
+                    return@locked Outcome.JournalFull
+                gate(ConversationJournal(), content, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall)?.let {
+                    return@locked it
+                }
+                currentCoroutineContext().ensureActive()
+                val moved = withContext(NonCancellable) {
+                    journal.turnPage(page.expected, page.carry) {
+                        store.archive(it) is JournalStore.ArchiveResult.Archived
+                    }.also { ok ->
+                        if (ok) runCatching { engine.clearStateCheckpoint() }
+                            .onFailure { warn("Не удалось убрать точку старой ленты", it) }
+                    }
+                }
+                if (!moved) return@locked Outcome.JournalFull
+                currentCoroutineContext().ensureActive()
+                onArchived(page.expected.size)
+            }
             runLocked(content, question, records, selfNote, recordMarks, dreamNote, recall, onAccepted, onStarted, onEvent, afterSend, onRetry, onThird, desk, onGlance, liveRead, questionForScreen) { closedIndex = it }
         }
         // Замок уже отпущен — затем событие и шлётся здесь (см. [closedEvents]).

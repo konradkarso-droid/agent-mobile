@@ -326,4 +326,21 @@ class ChatThreadTest {
         assertEquals(listOf(old), ConversationConditions.select(listOf(old, "А без сети? Выбираю запуск.")).lines)
     }
 
+    @Test fun `на продолжении экрана видны условия без вложений и служебных строк`() {
+        val j = com.uroboros.llm.ConversationJournal()
+        j.appendTurn("секрет документа", "Отвечу только по сети", "Без сети.", emptyList(), at = t0)
+        j.appendTurn("нельзя брать служебное", "Сначала проверим", "", emptyList(), at = t0 + minute)
+        val found = TaskConversation.continuation(j.history(), t0 + 2 * minute, null)
+        assertEquals(listOf("Без сети."), found.lines)
+        val submitted = j.composeUserContent("Дальше", previousConditions = found.note())
+        assertTrue(submitted.contains("Без сети."))
+        assertTrue(submitted.endsWith("Дальше"))
+        assertFalse(submitted.contains("секрет"))
+        val carry = com.uroboros.llm.ConversationJournal.Carry(t0 + 2 * minute, found.lines, found.skipped)
+        assertEquals(found, TaskConversation.continuation(emptyList(), t0 + 3 * minute, carry))
+        assertTrue(TaskConversation.screen(emptyList(), t0 + 3 * minute, emptyList(), carry).contains("Без сети."))
+        assertNull(TaskConversation.continuation(j.history(), t0 + 70 * minute, carry).note())
+        assertFalse(TaskConversation.screen(emptyList(), t0 + 70 * minute, emptyList(), carry).contains("Без сети."))
+    }
+
 }
