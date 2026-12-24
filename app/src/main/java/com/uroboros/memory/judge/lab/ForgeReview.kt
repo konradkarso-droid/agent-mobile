@@ -98,6 +98,12 @@ internal class ForgeReview(private val court: ShadowCourt) {
     private val used = mutableSetOf<Long>()
     private val experience = mutableMapOf<StreamKey, Check>()
 
+    // Сравниваем с обычным первым вопросом даже до допуска подсказки.
+    // Два выигрыша — условие опыта по образцу библиотеки каскадов P05.
+    private data class Comparison(val key: StreamKey, val axes: List<Check>, val suggested: Check)
+    private val wins = mutableMapOf<Comparison, Int>()
+    private val requiredWins = 2
+
     /** Для каждой оси возможны оба ответа, в том числе несколько различий
      * сразу или ни одного. Вторая половина вектора отведена независимой
      * проверке. Она открывается лишь при единственной версии. */
@@ -120,6 +126,8 @@ internal class ForgeReview(private val court: ShadowCourt) {
         }
 
         val statementId: Long? get() = root?.let { anchors[it] }
+        private val comparison: Comparison?
+        private var startedEmpty = false
         private var done: Report? = null
         private val versions: List<CourtBoards.Version>
         private val order: List<Int>
@@ -136,7 +144,9 @@ internal class ForgeReview(private val court: ShadowCourt) {
             // не продлевает. На другой теме опыт не расходуется.
             val hint = experience[key]?.takeIf { axes.size > 1 && it in axes }
             if (hint != null) experience.remove(key)
-            order = axes.indices.sortedBy { axes[it] != hint }
+            comparison = hint?.takeIf { it != axes.first() }?.let { Comparison(key, axes, it) }
+            val priority = comparison?.takeIf { wins.getOrDefault(it, 0) >= requiredWins }?.suggested
+            order = axes.indices.sortedBy { axes[it] != priority }
         }
 
         /** Все номера источников в сеансе принадлежат одной системе координат.
@@ -158,6 +168,7 @@ internal class ForgeReview(private val court: ShadowCourt) {
             val hidden = if (!complete) emptyList() else control.map {
                 Fact(axes.size + axes.indexOf(it.check), it.same, it.source.toString())
             }
+            if (questions.isEmpty() && facts.isEmpty() && control.isEmpty()) startedEmpty = true
             val repeated = pending && root in asked
             val r = CourtBoards.examine(versions, order, facts, hidden, questions)
             val question = r.question?.let { index ->
@@ -176,12 +187,23 @@ internal class ForgeReview(private val court: ShadowCourt) {
                 // Только независимо подтверждённое одиночное различие.
                 // Пара, использующая общее основание, второго голоса не даёт.
                 val cause = control.singleOrNull { !it.same }?.check
+                // Если к первому вопросу уже были ответы, сравнение нечестное.
+                comparison?.takeIf { startedEmpty }?.let { choice ->
+                    when (cause) {
+                        axes.first() -> wins.remove(choice)
+                        choice.suggested -> wins[choice] = (wins.getOrDefault(choice, 0) + 1).coerceAtMost(requiredWins)
+                        else -> Unit
+                    }
+                }
                 if (cause in listOf(Check.WHO, Check.WHEN, Check.WHAT)) {
                     experience[key] = checkNotNull(cause)
                     learned = true
                 }
             }
-            if (r.stop in setOf(Stop.CONFLICT, Stop.VETO, Stop.REFUTED)) experience.remove(key)
+            if (r.stop in setOf(Stop.CONFLICT, Stop.VETO, Stop.REFUTED)) {
+                experience.remove(key)
+                comparison?.let { wins.remove(it) }
+            }
             val report = Report(r, question, repeated && r.question != null, learned, order.first() != 0)
             if (r.stop in setOf(Stop.FIT, Stop.VETO, Stop.CONFLICT, Stop.REFUTED, Stop.LIMIT)) done = report
             return report
