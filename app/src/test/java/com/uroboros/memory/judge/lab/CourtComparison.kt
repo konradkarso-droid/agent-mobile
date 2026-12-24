@@ -140,6 +140,8 @@ internal class CourtComparison(
         override suspend fun putRow(row: JudgeSieveRow) { check(this.row == null); this.row = row }
         override suspend fun get(firstId: Long, secondId: Long, fingerprint: String) = null
         override suspend fun countFor(fingerprint: String) = if (row?.sieveFingerprint == fingerprint) 1 else 0
+        override suspend fun passedForward(fingerprint: String, threshold: Double): Int =
+            error("счёт архива не должен вызываться при проверке пары")
         override suspend fun countDropped(fingerprint: String) = if (row?.kept == false) countFor(fingerprint) else 0
         override suspend fun forgetOtherSieves(fingerprint: String) = 0
         override suspend fun forgetSievesOfDeletedStickers() = 0

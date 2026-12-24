@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.uroboros.memory.Sticker
 
 /**
  * Доступ к разобранным парам ([JudgeVerdict]).
@@ -98,6 +99,20 @@ interface JudgeVerdictDao {
      */
     @Query("SELECT * FROM judge_verdicts WHERE loadFingerprint = :fingerprint")
     suspend fun all(fingerprint: String): List<JudgeVerdict>
+
+    /** Для просмотра по нажатию. Сначала споры, затем четвёрки,
+     * затем остальные пары. Внутри группы новые первыми. */
+    @Query(
+        "SELECT * FROM judge_verdicts WHERE loadFingerprint = :fingerprint " +
+            "ORDER BY CASE WHEN verdict = :dispute THEN 0 " +
+            "WHEN forward = '4' OR backward = '4' THEN 1 ELSE 2 END, " +
+            "judgedAt DESC, firstId, secondId LIMIT :limit"
+    )
+    suspend fun shadowRows(fingerprint: String, dispute: String, limit: Int): List<JudgeVerdict>
+
+    @Query("SELECT * FROM stickers WHERE id IN (:ids) AND reviewPending = 0 " +
+        "AND rejectedAt IS NULL AND length(content) <= :maxChars")
+    suspend fun shadowTexts(ids: List<Long>, maxChars: Int): List<Sticker>
 
     /** Сколько пар с данным вердиктом судьи. */
     @Query(

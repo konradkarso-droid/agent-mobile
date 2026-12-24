@@ -37,6 +37,8 @@ class DirectSieveTest {
         override suspend fun get(firstId: Long, secondId: Long, fingerprint: String) =
             rows[firstId to secondId]?.takeIf { it.sieveFingerprint == fingerprint }
         override suspend fun countFor(fingerprint: String) = rows.values.count { it.sieveFingerprint == fingerprint }
+        override suspend fun passedForward(fingerprint: String, threshold: Double): Int =
+            error("счёт архива не должен вызываться при проверке пары")
         override suspend fun countDropped(fingerprint: String) = rows.values.count { it.sieveFingerprint == fingerprint && !it.kept }
         override suspend fun forgetOtherSieves(fingerprint: String) = 0
         override suspend fun carry(from: String, to: String) = 0
@@ -76,6 +78,23 @@ class DirectSieveTest {
     private fun sticker(id: Long, text: String) = Sticker(id = id, content = text)
 
     private fun sieve(store: Store, r: Reader) = DirectSieve(directions, store, "fp", r::read)
+
+    @Test fun estimateDoesNotSkipReadsOrCountCacheEtalonFirstPairOrReverseOnly() = runBlocking {
+        val store = Store()
+        val r = reader { _, tail -> if (tail == " В") 0.02 else 0.95 }
+        val s = sieve(store, r)
+        val a = sticker(1, "А")
+        val b = sticker(2, "Б")
+        val c = sticker(3, "В")
+        val d = sticker(4, "Г")
+        s.begin()
+        for (other in listOf(b, b, c, d, d)) assertEquals(SieveDecision.Keep, s.decide(a, other))
+        assertEquals(10, r.reads)
+        assertEquals(10, s.layerCalls)
+        assertEquals(3, store.rows.size)
+        assertEquals(1, s.optionalReads)
+        assertTrue(s.optionalNs >= 0)
+    }
 
     @Test fun invalidEtalonOrEitherPairReadingDisablesFilteringWithoutStoring() = runBlocking {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {

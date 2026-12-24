@@ -300,6 +300,33 @@ class JudgeRunTest {
         println("M04 disputes=$disputes missedBeforeModel=$missed")
     }
 
+    @Test fun shadowGetsOnlySavedPairsAndCannotTriggerAnotherJudgement() = runBlocking {
+        for (votes in listOf("11", "14", "41", "22", "1?")) {
+            saved.clear()
+            val shadow = CourtShadow()
+            var calls = 0
+            val mock = object : MemoryJudge.Llm {
+                override suspend fun answer(system: String, request: String) = votes[calls++].toString()
+            }
+            val run = JudgeRun({ it() }, stickers(records(listOf("owner", "owner"))),
+                verdicts, mock, MemoryTimeouts(), selfWord = { true }, shadow = shadow)
+            val report = run.run("observed", 60_000)
+            val valid = '?' !in votes
+            val snapshot = saved.toList()
+            val inspection = shadow.review(TestVerbs.lemmas, null, { true }, { 0L })
+            assertEquals(if (valid && votes != "22") 1 else 0, inspection.checked)
+            assertEquals(0, inspection.excluded)
+            assertEquals(!valid, run.hasPending("observed"))
+            assertEquals(if (valid) 1 else 0, report.judged)
+            if (valid) {
+                assertEquals(votes, saved.single().let { it.forward + it.backward })
+                assertEquals(RunOutcome.NOTHING_TO_JUDGE, run.run("observed", 60_000).outcome)
+            }
+            assertEquals(2, calls)
+            assertEquals(snapshot, saved)
+        }
+    }
+
     private val saved = mutableListOf<JudgeVerdict>()
 
     private fun stickers(records: List<Sticker>) = proxy(StickerDao::class.java) { method, _ ->

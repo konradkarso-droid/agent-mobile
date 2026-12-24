@@ -26,3 +26,9 @@ memory/nav/SemanticFeatures.kt
 util/ImperativeForm.kt
 util/TextFold.kt
 will/forge/ForgeCore.kt
+memory/judge/lab/ActionTime.kt
+memory/judge/lab/ContextReview.kt
+memory/judge/lab/CourtBoards.kt
+memory/judge/lab/ForgeReview.kt
+memory/judge/lab/PersonReview.kt
+memory/judge/lab/ShadowCourt.kt

@@ -49,16 +49,14 @@ internal class KnowledgeForge(
      * Ребро и его разворот считаются один раз. Через третью запись связи
      * не распространяются. Степень вершины никогда не голосует за спор. */
     suspend fun batch(inputs: List<Input>): List<Ticket> {
-        val neighbors = mutableMapOf<Pair<StreamKey, Long>, MutableSet<Long>>()
+        val links = ForgeReview.Links()
         for ((a, b, key) in inputs) {
             if (a.id == b.id || !available(a) || !available(b)) continue
-            neighbors.getOrPut(key to a.id) { mutableSetOf() }.add(b.id)
-            neighbors.getOrPut(key to b.id) { mutableSetOf() }.add(a.id)
+            links.add(a.id, b.id, key)
         }
         return inputs.map { item ->
             val (a, b, key) = item
-            val shared = listOf(a, b).singleOrNull { (neighbors[key to it.id]?.size ?: 0) > 1 }
-            process(item, shared?.id)
+            process(item, links.shared(a.id, b.id, key))
         }
     }
 
@@ -103,11 +101,7 @@ internal class KnowledgeForge(
                 Ticket(Stage.UNREADABLE, "Не удалось прочитать ответ.", theme, fast, judge)
             } else {
                 val votes = "${judge.forward}${judge.backward}"
-                val axes = review.inspect(x, y, votes, month, sameDay)
-                val links = listOf(x, y).filter(review::depends)
-                val root = links.singleOrNull()?.id ?: shared?.takeIf { id -> links.any { it.id == id } }
-                val inquiry = if (axes.isEmpty()) null else review.Inquiry(key, setOf(x.id, y.id), axes,
-                    root.takeIf { axes == listOf(ForgeReview.Check.CLAIM) })
+                val inquiry = review.open(x, y, votes, month, sameDay, key, shared)
                 Ticket(Stage.READ, "Получены обе цифры.", theme, fast, judge, inquiry, inquiry?.next())
             }
         }

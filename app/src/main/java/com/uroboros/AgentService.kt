@@ -730,7 +730,7 @@ class AgentService : Service() {
             showJudgeLine("Не сужу: судить нечего — память с прошлой проверки не менялась.")
             return
         }
-        if (!JudgeLauncher(applicationContext, engine) { ChatPrefs.owner(applicationContext)?.key?.id }.hasPending(modelUri)) {
+        if (!JudgeLauncher(applicationContext, engine, watchdog) { ChatPrefs.owner(applicationContext)?.key?.id }.hasPending(modelUri)) {
             nothingToJudgeAt = memoryPrint
             showJudgeLine("Не сужу: в автоматической очереди новых пар нет.")
             return
@@ -1121,7 +1121,7 @@ class AgentService : Service() {
                     val nightLine = loadForNight(session, "Готовлю пары для разбора памяти")
                     withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
                     if (self) recheckAutomaticNight(judge = true)
-                    val judged = JudgeLauncher(applicationContext, objects.llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id }
+                    val judged = JudgeLauncher(applicationContext, objects.llmEngine, objects.watchdog) { ChatPrefs.owner(applicationContext)?.key?.id }
                         .runAndReport(modelIdentity, budgetMs) { done ->
                             val now = System.currentTimeMillis()
                             _state.value = RunState.Running(startedAt, done, now, self)

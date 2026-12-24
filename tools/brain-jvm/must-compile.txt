@@ -186,6 +186,7 @@ memory/dream/SleepPressure.kt
 memory/dream/UnpromptedLeader.kt
 memory/dream/UnpromptedLeaderGauge.kt
 memory/judge/CourtScreen.kt
+memory/judge/CourtShadow.kt
 memory/judge/DirectJudge.kt
 memory/judge/DirectSieve.kt
 memory/judge/JudgeGenerationException.kt
@@ -201,6 +202,12 @@ memory/judge/JudgeVerdictRow.kt
 memory/judge/MemoryJudge.kt
 memory/judge/SelfJudgeDecision.kt
 memory/judge/SieveReading.kt
+memory/judge/lab/ActionTime.kt
+memory/judge/lab/ContextReview.kt
+memory/judge/lab/CourtBoards.kt
+memory/judge/lab/ForgeReview.kt
+memory/judge/lab/PersonReview.kt
+memory/judge/lab/ShadowCourt.kt
 memory/nav/AddressSorter.kt
 memory/nav/Anchors.kt
 memory/nav/Clouds.kt

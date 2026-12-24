@@ -33,7 +33,9 @@ internal class ForgeReview(private val court: ShadowCourt) {
 
     // Указательное слово оставляет ссылку открытой. Соседство само по себе
     // не удостоверяет ответ на сообщение и не меняет вход модели.
-    private val reference = Regex("""(?U)\b(этого|такого|об этом|о том|такое|это)\b""")
+    private val reference = Regex(
+        """(?<![\p{L}\p{M}\p{N}_])(этого|такого|об этом|о том|такое|это)(?![\p{L}\p{M}\p{N}_])"""
+    )
 
     fun inspect(a: Sticker, b: Sticker, votes: String, month: YearMonth, sameDay: Boolean): List<Check> {
         if (votes.length != 2 || votes.any { it !in '1'..'4' }) return emptyList()
@@ -60,7 +62,35 @@ internal class ForgeReview(private val court: ShadowCourt) {
         }
     }
 
-    fun depends(row: Sticker) = reference.containsMatchIn(TextFold.fold(row.content))
+    /** Общее основание ищем среди соседей, а не по сходству фраз.
+     * Пара и её разворот дают одно ребро. При двух общих концах
+     * неоднозначность остаётся, через цепочку адрес не переносим. */
+    class Links {
+        private val neighbors = mutableMapOf<Pair<StreamKey, Long>, MutableSet<Long>>()
+
+        fun add(a: Long, b: Long, key: StreamKey) {
+            neighbors.getOrPut(key to a) { mutableSetOf() }.add(b)
+            neighbors.getOrPut(key to b) { mutableSetOf() }.add(a)
+        }
+
+        fun shared(a: Long, b: Long, key: StreamKey): Long? =
+            listOf(a, b).singleOrNull { (neighbors[key to it]?.size ?: 0) > 1 }
+    }
+
+    /** Одна и та же точка входа для сохранённых цифр на телефоне
+     * и опыта с моделью на стенде. Доступа к двигателю здесь нет. */
+    fun open(a: Sticker, b: Sticker, votes: String, month: YearMonth, sameDay: Boolean,
+             key: StreamKey, shared: Long?): Inquiry? {
+        val axes = inspect(a, b, votes, month, sameDay)
+        if (axes.isEmpty()) return null
+        val root = if (axes == listOf(Check.CLAIM)) {
+            val links = listOf(a, b).filter(::depends)
+            links.singleOrNull()?.id ?: shared?.takeIf { id -> links.any { it.id == id } }
+        } else null
+        return Inquiry(key, setOf(a.id, b.id), axes, root)
+    }
+
+    private fun depends(row: Sticker) = reference.containsMatchIn(TextFold.fold(row.content))
 
     private data class Origin(val key: StreamKey, val id: Long)
     private val asked = mutableSetOf<Origin>()

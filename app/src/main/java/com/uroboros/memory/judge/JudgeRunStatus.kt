@@ -11,6 +11,21 @@ internal object JudgeRunStatus {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
+    /** Одна обезличенная сводка, отдельно от статуса рабочего суда. */
+    fun saveShadow(context: Context, key: String, text: String) {
+        prefs(context).edit().putString("shadow_key", key)
+            .putLong("shadow_at", System.currentTimeMillis()).putString("shadow_text", text).apply()
+    }
+
+    fun shadowLine(context: Context, key: String): String? {
+        val snapshot = prefs(context).all
+        if (snapshot["shadow_key"] != key) return null
+        val at = snapshot["shadow_at"] as? Long ?: return null
+        val text = snapshot["shadow_text"] as? String ?: return null
+        val whenSeen = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at))
+        return "Последний замер · $whenSeen\n$text"
+    }
+
     fun start(context: Context, at: Long) {
         prefs(context).edit().putLong(STARTED, at).remove(ENDED).remove(REASON).apply()
     }

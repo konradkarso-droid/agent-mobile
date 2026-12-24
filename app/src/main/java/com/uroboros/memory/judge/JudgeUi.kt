@@ -8,7 +8,9 @@ import android.text.TextPaint
 import android.text.style.ClickableSpan
 import android.view.View
 import android.widget.Toast
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -60,6 +62,13 @@ class JudgeUi(
         val out = SpannableStringBuilder()
 
         out.append("СУДЬЯ ПАМЯТИ\n")
+        val link = out.length
+        out.append("Кузница · показать теневую проверку")
+        out.setSpan(object : ClickableSpan() {
+            override fun onClick(widget: View) = openShadow(modelIdentity)
+            override fun updateDrawState(ds: TextPaint) { ds.color = linkColor }
+        }, link, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        out.append("\n")
         if (counters.judged == 0 && counters.directRead == 0 && manual.isEmpty()) {
             // Отдельная ветка: «не запускали» и «запускали, споров нет» — разные
             // ответы, и второй ничего не говорит, пока не случился первый.
@@ -88,6 +97,25 @@ class JudgeUi(
             appendPair(out, pair) { askAbout(modelIdentity, pair, onChanged) }
         }
         return out.append(manual)
+    }
+
+    private var shadowJob: Job? = null
+
+    private fun openShadow(modelIdentity: String) {
+        if (shadowJob?.isActive == true) return
+        shadowJob = scope.launch {
+            val text = try {
+                launcher.shadowDetail(modelIdentity)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Не удалось прочитать данные проверки. Повторный суд не запускался."
+            }
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                AlertDialog.Builder(activity).setTitle("Кузница · без вызова модели")
+                    .setMessage(text).setPositiveButton("Закрыть", null).show()
+            }
+        }
     }
 
     suspend fun manualSection(onChanged: () -> Unit): CharSequence {
