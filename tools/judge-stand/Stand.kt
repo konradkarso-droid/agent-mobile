@@ -254,6 +254,9 @@ fun main(args: Array<String>) {
             if (connected) println("done\t" + java.util.Base64.getEncoder().encodeToString(text.toByteArray()))
             else print(text)
         }
+        "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), args.getOrNull(1) == "gaps")
+        "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, args.getOrNull(1) == "gaps"))
+        "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
             stand.checkCollision()

@@ -15,6 +15,7 @@ import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.Meaning
 import com.uroboros.memory.nav.MeaningVectors
 import com.uroboros.memory.nav.SemanticFeatures
+import com.uroboros.memory.nav.PersonForm
 import java.time.YearMonth
 
 internal typealias LayerReader = suspend (String, String, String, Int) -> LayerRead
@@ -34,7 +35,8 @@ internal class CourtComparison(
     private val semantic = SemanticFeatures(vectors, dictionary)
     private val shadow = ShadowCourt(dictionary)
 
-    data class Theme(val ring: JudgeRing?, val similarity: Double?, val words: String?) {
+    data class Theme(val ring: JudgeRing?, val similarity: Double?, val words: String?,
+                     val sameNoun: Boolean, val bothFirstPerson: Boolean) {
         val extra get() = ring == null && similarity != null && similarity >= Meaning.NOUN_CLOSE
     }
 
@@ -53,7 +55,12 @@ internal class CourtComparison(
                 words = "${x.surface} / ${y.surface}"
             }
         }
-        return Theme(JudgeSieve.ring(a, b), best, words)
+        fun firstPerson(text: String) = PersonForm.of(text).let {
+            it.aboutSpeaker && !it.aboutAddressee && !it.unclear
+        }
+        val shared = left.any { x -> right.any { it.lemma == x.lemma } }
+        return Theme(JudgeSieve.ring(a, b), best, words, shared,
+            best != null && best >= Meaning.NOUN_CLOSE && !shared && firstPerson(a) && firstPerson(b))
     }
 
     data class Result(
@@ -64,6 +71,7 @@ internal class CourtComparison(
         val judgement: MemoryJudge.Judgement? = null,
         val reading: ShadowCourt.Reading? = null,
         val stop: String? = null,
+        val timeQuestion: String? = null,
     ) {
         val missed get() = fast is SieveDecision.Drop && judgement?.verdict == MemoryJudge.Verdict.DISPUTE
         val uncertain get() = judgement?.let {
@@ -99,7 +107,9 @@ internal class CourtComparison(
         val votes = "${judgement.forward}${judgement.backward}"
         val reading = if (judgement.verdict == MemoryJudge.Verdict.NO_DISPUTE && '4' in votes)
             shadow.read(first, second, votes, month) else null
-        return Result(theme, fast, scratch.row, trained, judgement, reading)
+        val challenge = if (judgement.verdict == MemoryJudge.Verdict.DISPUTE)
+            shadow.timeChallenge(first, second, month) else null
+        return Result(theme, fast, scratch.row, trained, judgement, reading, timeQuestion = challenge)
     }
 
     /** На каждый вызов своя пустая ячейка. Из неё нельзя получить старое решение. */
