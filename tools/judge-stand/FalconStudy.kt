@@ -63,13 +63,17 @@ internal object FalconStudy {
         frame('T', MemoryJudge.SYSTEM, MemoryJudge.request(x, y))
     }
 
-    private fun tasks(gaps: Boolean) = if (gaps)
-        (later + incomplete).flatMap { (a, b) -> text(a, b) }
-    else references + cases().flatMap { it.layers + it.text }
+    enum class Series { MAIN, GAPS, PEOPLE }
 
-    fun questions(out: DataOutputStream, gaps: Boolean) {
+    private fun tasks(series: Series) = when (series) {
+        Series.MAIN -> references + cases().flatMap { it.layers + it.text }
+        Series.GAPS -> (later + incomplete).flatMap { (a, b) -> text(a, b) }
+        Series.PEOPLE -> PersonCases.all.flatMap { (a, b) -> text(a, b) }
+    }
+
+    fun questions(out: DataOutputStream, series: Series) {
         out.writeBytes(ForkMeter.MODEL)
-        val frames = tasks(gaps)
+        val frames = tasks(series)
         out.writeInt(frames.size)
         for (task in frames) {
             out.writeInt(task.size)
@@ -83,10 +87,10 @@ internal object FalconStudy {
 
     /** Длина, порядок и привязка всех ответов проверяются до сводки.
      * Отпечаток запроса не удостоверяет происхождение показаний. */
-    fun report(input: DataInputStream, comparison: CourtComparison, gaps: Boolean): String {
+    fun report(input: DataInputStream, comparison: CourtComparison, series: Series): String {
         fun read(n: Int) = ByteArray(n).also { input.readFully(it) }
         require(read(64).decodeToString() == ForkMeter.MODEL)
-        val frames = tasks(gaps)
+        val frames = tasks(series)
         require(input.readInt() == frames.size)
         val samples = mutableMapOf<List<Byte>, Reply>()
         for (task in frames) {
@@ -103,7 +107,8 @@ internal object FalconStudy {
             override suspend fun answer(system: String, request: String): String =
                 samples.getValue(key(frame('T', system, request))).value.decodeToString(throwOnInvalidSequence = true)
         }
-        if (gaps) return buildString {
+        if (series == Series.PEOPLE) return people(comparison, llm)
+        if (series == Series.GAPS) return buildString {
             appendLine("Дополнительная серия. Только текст obshch2, без сита.")
             for ((title, pairs) in listOf("Разное время" to later, "Не хватает сведений" to incomplete)) {
                 val rows = pairs.map { (a, b) ->
@@ -131,5 +136,41 @@ internal object FalconStudy {
         }
         return "M04. obshch2. Эталоны и запуск ${cost(references)} мс. Перенос направления obshch1.\n" +
             CourtScore.describe(rows)
+    }
+
+    /** Одна выдача на текст и порядок. Не удваиваем число ответов
+     * при повторе с другим автором, сравниваем две трактовки тех же слов. */
+    private fun people(court: CourtComparison, llm: MemoryJudge.Llm) = buildString {
+        appendLine("Лица. Два порядка. Повтор с другим автором без вызовов модели.")
+        for ((title, pairs, repeat) in listOf(
+            Triple("Личные состояния", PersonCases.personal, true),
+            Triple("Исключительность", PersonCases.exclusive, true),
+            Triple("Контроль", PersonCases.controls, false),
+            Triple("Новые роли и действия", PersonCases.extra, true),
+            Triple("Похожие фразы", PersonCases.near, false),
+        )) {
+            val rows = pairs.map { (a, b) ->
+                immediate { court.compare(a, b, CourtStudy.may, ForkMeter.MODEL, llm) }
+                    .also { require(it.judgement != null) }
+            }
+            val votes = rows.map { "${it.judgement!!.forward ?: '?'}${it.judgement.backward ?: '?'}" }
+            appendLine("$title    ·    $votes")
+            fun report(label: String, data: List<CourtComparison.Result>) {
+                val disputes = data.filter { it.judgement!!.verdict == MemoryJudge.Verdict.DISPUTE }
+                val ask = disputes.filter { it.person == PersonReview.Note.ASK }
+                val different = disputes.count { it.person == PersonReview.Note.DIFFERENT } + ask.size
+                val same = disputes.count { it.person == PersonReview.Note.SAME }
+                val sole = data.filter { it.person == PersonReview.Note.UNIQUE }
+                val agreement = sole.count { it.judgement!!.forward == '2' && it.judgement.backward == '2' }
+                appendLine("$label    ·    споров ${disputes.size}, разные $different, совпали $same, " +
+                    "неясно ${disputes.size - different - same}, вопросов ${ask.size}, " +
+                    "из них в отборе по словам ${ask.count { it.theme?.ring != null }}. " +
+                    "Вопросов об исключительности ${sole.size}, при 2 / 2 из них $agreement, в отборе ${sole.count { it.theme?.ring != null }}.")
+            }
+            report("Один автор", rows)
+            if (repeat) report("Ответ Александра", rows.zip(pairs) { result, pair ->
+                court.explain(result, pair.first, pair.second, CourtStudy.may, true)
+            })
+        }
     }
 }

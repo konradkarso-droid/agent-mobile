@@ -46,15 +46,16 @@ private class Stand(private val court: ShadowCourt, private val comparison: Cour
         }
     }
 
-    fun evaluate(a: String, b: String, start: String, observations: String, control: String): String {
+    fun evaluate(a: String, b: String, start: String, observations: String, control: String, reply: Boolean = false): String {
         val month = runCatching { YearMonth.parse(start.trim()) }.getOrNull()
             ?.takeIf { it.year in 1900..9998 } ?: return "Введите месяц в виде 2026-05."
         val loaded = snapshot
-        val result = if (loaded == null) simulation(a.trim(), b.trim(), month) else {
+        val original = if (loaded == null) simulation(a.trim(), b.trim(), month) else {
             if (loaded.a != a || loaded.b != b || month != loaded.month)
                 return "Пара или месяц изменены. Откройте снимок снова или выберите учебные ответы."
             loaded.result
         }
+        val result = if (reply) comparison.explain(original, a.trim(), b.trim(), month, true) else original
         val overview = result.describe()
         val read = result.reading ?: return overview.trim()
         val s = read.schedule ?: return overview + read.reason.message
@@ -88,6 +89,10 @@ private class Stand(private val court: ShadowCourt, private val comparison: Cour
     fun checkCollision() {
         votes = "miss"
         check("Расхождение" in demo() && "Доска" !in demo())
+        votes = "11"
+        fun someone(reply: Boolean) = evaluate("Я дежурю.", "Ты не дежуришь.", "2026-05", "", "", reply)
+        check(PersonReview.Note.ASK.message in someone(false))
+        check(PersonReview.Note.SAME.message in someone(true))
         votes = "44"
     }
 
@@ -117,10 +122,12 @@ private class Stand(private val court: ShadowCourt, private val comparison: Cour
         val held = field(CONTROL, 3)
         val start = JTextField("2026-05", 8).apply { font = first.font }
         val answer = field("", 12).apply { isEditable = false; foreground = accent }
+        val reply = JCheckBox("Вторая запись — ответ Александра собеседнику").apply { isOpaque = false }
         fun run() {
-            answer.text = evaluate(first.text, second.text, start.text, open.text, held.text)
+            answer.text = evaluate(first.text, second.text, start.text, open.text, held.text, reply.isSelected)
             answer.caretPosition = 0
         }
+        reply.addActionListener { run() }
         val orders = ('1'..'4').flatMap { x -> ('1'..'4').map { y -> "$x$y" } }.filter { it != "44" }
         val options = listOf("44", "—", "miss") + orders
         val choices = JComboBox(options.map {
@@ -157,6 +164,7 @@ private class Stand(private val court: ShadowCourt, private val comparison: Cour
                     return@addActionListener
                 }
                 choices.selectedIndex = -1
+                reply.isSelected = false
                 snapshot = data
                 first.text = data.a
                 second.text = data.b
@@ -187,7 +195,8 @@ private class Stand(private val court: ShadowCourt, private val comparison: Cour
             border = EmptyBorder(20, 22, 18, 22)
             add(JPanel(GridLayout(0, 1, 0, 3)).apply {
                 isOpaque = false
-                add(label("Сравнение судей   /   Один автор", 22))
+                add(label("Сравнение судей   /   Автор первой записи — владелец", 20))
+                add(reply)
                 add(status)
             }, BorderLayout.NORTH)
             add(JPanel(BorderLayout(0, 12)).apply {
@@ -240,6 +249,12 @@ fun main(args: Array<String>) {
     val vectors = asset("meaning_vectors.bin").use { MeaningVectors.read(it) }
     val comparison = CourtComparison(lexicon, vectors, DirectJudgeDirections.parse(directions))
     val stand = Stand(ShadowCourt(lexicon), comparison)
+    fun series() = when (args.drop(1)) {
+        emptyList<String>() -> FalconStudy.Series.MAIN
+        listOf("gaps") -> FalconStudy.Series.GAPS
+        listOf("people") -> FalconStudy.Series.PEOPLE
+        else -> error("Неизвестная серия измерений")
+    }
     when (args.firstOrNull()) {
         "--session", "--compare" -> {
             val connected = args[0] == "--session"
@@ -254,8 +269,9 @@ fun main(args: Array<String>) {
             if (connected) println("done\t" + java.util.Base64.getEncoder().encodeToString(text.toByteArray()))
             else print(text)
         }
-        "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), args.getOrNull(1) == "gaps")
-        "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, args.getOrNull(1) == "gaps"))
+        "--words" -> wordStudy(lexicon, File(args[1]), File(args[2]))
+        "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), series())
+        "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series()))
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)

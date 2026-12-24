@@ -2,6 +2,7 @@ package com.uroboros.memory.judge.lab
 
 import com.uroboros.llm.LayerRead
 import com.uroboros.memory.RiskTrigger
+import com.uroboros.memory.SourceKind
 import com.uroboros.memory.STOP_WORDS
 import com.uroboros.memory.judge.DirectJudgeDirections
 import com.uroboros.memory.judge.DirectSieve
@@ -72,6 +73,7 @@ internal class CourtComparison(
         val reading: ShadowCourt.Reading? = null,
         val stop: String? = null,
         val timeQuestion: String? = null,
+        val person: PersonReview.Note? = null,
     ) {
         val missed get() = fast is SieveDecision.Drop && judgement?.verdict == MemoryJudge.Verdict.DISPUTE
         val uncertain get() = judgement?.let {
@@ -104,12 +106,23 @@ internal class CourtComparison(
         }
         if (fast is SieveDecision.Stop) return Result(theme, fast, stop = "Остановка при чтении слоя. ${fast.end}")
         val judgement = MemoryJudge.judge(llm, a, b)
+        return explain(Result(theme, fast, scratch.row, trained, judgement), a, b, month, false)
+    }
+
+    /** Повтор меняет только известного автора второй фразы. Сам запрос
+     * MemoryJudge содержит лишь текст. Новых вызовов модели здесь нет. */
+    fun explain(result: Result, a: String, b: String, month: YearMonth, reply: Boolean): Result {
+        val judgement = result.judgement ?: return result
+        val first = CourtStudy.row(1, a)
+        val second = if (reply) CourtStudy.row(2, b).copy(source = SourceKind.AGENT_INFERRED.name)
+            else CourtStudy.row(2, b)
         val votes = "${judgement.forward}${judgement.backward}"
-        val reading = if (judgement.verdict == MemoryJudge.Verdict.NO_DISPUTE && '4' in votes)
-            shadow.read(first, second, votes, month) else null
-        val challenge = if (judgement.verdict == MemoryJudge.Verdict.DISPUTE)
-            shadow.timeChallenge(first, second, month) else null
-        return Result(theme, fast, scratch.row, trained, judgement, reading, timeQuestion = challenge)
+        val dispute = judgement.verdict == MemoryJudge.Verdict.DISPUTE
+        return result.copy(
+            reading = if (result.uncertain) shadow.read(first, second, votes, month) else null,
+            timeQuestion = if (dispute) shadow.timeChallenge(first, second, month) else null,
+            person = shadow.personNote(first, second, votes),
+        )
     }
 
     /** На каждый вызов своя пустая ячейка. Из неё нельзя получить старое решение. */

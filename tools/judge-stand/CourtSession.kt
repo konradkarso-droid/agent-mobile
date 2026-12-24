@@ -69,6 +69,7 @@ internal fun CourtComparison.Result.describe(): String = buildString {
         if (theme?.ring == null && it.verdict == MemoryJudge.Verdict.DISPUTE)
             appendLine("По словам спор не дошёл бы до суда.")
     }
+    person?.let { appendLine("О ком речь    •    ${it.message}") }
     timeQuestion?.let { appendLine("Проверка времени    •    $it") }
     stop?.let { appendLine(it) }
 }
