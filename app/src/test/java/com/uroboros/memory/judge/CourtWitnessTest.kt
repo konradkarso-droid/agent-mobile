@@ -548,6 +548,53 @@ class CourtWitnessTest {
         check(s.replay(90).independent.vetoed == 1)
     }
 
+    @Test fun explicitImplicationsKeepTheSubjectAndTheKindOfDenial() = withPhoneWords {
+        verify("У меня есть собака по кличке Рыжик", "У меня никогда не было собак",
+            "У меня есть собака и птица", "У меня никогда не было собак")
+        verify("В папке есть отчёты и таблицы", "Отчётов в папке нет",
+            "В папке есть отчёт", "В папке нет отчётов")
+        verify("Тренировка прошла хорошо", "Тренировку отменили", "Тренировка состоялась", "Тренировку отменили")
+        verify("Лекция прошла успешно", "Лекцию отменили")
+        verify("Совещание состоялось", "Совещание отменили")
+    }
+
+    @Test fun implicitParticipantsAndPossibleConsequencesAreNotEvidence() = withPhoneWords {
+        val misses = listOf(
+            "Я левша" to "Я пишу правой рукой",
+            "У тебя есть собака по кличке Рыжик" to "У меня никогда не было собак",
+            "У меня есть собака по кличке Рыжик" to "У меня никогда не было кошек",
+            "У меня есть собака или птица" to "У меня нет собак",
+            "У меня есть собака?" to "У меня нет собак",
+            "У меня нет собак" to "У меня никогда не было собак",
+            "В папке есть отчёты и таблицы" to "Файлов в папке нет",
+            "В архиве есть отчёты и таблицы" to "В папке нет отчётов",
+            "Лекция прошла хорошо" to "Лекцию перенесли",
+            "Тренировка прошла хорошо" to "Тренировку не отменили",
+            "Тренировка прошла хорошо" to "Лекцию отменили",
+            "Тренировка прошла хорошо" to "Вторую тренировку отменили",
+            "Дорога прошла хорошо" to "Дорогу отменили",
+        )
+        for ((a, b) in misses) check(group(a, b) == null && group(b, a) == null) { "$a / $b" }
+    }
+
+    @Test fun twoConsequencesCannotShareTheirControls() = withPhoneWords {
+        val s = Session()
+        val both = "В папке есть отчёты и таблицы."
+        val first = "В папке нет отчётов."
+        val second = "В папке нет таблиц."
+        s.add(ticket(1), line(1, both), line(2, first))
+        s.add(ticket(4), line(4, both), line(5, second))
+        listOf(both, first, second, first, second, both).forEachIndexed { n, text ->
+            s.later.add(line(n + 7L, "2026-03-0${n + 1} $text"))
+        }
+        val r = s.replay(150).independent
+        check(r.checked == 1 && r.varied == 1 && r.waiting == 1) { r }
+        val dog = "У меня есть собака."
+        val never = "У меня никогда не было собак."
+        val other = observed(dog, never, listOf(dog, never, dog, "У меня нет собак.", never))
+        check(other.replay(100).independent.vetoed == 1)
+    }
+
     @Test fun changingSpellingAndNumberFormsCanAlsoReachControl() {
         val samples = listOf(
             listOf("В комнате одна лампа", "В комнате пять ламп", "В комнате 1 лампа", "В комнате 5 ламп"),
@@ -732,7 +779,7 @@ class CourtWitnessTest {
                 }
             }
         }
-        check(withSpectrum >= 35 && reachedWithSpectrum >= 32) { "$withSpectrum / $reachedWithSpectrum" }
+        check(withSpectrum >= 37 && reachedWithSpectrum >= 34) { "$withSpectrum / $reachedWithSpectrum" }
         check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
