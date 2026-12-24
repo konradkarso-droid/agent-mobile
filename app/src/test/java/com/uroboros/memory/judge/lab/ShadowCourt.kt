@@ -71,6 +71,60 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
         if (votes.length != 2 || votes.any { it !in '1'..'4' } || '4' !in votes ||
             MemoryJudge.verdictOf(votes[0], votes[1]) != MemoryJudge.Verdict.NO_DISPUTE)
             return Reading(Reason.PASS)
+        return inspect(a, b, beginning)
+    }
+
+    /** Проверяем основание уже заявленного спора. Смена даты может
+     * сделать обе фразы верными, но не доказывает, что так и случилось.
+     * Поэтому единственный выход здесь — вопрос на стенде. */
+    fun timeChallenge(a: Sticker, b: Sticker, beginning: YearMonth): String? {
+        val x = status(a.content) ?: return null
+        val y = status(b.content) ?: return null
+        if (x.subject != y.subject || x.property != y.property || x.positive == y.positive ||
+            x.time == y.time || (x.time in current && y.time in current)) return null
+        if (inspect(a, b, beginning).reason != Reason.TIME) return null
+
+        // Два наблюдения в один момент конфликтуют. Проверяем, существует
+        // ли хотя бы одна версия, где моменты различаются. Свидетельства
+        // самих сторон не могут быть независимым контролем этой версии.
+        val left = CourtBoards.Fact(0, x.positive, "record-${a.id}")
+        val right = CourtBoards.Fact(0, y.positive, "record-${b.id}")
+        fun test(other: CourtBoards.Fact) =
+            CourtBoards.examine(states, listOf(0, 1), listOf(left, other)).stop
+        if (test(right) != CourtBoards.Stop.CONFLICT ||
+            test(right.copy(probe = 1)) != CourtBoards.Stop.NO_CONTROL) return null
+        return "В разное время обе записи могли быть верны. Они относятся к одному моменту?"
+    }
+
+    private val current = setOf("", "сейчас", "теперь", "сегодня")
+    private val states = listOf("00", "01", "10", "11").map { CourtBoards.Version(it, it) }
+    private data class Status(val subject: String, val property: String, val positive: Boolean, val time: String)
+
+    /** Только состояние одного названного предмета. Составные предложения,
+     * интервалы, иной предмет или дополнительное отрицание оставляем судье. */
+    private fun status(text: String): Status? {
+        if (!simple.matches(text.trim())) return null
+        val words = tokens(text)
+        val dates = words.filter { it in current || it in setOf("вчера", "позавчера", "завтра") }
+        if (dates.size > 1 || dates.singleOrNull()?.let { words.indexOf(it) > 1 } == true) return null
+        val body = words - dates.toSet()
+        // В словаре падеж сохранён только для имён людей. Для предмета
+        // оставляем узкую форму единственного числа, совпавшую с леммой.
+        if (body.size !in 2..4 || lexicon.analyze(body.first()).none {
+                it.partOfSpeech == "NOUN" && "sing" in it.tags && it.lemma == body.first()
+            })
+            return null
+        if (lexicon.analyze(body.last()).none { (it.partOfSpeech == "PRTS" || it.partOfSpeech == "ADJS") && "sing" in it.tags })
+            return null
+        val middle = body.drop(1).dropLast(1)
+        val negated = middle.firstOrNull() == "не"
+        val rest = middle.drop(if (negated) 1 else 0)
+        if (rest.isNotEmpty() && rest.singleOrNull() !in setOf("был", "была", "было", "были", "будет", "будут"))
+            return null
+        return Status(body.first(), body.last(), !negated, dates.firstOrNull().orEmpty())
+    }
+
+    private fun inspect(a: Sticker, b: Sticker, beginning: YearMonth): Reading {
         if (a.id == b.id || a.chat != b.chat || a.place != b.place || !statement(a) || !statement(b))
             return Reading(Reason.SKIP)
         if (!ForeignSpeech.allOwn(a.content) || !ForeignSpeech.allOwn(b.content)) return Reading(Reason.SOURCE)

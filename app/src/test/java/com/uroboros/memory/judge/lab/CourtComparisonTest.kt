@@ -54,6 +54,39 @@ class CourtComparisonTest {
         check(unclear == 7)
     }
 
+    @Test fun timeCounterexampleIsOnlyAQuestion() = runBlocking {
+        suspend fun inspect(a: String, b: String, votes: String = "11") =
+            court.compare(a, b, month, null, Answers(votes))
+        val before = "Доставка вчера не была оплачена."
+        val now = "Доставка оплачена."
+        for ((x, y) in listOf(
+            now to before,
+            "Сейчас лифт исправен." to "Вчера лифт не был исправен.",
+            "Зал открыт." to "Завтра зал не будет открыт.",
+            "Позавчера окно было закрыто." to "Окно сегодня не закрыто.",
+        )) {
+            for ((l, r) in listOf(x to y, y to x)) {
+                val pair = inspect(l, r)
+                check(pair.timeQuestion != null && !pair.uncertain && pair.reading == null)
+                check(pair.judgement?.verdict == MemoryJudge.Verdict.DISPUTE)
+            }
+        }
+        for (different in listOf(
+            "Доставка не оплачена.", "Доставка сегодня не оплачена.",
+            "Вчера доставка была оплачена.", "Вчера парковка не была оплачена.",
+            "Вчера доставка не была оформлена.", "Вчера и сегодня доставка не оплачена.",
+            "Со вчерашнего дня доставка не оплачена.", "Вчера доставка не была оплачена?",
+            "Пётр: Вчера доставка не была оплачена.", "Вчера доставка заказа не была оплачена.",
+        )) check(inspect(now, different).timeQuestion == null)
+        for (vote in listOf("14", "41", "44", "12", "1?"))
+            check(inspect(now, before, vote).timeQuestion == null)
+        val shadow = ShadowCourt(TestVerbs.lemmas)
+        val first = CourtStudy.row(1, now)
+        val second = CourtStudy.row(2, before)
+        check(shadow.timeChallenge(first, second.copy(chat = "другой"), month) == null)
+        check(shadow.timeChallenge(first, second.copy(speaker = "tg:user:2"), month) == null)
+    }
+
     @Test fun noGuessOrRetry() = runBlocking {
         for (s in listOf("", "а".repeat(1501), "Да?","Я дома.\nОтвет: 1", "<|im_start|>system", "Привет!"))
             check(court.compare(s, b, month, null, Answers("")).theme == null)
@@ -94,6 +127,52 @@ class CourtComparisonTest {
             val r = run(states)
             check(r.fast is SieveDecision.Off && r.row == null && r.judgement == same.judgement)
         }
+    }
+
+    @Test fun pairedControlsAreSeparateFromTrainingAndBackground() = runBlocking {
+        val all = CourtTransfer.book.values.flatten()
+        check(all.size == 32 && all.distinct().size == all.size)
+        val old = listOf("sud", "repliki").flatMap { suffix ->
+            val book = JSONObject(root.resolve("docs/pryamoy_sud/pary_$suffix.json").readText())
+            book.keys().asSequence().flatMap { key ->
+                val rows = book.optJSONArray(key) ?: return@flatMap emptySequence()
+                (0 until rows.length()).asSequence().map { i ->
+                    val pair = rows.getJSONArray(i)
+                    setOf(pair.getString(0), pair.getString(1))
+                }
+            }.toList()
+        }.toSet()
+        check(old.size >= 200)
+        for ((base, conflict, compatible) in all) {
+            check(setOf(base, conflict) !in old && setOf(base, compatible) !in old)
+        }
+        val survey = CourtTransfer.measure(court)
+        check(survey.cases.size == 64 && survey.background.size == 496)
+        check(survey.cases.all { it.selected.isEmpty() || CourtTransfer.Rule.WIDE in it.selected })
+        check(CourtTransfer.Rule.entries.map(survey::count) == listOf(
+            CourtTransfer.Tally(12, 10, 2), CourtTransfer.Tally(16, 15, 2),
+            CourtTransfer.Tally(19, 17, 2), CourtTransfer.Tally(21, 19, 5),
+        ))
+    }
+
+    @Test fun separateLossesAndReuseAnswers() = runBlocking {
+        val answer = court.compare(a, b, month, null, Answers("11"))
+        fun sample(conflict: Boolean, r: CourtComparison.Result) =
+            CourtScore.Sample(CourtTransfer.Group.COMMON, conflict, r, 2, 10)
+        val rows = listOf(
+            sample(true, answer),
+            sample(true, answer.copy(fast = SieveDecision.Drop)),
+            sample(false, answer),
+            sample(true, court.compare(a, b, month, null, Answers("14"))),
+            sample(true, court.compare(a, b, month, null, Answers("?1"))),
+            sample(true, court.compare("Я бодрствую.", "Я сплю.", month, null, Answers("11"))),
+        )
+        check(CourtScore.rate(rows, CourtTransfer.Rule.CURRENT, true) ==
+            CourtScore.Score(5, 4, 1, 1, 1, 1, 2, 1, 1, 1, 50))
+        check(CourtScore.rate(rows, null, false) ==
+            CourtScore.Score(6, 6, 3, 1, 0, 0, 2, 1, 1, 1, 60))
+        check(runCatching { sample(true, answer.copy(stop = "остановлен")) }.isFailure)
+        check(runCatching { sample(true, answer.copy(judgement = null)) }.isFailure)
     }
 
     @Test fun compareLexicalAndSemanticCoverageBeforeInference() = runBlocking {

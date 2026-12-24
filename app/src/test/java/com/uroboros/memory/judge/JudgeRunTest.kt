@@ -3,6 +3,10 @@ package com.uroboros.memory.judge
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
+import com.uroboros.memory.judge.lab.CourtComparison
+import com.uroboros.memory.judge.lab.CourtStudy
+import com.uroboros.memory.judge.lab.CourtTransfer
+import com.uroboros.memory.nav.PersonForm
 import com.uroboros.memory.nav.Meaning
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.nav.TestVerbs
@@ -312,6 +316,31 @@ class JudgeRunTest {
             "judged" -> saved.count { it.firstId == args[0] && it.secondId == args[1] && it.loadFingerprint == args[2] }
             "put" -> { saved += args[0] as JudgeVerdict }
             else -> error("Unexpected verdict call ${method.name}")
+        }
+    }
+
+    /** Без настоящего движка сравниваем попадание в реальную очередь и в её
+     * стендовую оценку. Здесь один автор, обе записи свежие и уже приняты. */
+    @Test fun transferUsesTheSameGateAsTheWorkingQueue() = runBlocking {
+        val old = Triple(PersonForm.verbs, PersonForm.words, PersonForm.lemmas)
+        try {
+            TestVerbs.install()
+            val lab = CourtComparison(TestVerbs.lemmas, TestVerbs.vectors, DirectJudgeDirections.Parsed.Bad("без сита"))
+            for (row in CourtTransfer.book.values.flatten()) for (other in listOf(row.conflict, row.compatible))
+                for ((a, b) in listOf(row.base to other, other to row.base)) {
+                    saved.clear()
+                    val pair = records(listOf("owner", "owner")).mapIndexed { i, record ->
+                        record.copy(content = if (i == 0) a else b)
+                    }
+                    val actual = judge(pair, { true }).run("transfer", 60_000)
+                    val picked = lab.compare(a, b, CourtStudy.may, null, null).theme
+                    assertEquals(actual.judged == 1, CourtTransfer.Rule.CURRENT in CourtTransfer.rules(picked))
+                    assertEquals(1, actual.judged + actual.outsideSieve)
+                }
+        } finally {
+            PersonForm.verbs = old.first
+            PersonForm.words = old.second
+            PersonForm.lemmas = old.third
         }
     }
 
