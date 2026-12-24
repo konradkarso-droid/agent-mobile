@@ -35,6 +35,56 @@ class JudgeRunTimeoutTest {
         }
     }
 
+    @Test fun invalidLayerTransfersAllNewPairsToThePrintedJudgeOnce() = runBlocking {
+        val directions = DirectJudgeDirections.parse(
+            java.io.File("src/main/assets/judge/pryamoy_sud.txt").takeIf { it.isFile }
+                ?.readText() ?: java.io.File("app/src/main/assets/judge/pryamoy_sud.txt").readText()
+        )
+        val width = (directions as DirectJudgeDirections.Parsed.Ok).directions.width
+        val cache = proxy(JudgeSieveDao::class.java) { method, _ ->
+            when (method.name) {
+                "forgetOtherSieves", "forgetSievesOfDeletedStickers" -> 0
+                "get" -> null
+                else -> error("Не ожидали записи в сито: ${method.name}")
+            }
+        }
+        var reads = 0
+        val filter = DirectSieve(directions, cache, "fp") { _, _, _, _ ->
+            reads++
+            com.uroboros.llm.LayerRead.Read(FloatArray(width).also { it[0] = Float.NaN })
+        }
+        var calls = 0
+        val run = judge(filter) { calls++; "1" }
+        val report = run.run("test", 60_000)
+        assertEquals(1, reads)
+        assertEquals(6, calls)
+        assertEquals(3, report.disputes)
+        assertEquals(0, report.droppedByDirect)
+        assertEquals(0, report.remaining)
+        assertEquals(3, saved.map { it.firstId to it.secondId }.distinct().size)
+        assertTrue(report.direct.orEmpty().contains("ошибка числа"))
+        assertFalse(run.hasPending("test"))
+    }
+
+    @Test fun noFallbackAfterBudgetWasSpentReadingTheLayer() = runBlocking {
+        val sieve = object : PairSieve {
+            override suspend fun begin() = Unit
+            override suspend fun dropped(firstId: Long, secondId: Long) = false
+            override suspend fun decide(first: Sticker, second: Sticker): SieveDecision {
+                kotlinx.coroutines.delay(120)
+                return SieveDecision.Off("ошибка числа при чтении слоя")
+            }
+            override fun report() = "прямое чтение"
+        }
+        val run = judge(sieve) { error("Время на печатный ответ уже вышло") }
+        val report = run.run("test", 100)
+        assertEquals(RunOutcome.INTERRUPTED, report.outcome)
+        assertEquals("кончилось отведённое время", report.interruptedBy)
+        assertEquals(3, report.remaining)
+        assertTrue(saved.isEmpty())
+        assertTrue(run.hasPending("test"))
+    }
+
     @Test
     fun timeoutInFirstAnswerDefersThePairAndLeavesOtherPairsRunnable() = runBlocking {
         var calls = 0

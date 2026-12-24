@@ -180,8 +180,8 @@ class JudgeRun internal constructor(
      * Пары, разобранные другим судьёй, в счёт не идут и будут разобраны заново;
      * см. [JudgeVerdict].
      *
-     * Бюджет проверяется между парами, а не внутри: пара судится целиком или не
-     * судится вовсе, потому что вердикт по одному порядку — не вердикт.
+     * Бюджет проверяется между парами и перед переходом от отключившегося
+     * сита к печатному судье. Оба порядка печатной пары проверяются вместе.
      * Значит прогон перебирает бюджет на время последней пары.
      *
      * [onProgress] зовётся после каждой пары, которую прогон довёл до конца
@@ -267,7 +267,15 @@ class JudgeRun internal constructor(
                         }
                         // Выключенный прямой судья — не повод не судить: пара
                         // идёт печатному, причина — в отчёте прямого.
-                        SieveDecision.Keep, is SieveDecision.Off, null -> Unit
+                        is SieveDecision.Off -> {
+                            // Не начинаем запасной проход, если оставшееся
+                            // время ушло на проверку эталона или чтение слоя.
+                            if (System.currentTimeMillis() - startedAt >= budgetMs) {
+                                interruptedBy = REASON_BUDGET
+                                break@outer
+                            }
+                        }
+                        SieveDecision.Keep, null -> Unit
                     }
 
                     val pairStartedAt = System.currentTimeMillis()

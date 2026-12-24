@@ -77,20 +77,36 @@ class DirectSieveTest {
 
     private fun sieve(store: Store, r: Reader) = DirectSieve(directions, store, "fp", r::read)
 
-    /** Диагностика M04. Не закрепляем сбойное число как допустимую
-     * причину снятия пары. Единственное хранилище принадлежит тесту. */
-    @Test fun observeInvalidReadings() = runBlocking {
+    @Test fun invalidEtalonOrEitherPairReadingDisablesFilteringWithoutStoring() = runBlocking {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+            // Четыре чтения эталона и два чтения пары. До сбоя всё штатно.
+            for (at in 1..6) {
+                val store = Store()
+                val healthy = reader { _, _ -> 0.02 }
+                var calls = 0
+                val filter = sieve(store, Reader { head, tail ->
+                    if (++calls == at) LayerRead.Read(floatArrayOf(x)) else healthy.share(head, tail)
+                })
+                filter.begin()
+                assertTrue(filter.decide(sticker(1, "А"), sticker(2, "Б")) is SieveDecision.Off)
+                assertFalse(filter.dropped(1, 2))
+                assertTrue(filter.report().contains("ошибка числа"))
+                assertTrue(filter.decide(sticker(3, "В"), sticker(4, "Г")) is SieveDecision.Off)
+                assertEquals(at, calls)
+                assertTrue(store.rows.isEmpty())
+            }
+        }
+    }
+
+    @Test fun invalidOldReadingCannotHideAPairOrRewriteTheCache() = runBlocking {
+        for (p in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, -0.01, 1.01)) {
             val store = Store()
-            val r = reader { _, _ -> LayerRead.Read(floatArrayOf(x)) }
-            val filter = sieve(store, r)
-            val decision = filter.decide(sticker(1, "А"), sticker(2, "Б"))
-            assertTrue(r.reads >= 5)
-            val marked = filter.dropped(1, 2)
-            val rejected = DirectJudge.etalonRefusal(
-                x.toDouble(), x.toDouble(), x.toDouble(), x.toDouble(),
-            ) != null
-            println("M04 input=$x decision=${decision.javaClass.simpleName} cachedDrop=$marked invalidReferenceRejected=$rejected")
+            val old = SieveReading(1L, 2L, "fp", 0.02, p, false, 1L, 1L)
+            store.put(old)
+            val filter = sieve(store, Reader { _, _ -> error("Повтор измерения не нужен") })
+            assertFalse(filter.dropped(1, 2))
+            assertTrue(filter.decide(sticker(1, "А"), sticker(2, "Б")) is SieveDecision.Off)
+            assertEquals(old, store.rows.values.single())
         }
     }
 
