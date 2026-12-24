@@ -54,6 +54,15 @@ internal class ContextReview(private val words: LemmaDictionary) {
         return Event(day, negative.isEmpty(), verb.lemma, nouns.map { it.lemma }.toSet())
     }
 
+    /** Для вопроса об участнике достаточно сравнить само действие и предмет.
+     * Равенство слов «сегодня» в двух записях общей даты не устанавливает. */
+    fun sameAction(a: Sticker, b: Sticker): Boolean {
+        val x = read(a) ?: return false
+        val y = read(b) ?: return false
+        return x.verb == y.verb && x.yes != y.yes && x.day == y.day &&
+            x.things.size == 1 && x.things == y.things
+    }
+
     /** Совпадение дня записи — известное условие опыта. Из часов телефона
      * или слов «сегодня» в двух произвольных записях его не выводим. */
     fun alternatives(a: Sticker, b: Sticker, people: PersonReview, sameDay: Boolean): List<Axis> {

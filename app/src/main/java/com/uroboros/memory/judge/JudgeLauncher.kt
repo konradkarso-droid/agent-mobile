@@ -27,6 +27,7 @@ data class DisputePair(
     val secondId: Long,
     val first: String,
     val second: String,
+    val clarification: String? = null,
 )
 
 data class ManualJudgePair(val pair: DisputePair, val stage: JudgeStage)
@@ -371,11 +372,22 @@ class JudgeLauncher(
      */
     suspend fun pendingDisputes(modelIdentity: String): List<DisputePair> {
         carry(modelIdentity)
-        return verdicts.pairs(
+        val shadow = CourtShadow()
+        val pending = verdicts.pairs(
             fingerprint = fingerprint(modelIdentity),
             verdict = MemoryJudge.Verdict.DISPUTE.name,
             human = HumanVerdict.UNREVIEWED.name,
-        ).mapNotNull { row -> visiblePair(row.firstId, row.secondId) }
+        ).mapNotNull { row ->
+            visiblePair(row.firstId, row.secondId) { a, b ->
+                shadow.saved(a, b, row.forward.singleOrNull(), row.backward.singleOrNull(), row.verdict)
+            }
+        }
+        if (pending.isEmpty()) return pending
+        val report = withContext(Dispatchers.Default) { inspect(shadow) }
+        return pending.map { pair ->
+            val prompt = report.prompt(pair.firstId, pair.secondId)
+            if (prompt == null) pair else pair.copy(clarification = prompt)
+        }
     }
 
     suspend fun pendingManual(): List<ManualJudgePair> = timeouts.pendingReview().mapNotNull { row ->
@@ -390,10 +402,13 @@ class JudgeLauncher(
         timeouts.returnToQueue(pair.firstId, pair.secondId)
     }
 
-    private suspend fun visiblePair(firstId: Long, secondId: Long): DisputePair? {
+    private suspend fun visiblePair(
+        firstId: Long, secondId: Long, onVisible: (Sticker, Sticker) -> Unit = { _, _ -> },
+    ): DisputePair? {
         val first = stickers.getById(firstId) ?: return null
         val second = stickers.getById(secondId) ?: return null
         if (first.rejectedAt != null || second.rejectedAt != null) return null
+        onVisible(first, second)
         return DisputePair(firstId, secondId, first.content, second.content)
     }
 

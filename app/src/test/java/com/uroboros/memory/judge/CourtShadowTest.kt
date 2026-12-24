@@ -1,7 +1,10 @@
 package com.uroboros.memory.judge
 
+import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.judge.lab.ForgeReview
+import com.uroboros.memory.nav.PersonForm
+import com.uroboros.memory.nav.Place
 import com.uroboros.memory.nav.TestVerbs
 import java.util.concurrent.CancellationException
 import org.junit.Assert.*
@@ -89,5 +92,50 @@ class CourtShadowTest {
         val shadow = CourtShadow()
         shadow.saved(a, b, '1', '1', dispute)
         shadow.review(TestVerbs.lemmas, null, { throw CancellationException() })
+    }
+
+    @Test fun unknownDateDoesNotHideTheSpeakerOrTimeQuestion() {
+        val prior = Triple(PersonForm.verbs, PersonForm.words, PersonForm.lemmas)
+        try {
+            TestVerbs.install()
+            val owner = a.copy(content = "Я сегодня читаю журнал.")
+            val reply = b.copy(content = "Ты сегодня не читаешь журнал.")
+            val agent = owner.copy(source = SourceKind.AGENT_INFERRED.name)
+            val now = agent.copy(content = "Я сейчас храню копию чертежа.")
+            val past = reply.copy(content = "Вчера ты не хранил копию чертежа.")
+            val done = agent.copy(content = "Я уже перевёл первую страницу инструкции.")
+            val earlier = reply.copy(content = "Вчера ты ещё не перевёл первую страницу инструкции.")
+            fun checkPair(x: Sticker, y: Sticker, expected: ForgeReview.Check?) {
+                for ((left, right) in listOf(x to y, y to x)) {
+                    val shadow = CourtShadow()
+                    shadow.saved(left, right, '1', '1', dispute)
+                    val result = shadow.read()
+                    assertEquals(expected?.question, result.prompt(left.id, right.id))
+                    assertNull(result.prompt(left.id, c.id))
+                }
+            }
+            checkPair(owner, reply, ForgeReview.Check.WHO)
+            checkPair(agent, reply, null)
+            checkPair(now, past, ForgeReview.Check.WHEN)
+            checkPair(done, earlier, ForgeReview.Check.WHEN)
+            checkPair(now, past.copy(content = "Ты сейчас не хранишь копию чертежа."), null)
+            checkPair(done, earlier.copy(content = "Вчера ты ещё не перевёл вторую страницу инструкции."), null)
+            checkPair(agent, reply.copy(content = "Вчера ты читал журнал, но сегодня не читаешь."), null)
+            checkPair(owner, reply.copy(chat = "другая ветка"), null)
+            checkPair(owner, reply.copy(reviewPending = true), null)
+            checkPair(owner, reply.copy(content = "«Ты сегодня не читаешь журнал»."), null)
+            checkPair(owner.copy(place = Place.GROUP.name), reply.copy(place = Place.GROUP.name), null)
+            val shadow = CourtShadow()
+            shadow.saved(now, past, '1', '2', other)
+            shadow.saved(now, past, '1', '2', dispute)
+            assertNull(shadow.read().prompt(now.id, past.id))
+            shadow.saved(now, past, '1', '1', dispute)
+            assertNull(shadow.review(TestVerbs.lemmas, null, { false }).prompt(now.id, past.id))
+            assertNull(shadow.review(null, null, { true }).prompt(now.id, past.id))
+        } finally {
+            PersonForm.verbs = prior.first
+            PersonForm.words = prior.second
+            PersonForm.lemmas = prior.third
+        }
     }
 }

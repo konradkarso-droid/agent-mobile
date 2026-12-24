@@ -51,6 +51,7 @@ internal class ForgeReview(private val court: ShadowCourt) {
             Reason.SUBJECT -> listOf(Check.WHAT)
             else -> emptyList()
         }
+        if (!sameDay) court.missingContext(a, b, votes)?.let { return listOf(Check.valueOf(it.name)) }
         val axes = court.questions(a, b, votes, sameDay)
         if (axes.isNotEmpty()) return axes.map { Check.valueOf(it.name) }
         if (votes == "11" && (court.actionTimeChallenge(a, b, votes, sameDay) != null ||

@@ -94,7 +94,9 @@ class JudgeUi(
         out.append("\nНажмите на пару, чтобы разобрать. Судья ошибается часто: ")
         out.append("это повод посмотреть, а не повод править память.\n")
         for (pair in pending) {
-            appendPair(out, pair) { askAbout(modelIdentity, pair, onChanged) }
+            appendPair(out, pair, pair.clarification?.let { "Кузница · $it" }) {
+                askAbout(modelIdentity, pair, onChanged)
+            }
         }
         return out.append(manual)
     }
@@ -221,6 +223,7 @@ class JudgeUi(
             .setTitle("Спор или промах?")
             .setMessage(
                 "«${pair.first}»\n\nпротив\n\n«${pair.second}»\n\n" +
+                    pair.clarification?.let { "Кузница · $it\n\n" }.orEmpty() +
                     "«Промах судьи» уберёт пару из списка и память не изменит. «Спор " +
                     "настоящий» спросит, какая из двух записей неверна."
             )
