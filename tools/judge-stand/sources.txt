@@ -30,5 +30,6 @@ memory/judge/lab/ActionTime.kt
 memory/judge/lab/ContextReview.kt
 memory/judge/lab/CourtBoards.kt
 memory/judge/lab/ForgeReview.kt
+memory/judge/lab/LessonHistory.kt
 memory/judge/lab/PersonReview.kt
 memory/judge/lab/ShadowCourt.kt

@@ -21,6 +21,11 @@ internal class CourtShadow {
     private var candidates = 0
     private var excluded = 0
     private var texts = 0
+    // Отпечатки считаются отдельно, вне времени на подбор вопросов.
+    private data class Pending(val a: Sticker, val b: Sticker, val check: ForgeReview.Check?, val owner: String?)
+    private val observed = mutableListOf<Pending>()
+    val hasObservations get() = observed.isNotEmpty()
+    val observations get() = observed.mapNotNull { CourtLearning.candidate(it.a, it.b, it.check, it.owner) }
 
     fun textRequest() { texts++ }
 
@@ -91,10 +96,11 @@ internal class CourtShadow {
     }
 
     /** Номера записей уникальны в одной базе. Две разные записи одного
-     * автора не склеиваются. Нет обучения, переноса между запусками и
-     * предположения об общей дате событий по часам телефона. */
+     * автора не склеиваются. Предыдущий опыт не влияет на вопросы.
+     * Общую дату событий по часам телефона не предполагаем. */
     fun review(words: LemmaDictionary?, ownerKey: String?, allowed: () -> Boolean,
                clock: () -> Long = System::nanoTime): Result {
+        observed.clear()
         val started = clock()
         val questions = mutableListOf<Question>()
         var checked = 0
@@ -130,6 +136,9 @@ internal class CourtShadow {
                 if (votes == "11" && mark == HumanVerdict.CONFIRMED.name) {
                     confirmed++
                     if (flagged) flaggedConfirmed++
+                }
+                if (votes == "11" && mark == HumanVerdict.UNREVIEWED.name && report?.previousQuestion != true) {
+                    observed.add(Pending(a, b, report?.question, ownerKey))
                 }
                 checked++
             }
