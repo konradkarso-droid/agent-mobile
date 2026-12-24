@@ -75,8 +75,10 @@ internal object ForgeBench {
         val cases = cases(dialogue)
         appendLine("Пары ${cases.size}, из них споров ${cases.count { it.conflict }}. Повтор одних показаний.")
         appendLine(HEADER)
+        var followUp = ""
         for (rule in listOf(CourtTransfer.Rule.CURRENT, CourtTransfer.Rule.WIDE, null)) {
             val (full, short, text) = Mode.entries.map { run(court, cases, it, rule, fetch) }
+            if (rule == CourtTransfer.Rule.CURRENT) followUp = LateStudy.replay(dialogue, short.tickets)
             for ((x, y) in full.tickets.zip(short.tickets)) {
                 check(x.stage == y.stage && x.judgement == y.judgement && x.first == y.first && x.fast == y.fast) {
                     "Пути разошлись. Проверьте доли, ошибки чтения и решения."
@@ -84,6 +86,7 @@ internal object ForgeBench {
             }
             for (r in listOf(full, short, text)) appendLine(r.stats)
         }
+        append(followUp)
     }
 
     /** Строгий обмен с локальным исполнителем. У обоих одна таблица подач.
