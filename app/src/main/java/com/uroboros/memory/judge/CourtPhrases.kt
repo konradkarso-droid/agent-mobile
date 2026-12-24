@@ -17,7 +17,10 @@ internal class CourtPhrases(private val words: LemmaDictionary) {
     enum class Value(val sign: Boolean?) { FIRST(false), SECOND(true), OTHER(null) }
     class Contrast(val key: String, val read: (List<String>) -> Value?)
 
+    private val bounds = CourtBounds(words)
+
     fun tokens(plain: String): List<String>? {
+        if (", " in plain) bounds.remainder(plain)?.let { return it }
         val raw = plain.removeSuffix("!").split(' ')
         if (raw.size !in 2..10) return null
         val tokens = raw.map {
@@ -121,7 +124,8 @@ internal class CourtPhrases(private val words: LemmaDictionary) {
     private val polarity = CourtPolarity(words)
 
     fun compare(x: List<String>, y: List<String>): Contrast? =
-        literal(x, y) ?: polarity.compare(x, y)
+        if (bounds.explicit(x) || bounds.explicit(y)) bounds.compare(x, y)
+        else literal(x, y) ?: polarity.compare(x, y) ?: bounds.compare(x, y)
 
     private fun literal(x: List<String>, y: List<String>): Contrast? {
         if (x == y || x.any { it in ambiguous } || y.any { it in ambiguous }) return null
