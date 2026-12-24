@@ -1084,6 +1084,7 @@ internal object ReplyBudget {
     data class Sample(
         val available: Int?, val reserve: Int?, val ceiling: Boolean,
         val watchdog: Boolean, val retry: Boolean, val elapsedMs: Long?,
+        val projected: Int?,
     )
 
     fun sample(limit: Int, prompt: Int?, response: Int?, firstMs: Long?, elapsedMs: Long,
@@ -1096,15 +1097,18 @@ internal object ReplyBudget {
         val ceiling = valid && response == limit
         // У повторной попытки длительность всего хода и токены первого ответа
         // описывают разные вещи. Учитываем её отдельно, скорость не выводим.
-        val reserve = if (room != null && !retry && !stopped && end == GenerationEnd.COMPLETED &&
+        val capacity = if (room != null && !retry && !stopped && end == GenerationEnd.COMPLETED &&
             duration != null && firstMs != null && firstMs >= 0 && duration > firstMs &&
             response != null && response > 1 && timeoutMs > 0) {
             val byTime = if (firstMs >= timeoutMs) 0 else
                 1 + ((timeoutMs - firstMs).toDouble() * (response - 1) / (duration - firstMs))
-                    .coerceAtMost(limit.toDouble()).toInt()
-            minOf(limit, room, byTime)
+                    .coerceAtMost(maxOf(SCREEN, limit).toDouble()).toInt()
+            minOf(room, byTime)
         } else null
-        return Sample(room, reserve, ceiling, stopped, retry, duration)
+        // Два среза одной оценки. При действующем пределе 300 по самому
+        // reserve невозможно отличить 300 доступных токенов от 512.
+        return Sample(room, capacity?.coerceAtMost(limit), ceiling, stopped, retry, duration,
+            capacity?.coerceAtMost(SCREEN))
     }
 
     /** Одна серия на канал, при смене весов не смешиваем результаты.
@@ -1121,11 +1125,16 @@ internal object ReplyBudget {
             rows.addLast(sample)
             val times = rows.mapNotNull { it.elapsedMs }.sorted()
             val middle = if (times.isEmpty()) "?" else times[(times.size - 1) / 2].toString()
+            val atLimit = rows.filter { it.ceiling && it.projected != null }
+            val fit = atLimit.count { it.projected == SCREEN }
+            val estimate = if (atLimit.isEmpty()) "нет замеров" else "$fit из ${atLimit.size}"
             return "Предел $limit · до ответа свободно ${sample.available ?: "?"} · " +
                 "пробный резерв ${sample.reserve ?: "?"} (только замер)\n" +
                 "Ходов ${rows.size} · медиана $middle мс · у предела ${rows.count { it.ceiling }} · " +
                 "сторож ${rows.count { it.watchdog }} · повторные проходы ${rows.count { it.retry }} · " +
-                "без расчёта ${rows.count { it.reserve == null }}"
+                "без расчёта ${rows.count { it.reserve == null }}\n" +
+                "Оценка до $SCREEN · сейчас ${sample.projected ?: "?"} · " +
+                "из ответов у предела поместились бы $SCREEN — $estimate"
         }
     }
 }
