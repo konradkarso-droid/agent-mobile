@@ -74,6 +74,20 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
         return inspect(a, b, beginning)
     }
 
+    private val people = PersonReview(lexicon, ownerKey)
+
+    fun personNote(a: Sticker, b: Sticker, votes: String): PersonReview.Note? {
+        // Если модель сама запросила сведения, работает её отдельный
+        // разбор. При двух прочитанных цифрах проверяем исключительность
+        // даже при расхождении порядков. Вердикт от этого не меняется.
+        if (votes.length != 2 || votes.any { it !in '1'..'3' }) return null
+        if (!statement(a) || !statement(b)) return null
+        val note = people.inspect(a, b) ?: return null
+        if (votes == "11") return note
+        return if (note == PersonReview.Note.DIFFERENT && people.soleClaim(a, b))
+            PersonReview.Note.UNIQUE else null
+    }
+
     /** Проверяем основание уже заявленного спора. Смена даты может
      * сделать обе фразы верными, но не доказывает, что так и случилось.
      * Поэтому единственный выход здесь — вопрос на стенде. */

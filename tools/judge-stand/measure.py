@@ -19,13 +19,13 @@ def size(stream):
     return struct.unpack('>I', take(stream, 4))[0]
 
 
-def questions(jar, gaps=False):
+def questions(jar, series=None):
     import io
-    data = subprocess.check_output(['java', '-jar', str(jar), '--questions', *(['gaps'] if gaps else [])], timeout=60)
+    data = subprocess.check_output(['java', '-jar', str(jar), '--questions', *([series] if series else [])], timeout=60)
     src = io.BytesIO(data)
     expected = take(src, 64)
     count = size(src)
-    if count != (16 if gaps else 260):
+    if count != {None: 260, 'gaps': 16, 'people': 48}[series]:
         raise ValueError('Число заданий не совпадает с выбранной серией.')
     tasks = [take(src, size(src)) for _ in range(count)]
     if src.read() or len(set(tasks)) != count:
@@ -33,8 +33,8 @@ def questions(jar, gaps=False):
     return expected, tasks
 
 
-def evaluate(jar, expected, tasks, ask, gaps=False):
-    skip, step = (0, 2) if gaps else (4, 4)
+def evaluate(jar, expected, tasks, ask, series=None):
+    skip, step = (0, 2) if series else (4, 4)
     samples = bytearray(expected + struct.pack('>I', len(tasks)))
     for i, task in enumerate(tasks):
         ms, value = ask(task)
@@ -44,7 +44,7 @@ def evaluate(jar, expected, tasks, ask, gaps=False):
         done = i + 1 - skip
         if done > 0 and not done % step:
             print(f'Пар завершено {done // step} из {(len(tasks) - skip) // step}', file=sys.stderr, flush=True)
-    return subprocess.check_output(['java', '-jar', str(jar), '--report', *(['gaps'] if gaps else [])],
+    return subprocess.check_output(['java', '-jar', str(jar), '--report', *([series] if series else [])],
                                    input=samples, timeout=90)
 
 
@@ -53,9 +53,12 @@ def main():
     parser.add_argument('jar', type=Path)
     parser.add_argument('native', type=Path)
     parser.add_argument('weights', type=Path)
-    parser.add_argument('--gaps', action='store_true', help='Отдельные восемь пар на нехватку сведений.')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--people', dest='series', action='store_const', const='people',
+                      help='Двадцать четыре пары с проверкой персон.')
+    mode.add_argument('--gaps', dest='series', action='store_const', const='gaps', help='Отдельные восемь пар на нехватку сведений.')
     args = parser.parse_args()
-    expected, tasks = questions(args.jar, args.gaps)
+    expected, tasks = questions(args.jar, args.series)
     with args.weights.open('rb') as src:
         digest = hashlib.file_digest(src, 'sha256').hexdigest()
     if digest.encode() != expected:
@@ -73,7 +76,7 @@ def main():
             return (time.monotonic_ns() - start) // 1_000_000, value
 
         try:
-            report = evaluate(args.jar, expected, tasks, ask, args.gaps)
+            report = evaluate(args.jar, expected, tasks, ask, args.series)
             engine.stdin.close()
             if engine.wait(timeout=30):
                 raise RuntimeError('Исполнитель завершился с ошибкой.')

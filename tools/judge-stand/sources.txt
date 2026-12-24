@@ -11,6 +11,7 @@ memory/judge/JudgeSieve.kt
 memory/judge/JudgeSieveRow.kt
 memory/judge/MemoryJudge.kt
 memory/judge/SieveReading.kt
+memory/nav/AddressSorter.kt
 memory/nav/Coordinates.kt
 memory/nav/Docking.kt
 memory/nav/Episodes.kt
