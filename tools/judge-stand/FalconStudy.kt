@@ -14,7 +14,7 @@ import java.security.MessageDigest
  * Вызовов движка здесь нет. Вопросы и ответы идут через стандартные потоки.
  * Чтение всей серии нужно для оценки потерь даже у отброшенных пар. */
 internal object FalconStudy {
-    private fun frame(kind: Char, vararg fields: String): ByteArray {
+    fun frame(kind: Char, vararg fields: String): ByteArray {
         val bytes = ByteArrayOutputStream()
         val out = DataOutputStream(bytes)
         out.writeByte(kind.code)
@@ -26,11 +26,11 @@ internal object FalconStudy {
         return bytes.toByteArray()
     }
 
-    private fun layer(a: String, b: String) =
+    fun layer(a: String, b: String) =
         frame('L', DirectJudge.WALL, DirectJudge.head(a), DirectJudge.tail(b))
 
     private fun orders(a: String, b: String) = listOf(a to b, b to a)
-    private val references = listOf(DirectJudge.ETALON_DISPUTE, DirectJudge.ETALON_UNRELATED)
+    val references = listOf(DirectJudge.ETALON_DISPUTE, DirectJudge.ETALON_UNRELATED)
         .flatMap { (a, b) -> orders(a, b).map { (x, y) -> layer(x, y) } }
 
     private fun cases() = CourtTransfer.book.flatMap { (group, triples) ->
@@ -59,13 +59,15 @@ internal object FalconStudy {
         "Он согласился." to "Он отказался.",
     )
 
-    private fun text(a: String, b: String) = orders(a, b).map { (x, y) ->
+    fun text(a: String, b: String) = orders(a, b).map { (x, y) ->
         frame('T', MemoryJudge.SYSTEM, MemoryJudge.request(x, y))
     }
 
-    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT }
+    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT, FAST, FORK }
 
     private fun tasks(series: Series) = when (series) {
+        Series.FAST -> ObshchStudy.fastTasks()
+        Series.FORK -> ObshchStudy.forkTasks()
         Series.MAIN -> references + cases().flatMap { it.layers + it.text }
         Series.GAPS -> (later + incomplete).flatMap { (a, b) -> text(a, b) }
         Series.CONTEXT -> (ContextCases.all + ContextCases.holdout + ContextCases.speech).flatMap { text(it.a, it.b) }
@@ -88,7 +90,8 @@ internal object FalconStudy {
 
     /** Длина, порядок и привязка всех ответов проверяются до сводки.
      * Отпечаток запроса не удостоверяет происхождение показаний. */
-    fun report(input: DataInputStream, comparison: CourtComparison, series: Series): String {
+    fun report(input: DataInputStream, comparison: CourtComparison, series: Series,
+               original: String, meter: ForkMeter, court: ShadowCourt): String {
         fun read(n: Int) = ByteArray(n).also { input.readFully(it) }
         require(read(64).decodeToString() == ForkMeter.MODEL)
         val frames = tasks(series)
@@ -102,12 +105,25 @@ internal object FalconStudy {
             require(ms in 0..3_600_000 && if (task[0] == 'T'.code.toByte()) n in 0..2048 else n == 12288 || n == 0)
             samples[id] = Reply(ms, read(n))
         }
+        val trial = if (series == Series.FAST) {
+            val n = input.readInt()
+            require(n in 1..524288)
+            read(n).decodeToString(throwOnInvalidSequence = true)
+        } else null
         require(input.read() == -1)
         fun cost(tasks: List<ByteArray>) = tasks.sumOf { samples.getValue(key(it)).ms }
         val llm = object : MemoryJudge.Llm {
             override suspend fun answer(system: String, request: String): String =
                 samples.getValue(key(frame('T', system, request))).value.decodeToString(throwOnInvalidSequence = true)
         }
+        fun vector(task: ByteArray): FloatArray {
+            val bytes = samples.getValue(key(task)).value
+            require(bytes.size == 12288) { "Не получено полное состояние слоя." }
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            return FloatArray(3072) { buf.float }
+        }
+        if (trial != null) return ObshchStudy.fast(original, trial, comparison, ::vector)
+        if (series == Series.FORK) return ObshchStudy.fork(meter, court, llm, ::vector)
         if (series == Series.CONTEXT) return context(comparison, llm)
         if (series == Series.PEOPLE) return people(comparison, llm)
         if (series == Series.GAPS) return buildString {
@@ -124,11 +140,9 @@ internal object FalconStudy {
         }
         val reader: LayerReader = { wall, head, tail, layer ->
             require(layer == 21)
-            val values = samples.getValue(key(frame('L', wall, head, tail))).value
-            if (values.isEmpty()) LayerRead.Failed("граница токенов") else {
-                val buf = ByteBuffer.wrap(values).order(ByteOrder.LITTLE_ENDIAN)
-                LayerRead.Read(FloatArray(3072) { buf.float })
-            }
+            val task = frame('L', wall, head, tail)
+            if (samples.getValue(key(task)).value.isEmpty()) LayerRead.Failed("граница токенов")
+            else LayerRead.Read(vector(task))
         }
         val rows = cases().map { item ->
             val r = immediate {
