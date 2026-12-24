@@ -284,6 +284,23 @@ object ChatFeed {
         return out
     }
 
+    /** Та же нумерация, что у without. Подпись и общий текст вопроса
+     * не могут подменить отправителя текущего обращения. */
+    internal fun choiceHistory(window: Window, sender: String): List<com.uroboros.memory.nav.ChoiceTrace.Line> {
+        val lines = window.lines
+        val current = lines.lastOrNull() ?: return emptyList()
+        if (sender.isBlank() || current.sender != sender || !current.addressed || current.isAgent)
+            return emptyList()
+        var turn = 0
+        return buildList {
+            for (line in lines.dropLast(1)) {
+                if (line.isAgent) turn++
+                else if (line.sender == sender && line.modelReads && line.addressed)
+                    add(com.uroboros.memory.nav.ChoiceTrace.Line(sender, line.text, turn))
+            }
+        }
+    }
+
     /** Реплики собеседников после последнего ответа агента в окне — текстом, по строке: вопрос этого хода. */
     fun question(window: Window): String =
         window.lines.takeLastWhile { !it.isAgent }.joinToString("\n") { it.text }

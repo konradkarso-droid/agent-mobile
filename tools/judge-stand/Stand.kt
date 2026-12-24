@@ -274,6 +274,7 @@ fun main(args: Array<String>) {
             if (connected) println("done\t" + java.util.Base64.getEncoder().encodeToString(text.toByteArray()))
             else print(text)
         }
+        "--dialogue-revisions" -> print(RevisionDialogue.replay(comparison, File(args[1])))
         "--words" -> wordStudy(File(args[1]), File(args[2]), File(args[3]), File(args[4]), File(args[5]))
         "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), series())
         "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series(),
@@ -301,6 +302,7 @@ fun main(args: Array<String>) {
                 "2026-05", OPEN, CONTROL + "\nНеразобранная строка."))
             check(CourtBoards.Stop.NO_CONTROL.text in stand.evaluate(CourtStudy.FIRST, CourtStudy.SECOND,
                 "2026-05", OPEN + "\nЯ работал над отчётом за май.", CONTROL))
+            RevisionDialogue.verify(comparison)
             println("Проверки стенда прошли.")
         }
         "--replay" -> replay(File(args[1]), meter)

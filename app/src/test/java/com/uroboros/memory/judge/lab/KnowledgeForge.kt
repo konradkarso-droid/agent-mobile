@@ -1,5 +1,6 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.memory.nav.ChoiceTrace
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.judge.MemoryJudge
 import com.uroboros.memory.judge.SieveDecision
@@ -33,6 +34,11 @@ internal class KnowledgeForge(
             return llm.answer(system, request)
         }
     }
+
+    /** Одна ветка диалога. Проверка не расходует сеанс и не создаёт вердикта. */
+    fun checkDialogue(history: List<ChoiceTrace.Line>, author: String, question: String, answer: String,
+                      group: Boolean): ChoiceTrace.Result? =
+        if (stopped) null else ChoiceTrace.check(history, author, question, answer, group)
 
     enum class Stage { INVALID, OUTSIDE, DROP, STOP, UNREADABLE, READ }
     data class Ticket(

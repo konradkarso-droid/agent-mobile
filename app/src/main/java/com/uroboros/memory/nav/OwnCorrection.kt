@@ -91,3 +91,95 @@ object OwnCorrection {
     /** Сколько знаков записи показывать в строке прибора. Объявленное число. */
     const val SHORT_CHARS = 60
 }
+
+/**
+ * Наблюдение за явным выбором внутри одного окна. Принимаются только
+ * обращения к агенту. Вызвавшая сторона отделяет разговор и ветку,
+ * передаёт автора из канала и номер хода. Текст ответа не пополняет историю
+ * решений. Этот разбор никогда не вызывает OwnCorrection.superseded.
+ */
+internal object ChoiceTrace {
+    data class Line(val author: String, val text: String, val turn: Int)
+    enum class Match { CURRENT, PREVIOUS, DIFFERENT, OPEN }
+    data class Result(val match: Match, val basis: Int? = null)
+    private data class Value(val field: String, val word: String)
+    private val open = Result(Match.OPEN)
+
+    // Закрытый словарь не позволяет принять произвольное соседнее слово
+    // за значение поля. При расширении нужны встречные примеры.
+    private val colours = mapOf(
+        "синий" to "синий", "синим" to "синий", "синего" to "синий",
+        "красный" to "красный", "красным" to "красный", "красного" to "красный",
+        "белый" to "белый", "белым" to "белый", "белого" to "белый",
+        "черный" to "черный", "черным" to "черный", "черного" to "черный",
+        "зеленый" to "зеленый", "зеленым" to "зеленый", "зеленого" to "зеленый",
+    )
+    private val fields = mapOf(
+        "фон" to colours, "цвет" to colours,
+        "режим" to listOf("онлайн", "офлайн").associateWith { it },
+        "материал" to listOf("дуб", "бук", "ясень").associateWith { it },
+        "формат" to listOf("текст", "список", "таблица").associateWith { it },
+    )
+    private val ask = Regex("""(?:скажи, |а )?какой (фон|цвет|режим|материал|формат) (я выбрал[а]?|мы оставили|я просил[а]?|я заказал[а]?)(?: в итоге)?\?""")
+    private val change = Regex("""^(?:(?:я )?передумал[а]?|поправка|меняю решение)[,:] +""")
+    private val want = Regex("""^(?:теперь )?(?:(?:я |мне )?(?:хочу|выбираю|нужен|выбрал[а]?)|давай сделаем|выберем|вернем|оставляем|пусть) +""")
+    private val instead = Regex("""вместо ([а-я]+) (фона|цвета) хочу ([а-я]+)""")
+    private val reply = Regex("""^(?:вы выбрали|ты выбрал[а]?|вы просили|ты просил[а]?|выбран|выбрали) +""")
+    private val spaces = Regex(" +")
+    private fun fold(text: String) = com.uroboros.util.TextFold.fold(text.trim()).replace(spaces, " ")
+
+    fun accepts(question: String): Boolean = question.length <= 120 && ask.matches(fold(question))
+
+    private fun pair(text: String): Value? {
+        val words = text.split(' ')
+        val (field, raw) = when {
+            words.size == 2 && words[0] in fields -> words[0] to words[1]
+            words.size == 2 && words[1] in fields -> words[1] to words[0]
+            words.size == 3 && words[1] in listOf("будет", "—") -> words[0] to words[2]
+            else -> return null
+        }
+        return fields[field]?.get(raw)?.let { Value(field, it) }
+    }
+
+    /** null — вопрос вне поддерживаемой формы. OPEN — вопрос распознан,
+     * но нет надёжного основания или однозначного ответа. Границы в 16
+     * обращений и 360 знаков объявлены для дешёвой проверки на телефоне. */
+    fun check(history: List<Line>, author: String, question: String, answer: String, group: Boolean): Result? {
+        if (!accepts(question)) return null
+        val q = checkNotNull(ask.matchEntire(fold(question)))
+        val field = q.groupValues[1]
+        if (author.isBlank() || (group && q.groupValues[2].startsWith("мы ")) || answer.length > 120) return open
+        val said = reply.replaceFirst(fold(answer).removeSuffix("."), "")
+        val value = fields.getValue(field)[said] ?: pair(said)?.takeIf { it.field == field }?.word ?: return open
+        val mine = history.asReversed().asSequence().filter { it.author == author }.take(16).toList().asReversed()
+        if (mine.any { it.turn < 0 } || mine.zipWithNext().any { (a, b) -> a.turn > b.turn }) return open
+        val choices = mutableListOf<Pair<Int, String>>()
+        for (line in mine) {
+            if (line.text.length > 360 || !ForeignSpeech.allOwn(line.text)) return open
+            val text = fold(line.text)
+            if (text.startsWith("а можно ") && text.endsWith('?') &&
+                pair(text.removePrefix("а можно ").dropLast(1)) != null) continue
+            if (accepts(text)) continue
+            val body = change.replaceFirst(text.removeSuffix("."), "")
+            val seen = mutableSetOf<String>()
+            for (part in body.split(". ", " и ")) {
+                if (part.endsWith(" не меняй") && part.removeSuffix(" не меняй") in fields) continue
+                val swap = instead.matchEntire(part)?.groupValues
+                val choice = if (swap != null) {
+                    if (swap[2].dropLast(1) != field || choices.isEmpty() ||
+                        choices.last().second != colours[swap[1]]) return open
+                    Value(field, colours[swap[3]] ?: return open)
+                } else pair(want.replaceFirst(part, "")) ?: return open
+                if (!seen.add(choice.field)) return open
+                if (choice.field == field) choices += line.turn to choice.word
+            }
+        }
+        val last = choices.lastOrNull() ?: return open
+        val match = when {
+            value == last.second -> Match.CURRENT
+            choices.any { it.second == value } -> Match.PREVIOUS
+            else -> Match.DIFFERENT
+        }
+        return Result(match, last.first)
+    }
+}

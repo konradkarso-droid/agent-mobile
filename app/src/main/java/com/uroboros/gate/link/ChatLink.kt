@@ -1312,6 +1312,13 @@ object ChatLink {
         if (text.isEmpty()) {
             return Generated(null, if (ran.glanced) "глянул на приборы, после доски ответа нет" else "модель не выдала ни знака", tookMs, said)
         }
+        if (!ran.hidden && !ran.glanced && conditionAuthor != null && text == ran.kept) {
+            val repeat = ran.intercept?.takeIf { it.replaced }?.cause as? AnswerLadder.Cause.Repeat
+            com.uroboros.llm.ChoiceMeter.telegram.record(conditionAuthor, window.lines.last().text,
+                text, job.place == Place.GROUP, repeat?.without.orEmpty()) {
+                ChatFeed.choiceHistory(window, conditionAuthor)
+            }
+        }
         return Generated(text, null, tookMs, said, recall.records, night.line, promiseFollowUp)
     }
 
