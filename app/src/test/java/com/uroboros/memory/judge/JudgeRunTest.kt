@@ -308,7 +308,7 @@ class JudgeRunTest {
             val mock = object : MemoryJudge.Llm {
                 override suspend fun answer(system: String, request: String) = votes[calls++].toString()
             }
-            val run = JudgeRun({ it() }, stickers(records(listOf("owner", "owner"))),
+            val run = JudgeRun({ it() }, stickers(records(listOf(null, null))),
                 verdicts, mock, MemoryTimeouts(), selfWord = { true }, shadow = shadow)
             val report = run.run("observed", 60_000)
             val valid = '?' !in votes
@@ -316,6 +316,16 @@ class JudgeRunTest {
             val inspection = shadow.review(TestVerbs.lemmas, null, { true }, { 0L })
             assertEquals(if (valid && votes != "22") 1 else 0, inspection.checked)
             assertEquals(0, inspection.excluded)
+            val now = System.currentTimeMillis() + 1
+            val experience = CourtLearning.observe("observed", emptyList(), snapshot, shadow.observations, now)
+            assertEquals(if (votes == "11") 1 else 0, experience.forecasts.size)
+            if (votes == "11") {
+                val marked = snapshot.single().copy(humanVerdict = HumanVerdict.MISS.name, reviewedAt = now + 1)
+                val result = CourtLearning.observe("observed", experience.forecasts, listOf(marked),
+                    shadow.observations, now + 2)
+                assertEquals(1, result.misses)
+                assertEquals(0, result.gains)
+            }
             assertEquals(!valid, run.hasPending("observed"))
             assertEquals(if (valid) 1 else 0, report.judged)
             if (valid) {

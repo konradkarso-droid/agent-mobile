@@ -110,6 +110,21 @@ interface JudgeVerdictDao {
     )
     suspend fun shadowRows(fingerprint: String, dispute: String, limit: Int): List<JudgeVerdict>
 
+    /** Подтверждение спора скрывает проигравшую запись до записи оценки.
+     * Не читаем её текст. Пропускаем только эту причину скрытия, чтобы
+     * в наблюдении остались и подтверждения, и промахи. Удалённые строки
+     * и неподтверждённые записи не восстанавливаем из журнала. */
+    @Query(
+        "SELECT v.* FROM judge_verdicts v " +
+            "JOIN stickers a ON a.id = v.firstId JOIN stickers b ON b.id = v.secondId " +
+            "WHERE v.loadFingerprint = :fingerprint AND v.verdict = :dispute " +
+            "AND a.reviewPending = 0 AND b.reviewPending = 0 " +
+            "AND (a.rejectedAt IS NULL OR a.rejectedVia = :path) " +
+            "AND (b.rejectedAt IS NULL OR b.rejectedVia = :path) " +
+            "ORDER BY v.judgedAt DESC, v.firstId, v.secondId LIMIT :limit"
+    )
+    suspend fun observedDisputes(fingerprint: String, dispute: String, path: String, limit: Int): List<JudgeVerdict>
+
     @Query("SELECT * FROM stickers WHERE id IN (:ids) AND reviewPending = 0 " +
         "AND rejectedAt IS NULL AND length(content) <= :maxChars")
     suspend fun shadowTexts(ids: List<Long>, maxChars: Int): List<Sticker>

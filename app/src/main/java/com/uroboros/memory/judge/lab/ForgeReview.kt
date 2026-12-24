@@ -97,13 +97,51 @@ internal class ForgeReview(private val court: ShadowCourt) {
     private val asked = mutableSetOf<Origin>()
     private val anchors = mutableMapOf<Origin, Long>()
     private val used = mutableSetOf<Long>()
-    private val experience = mutableMapOf<StreamKey, Check>()
+    private val priority = Priority(setOf(Check.WHO, Check.WHEN, Check.WHAT))
 
-    // Сравниваем с обычным первым вопросом даже до допуска подсказки.
-    // Два выигрыша — условие опыта по образцу библиотеки каскадов P05.
-    private data class Comparison(val key: StreamKey, val axes: List<Check>, val suggested: Check)
-    private val wins = mutableMapOf<Comparison, Int>()
-    private val requiredWins = 2
+    /** Опыт живёт в одном сеансе. Сравнение запоминает предложение до
+     * поступления ответа, даже если его пока нельзя применять. Вызывающий
+     * код отвечает за независимость и однократность свидетельств. */
+    class Priority<T : Any>(private val teachable: Set<T>) {
+        private val experience = mutableMapOf<StreamKey, T>()
+        private data class Comparison<T>(val key: StreamKey, val axes: List<T>, val suggested: T)
+        private val wins = mutableMapOf<Comparison<T>, Int>()
+        // Два выигрыша — условие опыта по образцу библиотеки каскадов P05.
+        private val requiredWins = 2
+
+        inner class Turn(private val key: StreamKey, private val axes: List<T>) {
+            private val comparison: Comparison<T>?
+            val order: List<Int>
+            init {
+                // Один ранний ход при равном отсеве. Сам вопрос подсказку
+                // не продлевает. На другой теме опыт не расходуется.
+                val hint = experience[key]?.takeIf { axes.size > 1 && it in axes }
+                if (hint != null) experience.remove(key)
+                comparison = hint?.takeIf { it != axes.first() }?.let { Comparison(key, axes, it) }
+                val first = comparison?.takeIf { wins.getOrDefault(it, 0) >= requiredWins }?.suggested
+                order = axes.indices.sortedBy { axes[it] != first }
+            }
+
+            fun verified(cause: T?, startedEmpty: Boolean): Boolean {
+                // Если к первому вопросу уже были ответы, сравнение нечестное.
+                comparison?.takeIf { startedEmpty }?.let { choice ->
+                    when (cause) {
+                        axes.first() -> wins.remove(choice)
+                        choice.suggested -> wins[choice] = (wins.getOrDefault(choice, 0) + 1).coerceAtMost(requiredWins)
+                        else -> Unit
+                    }
+                }
+                if (cause !in teachable) return false
+                experience[key] = checkNotNull(cause)
+                return true
+            }
+
+            fun veto() {
+                experience.remove(key)
+                comparison?.let { wins.remove(it) }
+            }
+        }
+    }
 
     /** Для каждой оси возможны оба ответа, в том числе несколько различий
      * сразу или ни одного. Вторая половина вектора отведена независимой
@@ -127,7 +165,7 @@ internal class ForgeReview(private val court: ShadowCourt) {
         }
 
         val statementId: Long? get() = root?.let { anchors[it] }
-        private val comparison: Comparison?
+        private val turn: Priority<Check>.Turn
         private var startedEmpty = false
         private var done: Report? = null
         private val versions: List<CourtBoards.Version>
@@ -141,13 +179,8 @@ internal class ForgeReview(private val court: ShadowCourt) {
                 val differences = axes.filterIndexed { k, _ -> bits[k] == '0' }
                 CourtBoards.Version(differences.joinToString().ifEmpty { "Одна ситуация" }, bits + bits)
             }
-            // Один ранний ход при равном отсеве. Сам вопрос подсказку
-            // не продлевает. На другой теме опыт не расходуется.
-            val hint = experience[key]?.takeIf { axes.size > 1 && it in axes }
-            if (hint != null) experience.remove(key)
-            comparison = hint?.takeIf { it != axes.first() }?.let { Comparison(key, axes, it) }
-            val priority = comparison?.takeIf { wins.getOrDefault(it, 0) >= requiredWins }?.suggested
-            order = axes.indices.sortedBy { axes[it] != priority }
+            turn = priority.Turn(key, axes)
+            order = turn.order
         }
 
         /** Все номера источников в сеансе принадлежат одной системе координат.
@@ -188,23 +221,9 @@ internal class ForgeReview(private val court: ShadowCourt) {
                 // Только независимо подтверждённое одиночное различие.
                 // Пара, использующая общее основание, второго голоса не даёт.
                 val cause = control.singleOrNull { !it.same }?.check
-                // Если к первому вопросу уже были ответы, сравнение нечестное.
-                comparison?.takeIf { startedEmpty }?.let { choice ->
-                    when (cause) {
-                        axes.first() -> wins.remove(choice)
-                        choice.suggested -> wins[choice] = (wins.getOrDefault(choice, 0) + 1).coerceAtMost(requiredWins)
-                        else -> Unit
-                    }
-                }
-                if (cause in listOf(Check.WHO, Check.WHEN, Check.WHAT)) {
-                    experience[key] = checkNotNull(cause)
-                    learned = true
-                }
+                learned = turn.verified(cause, startedEmpty)
             }
-            if (r.stop in setOf(Stop.CONFLICT, Stop.VETO, Stop.REFUTED)) {
-                experience.remove(key)
-                comparison?.let { wins.remove(it) }
-            }
+            if (r.stop in setOf(Stop.CONFLICT, Stop.VETO, Stop.REFUTED)) turn.veto()
             val report = Report(r, question, repeated && r.question != null, learned, order.first() != 0)
             if (r.stop in setOf(Stop.FIT, Stop.VETO, Stop.CONFLICT, Stop.REFUTED, Stop.LIMIT)) done = report
             return report

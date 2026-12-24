@@ -9,16 +9,19 @@ import com.uroboros.llm.LlmEngine
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.nav.LemmaHolder
-import com.uroboros.safety.DeviceSafetyWatchdog
+import com.uroboros.memory.RejectPath
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
+import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.safety.HomeEvents.Work
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -237,7 +240,8 @@ class JudgeLauncher(
             try {
                 val after = temperature()
                 val summary = if (report.outcome == RunOutcome.COMPLETED && allowed()) {
-                    inspect(shadow).summary()
+                    val inspection = inspect(shadow)
+                    inspection.summary() + "\n" + learning(print, shadow)
                 } else "Суд прерван или сработала защита. Разбор оснований пропущен."
                 val text = "Суд · ${report.spentMs} мс · новых вердиктов ${report.judged}\n" +
                     shadow.cost(direct.layerCalls, direct.skippedReads) +
@@ -275,6 +279,32 @@ class JudgeLauncher(
         })
     }
 
+    /** Лишь после сохранения решений и выхода из генерации. Получение
+     * оценок отделено от отбора вопросов. Отказ прибора не прерывает суд.
+     * Тот же объявленный предел применяется к отдельному чтению журнала. */
+    private suspend fun learning(print: String, shadow: CourtShadow? = null): String {
+        if (!allowed()) return CourtJournal.PAUSED
+        return try {
+            withTimeoutOrNull(CourtShadow.BUDGET_NS / 1_000_000L) {
+                withContext(Dispatchers.IO) {
+                    val context = currentCoroutineContext()
+                    CourtJournal(File(app.noBackupFilesDir, "court-observation.bin")).measure(
+                        print, shadow?.observations,
+                        allowed = { context.ensureActive(); allowed() },
+                        rows = {
+                            verdicts.observedDisputes(print, MemoryJudge.Verdict.DISPUTE.name,
+                                RejectPath.DISPUTE.name, CourtShadow.SNAPSHOT_LIMIT)
+                        },
+                    )
+                }
+            } ?: "Обучение приостановлено по лимиту времени."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (allowed()) "Обучение недоступно. Не удалось сверить журнал и оценки." else CourtJournal.PAUSED
+        }
+    }
+
     /** По нажатию — отдельный снимок сохранённых решений. Ни переноса
      * отпечатка, ни чистки, ни повторного суда. Сводку прогона не затирает. */
     internal suspend fun shadowDetail(modelIdentity: String): String = withContext(Dispatchers.Default) {
@@ -301,7 +331,7 @@ class JudgeLauncher(
         val estimate = if (total == 0) "Сохранённых показаний сита нет.\n" else
             "Архив сита · первое показание достигло порога у $possible из $total полностью прочитанных пар. " +
                 "Пары с пропуском в этот счёт не входят.\n"
-        title + estimate +
+        title + learning(print) + "\n" + estimate +
             "Взято ${batch.size} из ${verdicts.countFor(print)} вердиктов, споры первыми.\n" +
             inspect(shadow).detail()
     }
@@ -374,8 +404,9 @@ class JudgeLauncher(
     suspend fun pendingDisputes(modelIdentity: String): List<DisputePair> {
         carry(modelIdentity)
         val shadow = CourtShadow()
+        val print = fingerprint(modelIdentity)
         val pending = verdicts.pairs(
-            fingerprint = fingerprint(modelIdentity),
+            fingerprint = print,
             verdict = MemoryJudge.Verdict.DISPUTE.name,
             human = HumanVerdict.UNREVIEWED.name,
         ).mapNotNull { row ->
@@ -385,6 +416,8 @@ class JudgeLauncher(
         }
         if (pending.isEmpty()) return pending
         val report = withContext(Dispatchers.Default) { inspect(shadow) }
+        // В том числе для старой пары, впервые открытой до оценки владельца.
+        if (shadow.hasObservations) learning(print, shadow)
         return pending.map { pair ->
             val prompt = report.prompt(pair.firstId, pair.secondId)
             if (prompt == null) pair else pair.copy(clarification = prompt)
