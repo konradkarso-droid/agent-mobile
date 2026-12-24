@@ -11,6 +11,7 @@ import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.memory.RiskTrigger
+import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
 import com.uroboros.safety.HomeEvents.Work
 import kotlinx.coroutines.CancellationException
