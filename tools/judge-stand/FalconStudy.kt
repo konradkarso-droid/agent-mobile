@@ -63,11 +63,12 @@ internal object FalconStudy {
         frame('T', MemoryJudge.SYSTEM, MemoryJudge.request(x, y))
     }
 
-    enum class Series { MAIN, GAPS, PEOPLE }
+    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT }
 
     private fun tasks(series: Series) = when (series) {
         Series.MAIN -> references + cases().flatMap { it.layers + it.text }
         Series.GAPS -> (later + incomplete).flatMap { (a, b) -> text(a, b) }
+        Series.CONTEXT -> (ContextCases.all + ContextCases.holdout + ContextCases.speech).flatMap { text(it.a, it.b) }
         Series.PEOPLE -> PersonCases.all.flatMap { (a, b) -> text(a, b) }
     }
 
@@ -107,6 +108,7 @@ internal object FalconStudy {
             override suspend fun answer(system: String, request: String): String =
                 samples.getValue(key(frame('T', system, request))).value.decodeToString(throwOnInvalidSequence = true)
         }
+        if (series == Series.CONTEXT) return context(comparison, llm)
         if (series == Series.PEOPLE) return people(comparison, llm)
         if (series == Series.GAPS) return buildString {
             appendLine("Дополнительная серия. Только текст obshch2, без сита.")
@@ -136,6 +138,53 @@ internal object FalconStudy {
         }
         return "M04. obshch2. Эталоны и запуск ${cost(references)} мс. Перенос направления obshch1.\n" +
             CourtScore.describe(rows)
+    }
+
+    private fun context(court: CourtComparison, llm: MemoryJudge.Llm) = buildString {
+        appendLine("Проверка одинакового дня записи. В таблицах показан первый возможный вопрос.")
+        for (axis in ContextReview.Axis.entries) appendLine("${axis.name} · ${axis.question}")
+        appendLine("Основной набор")
+        append(contextReport(ContextCases.all, court, llm))
+        appendLine("Дополнительный набор после уточнения разбора")
+        append(contextReport(ContextCases.holdout, court, llm))
+        appendLine("Проверка пересказа после подключения ForeignSpeech")
+        append(contextReport(ContextCases.speech, court, llm))
+    }
+
+    private fun contextReport(
+        rowsToCheck: List<ContextCases.Pairing>, court: CourtComparison, llm: MemoryJudge.Llm,
+    ) = buildString {
+        val samples = rowsToCheck.map { item ->
+            val r = immediate { court.compare(item.a, item.b, CourtStudy.may, ForkMeter.MODEL, llm) }
+            require(r.judgement != null) { "Не удалось сравнить пару: ${item.group}" }
+            item to r
+        }
+        fun CourtComparison.Result.dispute() = judgement!!.verdict == MemoryJudge.Verdict.DISPUTE
+        fun CourtComparison.Result.votes() = "${judgement!!.forward ?: '?'}${judgement.backward ?: '?'}"
+        val valid = samples.filter { (_, r) -> r.votes().all { it in '1'..'4' } }
+        fun questions(item: ContextCases.Pairing, r: CourtComparison.Result, reply: Boolean) =
+            court.context(r, item.a, item.b, reply)
+        appendLine("Контекст. Пары одного автора, оба порядка. Прочитано ${valid.size} из ${samples.size}.")
+        for ((group, rows) in samples.groupBy { it.first.group }) {
+            val axes = rows.map { (item, r) -> questions(item, r, false).firstOrNull()?.name ?: "—" }
+            appendLine("${group.title}    ·    ${rows.map { it.second.votes() }}    ·    $axes")
+        }
+        val issues = valid.filter { it.first.group.dispute }
+        val found = issues.filter { it.second.dispute() }
+        val alarms = valid.filter { !it.first.group.dispute && it.second.dispute() }
+        fun asked(rows: List<Pair<ContextCases.Pairing, CourtComparison.Result>>) =
+            rows.count { (item, r) -> questions(item, r, false).isNotEmpty() }
+        appendLine("Споров найдено ${found.size} из ${issues.size}, ложных тревог ${alarms.size}, " +
+            "пропусков при 2 / 2 ${issues.count { it.second.votes() == "22" }}.")
+        appendLine("Вопросов по контексту на ложных тревогах ${asked(alarms)}, на настоящих спорах ${asked(found)}.")
+        appendLine("Вопросов об исключительности при 2 / 2 " +
+            "${valid.count { it.second.votes() == "22" && it.second.person == PersonReview.Note.UNIQUE }}.")
+        appendLine("В отборе по словам пар ${valid.count { it.second.theme?.ring != null }}, " +
+            "из них найденных споров ${found.count { it.second.theme?.ring != null }}, " +
+            "ложных тревог ${alarms.count { it.second.theme?.ring != null }}.")
+        val swapped = valid.filter { it.first.group == ContextCases.Group.PERSON }
+        if (swapped.isNotEmpty()) appendLine("Те же слова при смене автора второй записи. Вопросов об участнике " +
+            "${swapped.count { (item, r) -> ContextReview.Axis.WHO in questions(item, r, true) }} из ${swapped.size}.")
     }
 
     /** Одна выдача на текст и порядок. Не удваиваем число ответов

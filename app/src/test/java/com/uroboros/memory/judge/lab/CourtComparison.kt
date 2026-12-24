@@ -125,6 +125,15 @@ internal class CourtComparison(
         )
     }
 
+    /** В серии известен один день записи. Из обычной памяти эту гарантию не получаем. */
+    fun context(result: Result, a: String, b: String, reply: Boolean): List<ContextReview.Axis> {
+        val vote = result.judgement ?: return emptyList()
+        val second = CourtStudy.row(2, b)
+        return shadow.questions(CourtStudy.row(1, a),
+            if (reply) second.copy(source = SourceKind.AGENT_INFERRED.name) else second,
+            "${vote.forward}${vote.backward}", sameDay = true)
+    }
+
     /** На каждый вызов своя пустая ячейка. Из неё нельзя получить старое решение. */
     private class Scratch : JudgeSieveDao {
         var row: JudgeSieveRow? = null

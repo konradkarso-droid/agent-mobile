@@ -252,6 +252,7 @@ fun main(args: Array<String>) {
     fun series() = when (args.drop(1)) {
         emptyList<String>() -> FalconStudy.Series.MAIN
         listOf("gaps") -> FalconStudy.Series.GAPS
+        listOf("context") -> FalconStudy.Series.CONTEXT
         listOf("people") -> FalconStudy.Series.PEOPLE
         else -> error("Неизвестная серия измерений")
     }
@@ -272,6 +273,7 @@ fun main(args: Array<String>) {
         "--words" -> wordStudy(File(args[1]), File(args[2]), File(args[3]), File(args[4]), File(args[5]))
         "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), series())
         "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series()))
+        "--learning" -> print(QuestionStudy.describe())
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
