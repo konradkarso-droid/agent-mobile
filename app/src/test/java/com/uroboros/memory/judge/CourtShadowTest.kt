@@ -15,6 +15,15 @@ class CourtShadowTest {
     private val other = MemoryJudge.Verdict.NO_DISPUTE.name
     private fun CourtShadow.read() = review(TestVerbs.lemmas, null, { true }, { 0L })
 
+    @Test fun countsActualRequestsSeparatelyFromSkippedLayerReads() {
+        val shadow = CourtShadow()
+        repeat(4) { shadow.textRequest() }
+        val cost = shadow.cost(7, 1)
+        assertTrue(cost.contains("Запросов текста 4 · чтений слоя 7"))
+        assertTrue(cost.contains("Пропущено обратных чтений слоя · 1"))
+        assertFalse(cost.contains("мс"))
+    }
+
     @Test fun oneQuestionForOneSourceWithoutUsingHumanMarksAsEvidence() {
         val shadow = CourtShadow()
         shadow.saved(a, b, '1', '1', dispute, HumanVerdict.MISS.name)

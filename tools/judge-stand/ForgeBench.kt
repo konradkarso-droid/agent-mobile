@@ -83,6 +83,14 @@ internal object ForgeBench {
                 }
             }
             for (r in listOf(full, short, text)) appendLine(r.stats)
+            if (rule == CourtTransfer.Rule.CURRENT) {
+                val errors = cases.indices.filter { i ->
+                    cases[i].conflict != (full.tickets[i].judgement?.verdict == MemoryJudge.Verdict.DISPUTE)
+                }
+                val (missed, falseAlarms) = errors.partition { cases[it].conflict }
+                fun numbers(ids: List<Int>) = ids.joinToString { (it + 1).toString() }.ifEmpty { "нет" }
+                appendLine("Штатная очередь, номера с единицы · пропущены ${numbers(missed)} · ложные ${numbers(falseAlarms)}")
+            }
         }
     }
 

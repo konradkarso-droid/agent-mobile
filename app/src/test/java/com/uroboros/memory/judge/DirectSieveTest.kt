@@ -96,6 +96,60 @@ class DirectSieveTest {
         assertTrue(s.optionalNs >= 0)
     }
 
+    @Test fun onlyForwardSignalAfterFirstFreshPairSkipsReverseWithoutWritingHalfAPair() = runBlocking {
+        val store = Store()
+        val cached = SieveReading(1L, 2L, "fp", 0.9, 0.1, true, 1L, 1L)
+        store.put(cached)
+        val r = reader { head, tail ->
+            when {
+                tail == " В" || tail == " Г" -> 0.95
+                head.endsWith("Запись А: Д\nЗапись Б:") -> 0.95
+                else -> 0.02
+            }
+        }
+        val s = DirectSieve(directions, store, "fp", true, r::read)
+        val a = sticker(1, "А")
+        s.begin()
+        assertEquals(SieveDecision.Keep, s.decide(a, sticker(2, "Б")))
+        assertEquals(0, r.reads)
+        assertEquals(SieveDecision.Keep, s.decide(a, sticker(3, "В")))
+        assertEquals(6, r.reads)
+        assertEquals(SieveDecision.Keep, s.decide(a, sticker(4, "Г")))
+        assertEquals(7, r.reads)
+        assertFalse(s.dropped(1, 4))
+        assertEquals(SieveDecision.Keep, s.decide(a, sticker(5, "Д")))
+        assertEquals(9, r.reads)
+        assertEquals(SieveDecision.Drop, s.decide(a, sticker(6, "Е")))
+        assertTrue(s.dropped(1, 6))
+        assertEquals(11, s.layerCalls)
+        assertEquals(1, s.skippedReads)
+        assertEquals(0, s.optionalReads)
+        assertEquals(cached, store.rows[1L to 2L])
+        assertEquals(setOf(2L, 3L, 5L, 6L), store.rows.keys.map { it.second }.toSet())
+    }
+
+    @Test fun interruptedFirstPairCannotEnableShortcutAndWeakSignalStillHonoursStop() = runBlocking {
+        val store = Store()
+        var step = 0
+        val stop = LayerRead.Stopped(GenerationEnd.WATCHDOG_TIMEOUT)
+        val r = reader { _, _ ->
+            when (++step) {
+                2, 6 -> stop
+                5 -> 0.02
+                else -> 0.95
+            }
+        }
+        val s = DirectSieve(directions, store, "fp", true, r::read)
+        val a = sticker(1, "А")
+        val stopped = SieveDecision.Stop(GenerationEnd.WATCHDOG_TIMEOUT)
+        assertEquals(stopped, s.decide(a, sticker(2, "Б")))
+        assertEquals(SieveDecision.Keep, s.decide(a, sticker(3, "В")))
+        assertEquals(stopped, s.decide(a, sticker(4, "Г")))
+        assertEquals(10, s.layerCalls)
+        assertEquals(0, s.skippedReads)
+        assertEquals(1L to 3L, store.rows.keys.single())
+    }
+
     @Test fun invalidEtalonOrEitherPairReadingDisablesFilteringWithoutStoring() = runBlocking {
         for (x in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
             // Четыре чтения эталона и два чтения пары. До сбоя всё штатно.

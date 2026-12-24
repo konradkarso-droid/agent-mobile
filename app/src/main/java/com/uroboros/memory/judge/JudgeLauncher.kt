@@ -177,7 +177,7 @@ class JudgeLauncher(
      * (эталон, счёт прочитанного) и отпечаток, зависящий от модели.
      */
     private suspend fun sieve(modelIdentity: String, meter: JudgeCallMeter? = null) =
-        DirectSieve(directions, sieveRows, directFingerprint(modelIdentity)) { wall, head, tail, layer ->
+        DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), shortcut = true) { wall, head, tail, layer ->
             meter?.begin(JudgeStage.DIRECT)
             engine.readLayerMean(wall, head, tail, layer)
         }
@@ -238,7 +238,7 @@ class JudgeLauncher(
                     inspect(shadow).summary()
                 } else "Суд прерван или сработала защита. Разбор оснований пропущен."
                 val text = "Суд · ${report.spentMs} мс · новых вердиктов ${report.judged}\n" +
-                    shadow.cost(direct.layerCalls, direct.optionalReads, direct.optionalNs / 1_000_000) +
+                    shadow.cost(direct.layerCalls, direct.skippedReads) +
                     report.deferredByCpu.lastOrNull()?.let { last ->
                         "\nМало времени процессора. Отложено пар без штрафа — ${report.deferredByCpu.size}. " +
                             "Последняя такая остановка (${last.stage.label}). " +
@@ -297,8 +297,8 @@ class JudgeLauncher(
         val possible = sieveRows.passedForward(fast, DirectJudge.SIEVE_THRESHOLD)
         val total = sieveRows.countFor(fast)
         val estimate = if (total == 0) "Сохранённых показаний сита нет.\n" else
-            "Сито · второе чтение могло быть лишним максимум у $possible из $total пар. " +
-                "Первые пары прогонов в архиве не отмечены.\n"
+            "Архив сита · первое показание достигло порога у $possible из $total полностью прочитанных пар. " +
+                "Пары с пропуском в этот счёт не входят.\n"
         title + estimate +
             "Взято ${batch.size} из ${verdicts.countFor(print)} вердиктов, споры первыми.\n" +
             inspect(shadow).detail()

@@ -24,9 +24,9 @@ internal class CourtShadow {
 
     fun textRequest() { texts++ }
 
-    fun cost(layers: Int, optional: Int, reverseMs: Long): String =
+    fun cost(layers: Int, skipped: Int): String =
         "Запросов текста $texts · чтений слоя $layers с учётом эталона\n" +
-            "Возможный пропуск · $optional обратных чтений ($reverseMs мс). Фактически выполнены все."
+            "Пропущено обратных чтений слоя · $skipped. Текст проверяется в обоих порядках."
 
     /** Приоритет у споров. Другие поводы сверяются по четвёрке и форме
      * исключительности из PersonReview. Словарь в этот момент не вызывается. */
