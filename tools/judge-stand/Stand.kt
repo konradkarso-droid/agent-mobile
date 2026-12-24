@@ -251,6 +251,8 @@ fun main(args: Array<String>) {
     val stand = Stand(ShadowCourt(lexicon), comparison)
     fun series() = when (args.drop(1)) {
         emptyList<String>() -> FalconStudy.Series.MAIN
+        listOf("forge") -> FalconStudy.Series.FORGE
+        listOf("dialogue") -> FalconStudy.Series.DIALOGUE
         listOf("fast") -> FalconStudy.Series.FAST
         listOf("fork") -> FalconStudy.Series.FORK
         listOf("gaps") -> FalconStudy.Series.GAPS
@@ -276,11 +278,18 @@ fun main(args: Array<String>) {
         "--questions" -> FalconStudy.questions(java.io.DataOutputStream(System.out), series())
         "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series(),
             directions, meter, ShadowCourt(lexicon)))
+        "--forge-live" -> {
+            require(args.size == 2 && args[1] in listOf("full", "short"))
+            ForgeBench.live(comparison, java.io.DataInputStream(System.`in`), java.io.DataOutputStream(System.out),
+                args[1] == "full")
+        }
+        "--forge-demo" -> print(forgeDemo(comparison, directions))
         "--learning" -> print(QuestionStudy.describe())
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
             stand.checkCollision()
+            forgeDemo(comparison, directions)
             check(CourtBoards.Stop.FIT.text in stand.demo())
             check(CourtBoards.Stop.VETO.text in stand.evaluate(CourtStudy.FIRST, CourtStudy.SECOND,
                 "2026-05", OPEN, "Я не работал 2026-06-20."))

@@ -38,7 +38,7 @@ def main():
     names = (HERE / 'sources.txt').read_text(encoding='utf-8').splitlines()
     sources = [MAIN / 'java/com/uroboros' / name for name in names]
     sources += [HERE / 'JournalStub.kt', HERE / 'Stand.kt', HERE / 'CourtSession.kt', HERE / 'FalconStudy.kt',
-                HERE / 'ObshchStudy.kt', HERE / 'WordStudy.kt']
+                HERE / 'ForgeDemo.kt', HERE / 'ForgeCases.kt', HERE / 'ForgeBench.kt', HERE / 'ObshchStudy.kt', HERE / 'WordStudy.kt']
     sources += sorted(p for p in LAB.glob('*.kt') if not p.name.endswith('Test.kt'))
     OUT.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=OUT.parent) as tmp:
