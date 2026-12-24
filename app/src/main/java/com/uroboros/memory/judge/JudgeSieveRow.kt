@@ -61,6 +61,11 @@ interface JudgeSieveDao {
     @Query("SELECT COUNT(*) FROM judge_sieve WHERE sieveFingerprint = :fingerprint AND kept = 0")
     suspend fun countDropped(fingerprint: String): Int
 
+    /** Верхняя граница. По старым строкам границы отдельных прогонов неизвестны. */
+    @Query("SELECT COUNT(*) FROM judge_sieve WHERE sieveFingerprint = :fingerprint AND kept = 1 " +
+        "AND pForward BETWEEN :threshold AND 1.0 AND pBackward BETWEEN 0.0 AND 1.0")
+    suspend fun passedForward(fingerprint: String, threshold: Double): Int
+
     /** Строки другой модели или другого направления — см. «ОТПЕЧАТОК» у [SieveReading]. */
     @Query("DELETE FROM judge_sieve WHERE sieveFingerprint != :fingerprint")
     suspend fun forgetOtherSieves(fingerprint: String): Int

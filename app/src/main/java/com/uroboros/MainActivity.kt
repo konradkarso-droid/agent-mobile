@@ -663,7 +663,7 @@ class MainActivity : AppCompatActivity() {
 
     // Судья памяти. Собирается лениво: движок к моменту создания активности
     // ещё не назначен, а раньше первого обращения к разбору он и не нужен.
-    private val judgeLauncher by lazy { JudgeLauncher(this, llmEngine) { ChatPrefs.owner(applicationContext)?.key?.id } }
+    private val judgeLauncher by lazy { JudgeLauncher(this, llmEngine, watchdog) { ChatPrefs.owner(applicationContext)?.key?.id } }
     /** Раздел «Сны» в «Показать». Только чтение, см. DreamView. */
     private val dreamView by lazy {
         DreamView(applicationContext) { DreamPlot.Words.of(LemmaHolder.loaded, ChatPrefs.names(applicationContext)) }

@@ -169,6 +169,7 @@ class JudgeRun internal constructor(
      * а тест подменяет и считает вызовы (JudgeRunTest).
      */
     private val selfWord: (Sticker) -> Boolean = { OwnCorrection.aboutSelf(it.content) },
+    private val shadow: CourtShadow? = null,
     /** Ключ владельца в канале — для разделения слов разных людей (см. шапку). */
     private val ownerKey: () -> String? = { null },
 ) {
@@ -308,6 +309,7 @@ class JudgeRun internal constructor(
                     )
                     if (priorTimeout != null) timeouts.clearFirstTimeout(first.id, second.id)
                     judged++
+                    shadow?.saved(first, second, judgement.forward, judgement.backward, judgement.verdict.name)
                     if (judgement.verdict == MemoryJudge.Verdict.DISPUTE) disputes++
                     onProgress(judged + unreadable + droppedByDirect)
                 }

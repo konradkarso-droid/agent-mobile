@@ -4,11 +4,17 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.uroboros.llm.LlmEngine
+import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.MemoryDatabase
+import com.uroboros.memory.nav.LemmaHolder
+import com.uroboros.safety.DeviceSafetyWatchdog
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.StickerDao
 import com.uroboros.safety.HomeEvents.Work
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -81,9 +87,11 @@ data class RingCounters(
 class JudgeLauncher(
     context: Context,
     private val engine: LlmEngine,
+    private val watchdog: DeviceSafetyWatchdog,
     private val ownerKey: () -> String? = { null },
 ) {
-    private val resolver = context.applicationContext.contentResolver
+    private val app = context.applicationContext
+    private val resolver = app.contentResolver
     private val db = MemoryDatabase.getInstance(context)
     private val stickers: StickerDao = db.stickerDao()
     private val verdicts: JudgeVerdictDao = db.judgeVerdictDao()
@@ -166,11 +174,22 @@ class JudgeLauncher(
      * Прогон собирается на каждый вызов: у прямого судьи состояние прогона
      * (эталон, счёт прочитанного) и отпечаток, зависящий от модели.
      */
-    private suspend fun run(modelIdentity: String): JudgeRun = JudgeRun(
-        engine::withDeterministicSampling, stickers, verdicts, EngineJudgeLlm(engine, work = Work.JUDGE), timeouts,
-        DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean),
-        ownerKey = ownerKey,
-    )
+    private suspend fun sieve(modelIdentity: String) =
+        DirectSieve(directions, sieveRows, directFingerprint(modelIdentity), engine::readLayerMean)
+
+    private fun run(direct: DirectSieve, shadow: CourtShadow? = null): JudgeRun {
+        val printed = EngineJudgeLlm(engine, work = Work.JUDGE)
+        val counted = object : MemoryJudge.Llm {
+            override suspend fun answer(system: String, request: String): String {
+                shadow?.textRequest()
+                return printed.answer(system, request)
+            }
+        }
+        return JudgeRun(
+            engine::withDeterministicSampling, stickers, verdicts, counted, timeouts, direct,
+            shadow = shadow, ownerKey = ownerKey,
+        )
+    }
 
     /**
      * Чем судим, короткой строкой: модель и текст промпта вместе.
@@ -197,14 +216,84 @@ class JudgeLauncher(
         onProgress: suspend (done: Int) -> Unit = {},
     ): String {
         carry(modelIdentity)
-        return describe(run(modelIdentity).run(fingerprint(modelIdentity), budgetMs, onProgress)) +
-            "\n" + judgeLine(modelIdentity)
+        val shadow = CourtShadow()
+        val direct = sieve(modelIdentity)
+        val print = fingerprint(modelIdentity)
+        val before = temperature()
+        val report = run(direct, shadow).run(print, budgetMs, onProgress)
+        if (report.outcome == RunOutcome.COMPLETED || report.outcome == RunOutcome.INTERRUPTED) {
+            // Модель уже освобождена. Ошибка прибора не меняет исход разбора.
+            try {
+                val after = temperature()
+                val summary = if (report.outcome == RunOutcome.COMPLETED && allowed()) {
+                    inspect(shadow).summary()
+                } else "Суд прерван или сработала защита. Разбор оснований пропущен."
+                val text = "Суд · ${report.spentMs} мс · новых вердиктов ${report.judged}\n" +
+                    shadow.cost(direct.layerCalls, direct.optionalReads, direct.optionalNs / 1_000_000) +
+                    "\nБатарея до и после суда · $before → $after\n" + summary
+                JudgeRunStatus.saveShadow(app, shadowKey(print), text)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // На экране у последнего удачного измерения останется его дата.
+            }
+        }
+        return describe(report) + "\n" + judgeLine(modelIdentity)
+    }
+
+    private fun shadowKey(print: String) = "$print-d${directVersion()}"
+
+    private fun temperature(): String {
+        val state = watchdog.power.value
+        return if (state.temperatureKnown && state.temperatureCelsius.isFinite())
+            String.format(Locale.getDefault(), "%.1f °C", state.temperatureCelsius) else "нет данных"
+    }
+
+    private fun allowed() = !EmergencyStop.isActive() && watchdog.longRunBlockReason() == null
+
+    private suspend fun inspect(shadow: CourtShadow): CourtShadow.Result {
+        val context = currentCoroutineContext()
+        return shadow.review(LemmaHolder.loaded, ownerKey(), allowed = {
+            context.ensureActive()
+            allowed()
+        })
+    }
+
+    /** По нажатию — отдельный снимок сохранённых решений. Ни переноса
+     * отпечатка, ни чистки, ни повторного суда. Сводку прогона не затирает. */
+    internal suspend fun shadowDetail(modelIdentity: String): String = withContext(Dispatchers.Default) {
+        val print = fingerprint(modelIdentity)
+        val last = JudgeRunStatus.shadowLine(app, shadowKey(print)) ?: "Замеров нового прогона пока нет."
+        val title = "$last\n\nПо сохранённым решениям сейчас\n"
+        val blocked = title + "Проверка приостановлена защитой телефона."
+        if (!allowed()) return@withContext blocked
+        val shadow = CourtShadow()
+        val batch = verdicts.shadowRows(print, MemoryJudge.Verdict.DISPUTE.name, CourtShadow.SNAPSHOT_LIMIT)
+        val ids = batch.flatMap { listOf(it.firstId, it.secondId) }.distinct()
+        val rows = if (ids.isEmpty()) emptyMap() else
+            verdicts.shadowTexts(ids, JudgeRun.MAX_RECORD_CHARS).associateBy { it.id }
+        for (row in batch) {
+            ensureActive()
+            if (!allowed()) return@withContext blocked
+            shadow.saved(rows[row.firstId], rows[row.secondId], row.forward.singleOrNull(),
+                row.backward.singleOrNull(), row.verdict, row.humanVerdict)
+        }
+        if (!allowed()) return@withContext blocked
+        val fast = directFingerprint(modelIdentity)
+        val possible = sieveRows.passedForward(fast, DirectJudge.SIEVE_THRESHOLD)
+        val total = sieveRows.countFor(fast)
+        val estimate = if (total == 0) "Сохранённых показаний сита нет.\n" else
+            "Сито · второе чтение могло быть лишним максимум у $possible из $total пар. " +
+                "Первые пары прогонов в архиве не отмечены.\n"
+        title + estimate +
+            "Взято ${batch.size} из ${verdicts.countFor(print)} вердиктов, споры первыми.\n" +
+            inspect(shadow).detail()
     }
 
     /** Есть ли что судить судье этой модели — без модели. См. JudgeRun.hasPending. */
     suspend fun hasPending(modelIdentity: String): Boolean {
         carry(modelIdentity)
-        return run(modelIdentity).hasPending(fingerprint(modelIdentity))
+        return run(sieve(modelIdentity)).hasPending(fingerprint(modelIdentity))
     }
 
     suspend fun counters(modelIdentity: String): JudgeCounters {

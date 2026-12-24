@@ -60,6 +60,14 @@ class DirectSieve(
     private var droppedPairs = 0
     private var readMs = 0L
 
+    // Только замер. Эталон, первая полная пара и кеш не входят в прогноз.
+    internal var layerCalls = 0
+        private set
+    internal var optionalReads = 0
+        private set
+    internal var optionalNs = 0L
+        private set
+
     override suspend fun begin() {
         // При ошибке файла его версия неизвестна. Не списываем
         // прежние показания как принадлежащие другой версии.
@@ -104,11 +112,13 @@ class DirectSieve(
             is Share.Stop -> return SieveDecision.Stop(r.end)
             is Share.Fail -> return switchOff(r.why)
         }
+        val reverseStart = System.nanoTime()
         val backward = when (val r = share(d, second.content, first.content)) {
             is Share.Ok -> r.p
             is Share.Stop -> return SieveDecision.Stop(r.end)
             is Share.Fail -> return switchOff(r.why)
         }
+        val reverseNs = System.nanoTime() - reverseStart
         val spent = System.currentTimeMillis() - startedAt
         val kept = DirectJudge.keep(forward, backward)
         store.put(
@@ -123,6 +133,10 @@ class DirectSieve(
                 spentMs = spent,
             )
         )
+        if (readPairs > 0 && forward >= DirectJudge.SIEVE_THRESHOLD) {
+            optionalReads++
+            optionalNs += reverseNs
+        }
         readPairs++
         readMs += spent
         if (!kept) droppedPairs++
@@ -149,8 +163,9 @@ class DirectSieve(
     }
 
     /** Доля «спорят» для пары в порядке «[first], потом [second]». */
-    private suspend fun share(d: DirectJudgeDirections, first: String, second: String): Share =
-        when (val r = read(DirectJudge.WALL, DirectJudge.head(first), DirectJudge.tail(second), d.layer)) {
+    private suspend fun share(d: DirectJudgeDirections, first: String, second: String): Share {
+        layerCalls++
+        return when (val r = read(DirectJudge.WALL, DirectJudge.head(first), DirectJudge.tail(second), d.layer)) {
             is LayerRead.Read -> when {
                 r.mean.size != d.width -> Share.Fail("состояние ширины ${r.mean.size}, а направление на ${d.width}")
                 else -> d.pDispute(r.mean)?.let { Share.Ok(it) } ?: Share.Fail("ошибка числа при чтении слоя")
@@ -158,4 +173,5 @@ class DirectSieve(
             is LayerRead.Stopped -> Share.Stop(r.end)
             is LayerRead.Failed -> Share.Fail("чтение не удалось: ${r.why}")
         }
+    }
 }
