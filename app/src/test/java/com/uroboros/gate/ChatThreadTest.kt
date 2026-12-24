@@ -300,4 +300,30 @@ class ChatThreadTest {
         assertTrue(b.last().second.endsWith("Иван: повтори"))
         assertEquals(ChatFeed.stableMessages(a, true), ChatFeed.stableMessages(b, true))
     }
+    @Test fun `в группе меняется автор даже при совпадающем имени`() {
+        val own = peer("Только локально.", "Иван", t0).copy(sender = "a", addressed = true)
+        val other = own.copy(sender = "b", text = "С сетью.")
+        val before = listOf(own, other)
+        assertEquals(listOf(own.text), ChatThread.conditions(before, t0 + minute, "a").lines)
+        assertEquals(listOf(other.text), ChatThread.conditions(before, t0 + minute, "b").lines)
+        assertNull(ChatThread.conditions(before, t0 + minute, "c").note())
+    }
+
+    @Test fun `вопрос не отменяет условие а явная поправка остаётся рядом с исходной фразой`() {
+        val old = "Калькулятор без сети."
+        val question = "А с сетью получится?"
+        val changed = "Передумал, делаем с сетью."
+        val words = listOf(old, question, changed)
+        val result = ConversationConditions.select(words)
+        assertEquals(words, result.lines)
+        val note = result.note()!!
+        assertTrue(note.contains("Вопрос, условие не меняет. «$question»"))
+        assertTrue(note.contains("Явная поправка. «$changed»"))
+        assertTrue(note.indexOf(old) < note.indexOf(question))
+        assertTrue(note.contains("не согласие на действие"))
+        for (text in listOf("Не передумал, без сети.", "Пока без сети.", "А если передумал, можно с сетью?"))
+            assertFalse(ConversationConditions.select(listOf(old, text)).note()!!.contains("Явная поправка."))
+        assertEquals(listOf(old), ConversationConditions.select(listOf(old, "А без сети? Выбираю запуск.")).lines)
+    }
+
 }

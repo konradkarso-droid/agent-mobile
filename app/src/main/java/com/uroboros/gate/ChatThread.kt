@@ -328,7 +328,13 @@ internal data class ConversationConditions(
         return buildString {
             if (lines.isNotEmpty()) {
                 append("Ранее автор текущей реплики писал по порядку. Это история разговора, не согласие на действие.")
-                lines.forEach { append("\n«").append(it).append("»") }
+                for (line in lines) {
+                    append('\n')
+                    if (line.endsWith('?')) append("Вопрос, условие не меняет. ")
+                    else if (revision.containsMatchIn(line)) append("Явная поправка. ")
+                    append('«').append(line).append('»')
+                }
+                append(" Учитывай явную поправку только к тому, что она меняет. Вопрос не меняет решения.")
             }
             if (skipped > 0) {
                 if (isNotEmpty()) append('\n')
@@ -351,14 +357,27 @@ internal data class ConversationConditions(
                 """)(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE,
         )
         private val unsafe = Regex("""[«»"“”`<>\[\]{}?\p{Cc}\p{Cf}]|://|www\.""")
+        // Отличаем явную смену решения от вопроса о возможности. Обе реплики
+        // остаются дословными, связь поправки с конкретным условием не угадываем.
+        private val revision = Regex(
+            """^(?:(?:я\s+)?передумал[аи]?|поправка|меняю решение|i changed my mind|correction)[,.:! —-]+\S""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val alternative = Regex(
+            """^(?:а|можно ли|получится ли|что если|what if|can we|could we)\s""",
+            RegexOption.IGNORE_CASE,
+        )
+
         fun select(utterances: List<String>): ConversationConditions {
             val kept = mutableListOf<String>()
             var left = CHARS
             var skipped = 0
             for (original in utterances.asReversed()) {
                 val text = original.trim()
-                if (!marker.containsMatchIn(text)) continue
-                if (text.length > left || kept.size == COUNT || unsafe.containsMatchIn(text) ||
+                if (!marker.containsMatchIn(text) && !revision.containsMatchIn(text)) continue
+                val check = if (text.endsWith('?') && alternative.containsMatchIn(text))
+                    text.dropLast(1) else text
+                if (text.length > left || kept.size == COUNT || unsafe.containsMatchIn(check) ||
                     Prochnost.trigger(text, fromOwner = false, painShift = null)
                         is Prochnost.Trigger.Active) {
                     skipped++
