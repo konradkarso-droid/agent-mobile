@@ -3,6 +3,7 @@
 #   ВЫХОД_СЛОВАРЯ — app/src/main/assets/lemma_forms.txt (формат — в LemmaDictionary.kt)
 #   ВЫХОД_ЭТАЛОНА — все формы словаря с разборами, для сверки чтения на Котлине
 import sys, re, collections, time
+from pathlib import Path
 
 KEEP = {'NOUN', 'ADJF', 'ADJS', 'COMP', 'VERB', 'INFN', 'PRTF', 'PRTS', 'GRND', 'NUMR', 'ADVB', 'NPRO', 'PRED',
         'PREP', 'CONJ', 'PRCL', 'INTJ', '1per', '2per', '3per', 'sing', 'plur', 'Name', 'Surn', 'Patr', 'Geox',
@@ -28,6 +29,29 @@ def lcp(a, b):
     return k
 
 
+# Каждый столбец задан вручную. Не восстанавливаем из основы повелительные
+# формы и второе лицо множественного числа, которое может с ними совпадать.
+DIALOGUE_TAGS = (
+    'INFN', '1per,VERB,pres,sing', '2per,VERB,pres,sing', '3per,VERB,pres,sing',
+    '1per,VERB,plur,pres', '3per,VERB,plur,pres',
+    'VERB,past,sing', 'VERB,past,sing', 'VERB,past,sing', 'VERB,past,plur',
+)
+
+
+def add_dialogue(lex, truth):
+    path = Path(__file__).with_name('dialogue_verbs.txt')
+    for no, row in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+        words = row.replace('ё', 'е').split()
+        if len(words) != len(DIALOGUE_TAGS):
+            raise ValueError(f'{path.name}:{no} — нужно {len(DIALOGUE_TAGS)} форм')
+        nf = words[0]
+        for w, t in zip(words, DIALOGUE_TAGS):
+            if not re.fullmatch('[а-я]+', w) or w in truth:
+                raise ValueError(f'{path.name}:{no} — неверная или уже известная форма {w}')
+            lex[('dialogue', nf)].add((w, t))
+            truth[w].add(nf + '|' + t)
+
+
 def main(out_dict, out_truth):
     import pymorphy3
     D = pymorphy3.MorphAnalyzer().dictionary
@@ -44,12 +68,14 @@ def main(out_dict, out_truth):
         truth[w].add(nf + '|' + t)
     print('форм', len(truth), 'лексем', len(lex), round(time.time() - t0), 'с', file=sys.stderr)
 
+    add_dialogue(lex, truth)
     pack(lex, truth, out_dict, out_truth, PREF)
 
 
 def pack(lex, truth, out_dict, out_truth, prefixes=()):
     """Общая упаковка LEM1. Приставки сравнительной степени нужны только русскому."""
     pat = collections.Counter()
+    extra = {}
     rows = []
     for (para, nf), forms in lex.items():
         split = []
@@ -68,12 +94,20 @@ def pack(lex, truth, out_dict, out_truth, prefixes=()):
         stem = stem[:lcp(stem, nf)]
         entries = tuple(sorted(set((pre, w[len(stem):], t) for pre, w, t in split)))
         key = (nf[len(stem):], entries)
-        pat[key] += 1
+        if para == 'dialogue':
+            extra[key] = None
+        else:
+            pat[key] += 1
         rows.append((stem, key))
-    print('образцов', len(pat), file=sys.stderr)
 
     ends = collections.Counter(e for _, es in pat for e in es)
     tags = [t for t, _ in collections.Counter(e[2] for e in ends.elements()).most_common()]
+    # Дополнение использует прежние теги. Новые образцы и окончания идут
+    # в хвосте, чтобы не перенумеровывать весь словарь при каждой правке.
+    for key in extra:
+        pat.setdefault(key, 0)
+        for e in key[1]:
+            ends.setdefault(e, 0)
     tid = {t: i for i, t in enumerate(tags)}
     eorder = [e for e, _ in ends.most_common()]
     eid = {e: i for i, e in enumerate(eorder)}
