@@ -81,9 +81,13 @@ class Conversation:
                 self.close()
                 return True
             if self.pending[1] == "question":
-                if not re.fullmatch(r"[+-]?[0-9]{1,10}", value) or not integer_ops.int32(int(value)):
+                if value in ("без изменений", "столько же") and self.pending[3] is not None:
+                    self.response = self.pending[3]
+                elif re.fullmatch(r"[+-]?[0-9]{1,10}", value) and integer_ops.int32(int(value)):
+                    self.response = int(value)
+                else:
+                    # «Изменилось» исключает прежнее число, но не называет новое.
                     return False
-                self.response = int(value)
             elif value == "подтверждаю":
                 self.response = True
             else:
@@ -96,8 +100,13 @@ class Conversation:
         if frame["status"] not in ("question", "confirm_example"):
             return None
         question = frame["status"] == "question"
+        unchanged = frame["question"].get("unchanged") if question else None
+        if unchanged is not None and not integer_ops.int32(unchanged):
+            return None
         if question:
-            text = frame["question"]["text"] + " Ответь целым числом или выбери «Отмена»."
+            text = frame["question"]["text"]
+            text += (" Ответь «Без изменений», укажи новое целое число или выбери «Отмена»."
+                     if unchanged is not None else " Ответь целым числом или выбери «Отмена».")
         else:
             name, args, value = frame["example"]
             example = f"{name}({', '.join(map(str, args))}) = {value}"
@@ -108,7 +117,7 @@ class Conversation:
         with self.condition:
             if self.pending is not None or self.closed or not self.allowed():
                 return None
-            self.pending = ticket, frame["status"], deadline
+            self.pending = ticket, frame["status"], deadline, unchanged
             self.response = None
         try:
             self.post(self.address, ticket, text)

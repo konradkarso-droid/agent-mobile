@@ -30,7 +30,12 @@ def compare_open(baseline, inner, outer, expected):
             return None
         if left * right == goal:
             single.add(i)
-        if goal - right == repaired:
+        # Две разности убирают по одному ОБЩЕМУ слагаемому.
+        # y - x = (исправленное - right) - (левое - right)
+        # goal - s = goal - (левое + right). Для пары они должны совпасть.
+        # Разности вычисляет Python без потери разряда. Сами операнды
+        # проверены выше. Деление, множитель и округление не сокращаем.
+        if goal - s == y - x:
             pair.add(i)
     all_rows = set(range(1, len(expected) + 1))
     if single == pair == all_rows:

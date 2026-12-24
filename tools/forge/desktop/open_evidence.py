@@ -141,6 +141,13 @@ def ask(function, question, reason):
         text = f"В открытых примерах разные ответы. Какой результат требуется для {target}?"
     elif reason == "neither":
         text = f"Обе правки расходятся с требованиями. Уточни правило для {target}."
+    elif args and "unchanged" in question:
+        # Только уже известный пример. Предсказания обеих правок остаются внутри.
+        old = ", ".join(map(str, question["reference"]))
+        value = question["unchanged"]
+        text = (f"Обе правки подходят. Для {function}({old}) было {value}. "
+                f"Для {target} результат остался таким же или изменился?")
+        return dict(function=function, inputs=args, reason=reason, text=text, unchanged=value)
     elif args:
         text = f"Какой результат должен получиться для {target}?"
     else:
