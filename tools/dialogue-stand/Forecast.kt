@@ -12,14 +12,14 @@ import com.uroboros.memory.nav.TestVerbs
 import java.io.DataInputStream
 import java.io.DataOutputStream
 
-private typealias Messages = List<Pair<String, String>>
+internal typealias Messages = List<Pair<String, String>>
 private const val WALL = "Ты Александр. Отвечай собеседнику по-русски кратко и по существу."
-private const val ECHO = "Сначала проверю исходную программу в отдельной копии."
-private enum class Channel { APP, TELEGRAM }
-private data class Turn(val q: String, val a: String, val warning: String? = null, val carry: String? = null)
+internal const val ECHO = "Сначала проверю исходную программу в отдельной копии."
+internal enum class Channel { APP, TELEGRAM }
+internal data class Turn(val q: String, val a: String, val warning: String? = null, val carry: String? = null)
 
 // Одно обращение на ход. Сохраняется полный разговор даже после сокращённого запроса.
-private fun messages(
+internal fun messages(
     channel: Channel, past: List<Turn>, q: String, skip: Set<Int> = emptySet(),
     carry: String? = null, warning: String? = null, dream: String? = null,
 ): Messages {
@@ -47,7 +47,7 @@ private fun messages(
         "Личная переписка", null, warning, null, recall = dream, earlierConditions = carry)
 }
 
-private class Falcon(private val process: Process) {
+internal class Falcon(private val process: Process) {
     private val toModel = DataOutputStream(process.outputStream)
     private val fromModel = DataInputStream(process.inputStream)
 
@@ -70,7 +70,7 @@ private class Falcon(private val process: Process) {
     }
 }
 
-private data class Choice(val subject: String, val old: String, val new: String) {
+internal data class Choice(val subject: String, val old: String, val new: String) {
     fun label(answer: String): String {
         val words = answer.lowercase().split(Regex("[^а-яё]+"))
         return when {
@@ -81,7 +81,7 @@ private data class Choice(val subject: String, val old: String, val new: String)
     }
 }
 
-private fun visible(answer: String) = answer.replace(Regex("\\s+"), " ")
+internal fun visible(answer: String) = answer.replace(Regex("\\s+"), " ")
 
 private fun decisions(engine: Falcon) {
     val topics = listOf(Choice("режим", "офлайн", "онлайн"), Choice("цвет", "синий", "красный"))

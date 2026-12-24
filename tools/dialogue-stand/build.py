@@ -18,7 +18,7 @@ def main():
     compiler, deps = brain.toolchain(args.libs)
     files = [brain.SRC / name for name in brain.read_list(brain.MUST)]
     files += [brain.STUBS, brain.REPO / "app/src/test/java/com/uroboros/memory/nav/TestVerbs.kt",
-              HERE / "Forecast.kt"]
+              HERE / "Forecast.kt", HERE / "Persistence.kt"]
     out = brain.REPO / "build"
     out.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
