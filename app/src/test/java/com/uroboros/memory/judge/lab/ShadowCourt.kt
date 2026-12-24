@@ -88,6 +88,13 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
             PersonReview.Note.UNIQUE else null
     }
 
+    private val context = ContextReview(lexicon)
+
+    fun questions(a: Sticker, b: Sticker, votes: String, sameDay: Boolean): List<ContextReview.Axis> {
+        if (votes != "11" || !statement(a) || !statement(b)) return emptyList()
+        return context.alternatives(a, b, people, sameDay)
+    }
+
     /** Проверяем основание уже заявленного спора. Смена даты может
      * сделать обе фразы верными, но не доказывает, что так и случилось.
      * Поэтому единственный выход здесь — вопрос на стенде. */

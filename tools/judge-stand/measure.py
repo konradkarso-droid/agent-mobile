@@ -25,7 +25,7 @@ def questions(jar, series=None):
     src = io.BytesIO(data)
     expected = take(src, 64)
     count = size(src)
-    if count != {None: 260, 'gaps': 16, 'people': 48}[series]:
+    if count != {None: 260, 'gaps': 16, 'people': 48, 'context': 88}[series]:
         raise ValueError('Число заданий не совпадает с выбранной серией.')
     tasks = [take(src, size(src)) for _ in range(count)]
     if src.read() or len(set(tasks)) != count:
@@ -54,6 +54,8 @@ def main():
     parser.add_argument('native', type=Path)
     parser.add_argument('weights', type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--context', dest='series', action='store_const', const='context',
+                      help='Контекст, 28 основных пар и две серии по восемь.')
     mode.add_argument('--people', dest='series', action='store_const', const='people',
                       help='Двадцать четыре пары с проверкой персон.')
     mode.add_argument('--gaps', dest='series', action='store_const', const='gaps', help='Отдельные восемь пар на нехватку сведений.')
