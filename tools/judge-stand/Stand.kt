@@ -284,10 +284,12 @@ fun main(args: Array<String>) {
                 args[1] == "full")
         }
         "--forge-demo" -> print(forgeDemo(comparison, directions))
+        "--absence" -> print(AbsenceStudy.run(comparison.shadow))
         "--learning" -> print(QuestionStudy.describe())
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
+            AbsenceStudy.run(comparison.shadow)
             stand.checkCollision()
             forgeDemo(comparison, directions)
             check(CourtBoards.Stop.FIT.text in stand.demo())
