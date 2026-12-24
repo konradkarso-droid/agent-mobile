@@ -53,4 +53,51 @@ class ForkStudyTest {
             PersonForm.lemmas = saved.third
         }
     }
+
+    @Test fun challengeNeedsOneSharedActionAndTwoPossibleTimes() {
+        val saved = Triple(PersonForm.verbs, PersonForm.words, PersonForm.lemmas)
+        try {
+            TestVerbs.install()
+            val court = ShadowCourt(TestVerbs.lemmas)
+            val agent = CourtStudy.row(1, "Я сейчас читаю вторую главу книги.").copy(
+                source = com.uroboros.memory.SourceKind.AGENT_INFERRED.name)
+            val reply = CourtStudy.row(2, "Вчера ты не читал вторую главу книги.")
+            fun ask(first: String, second: String, expected: Boolean) {
+                val a = agent.copy(content = first)
+                val b = reply.copy(content = second)
+                for ((x, y) in listOf(a to b, b to a)) {
+                    check((court.actionTimeChallenge(x, y, "11", true) != null) == expected) { "$first / $second" }
+                }
+            }
+            ask(agent.content, reply.content, true)
+            ask("Я уже перевёл первую страницу инструкции.", "Вчера ты ещё не перевёл первую страницу инструкции.", true)
+            ask("Я сейчас читаю статью.", "Вчера ты не читал статью.", false)
+            ask("Я уже проверил отчёт.", "Ты вчера ещё не проверил отчёт.", true)
+            ask("Я сегодня рисую карту.", "Вчера ты не рисовал карту.", true)
+            ask("Я уже проверил отчёт.", "Ты ещё не проверил отчёт.", false)
+            ask("Я вчера уже проверил отчёт.", "Ты вчера ещё не проверил отчёт.", false)
+            ask("Я уже проверил отчёт.", "Ты вчера ещё не проверил план.", false)
+            for (s in listOf(
+                "Сейчас ты не читаешь вторую главу книги.",
+                "Вчера я не читал вторую главу книги.",
+                "Вчера ты не читал первую главу книги.",
+                "Вчера ты не писал вторую главу книги.",
+                "Вчера ты читал вторую главу книги.",
+                "Вчера ты не читал вторую главу книги?",
+                "Вчера и сегодня ты не читал вторую главу книги.",
+                "Вчера ты не читал вторую главу книги, и сегодня тоже.",
+            )) ask(agent.content, s, false)
+            for (votes in listOf("22", "12", "21", "14", "44", "1?", "")) {
+                check(court.actionTimeChallenge(agent, reply, votes, true) == null)
+            }
+            check(court.actionTimeChallenge(agent, reply, "11", false) == null)
+            check(court.actionTimeChallenge(agent, reply.copy(source = agent.source), "11", true) == null)
+            check(court.actionTimeChallenge(agent, reply.copy(reviewPending = true), "11", true) == null)
+            check(court.actionTimeChallenge(agent, reply.copy(chat = "elsewhere"), "11", true) == null)
+        } finally {
+            PersonForm.verbs = saved.first
+            PersonForm.words = saved.second
+            PersonForm.lemmas = saved.third
+        }
+    }
 }

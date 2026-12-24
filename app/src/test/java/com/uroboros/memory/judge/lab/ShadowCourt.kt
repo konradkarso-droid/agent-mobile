@@ -8,6 +8,7 @@ import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.PersonKey
+import com.uroboros.memory.nav.Place
 import com.uroboros.util.TextFold
 import java.time.DayOfWeek
 import java.time.YearMonth
@@ -105,11 +106,26 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
             x.time == y.time || (x.time in current && y.time in current)) return null
         if (inspect(a, b, beginning).reason != Reason.TIME) return null
 
+        return compareMoments(a, b, x.positive to y.positive)
+    }
+
+    private val actionTime = ActionTime(lexicon)
+
+    /** Отдельная проверка в опыте диалога. Сигнал Развилки к этому
+     * вопросу отношения не имеет. */
+    fun actionTimeChallenge(a: Sticker, b: Sticker, votes: String, sameDay: Boolean): String? {
+        if (!sameDay || votes != "11" || !statement(a) || !statement(b)) return null
+        if (a.place !in listOf(null, Place.SCREEN.name) ||
+            people.inspect(a, b) != PersonReview.Note.SAME) return null
+        return compareMoments(a, b, actionTime.split(a.content, b.content) ?: return null)
+    }
+
+    private fun compareMoments(a: Sticker, b: Sticker, signs: Pair<Boolean, Boolean>): String? {
         // Два наблюдения в один момент конфликтуют. Проверяем, существует
         // ли хотя бы одна версия, где моменты различаются. Свидетельства
         // самих сторон не могут быть независимым контролем этой версии.
-        val left = CourtBoards.Fact(0, x.positive, "record-${a.id}")
-        val right = CourtBoards.Fact(0, y.positive, "record-${b.id}")
+        val left = CourtBoards.Fact(0, signs.first, "record-${a.id}")
+        val right = CourtBoards.Fact(0, signs.second, "record-${b.id}")
         fun test(other: CourtBoards.Fact) =
             CourtBoards.examine(states, listOf(0, 1), listOf(left, other)).stop
         if (test(right) != CourtBoards.Stop.CONFLICT ||
