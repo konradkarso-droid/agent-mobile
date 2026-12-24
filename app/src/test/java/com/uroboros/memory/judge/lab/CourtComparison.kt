@@ -26,7 +26,7 @@ internal typealias LayerReader = suspend (String, String, String, Int) -> LayerR
  * обе цифры. Никакой связи с очередью или хранилищем Александра. */
 internal class CourtComparison(
     dictionary: LemmaDictionary, vectors: MeaningVectors,
-    private val direction: DirectJudgeDirections.Parsed,
+    internal val direction: DirectJudgeDirections.Parsed,
 ) {
     companion object {
         const val TRAINED = "a607b6650e887345c825ed8b3b9bc354742a6ae758366736ee90d464b0246c80"
@@ -34,7 +34,7 @@ internal class CourtComparison(
     }
 
     private val semantic = SemanticFeatures(vectors, dictionary)
-    private val shadow = ShadowCourt(dictionary)
+    internal val shadow = ShadowCourt(dictionary)
 
     data class Theme(val ring: JudgeRing?, val similarity: Double?, val words: String?,
                      val sameNoun: Boolean, val bothFirstPerson: Boolean) {
@@ -135,7 +135,7 @@ internal class CourtComparison(
     }
 
     /** На каждый вызов своя пустая ячейка. Из неё нельзя получить старое решение. */
-    private class Scratch : JudgeSieveDao {
+    internal class Scratch : JudgeSieveDao {
         var row: JudgeSieveRow? = null
         override suspend fun putRow(row: JudgeSieveRow) { check(this.row == null); this.row = row }
         override suspend fun get(firstId: Long, secondId: Long, fingerprint: String) = null

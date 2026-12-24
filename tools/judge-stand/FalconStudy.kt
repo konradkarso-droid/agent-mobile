@@ -63,9 +63,10 @@ internal object FalconStudy {
         frame('T', MemoryJudge.SYSTEM, MemoryJudge.request(x, y))
     }
 
-    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT, FAST, FORK }
+    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT, FAST, FORK, FORGE, DIALOGUE }
 
     private fun tasks(series: Series) = when (series) {
+        Series.FORGE, Series.DIALOGUE -> ForgeBench.tasks(series == Series.DIALOGUE)
         Series.FAST -> ObshchStudy.fastTasks()
         Series.FORK -> ObshchStudy.forkTasks()
         Series.MAIN -> references + cases().flatMap { it.layers + it.text }
@@ -122,6 +123,11 @@ internal object FalconStudy {
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             return FloatArray(3072) { buf.float }
         }
+        if (series == Series.FORGE || series == Series.DIALOGUE)
+            return ForgeBench.replay(comparison, series == Series.DIALOGUE) { task ->
+                val sample = samples.getValue(key(task))
+                sample.ms to sample.value
+            }
         if (trial != null) return ObshchStudy.fast(original, trial, comparison, ::vector)
         if (series == Series.FORK) return ObshchStudy.fork(meter, court, llm, ::vector)
         if (series == Series.CONTEXT) return context(comparison, llm)
