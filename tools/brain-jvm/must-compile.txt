@@ -190,6 +190,7 @@ memory/judge/CourtJournal.kt
 memory/judge/CourtLearning.kt
 memory/judge/CourtScreen.kt
 memory/judge/CourtShadow.kt
+memory/judge/CourtWitness.kt
 memory/judge/DirectJudge.kt
 memory/judge/DirectSieve.kt
 memory/judge/JudgeGenerationException.kt

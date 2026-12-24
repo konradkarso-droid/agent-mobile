@@ -6,9 +6,12 @@ import android.os.Process
 import android.os.SystemClock
 import android.provider.OpenableColumns
 import com.uroboros.llm.LlmEngine
+import com.uroboros.memory.ConfidenceLevel
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.nav.LemmaHolder
+import com.uroboros.memory.nav.Place
+import com.uroboros.memory.SourceKind
 import com.uroboros.memory.RejectPath
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
@@ -291,6 +294,21 @@ class JudgeLauncher(
                     CourtJournal(File(app.noBackupFilesDir, "court-observation.bin")).measure(
                         print, shadow?.observations,
                         allowed = { context.ensureActive(); allowed() },
+                        observations = { current, previous ->
+                            val words = LemmaHolder.loaded
+                            if (words == null || current.isEmpty() || !allowed()) null else {
+                                val ids = current.flatMap { listOf(it.firstId, it.secondId) }.distinct()
+                                val originals = verdicts.shadowTexts(ids, CourtWitness.MAX_TEXT)
+                                context.ensureActive()
+                                val owner = ownerKey()
+                                val after = previous.minOfOrNull { it.at }
+                                val later = if (after == null || !allowed()) emptyList() else
+                                    verdicts.laterObservations(after, SourceKind.USER_STATED.name,
+                                        ConfidenceLevel.OBSERVED.name, Place.SCREEN.name, Place.DIRECT.name,
+                                        owner, CourtWitness.MAX_TEXT, CourtShadow.SNAPSHOT_LIMIT + 1)
+                                CourtWitness(words, owner, originals, later) { context.ensureActive(); allowed() }
+                            }
+                        },
                         rows = {
                             verdicts.observedDisputes(print, MemoryJudge.Verdict.DISPUTE.name,
                                 RejectPath.DISPUTE.name, CourtShadow.SNAPSHOT_LIMIT)
