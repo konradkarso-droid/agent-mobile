@@ -131,8 +131,12 @@ object AgentLife {
         val native = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
             reading is ComaCause.Reading.Exits && reading.list.any { it.kind == ComaCause.Kind.CRASH_NATIVE }
         ) "Стек нативного сбоя доступен с Android 12" else nativeText
-        return listOfNotNull(ComaCause.lines(reading, ::moment), before, native?.takeIf { it.isNotEmpty() })
-            .joinToString("\n")
+        return listOfNotNull(
+            ComaCause.lines(reading, ::moment),
+            before,
+            native?.takeIf { it.isNotEmpty() },
+            javaCrashText?.takeIf { it.isNotEmpty() },
+        ).joinToString("\n")
     }
 
     @Volatile
@@ -174,6 +178,17 @@ object AgentLife {
      * Где стоял экран при последнем «завис» ([HangPlace]) — готовая строка, если
      * снимок уже прочитан ([readHang]); иначе слова о том, что ещё нет.
      */
+    @Volatile
+    private var javaCrashText: String? = null
+
+    /** Только на потоке ввода-вывода. Последний Java-краш прошлого процесса (JavaCrash). */
+    @Synchronized
+    internal fun readJavaCrash(context: Context) {
+        if (javaCrashText != null) return
+        javaCrashText = JavaCrash.latest(java.io.File(context.filesDir, "crash"))
+            ?.let { "Java-сбой (последний):\n$it" } ?: ""
+    }
+
     fun hangLine(): String = hangText ?: "Где стоял экран: снимок ещё не прочитан"
 
     @Volatile
