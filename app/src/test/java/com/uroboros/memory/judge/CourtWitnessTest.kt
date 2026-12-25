@@ -486,6 +486,68 @@ class CourtWitnessTest {
         check(s.replay(150).independent.vetoed == 1)
     }
 
+    @Test fun quantifiedAlternativesKeepTheSubjectAndOwner() = withPhoneWords {
+        verify("У меня двое детей", "Детей у меня нет", "У меня 2 ребёнка", "У меня нет детей")
+        verify("У тебя трое детей", "У тебя детей нет")
+        verify("Радуга — семь цветов", "В радуге пять цветов")
+        verify("Заряд сейчас 80%", "Сейчас заряда 15%", "Сейчас заряд 80%", "Заряд сейчас 15%")
+        verify("Батарея заряжена на 90%", "Батарея почти села, осталось 5%",
+            "Батарея заряжена на 90%", "Батарея разрядилась до 5%")
+        verify("В папке восемь файлов", "В папке не больше четырёх файлов",
+            "Папка — 8 файлов", "В папке максимум 4 файла")
+    }
+
+    @Test fun boundsIntersectExactlyAtTheBoundary() {
+        val phrases = CourtPhrases(TestVerbs.lemmas)
+        fun tokens(text: String) = checkNotNull(phrases.tokens("у меня $text файлов"))
+        val rules = listOf("не больше", "не меньше", "меньше", "больше")
+        for (n in 0..6) for (m in 1..6) for (rule in rules) {
+            val a = tokens(n.toString())
+            val b = tokens("$rule $m")
+            val separated = when (rule) {
+                "не больше" -> n > m
+                "не меньше" -> n < m
+                "меньше" -> n >= m
+                else -> n <= m
+            }
+            val key = phrases.compare(a, b)?.key
+            check((key != null) == separated && key == phrases.compare(b, a)?.key) { "$n / $rule $m" }
+        }
+        check(group("У меня не более 4 файлов", "У меня не менее 4 файлов") == null)
+        check(group("У меня не более 4 файлов", "У меня не менее 5 файлов") != null)
+    }
+
+    @Test fun noConclusionsAcrossUnitsOwnersAndUnknownLimits() = withPhoneWords {
+        val miss = listOf(
+            "У меня двое детей" to "У тебя нет детей",
+            "У меня двое детей" to "У меня нет собак",
+            "У меня двое детей" to "У меня два ребёнка",
+            "У меня ноль детей" to "Детей у меня нет",
+            "У меня два файла" to "У меня нет двух файлов",
+            "У меня два файла" to "У меня не меньше двух файлов",
+            "У меня три файла" to "У меня двое файлов",
+            "У меня максимум 4 файла" to "У меня максимум 7 файлов",
+            "В папке пять файлов" to "В папке не более 4 записей",
+            "В папке восемь файлов" to "В архиве не больше 4 файлов",
+            "У меня больше 3 метров" to "У меня 4 метра",
+            "У меня 3,5 метра" to "У меня не больше 3 метров",
+            "Батарея заряжена на 80%" to "Аккумулятор почти сел, осталось 5%",
+            "Батарея заряжена на 80%" to "Батарея почти села, осталось 5%, кажется",
+            "Заряд сейчас 80%" to "Сейчас заряда 101%",
+            "Заряд сейчас 80%" to "Сейчас заряда 80%",
+            "Заряд сейчас 80%" to "Сейчас заряда 15",
+            "Заряд сейчас 80%" to "Сейчас заряда 15%?",
+        )
+        for ((a, b) in miss) check(group(a, b) == null && group(b, a) == null) { "$a / $b" }
+    }
+
+    @Test fun intermediateAmountCannotBeFoldedIntoOneBound() {
+        val x = "В папке не больше четырёх файлов."
+        val y = "В папке восемь файлов."
+        val s = observed(x, y, listOf(x, y, y, "В папке шесть файлов.", x))
+        check(s.replay(90).independent.vetoed == 1)
+    }
+
     @Test fun changingSpellingAndNumberFormsCanAlsoReachControl() {
         val samples = listOf(
             listOf("В комнате одна лампа", "В комнате пять ламп", "В комнате 1 лампа", "В комнате 5 ламп"),
@@ -670,7 +732,7 @@ class CourtWitnessTest {
                 }
             }
         }
-        check(withSpectrum >= 31 && reachedWithSpectrum >= 28) { "$withSpectrum / $reachedWithSpectrum" }
+        check(withSpectrum >= 35 && reachedWithSpectrum >= 32) { "$withSpectrum / $reachedWithSpectrum" }
         check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
