@@ -8205,6 +8205,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
                 AgentLife.readNativeCrashes(applicationContext)
+                AgentLife.readJavaCrash(applicationContext)
                 AgentLife.readHang(applicationContext)
             }
             renderMetricsPanel()

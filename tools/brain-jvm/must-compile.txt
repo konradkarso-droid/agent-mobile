@@ -3,6 +3,7 @@
 ComaCause.kt
 HangPlace.kt
 NativeCrash.kt
+JavaCrash.kt
 audio/AudioGate.kt
 audio/AudioKind.kt
 audio/Decimate3.kt

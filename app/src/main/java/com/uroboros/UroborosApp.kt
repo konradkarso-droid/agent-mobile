@@ -1,6 +1,7 @@
 package com.uroboros
 
 import android.app.Application
+import java.io.File
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.dream.DreamPickup
 import com.uroboros.memory.dream.restore
@@ -21,6 +22,7 @@ import com.uroboros.move.MoveState
 class UroborosApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        JavaCrash.install(File(filesDir, "crash"))
         runCatching { MoveAndroid.applyOnStart(this) }
             .onFailure { MoveState.noteArrived(this, "не применён: ${it.javaClass.simpleName} ${it.message.orEmpty()}") }
         DreamPickup.restore(this)

@@ -44,7 +44,7 @@ jobs:
       # ТОЛЬКО отсюда. Формат строки: «путь/Файл.kt»:«слой».
       MAP: |
         "AgentLife.kt":"L4","AgentService.kt":"L4","BootReceiver.kt":"L4","ComaCause.kt":"L4",
-        "CourtScreenActivity.kt":"L5","HangPlace.kt":"L4","NativeCrash.kt":"L4","MainActivity.kt":"L5","ModelPrefs.kt":"L4",
+        "CourtScreenActivity.kt":"L5","HangPlace.kt":"L4","NativeCrash.kt":"L4","JavaCrash.kt":"L4","MainActivity.kt":"L5","ModelPrefs.kt":"L4",
         "ProcessObjects.kt":"L4","SelfState.kt":"L4","UroborosApp.kt":"L4",
         "access/PresenceLock.kt":"L2",
         "audio/AudioGate.kt":"L1","audio/AudioKind.kt":"L1","audio/Decimate3.kt":"L1","audio/Dsp.kt":"L1","audio/Engines.kt":"L1","audio/Fingerprint.kt":"L1","audio/Heard.kt":"L1","audio/OpusEncoder.kt":"L1",
