@@ -1,6 +1,10 @@
 package com.uroboros.memory.judge
 
 import com.uroboros.memory.RiskTrigger
+import com.uroboros.memory.STOP_WORDS
+import com.uroboros.memory.nav.Meaning
+import com.uroboros.memory.nav.PersonForm
+import com.uroboros.memory.nav.SemanticFeatures
 
 /**
  * Кольцо, в которое пара попала при отборе в суд.
@@ -66,5 +70,44 @@ object JudgeSieve {
         if (common == 0) return null
         val smaller = minOf(first.size, second.size)
         return if (common.toDouble() / smaller >= INNER_SHARE) JudgeRing.INNER else JudgeRing.OUTER
+    }
+}
+
+/**
+ * Общий для стенда и наблюдателя вопрос о теме. На [JudgeSieve.ring]
+ * не влияет. При одинаковой лемме вектор не нужен. Даже точное совпадение
+ * не доказывает, что сказано об одном предмете и в одно время.
+ */
+internal class CourtTopics(private val semantic: SemanticFeatures) {
+    private val token = Regex("""[\p{L}]+""")
+
+    inner class Phrase(private val text: String) {
+        val nouns = semantic.words(token.findAll(text.lowercase()).map { it.value }
+            .filter { it.length >= 3 && it !in STOP_WORDS }.asIterable()).filter { it.noun }
+        val firstPerson by lazy(LazyThreadSafetyMode.NONE) {
+            PersonForm.of(text).let { it.aboutSpeaker && !it.aboutAddressee && !it.unclear }
+        }
+    }
+
+    data class Theme(val ring: JudgeRing?, val similarity: Double?, val words: String?,
+                     val sameNoun: Boolean, val bothFirstPerson: Boolean) {
+        val extra get() = ring == null && similarity != null && similarity >= Meaning.NOUN_CLOSE
+    }
+
+    fun compare(left: Phrase, right: Phrase, ring: JudgeRing?): Theme {
+        var best: Double? = null
+        var words: String? = null
+        var shared = false
+        for (x in left.nouns) for (y in right.nouns) {
+            if (x.lemma == y.lemma) shared = true
+            else if (x.vector == null || y.vector == null) continue
+            val score = semantic.score(x, y)
+            if (score.isFinite() && (best == null || score > best)) {
+                best = score
+                words = "${x.surface} / ${y.surface}"
+            }
+        }
+        return Theme(ring, best, words, shared,
+            best != null && best >= Meaning.NOUN_CLOSE && !shared && left.firstPerson && right.firstPerson)
     }
 }

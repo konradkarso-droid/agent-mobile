@@ -26,6 +26,31 @@ internal object JudgeRunStatus {
         return "Последний замер · $whenSeen\n$text"
     }
 
+    // Два последних замера очереди, даже если на этот раз до модели
+    // не дошло ни одной пары. Старые измерения суда при этом остаются.
+    private fun slot(automatic: Boolean) = if (automatic) "selection_auto" else "selection_manual"
+
+    fun saveSelection(context: Context, key: String, automatic: Boolean, summary: String) {
+        val name = slot(automatic)
+        prefs(context).edit().putString("${name}_key", key)
+            .putLong("${name}_at", System.currentTimeMillis()).putString(name, summary).apply()
+    }
+
+    fun selectionLines(context: Context, key: String): String {
+        val snapshot = prefs(context).all
+        fun line(automatic: Boolean): String {
+            val name = slot(automatic)
+            val label = if (automatic) "Самостоятельно" else "По кнопке"
+            val at = snapshot["${name}_at"] as? Long
+            val summary = snapshot[name] as? String
+            if (snapshot["${name}_key"] != key || at == null || summary == null) return "$label · пока нет замера."
+            val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at))
+            return "$label · $time\n$summary"
+        }
+        return "Отбор без вызова модели · совпадение темы ещё не означает спор.\n" +
+            line(false) + "\n" + line(true)
+    }
+
     fun start(context: Context, at: Long) {
         prefs(context).edit().putLong(STARTED, at).remove(ENDED).remove(REASON).apply()
     }
