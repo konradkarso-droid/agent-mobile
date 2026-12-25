@@ -1,5 +1,7 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.memory.judge.CourtTopics
+
 /**
  * Контроль вне учебных пар. Самостоятельные задачи, не один разговор.
  * В каждой тройке один автор, один указанный объект и один момент, если
@@ -64,7 +66,7 @@ internal object CourtTransfer {
         PERSON("Плюс сходство при первом лице"), WIDE("Плюс любое сходство"),
     }
 
-    fun rules(theme: CourtComparison.Theme?): Set<Rule> = when {
+    fun rules(theme: CourtTopics.Theme?): Set<Rule> = when {
         theme == null -> emptySet()
         theme.ring != null -> Rule.entries.toSet()
         !theme.extra -> emptySet()

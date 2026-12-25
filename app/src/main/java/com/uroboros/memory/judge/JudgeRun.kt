@@ -217,7 +217,7 @@ class JudgeRun internal constructor(
         val (pool, dropped) = collectPool()
         val (tooLong, onlyQuestions, onlyRequests, onlySocial) = dropped
 
-        val queue = queue(pool)
+        val queue = queue(pool, shadow?.selection)
 
         var judged = 0
         var disputes = 0
@@ -429,7 +429,7 @@ class JudgeRun internal constructor(
      * каждый свою), не на процесс: содержание записи меняется между
      * прогонами, и кэш на процесс носил бы «о себе» прежнего её текста.
      */
-    private fun queue(pool: List<Sticker>): Queue {
+    private fun queue(pool: List<Sticker>, sample: CourtSelection? = null): Queue {
         val stems = pool.map { RiskTrigger.significantStems(it.content) }
         val key = ownerKey()
         val speakerOf = HashMap<Long, PersonKey?>(pool.size)
@@ -450,6 +450,7 @@ class JudgeRun internal constructor(
                 val ring = JudgeSieve.ring(stems[i], stems[k])
                 if (ring == null) {
                     outside++
+                    sample?.outside(pool[i], pool[k])
                     continue
                 }
                 byRing.getValue(ring) += order(pool[i], pool[k])

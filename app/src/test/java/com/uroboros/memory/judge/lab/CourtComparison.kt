@@ -1,22 +1,19 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.memory.judge.CourtTopics
 import com.uroboros.llm.LayerRead
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.SourceKind
-import com.uroboros.memory.STOP_WORDS
 import com.uroboros.memory.judge.DirectJudgeDirections
 import com.uroboros.memory.judge.DirectSieve
-import com.uroboros.memory.judge.JudgeRing
 import com.uroboros.memory.judge.JudgeSieve
 import com.uroboros.memory.judge.JudgeSieveDao
 import com.uroboros.memory.judge.JudgeSieveRow
 import com.uroboros.memory.judge.MemoryJudge
 import com.uroboros.memory.judge.SieveDecision
 import com.uroboros.memory.nav.LemmaDictionary
-import com.uroboros.memory.nav.Meaning
 import com.uroboros.memory.nav.MeaningVectors
 import com.uroboros.memory.nav.SemanticFeatures
-import com.uroboros.memory.nav.PersonForm
 import java.time.YearMonth
 
 internal typealias LayerReader = suspend (String, String, String, Int) -> LayerRead
@@ -30,42 +27,16 @@ internal class CourtComparison(
 ) {
     companion object {
         const val TRAINED = "a607b6650e887345c825ed8b3b9bc354742a6ae758366736ee90d464b0246c80"
-        private val token = Regex("""[\p{L}]+""")
     }
 
-    private val semantic = SemanticFeatures(vectors, dictionary)
+    private val topics = CourtTopics(SemanticFeatures(vectors, dictionary))
     internal val shadow = ShadowCourt(dictionary)
 
-    data class Theme(val ring: JudgeRing?, val similarity: Double?, val words: String?,
-                     val sameNoun: Boolean, val bothFirstPerson: Boolean) {
-        val extra get() = ring == null && similarity != null && similarity >= Meaning.NOUN_CLOSE
-    }
-
-    fun theme(a: String, b: String): Theme {
-        fun nouns(text: String) = semantic.words(token.findAll(text.lowercase()).map { it.value }
-            .filter { it.length >= 3 && it !in STOP_WORDS }.asIterable()).filter { it.noun }
-        val left = nouns(a)
-        val right = nouns(b)
-        var best: Double? = null
-        var words: String? = null
-        for (x in left) for (y in right) {
-            if (x.lemma != y.lemma && (x.vector == null || y.vector == null)) continue
-            val score = semantic.score(x, y)
-            if (score.isFinite() && (best == null || score > best)) {
-                best = score
-                words = "${x.surface} / ${y.surface}"
-            }
-        }
-        fun firstPerson(text: String) = PersonForm.of(text).let {
-            it.aboutSpeaker && !it.aboutAddressee && !it.unclear
-        }
-        val shared = left.any { x -> right.any { it.lemma == x.lemma } }
-        return Theme(JudgeSieve.ring(a, b), best, words, shared,
-            best != null && best >= Meaning.NOUN_CLOSE && !shared && firstPerson(a) && firstPerson(b))
-    }
+    fun theme(a: String, b: String) =
+        topics.compare(topics.Phrase(a), topics.Phrase(b), JudgeSieve.ring(a, b))
 
     data class Result(
-        val theme: Theme?,
+        val theme: CourtTopics.Theme?,
         val fast: SieveDecision? = null,
         val row: JudgeSieveRow? = null,
         val trained: Boolean = false,

@@ -12,6 +12,7 @@ import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.MeaningHolder
 import com.uroboros.memory.nav.Place
+import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.RejectPath
 import com.uroboros.memory.RiskTrigger
@@ -228,6 +229,7 @@ class JudgeLauncher(
     suspend fun runAndReport(
         modelIdentity: String,
         budgetMs: Long,
+        automatic: Boolean,
         onProgress: suspend (done: Int) -> Unit = {},
     ): String {
         carry(modelIdentity)
@@ -239,12 +241,15 @@ class JudgeLauncher(
         val print = fingerprint(modelIdentity)
         val before = temperature()
         val report = run(direct, shadow, meter).run(print, budgetMs, onProgress)
+        val after = try { temperature() } catch (_: Exception) { "нет данных" }
+        var used = if (report.outcome == RunOutcome.NOTHING_TO_JUDGE) 0L else CourtShadow.BUDGET_NS
         if (report.outcome == RunOutcome.COMPLETED || report.outcome == RunOutcome.INTERRUPTED) {
             // Модель уже освобождена. Ошибка прибора не меняет исход разбора.
             try {
-                val after = temperature()
                 val summary = if (report.outcome == RunOutcome.COMPLETED && allowed()) {
+                    val started = System.nanoTime()
                     val inspection = inspect(shadow)
+                    used = System.nanoTime() - started
                     inspection.summary() + "\n" + learning(print, shadow)
                 } else "Суд прерван или сработала защита. Разбор оснований пропущен."
                 val text = "Суд · ${report.spentMs} мс · новых вердиктов ${report.judged}\n" +
@@ -260,6 +265,28 @@ class JudgeLauncher(
                 throw e
             } catch (_: Exception) {
                 // На экране у последнего удачного измерения останется его дата.
+            }
+        }
+        // Дополнительное измерение идёт последним. Даже при сбое его
+        // хранилища основной замер и работа с журналом уже закончены.
+        if (report.outcome != RunOutcome.NOT_STARTED) {
+            try {
+                currentCoroutineContext().ensureActive()
+                val selection = if (report.outcome == RunOutcome.INTERRUPTED || !allowed()) {
+                    "Вне очереди по словам · ${report.outsideSieve}. Сравнение пропущено из-за остановки."
+                } else {
+                    val context = currentCoroutineContext()
+                    shadow.selection.measure(SemanticFeatures.available(), used, {
+                        context.ensureActive()
+                        allowed()
+                    }).summary()
+                }
+                val actual = "Суд · ${report.spentMs} мс · текст ${shadow.texts} · слой ${direct.layerCalls} · $before → $after"
+                JudgeRunStatus.saveSelection(app, shadowKey(print), automatic, "$actual\n$selection")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // У прежнего замера остаётся его собственная отметка времени.
             }
         }
         return describe(report) + "\n" + judgeLine(modelIdentity)
@@ -332,7 +359,8 @@ class JudgeLauncher(
     internal suspend fun shadowDetail(modelIdentity: String): String = withContext(Dispatchers.Default) {
         val print = fingerprint(modelIdentity)
         val last = JudgeRunStatus.shadowLine(app, shadowKey(print)) ?: "Замеров нового прогона пока нет."
-        val title = com.uroboros.llm.ChoiceMeter.summary() + "\n\n$last\n\nПо сохранённым решениям сейчас\n"
+        val selection = JudgeRunStatus.selectionLines(app, shadowKey(print))
+        val title = com.uroboros.llm.ChoiceMeter.summary() + "\n\n$selection\n\n$last\n\nПо сохранённым решениям сейчас\n"
         val blocked = title + "Проверка приостановлена защитой телефона."
         if (!allowed()) return@withContext blocked
         val shadow = CourtShadow()

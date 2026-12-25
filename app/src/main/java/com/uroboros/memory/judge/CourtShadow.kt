@@ -1,26 +1,35 @@
 package com.uroboros.memory.judge
 
+import com.uroboros.memory.ConfidenceLevel
+import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.judge.lab.ForgeReview
 import com.uroboros.memory.judge.lab.ShadowCourt
 import com.uroboros.memory.judge.lab.StreamKey
+import com.uroboros.memory.nav.AddressSorter
+import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.Place
+import com.uroboros.memory.nav.SemanticFeatures
 import java.time.YearMonth
 import java.util.concurrent.CancellationException
 
 /**
- * Один наблюдатель на прогон или снимок экрана. Получает только уже
- * сохранённые решения, не имеет движка, DAO и права отвечать на вопрос.
+ * Один наблюдатель на прогон или снимок экрана. Для вопросов берёт только
+ * сохранённые решения. [selection] ведёт отдельный счёт до сита, без вопросов,
+ * доступа к движку, DAO или учебному журналу.
  * В цикле суда только собирает ограниченную выборку. Доски включаются
  * после выхода из режима генерации. В диалог вопросы не передаются.
  */
 internal class CourtShadow {
+    val selection = CourtSelection()
     private data class Sample(val a: Sticker, val b: Sticker, val votes: String, val mark: String)
     private val disputes = ArrayList<Sample>()
     private val others = ArrayList<Sample>()
     private var candidates = 0
     private var excluded = 0
-    private var texts = 0
+    var texts = 0
+        private set
     // Отпечатки считаются отдельно, вне времени на подбор вопросов.
     private data class Pending(val a: Sticker, val b: Sticker, val check: ForgeReview.Check?, val owner: String?)
     private val observed = mutableListOf<Pending>()
@@ -155,5 +164,109 @@ internal class CourtShadow {
         const val LIMIT = 32
         const val SNAPSHOT_LIMIT = 3 * LIMIT
         const val BUDGET_NS = 150_000_000L
+    }
+}
+
+/**
+ * Только пары, отброшенные по словам. При заполнении оставляем каждую
+ * вторую и удваиваем шаг для следующих. Так видны разные части обхода,
+ * без второго прохода по всем парам. Это не случайная выборка. Нельзя
+ * переносить долю совпадений на всю память или считать их спорами.
+ */
+internal class CourtSelection {
+    private val sample = ArrayList<Pair<Sticker, Sticker>>()
+    private var total = 0L
+    private var stride = 1L
+
+    fun outside(a: Sticker, b: Sticker) {
+        val index = total++
+        if (index % stride != 0L) return
+        if (sample.size == CourtShadow.SNAPSHOT_LIMIT) {
+            val half = sample.size / 2
+            for (i in 0 until half) sample[i] = sample[2 * i]
+            sample.subList(half, sample.size).clear()
+            stride *= 2
+        }
+        sample.add(a to b)
+    }
+
+    data class Count(
+        val total: Long, val sampled: Int, val checked: Int, val excluded: Int,
+        val shared: Int, val personal: Int, val other: Int, val millis: Long, val stop: String?,
+    ) {
+        fun summary() = buildString {
+            append("Вне очереди по словам · $total. Взято $sampled · сверено $checked · исключено $excluded.")
+            if (checked > 0) {
+                append("\nКандидатов · ${shared + personal} (общее существительное $shared, сходство при «я» $personal).")
+                append(" Широкий отбор добавил бы ещё $other.")
+            }
+            append(" $millis мс.")
+            if (stop != null) append(" $stop")
+        }
+    }
+
+    // На экране нет ключей канала. В Telegram обязательны и ветка чата,
+    // и автор. Одинаковое «я» в двух чужих цитатах не связывает записи.
+    private fun usable(s: Sticker): Boolean {
+        if (s.id <= 0 || s.source != SourceKind.USER_STATED.name || s.confidence != ConfidenceLevel.OBSERVED.name ||
+            s.basedOnId != null || s.reviewPending || s.rejectedAt != null || s.content.isBlank() ||
+            s.content.length > JudgeRun.MAX_RECORD_CHARS) return false
+        return when (s.place) {
+            null, Place.SCREEN.name -> s.speaker == null && s.chat == null && s.addressRing == null
+            Place.DIRECT.name, Place.GROUP.name -> !s.speaker.isNullOrBlank() && !s.chat.isNullOrBlank() &&
+                s.addressRing == AddressSorter.Ring.TO_AGENT.name
+            else -> false
+        }
+    }
+
+    /** Вызывается после освобождения модели. Остаток времени общий
+     * с вопросами наблюдателя, приоритет у сохранённых решений. */
+    fun measure(semantic: SemanticFeatures?, usedNs: Long, allowed: () -> Boolean,
+                clock: () -> Long = System::nanoTime): Count {
+        val begin = clock()
+        var checked = 0
+        var excluded = 0
+        var shared = 0
+        var personal = 0
+        var other = 0
+        fun result(reason: String? = null) = Count(total, sample.size, checked, excluded,
+            shared, personal, other, (clock() - begin) / 1_000_000L, reason)
+        if (sample.isEmpty()) return result("Нет пар для сравнения.")
+        if (semantic == null) return result("Не загружены словарь или векторы.")
+        val topics = CourtTopics(semantic)
+        val cache = mutableMapOf<Long, CourtTopics.Phrase?>()
+        fun phrase(row: Sticker): CourtTopics.Phrase? {
+            if (row.id !in cache) cache[row.id] =
+                if (usable(row) && ForeignSpeech.allOwn(row.content)) topics.Phrase(row.content) else null
+            return cache[row.id]
+        }
+        try {
+            for ((a, b) in sample) {
+                if (!allowed()) return result("Остановлено защитой.")
+                if (clock() - begin >= CourtShadow.BUDGET_NS - usedNs) return result("Время наблюдения истекло.")
+                if (a.id == b.id || a.place != b.place || a.chat != b.chat || a.speaker != b.speaker) {
+                    excluded++
+                    continue
+                }
+                val left = phrase(a)
+                val right = phrase(b)
+                if (left == null || right == null) {
+                    excluded++
+                    continue
+                }
+                val theme = topics.compare(left, right, ring = null)
+                checked++
+                if (theme.extra) when {
+                    theme.sameNoun -> shared++
+                    theme.bothFirstPerson -> personal++
+                    else -> other++
+                }
+            }
+            return result()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return result("Ошибка при сравнении тем.")
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.memory.judge.CourtTopics
 import com.uroboros.memory.nav.ChoiceTrace
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.judge.MemoryJudge
@@ -42,7 +43,7 @@ internal class KnowledgeForge(
 
     enum class Stage { INVALID, OUTSIDE, DROP, STOP, UNREADABLE, READ }
     data class Ticket(
-        val stage: Stage, val reason: String, val theme: CourtComparison.Theme? = null,
+        val stage: Stage, val reason: String, val theme: CourtTopics.Theme? = null,
         val fast: SieveDecision? = null, val judgement: MemoryJudge.Judgement? = null,
         val inquiry: ForgeReview.Inquiry? = null, val first: ForgeReview.Report? = null,
         val repeated: Boolean = false,

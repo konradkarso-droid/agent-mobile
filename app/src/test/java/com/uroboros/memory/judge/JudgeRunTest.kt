@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -242,6 +243,7 @@ class JudgeRunTest {
         var total = 0
         var disputes = 0
         var missed = 0
+        val selection = mutableMapOf<Boolean, MutableList<CourtSelection.Count>>()
         val addedDisputes = sortedMapOf<String, Int>()
         val addedOthers = sortedMapOf<String, Int>()
         for ((file, groups) in listOf(
@@ -259,10 +261,15 @@ class JudgeRunTest {
                 for (i in 0 until group.length()) {
                     saved.clear()
                     val pair = group.getJSONArray(i)
-                    val rows = records(listOf("owner", "owner")).mapIndexed { n, row ->
+                    val rows = records(listOf(null, null)).mapIndexed { n, row ->
                         row.copy(content = pair.getString(n))
                     }
-                    val report = judge(rows, { true }).run("case", 60_000)
+                    val shadow = CourtShadow()
+                    val report = JudgeRun({ it() }, stickers(rows), verdicts, instant, MemoryTimeouts(),
+                        shadow = shadow).run("case", 60_000)
+                    val stats = shadow.selection.measure(features, 0, { true }, { 0 })
+                    assertEquals(report.outsideSieve.toLong(), stats.total)
+                    selection.getOrPut(key == "1" || key == "spor") { mutableListOf() }.add(stats)
                     assertEquals(if (report.judged == 0) RunOutcome.NOTHING_TO_JUDGE
                         else RunOutcome.COMPLETED, report.outcome)
                     assertTrue(report.tooLong.isEmpty())
@@ -297,7 +304,99 @@ class JudgeRunTest {
         assertEquals(14, missed)
         assertEquals(mapOf("shortNoun" to 2, "noun" to 3, "attribute" to 2, "twoWords" to 2, "vector" to 6), addedDisputes)
         assertEquals(mapOf("shortNoun" to 2, "noun" to 5, "attribute" to 2, "vector" to 14), addedOthers)
+        for ((conflict, counts) in selection) {
+            val rejected = counts.sumOf { it.total }
+            val checked = counts.sumOf { it.checked }
+            val shared = counts.sumOf { it.shared }
+            val personal = counts.sumOf { it.personal }
+            val extra = counts.sumOf { it.other }
+            assertEquals(rejected, checked.toLong())
+            assertEquals(if (conflict) listOf(3, 2, 1) else listOf(5, 2, 7), listOf(shared, personal, extra))
+            println("M04 shadow conflict=$conflict outside=$rejected checked=$checked shared=$shared personal=$personal other=$extra")
+        }
         println("M04 disputes=$disputes missedBeforeModel=$missed")
+    }
+
+    @Test fun skippedTopicsDoNotChangeTheQueueOrCreateLessons() = runBlocking {
+        val rows = listOf("Я пропустил беседу целиком.", "Я участвовал в разговоре с самого начала.",
+            "Я не пропустил беседу целиком.").mapIndexed { i, text ->
+                Sticker(id = i + 1L, content = text, createdAt = i + 1L)
+            }
+        val requests = mutableListOf<String>()
+        val llm = object : MemoryJudge.Llm {
+            override suspend fun answer(system: String, request: String): String {
+                requests += request
+                return "2"
+            }
+        }
+        val baseline = judge(rows, { true }, llm).run("equal", 60_000)
+        val before = requests.toList()
+        val decisions = saved.map { Triple(it.firstId, it.secondId, it.verdict) }
+        requests.clear()
+        saved.clear()
+        val shadow = CourtShadow()
+        val active = JudgeRun({ it() }, stickers(rows), verdicts, llm, MemoryTimeouts(), shadow = shadow)
+        assertTrue(active.hasPending("equal"))
+        val actual = active.run("equal", 60_000)
+        assertFalse(active.hasPending("equal"))
+        val stats = shadow.selection.measure(features, 0, { true }, { 0 })
+        assertEquals(2L, stats.total)
+        assertEquals(2, stats.personal)
+        assertEquals(0, stats.shared + stats.other)
+        assertEquals(actual.outsideSieve.toLong(), stats.total)
+        assertEquals(baseline.copy(spentMs = actual.spentMs), actual)
+        assertEquals(before, requests)
+        assertEquals(2, requests.size)
+        assertEquals(decisions, saved.map { Triple(it.firstId, it.secondId, it.verdict) })
+        assertTrue(shadow.observations.isEmpty())
+    }
+
+    @Test fun sampleCoversDifferentPartsOfTheQueueAndHonoursStops() {
+        val sample = CourtSelection()
+        val first = Sticker(id = 1, content = "Кот белый.")
+        val last = Sticker(id = 2, content = "Кот пушистый.")
+        assertNotNull(sample.measure(null, 0, { true }, { 0 }).stop)
+        val limit = CourtShadow.SNAPSHOT_LIMIT
+        repeat(4 * limit) { i -> sample.outside(first, last.copy(id = i + 2L)) }
+        sample.outside(first, Sticker(id = 4L * limit + 2L, content = "Отчёт напечатан."))
+        val done = sample.measure(features, 0, { true }, { 0 })
+        assertEquals(4L * limit + 1, done.total)
+        assertEquals(limit / 2 + 1, done.sampled)
+        assertEquals(done.sampled, done.checked)
+        assertEquals(done.checked - 1, done.shared)
+        assertNull(done.stop)
+        val missing = sample.measure(null, 0, { true }, { 0 })
+        assertNotNull(missing.stop)
+        assertEquals(0, missing.checked)
+        val expired = sample.measure(features, CourtShadow.BUDGET_NS, { true }, { 0 })
+        assertNotNull(expired.stop)
+        assertEquals(0, expired.checked)
+        var calls = 0
+        val pause = sample.measure(features, 0, { ++calls == 1 }, { 0 })
+        assertNotNull(pause.stop)
+        assertEquals(1, pause.checked)
+        try {
+            sample.measure(features, 0, { throw java.util.concurrent.CancellationException() }, { 0 })
+            error("Отмена потеряна")
+        } catch (_: java.util.concurrent.CancellationException) { }
+    }
+
+    @Test fun selectionKeepsTheConversationBoundaryAndNoPrivateText() {
+        val a = Sticker(id = 123456, content = "Кот белый.", place = "GROUP", chat = "tg:chat:4/8",
+            speaker = "tg:user:7", addressRing = "TO_AGENT")
+        val b = a.copy(id = 654321, content = "Кот пушистый.")
+        val valid = CourtSelection().apply { outside(a, b) }.measure(features, 0, { true }, { 0 })
+        assertEquals(1, valid.shared)
+        for (text in listOf(a.chat!!, a.speaker!!, a.content, b.content, a.id.toString()))
+            assertFalse(text in valid.summary())
+        for (bad in listOf(b.copy(speaker = "tg:user:8"), b.copy(chat = "tg:chat:4/9"), b.copy(place = "DIRECT"),
+            b.copy(speaker = null), b.copy(reviewPending = true), b.copy(rejectedAt = 1), b.copy(basedOnId = 1),
+            b.copy(addressRing = "ABOUT_AGENT"), b.copy(source = SourceKind.AGENT_INFERRED.name),
+            b.copy(content = "Пётр: Кот пушистый."), a)) {
+            val probe = CourtSelection().apply { outside(a, bad) }.measure(features, 0, { true }, { 0 })
+            assertEquals(1, probe.excluded)
+            assertEquals(0, probe.checked)
+        }
     }
 
     @Test fun shadowGetsOnlySavedPairsAndCannotTriggerAnotherJudgement() = runBlocking {
@@ -366,13 +465,21 @@ class JudgeRunTest {
             for (row in CourtTransfer.book.values.flatten()) for (other in listOf(row.conflict, row.compatible))
                 for ((a, b) in listOf(row.base to other, other to row.base)) {
                     saved.clear()
-                    val pair = records(listOf("owner", "owner")).mapIndexed { i, record ->
+                    val pair = records(listOf(null, null)).mapIndexed { i, record ->
                         record.copy(content = if (i == 0) a else b)
                     }
-                    val actual = judge(pair, { true }).run("transfer", 60_000)
+                    val shadow = CourtShadow()
+                    val actual = JudgeRun({ it() }, stickers(pair), verdicts, instant, MemoryTimeouts(),
+                        shadow = shadow).run("transfer", 60_000)
                     val picked = lab.compare(a, b, CourtStudy.may, null, null).theme
                     assertEquals(actual.judged == 1, CourtTransfer.Rule.CURRENT in CourtTransfer.rules(picked))
                     assertEquals(1, actual.judged + actual.outsideSieve)
+                    val stats = shadow.selection.measure(features, 0, { true }, { 0 })
+                    assertEquals(actual.outsideSieve, stats.checked)
+                    val rules = CourtTransfer.rules(picked)
+                    assertEquals(CourtTransfer.Rule.LEMMA in rules, actual.judged + stats.shared == 1)
+                    assertEquals(CourtTransfer.Rule.PERSON in rules, actual.judged + stats.shared + stats.personal == 1)
+                    assertEquals(CourtTransfer.Rule.WIDE in rules, actual.judged + stats.shared + stats.personal + stats.other == 1)
                 }
         } finally {
             PersonForm.verbs = old.first

@@ -1122,7 +1122,7 @@ class AgentService : Service() {
                     withContext(Dispatchers.IO) { LemmaHolder.load { assets.open(LemmaHolder.ASSET) } }
                     if (self) recheckAutomaticNight(judge = true)
                     val judged = JudgeLauncher(applicationContext, objects.llmEngine, objects.watchdog) { ChatPrefs.owner(applicationContext)?.key?.id }
-                        .runAndReport(modelIdentity, budgetMs) { done ->
+                        .runAndReport(modelIdentity, budgetMs, automatic = self) { done ->
                             val now = System.currentTimeMillis()
                             _state.value = RunState.Running(startedAt, done, now, self)
                             withContext(Dispatchers.Main) { showProgress(startedAt, done, now) }
