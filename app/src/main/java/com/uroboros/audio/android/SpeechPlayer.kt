@@ -32,7 +32,6 @@ import android.media.AudioTrack
  * JVM-тестах AudioTrack нет — сверено сборкой CI и на устройстве владельца.
  */
 class SpeechPlayer(private val audio: AudioManager) {
-
     /** Затухание при остановке, миллисекунды. Объявленное число (см. KDoc класса). */
     private val fadeMs = 120
 
@@ -41,7 +40,6 @@ class SpeechPlayer(private val audio: AudioManager) {
 
     @Volatile
     private var stopping = false
-
     private var track: AudioTrack? = null
     private var rate = 0
 
@@ -51,7 +49,8 @@ class SpeechPlayer(private val audio: AudioManager) {
      * [play] при пустом треке молчит. Нулевая частота от движка (бывало
      * на первом синтезе после старта модели) иначе роняла приложение
      * «Invalid audio buffer size» — молчание лучше смерти, причину
-     * называет AgentVoice в строке прибора.
+     * называет AgentVoice в строке прибора. Отказ самого Builder.build()
+     * тоже ловится (runCatching): трек остаётся пустым, процесс жив.
      */
     fun start(sampleRate: Int) {
         release()
@@ -60,23 +59,25 @@ class SpeechPlayer(private val audio: AudioManager) {
         requestFocus()
         val min = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
         track = if (min > 0 && sampleRate > 0) {
-            AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(maxOf(min, sampleRate))
-                .build()
+            runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
+                            .setSampleRate(sampleRate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .setBufferSizeInBytes(min)
+                    .build()
+            }.getOrNull()
         } else null
         track?.play()
     }
