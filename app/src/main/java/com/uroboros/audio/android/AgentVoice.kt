@@ -280,6 +280,15 @@ object AgentVoice {
                 } catch (_: InterruptedException) {
                     break
                 }
+                if (spoken.sampleRate <= 0) {
+                    // Движок выдал звук с битой частотой (наблюдалось на
+                    // первом синтезе после старта модели): трек с нулём не
+                    // открывается и раньше ронял приложение. Прозвучавшее
+                    // договаривается, причина — в строку.
+                    interruptedBy = interruptedBy ?:
+                        "синтез ${engine.name} вернул ${spoken.sampleRate} Гц — аудиовыход не открыт"
+                    break
+                }
                 if (!opened) {
                     player.start(spoken.sampleRate)
                     opened = true
