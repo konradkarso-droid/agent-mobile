@@ -33,3 +33,9 @@ memory/judge/lab/ForgeReview.kt
 memory/judge/lab/LessonHistory.kt
 memory/judge/lab/PersonReview.kt
 memory/judge/lab/ShadowCourt.kt
+memory/judge/CourtPhrases.kt
+memory/judge/CourtBounds.kt
+memory/judge/CourtSense.kt
+memory/judge/CourtPolarity.kt
+memory/judge/CourtLinks.kt
+memory/judge/CourtRoles.kt
