@@ -122,10 +122,11 @@ internal class CourtPhrases(private val words: LemmaDictionary) {
     }
 
     private val polarity = CourtPolarity(words)
+    private val links = CourtLinks(words)
 
     fun compare(x: List<String>, y: List<String>): Contrast? =
         if (bounds.explicit(x) || bounds.explicit(y)) bounds.compare(x, y)
-        else literal(x, y) ?: polarity.compare(x, y) ?: bounds.compare(x, y)
+        else literal(x, y) ?: polarity.compare(x, y) ?: bounds.compare(x, y) ?: links.compare(x, y)
 
     private fun literal(x: List<String>, y: List<String>): Contrast? {
         if (x == y || x.any { it in ambiguous } || y.any { it in ambiguous }) return null
