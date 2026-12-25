@@ -4,6 +4,7 @@ import com.uroboros.memory.ConfidenceLevel
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.nav.MeaningVectors
+import com.uroboros.memory.nav.PersonForm
 import com.uroboros.memory.nav.Place
 import com.uroboros.memory.nav.TestVerbs
 import java.io.ByteArrayOutputStream
@@ -428,6 +429,63 @@ class CourtWitnessTest {
         check(s.replay(130).independent.varied == 1) { "$first / $second" }
     }
 
+    // Без полных словарей «стихи» может оказаться просьбой только по
+    // окончанию. Сохраняем отказ в этом режиме и измеряем оба варианта.
+    private fun withPhoneWords(block: () -> Unit) {
+        val oldVerbs = PersonForm.verbs
+        val oldWords = PersonForm.words
+        val oldLemmas = PersonForm.lemmas
+        try {
+            TestVerbs.install()
+            block()
+        } finally {
+            PersonForm.verbs = oldVerbs
+            PersonForm.words = oldWords
+            PersonForm.lemmas = oldLemmas
+        }
+    }
+
+    @Test fun negationTargetsTheEventAndOneFailureCountersAll() = withPhoneWords {
+        verify("Код прошёл все тесты", "Два теста упали", "Все тесты прошли", "Один тест не прошёл")
+        verify("Все проверки прошли", "Четыре проверки не прошли", "Все проверки прошли", "Одна проверка упала")
+        verify("Агент ответил сразу", "Агент не ответил", "Агент ответил не сразу", "Агент не ответил")
+        verify("Я женат", "Я никогда не был женат")
+        verify("Ты готова", "Ты никогда не была готова")
+        verify("Файл сохранён", "Файл не удалось сохранить")
+        verify("Стихи вышли в рифму", "Стихи вышли без рифмы")
+        verify("Отчёт с подписью", "Отчёт без подписи")
+    }
+
+    @Test fun exceptionsDoNotChangeTheSubjectTimeOrTheObjectOfNegation() {
+        fun skip(a: String, b: String) {
+            check(group(a, b) == null && group(b, a) == null) { "$a / $b" }
+        }
+        for (b in listOf("Один тест прошёл", "Не все тесты упали", "Все проверки прошли",
+            "Ноль тестов упали", "Две проверки упали", "Два теста упали?", "Три теста не запускались",
+            "Прошлые тесты упали", "Два теста упали вчера", "Две ошибки", "Два теста не упали"))
+            skip("Код прошёл все тесты", b)
+        skip("Агент ответил сразу", "Агент ответил не сразу")
+        skip("Агент ответил сразу", "Телефон не ответил")
+        skip("Я женат", "Ты никогда не был женат")
+        skip("Я женат", "Я не всегда был женат")
+        skip("Файл сохранён", "Файл не удалось открыть")
+        skip("Файл сохранён", "Отчёт не удалось сохранить")
+        skip("Стихи вышли в рифму", "Строки вышли без рифмы")
+        skip("Статья без подписи", "Статья с ошибкой")
+        skip("Слова без рифмы", "Слова без рифмы")
+    }
+
+    @Test fun testFailureIsScopedAndDoesNotMaskALaterCorrection() {
+        val ok = "Все тесты прошли."
+        val failed = "Два теста упали."
+        val s = observed(ok, failed, listOf(ok, failed, ok, "Одна проверка упала."))
+        check(s.replay(90).independent.waiting == 1)
+        s.later.add(line(10, "2026-03-05 Один тест упал."))
+        check(s.replay(120).independent.varied == 1)
+        s.later.add(line(13, "2026-03-05 Все тесты прошли."))
+        check(s.replay(150).independent.vetoed == 1)
+    }
+
     @Test fun changingSpellingAndNumberFormsCanAlsoReachControl() {
         val samples = listOf(
             listOf("В комнате одна лампа", "В комнате пять ламп", "В комнате 1 лампа", "В комнате 5 ламп"),
@@ -576,7 +634,7 @@ class CourtWitnessTest {
         check(result.forecasts.mapNotNull { it.sample }.distinct().size == 24)
     }
 
-    @Test fun historicalPairsCanOnlyOpenAnObservationNeverTeachByThemselves() {
+    @Test fun historicalPairsCanOnlyOpenAnObservationNeverTeachByThemselves() = withPhoneWords {
         val folder = listOf("../docs/pryamoy_sud", "docs/pryamoy_sud").map { java.io.File(it) }
             .first { it.resolve("pary_sud.json").isFile }
         var supported = 0
@@ -612,7 +670,7 @@ class CourtWitnessTest {
                 }
             }
         }
-        check(withSpectrum >= 26 && reachedWithSpectrum >= 23) { "$withSpectrum / $reachedWithSpectrum" }
+        check(withSpectrum >= 31 && reachedWithSpectrum >= 28) { "$withSpectrum / $reachedWithSpectrum" }
         check(supported >= 25 && reached >= 22) { "$supported / $reached" }
     }
 
