@@ -252,6 +252,7 @@ fun main(args: Array<String>) {
     fun series() = when (args.drop(1)) {
         emptyList<String>() -> FalconStudy.Series.MAIN
         listOf("forge") -> FalconStudy.Series.FORGE
+        listOf("reserve") -> FalconStudy.Series.RESERVE
         listOf("dialogue") -> FalconStudy.Series.DIALOGUE
         listOf("fast") -> FalconStudy.Series.FAST
         listOf("fork") -> FalconStudy.Series.FORK
@@ -280,9 +281,9 @@ fun main(args: Array<String>) {
         "--report" -> print(FalconStudy.report(java.io.DataInputStream(System.`in`.buffered()), comparison, series(),
             directions, meter, ShadowCourt(lexicon)))
         "--forge-live" -> {
-            require(args.size == 2 && args[1] in listOf("full", "short"))
+            require(args.size in 2..3 && args[1] in listOf("full", "short", "text"))
             ForgeBench.live(comparison, java.io.DataInputStream(System.`in`), java.io.DataOutputStream(System.out),
-                args[1] == "full")
+                args[1], args.getOrNull(2))
         }
         "--forge-demo" -> print(forgeDemo(comparison, directions))
         "--absence" -> print(AbsenceStudy.run(comparison.shadow))

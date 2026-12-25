@@ -36,6 +36,8 @@ python3 tools/judge-stand/measure.py build/judge-stand.jar "$NATIVE" "$GGUF" --f
 python3 tools/judge-stand/measure.py build/judge-stand.jar "$NATIVE" "$GGUF" --dialogue
 ```
 
+[Новые 16 пар и цена очереди](../../docs/pryamoy_sud/RESERVE.md) проверяются через `measure.py` с флагом `--reserve`. Для отдельных запусков `forge_live.py` принимает `--reserve current`, `lemma`, `person`, `wide` или `all` вместе с `--mode full`, `short` или `text`. Сводка разделяет потери до сита, потери сита и ответы по каждой паре.
+
 Для других данных есть программный вход KnowledgeForge.batch. Ему нужны записи с постоянными номерами, ключи автора, разговора и темы, месяц наблюдений и отдельный сеанс модели. При неизвестном дне записи оставьте sameDay выключенным. Работающий стенд не открывает базы телефона и не определяет личность по тексту. Все эти режимы доступны вне окна приложения.
 
 ## Отложенная сверка

@@ -26,7 +26,7 @@ def questions(jar, series=None):
     src = io.BytesIO(data)
     expected = take(src, 64)
     count = size(src)
-    if count != {None: 260, 'gaps': 16, 'people': 48, 'context': 88, 'fast': 172, 'fork': 62, 'forge': 100, 'dialogue': 84}[series]:
+    if count != {None: 260, 'gaps': 16, 'people': 48, 'context': 88, 'fast': 172, 'fork': 62, 'forge': 100, 'dialogue': 84, 'reserve': 68}[series]:
         raise ValueError('Число заданий не совпадает с выбранной серией.')
     tasks = [take(src, size(src)) for _ in range(count)]
     if src.read() or len(set(tasks)) != count:
@@ -36,7 +36,7 @@ def questions(jar, series=None):
 
 def evaluate(jar, expected, tasks, ask, series=None, trial=None):
     skip, step = (0, 2) if series else (4, 4)
-    if series in ('forge', 'dialogue'):
+    if series in ('forge', 'dialogue', 'reserve'):
         skip, step = 4, 4
     if series == 'fast':
         skip, step = 4, 2
@@ -68,6 +68,7 @@ def main():
     mode.add_argument('--people', dest='series', action='store_const', const='people',
                       help='Двадцать четыре пары с проверкой персон.')
     mode.add_argument('--gaps', dest='series', action='store_const', const='gaps', help='Отдельные восемь пар на нехватку сведений.')
+    mode.add_argument('--reserve', dest='series', action='store_const', const='reserve')
     mode.add_argument('--forge', dest='series', action='store_const', const='forge')
     mode.add_argument('--dialogue', dest='series', action='store_const', const='dialogue')
     args = parser.parse_args()

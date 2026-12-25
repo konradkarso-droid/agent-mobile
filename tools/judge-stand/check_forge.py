@@ -45,6 +45,25 @@ def check(jar):
         assert sum(t[:1] == b'T' for t in calls) == 36
         assert calls[:4] == frames[:4] and len(set(calls)) == len(calls)
 
+    expected, frames = questions(jar, 'reserve')
+    assert len(frames) == 68
+    with redirect_stderr(io.StringIO()):
+        report = evaluate(jar, expected, frames, ask, 'reserve').decode()
+    for queue, pairs in [('current', 8), ('lemma', 8), ('person', 9), ('wide', 10), ('all', 16)]:
+        for mode, layers in [('short', 5 + pairs), ('full', 4 + 2 * pairs), ('text', 0)]:
+            calls.clear()
+            output = run(jar, frames, ask, mode, queue)
+            assert output.splitlines()[1] in report.splitlines()
+            assert len(calls) == len(set(calls)) == layers + 2 * pairs
+            assert sum(t.startswith(b'L') for t in calls) == layers
+            assert sum(t.startswith(b'T') for t in calls) == 2 * pairs
+            if mode != 'text':
+                assert calls[:4] == frames[:4]
+    assert report.count('№') == 80
+    assert '0.4218' in report and '0.4293' in report
+    # Для прежней серии отмена и нарушение порядка должны ловиться как прежде.
+    _, frames = questions(jar, 'forge')
+
     def interrupted(t):
         raise InterruptedError('Отмена')
     try:
@@ -56,7 +75,7 @@ def check(jar):
     proc = subprocess.run(['java', '-jar', str(jar), '--forge-live', 'short'],
                           input=struct.pack('>IQI', 1, 0, 0), capture_output=True, timeout=30)
     assert proc.returncode != 0 and proc.stdout == bytes(4)
-    print('Проверены оба пути, отмена и отказ при подмене номера.')
+    print('Проверены три режима суда, пять вариантов очереди, отмена и отказ при подмене номера.')
 
 
 if __name__ == '__main__':
