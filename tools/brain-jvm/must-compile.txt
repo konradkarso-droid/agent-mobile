@@ -192,6 +192,7 @@ memory/judge/CourtScreen.kt
 memory/judge/CourtShadow.kt
 memory/judge/CourtWitness.kt
 memory/judge/CourtPhrases.kt
+memory/judge/CourtDirection.kt
 memory/judge/DirectJudge.kt
 memory/judge/DirectSieve.kt
 memory/judge/JudgeGenerationException.kt

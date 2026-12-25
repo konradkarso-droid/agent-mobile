@@ -8,6 +8,7 @@ import com.uroboros.memory.judge.lab.CourtBoards
 import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.MeaningVectors
 import com.uroboros.memory.nav.Place
 import com.uroboros.util.TextFold
 import java.time.LocalDate
@@ -27,28 +28,37 @@ import java.time.format.ResolverStyle
  */
 internal class CourtWitness(
     private val words: LemmaDictionary, private val owner: String?,
-    originals: List<Sticker>, later: List<Sticker>, private val allowed: () -> Boolean,
+    originals: List<Sticker>, later: List<Sticker>, vectors: MeaningVectors? = null,
+    private val allowed: () -> Boolean,
 ) {
     private data class Point(val kind: String, val value: String)
     private data class Phrase(
-        val channel: String, val point: Point?, val tokens: List<String>, val row: Sticker,
-        val state: Pair<String, Boolean>?,
+        val channel: String, val point: Point?, val tokens: List<String>?, val row: Sticker,
+        val state: Pair<String, Boolean>?, val measure: CourtDirection.Item?,
     )
-    private data class Reading(val point: Point, val yes: Boolean?, val row: Sticker)
+    private data class Reading(
+        val point: Point, val yes: Boolean?, val row: Sticker, val measure: CourtDirection.Item? = null,
+    )
     private data class Subject(
         val group: String, val channel: String, val excluded: Set<Point>, val kind: String?,
-        val compare: (Phrase) -> Reading?,
+        val direction: CourtDirection.Pattern?, val compare: (Phrase) -> Reading?,
     )
-    data class Proof(val varied: Boolean, val at: Long, val stamp: String)
+    data class Proof(
+        val varied: Boolean, val at: Long, val stamp: String, val relation: CourtDirection.Relation? = null,
+    )
     data class Trial(val proof: Proof? = null, val veto: Boolean = false, val incomplete: Boolean = false)
 
     init {
         require(originals.size <= 2 * CourtShadow.SNAPSHOT_LIMIT && later.size <= CourtShadow.SNAPSHOT_LIMIT + 1)
     }
     private val phrases = CourtPhrases(words)
+    private val spectrum = vectors?.let { CourtDirection(words, it) }
+    val spectrumAvailable get() = spectrum != null
     private val sources = originals.associateBy { it.id }
     private val parsed = mutableMapOf<Long, Phrase?>()
-    private data class Statement(val tokens: List<String>, val state: Pair<String, Boolean>?)
+    private data class Statement(
+        val tokens: List<String>?, val state: Pair<String, Boolean>?, val measure: CourtDirection.Item?,
+    )
     // Совпадение фразы не переносит автора, дату и разрешение на чтение.
     // Сохраняется лишь разбор слов до конца текущего снимка.
     private val statements = mutableMapOf<String, Statement>()
@@ -75,19 +85,27 @@ internal class CourtWitness(
         if (a.row.createdAt !in 1..pair.judgedAt || b.row.createdAt !in 1..pair.judgedAt ||
             a.channel != b.channel || a.point?.kind != b.point?.kind) return null
         val excluded = setOfNotNull(a.point, b.point)
-        fun subject(topic: String, compare: (Phrase) -> Reading?) = Subject(
+        fun subject(topic: String, direction: CourtDirection.Pattern? = null, compare: (Phrase) -> Reading?) = Subject(
             CourtLearning.digest("наблюдение-1", a.channel, topic, a.point?.kind.orEmpty()),
-            a.channel, excluded, a.point?.kind, compare)
+            a.channel, excluded, a.point?.kind, direction, compare)
         val state = a.state
         if (state != null && b.state?.first == state.first && b.state.second != state.second) {
             return subject("знак/${state.first}") { f ->
                 if (f.point == null || f.state?.first != state.first) null else Reading(f.point, f.state.second, f.row)
             }
         }
-        val contrast = phrases.compare(a.tokens, b.tokens) ?: return null
+        val contrast = if (a.tokens != null && b.tokens != null) phrases.compare(a.tokens, b.tokens) else null
+        if (contrast == null) {
+            val direction = spectrum?.match(a.measure, b.measure) ?: return null
+            return subject(direction.key, direction) match@{ f ->
+                val point = f.point ?: return@match null
+                val item = f.measure?.takeIf(direction::relevant) ?: return@match null
+                Reading(point, direction.side(item), f.row, item)
+            }
+        }
         return subject(contrast.key) match@{ f ->
             val point = f.point ?: return@match null
-            val value = contrast.read(f.tokens) ?: return@match null
+            val value = contrast.read(f.tokens ?: return@match null) ?: return@match null
             Reading(point, value.sign, f.row)
         }
     }
@@ -113,12 +131,30 @@ internal class CourtWitness(
         val sample = byPoint.values.take(4).map { it.first() }
         // Даже ещё не законченная проверка не отдаёт свои входы второму спору.
         for (r in sample) reserved.addAll(byPoint.getValue(r.point).map { it.row.id })
-        if (sample.any { r -> r.yes == null || readings.any { it.point == r.point && it.yes != r.yes } }) return Trial(veto = true)
+        for (r in sample) {
+            val conflict = readings.any { it.point == r.point && (it.yes != r.yes || it.measure != r.measure) }
+            if (r.yes == null || conflict) return Trial(veto = true)
+        }
         if (sample.size < 4) return Trial()
         val open = sample.take(2)
         val control = sample.drop(2)
         if (sample.zipWithNext().any { (x, y) -> x.row.id != y.row.id && x.row.createdAt >= y.row.createdAt } ||
             open.any { a -> control.any { it.row.id == a.row.id } }) return Trial(veto = true)
+        val relation = subject.direction?.let {
+            it.verify(sample.map { r -> checkNotNull(r.measure) }, sample.map { r -> r.row.id.toString() })
+                ?: return Trial(veto = true)
+        }
+        val varied = if (relation != null) relation != CourtDirection.Relation.SAME
+            else states(open, control) ?: return Trial(veto = true)
+        val roots = listOf(sources.getValue(pair.firstId), sources.getValue(pair.secondId))
+        val stamp = CourtLearning.digest(*(roots + sample.map { it.row }).map {
+            "${it.id}/${it.createdAt}/${it.content}"
+        }.toTypedArray())
+        if (forecast.sample != null && stamp != forecast.sample) return Trial(veto = true)
+        return Trial(Proof(varied, control.maxOf { it.row.createdAt }, stamp, relation))
+    }
+
+    private fun states(open: List<Reading>, control: List<Reading>): Boolean? {
         // Порядок знаков внутри двойки не важен. Контроль проверяет
         // различие либо повторение именно того же состояния. Из ответа
         // наблюдателя и чисел судьи в данные досок ничего не попадает.
@@ -126,13 +162,7 @@ internal class CourtWitness(
             CourtBoards.Fact(i + offset, checkNotNull(r.yes), r.row.id.toString())
         }
         val result = CourtBoards.examine(versions, listOf(0, 1), probes(open, 0), probes(control, 2))
-        if (result.stop != CourtBoards.Stop.FIT) return Trial(veto = true)
-        val roots = listOf(sources.getValue(pair.firstId), sources.getValue(pair.secondId))
-        val stamp = CourtLearning.digest(*(roots + sample.map { it.row }).map {
-            "${it.id}/${it.createdAt}/${it.content}"
-        }.toTypedArray())
-        if (forecast.sample != null && stamp != forecast.sample) return Trial(veto = true)
-        return Trial(Proof(result.remaining.single() == VARIED, control.maxOf { it.row.createdAt }, stamp))
+        return if (result.stop == CourtBoards.Stop.FIT) result.remaining.single() == VARIED else null
     }
 
     private fun parse(row: Sticker, text: String): Phrase? {
@@ -155,15 +185,17 @@ internal class CourtWitness(
         val numbered = numberedSubject.matchEntire(body)
         val number = numbered?.groupValues?.get(2).orEmpty()
         val plain = if (numbered == null) body else numbered.groupValues[1] + " " + numbered.groupValues[3]
-        val (tokens, state) = statements.getOrPut(plain) {
-            val tokens = phrases.tokens(plain) ?: return null
-            val state = state(tokens)
+        val (tokens, state, measure) = statements.getOrPut(plain) {
+            val tokens = phrases.tokens(plain)
+            val measure = spectrum?.read(plain)
+            if (tokens == null && measure == null) return null
+            val state = tokens?.let(::state)
             val kind = SentenceKind.of(plain)
             // «Дверь» по одному окончанию похожа на просьбу. Существительное
             // и проверенное сказуемое разрешают только эту неоднозначность.
             if (kind.kind != SentenceKind.Kind.STATEMENT && !(state != null &&
                 kind.kind == SentenceKind.Kind.REQUEST && kind.certainty == SentenceKind.Certainty.DOUBTFUL)) return null
-            Statement(tokens, state)
+            Statement(tokens, state, measure)
         }
         if (period != null && listOf(date, version, number).any { it.isNotEmpty() }) return null
         if (!ForeignSpeech.allOwn(row.content)) return null
@@ -186,7 +218,7 @@ internal class CourtWitness(
             else -> null
         }
         val channel = CourtLearning.digest(row.place.orEmpty(), row.chat.orEmpty(), row.speaker.orEmpty(), row.tag)
-        return Phrase(channel, point, tokens, row, state)
+        return Phrase(channel, point, tokens, row, state, measure)
     }
 
     private fun state(tokens: List<String>): Pair<String, Boolean>? {

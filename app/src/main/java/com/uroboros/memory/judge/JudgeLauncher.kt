@@ -10,6 +10,7 @@ import com.uroboros.memory.ConfidenceLevel
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.nav.LemmaHolder
+import com.uroboros.memory.nav.MeaningHolder
 import com.uroboros.memory.nav.Place
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.RejectPath
@@ -306,7 +307,10 @@ class JudgeLauncher(
                                     verdicts.laterObservations(after, SourceKind.USER_STATED.name,
                                         ConfidenceLevel.OBSERVED.name, Place.SCREEN.name, Place.DIRECT.name,
                                         owner, CourtWitness.MAX_TEXT, CourtShadow.SNAPSHOT_LIMIT + 1)
-                                CourtWitness(words, owner, originals, later) { context.ensureActive(); allowed() }
+                                CourtWitness(words, owner, originals, later, MeaningHolder.loaded) {
+                                    context.ensureActive()
+                                    allowed()
+                                }
                             }
                         },
                         rows = {
