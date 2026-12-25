@@ -1,73 +1,19 @@
 package com.uroboros.memory.judge.lab
 
 import com.uroboros.memory.judge.CourtPhrases
-import com.uroboros.memory.judge.lab.CourtBoards.Fact
 import com.uroboros.memory.judge.lab.CourtBoards.Stop
-import com.uroboros.memory.judge.lab.CourtBoards.Version
+import com.uroboros.memory.judge.lab.IndirectCourt.Row
+import com.uroboros.memory.judge.lab.IndirectCourt.Scope
 import com.uroboros.memory.nav.TestVerbs
 import com.uroboros.util.TextFold
 import org.junit.Test
 
-/**
- * Стенд. Сравниваем только явно связанные сообщения об одном эпизоде.
- * Ссылку на эпизод задаёт опыт. Восстанавливать её по соседству нельзя.
- * Даже опровержение не определяет, ошибочно правило или одна из реплик.
- */
 class IndirectCourtTest {
     private val phrases = CourtPhrases(TestVerbs.lemmas)
-    private data class Scope(val author: String, val thread: String, val episode: String)
+    private val court = IndirectCourt(TestVerbs.lemmas)
     private val scope = Scope("автор", "разговор", "испытание 7")
-    private data class Row(val id: Int, val text: String, val scope: Scope)
     private fun row(id: Int, text: String) = Row(id, text, scope)
-    private data class Claim(val key: String, val positive: Boolean)
-
-    // Два слова и возможное «не» при сказуемом. Правило не разрешает
-    // считать отсутствие сообщения отрицанием или додумывать местоимение.
-    private fun claim(text: String): Claim? {
-        val tokens = phrases.tokens(TextFold.fold(text).removeSuffix(".")) ?: return null
-        if (tokens.size != 2 && !(tokens.size == 3 && tokens[1] == "не")) return null
-        if (TestVerbs.lemmas.analyze(tokens.first()).none { it.partOfSpeech == "NOUN" }) return null
-        val yes = listOf(tokens.first(), tokens.last())
-        val no = listOf(tokens.first(), "не", tokens.last())
-        val contrast = phrases.compare(yes, no) ?: return null
-        return Claim(contrast.key, contrast.read(tokens)?.sign ?: return null)
-    }
-
-    private val condition = Regex("если (.+), то (.+)")
-    private fun examine(rules: List<Row>, open: Row, control: Row?): Stop {
-        val rows = rules + open + listOfNotNull(control)
-        val context = open.scope
-        if (rules.size !in 1..2 || rows.any { it.scope != context } ||
-            listOf(context.author, context.thread, context.episode).any { it.isBlank() } ||
-            rows.any { it.id <= 0 } || rows.distinctBy { it.id }.size != rows.size) return Stop.UNKNOWN
-        val edges = rules.map { rule ->
-            val (a, b) = condition.matchEntire(TextFold.fold(rule.text))?.destructured ?: return Stop.UNKNOWN
-            (claim(a) ?: return Stop.UNKNOWN) to (claim(b) ?: return Stop.UNKNOWN)
-        }
-        // Непрерывная цепочка с разными звеньями. Не меняем направление
-        // условия и не замыкаем цепочку доказательством через саму себя.
-        if (edges.zipWithNext().any { (a, b) -> a.second != b.first }) return Stop.UNKNOWN
-        val chain = listOf(edges.first().first) + edges.map { it.second }
-        if (chain.distinctBy { it.key }.size != chain.size) return Stop.UNKNOWN
-
-        // Доска А видит только условие и один край. Единица означает,
-        // что звено истинно с учётом «не». Разрешены 00, 01, 11.
-        val versions = (0..chain.size).map { zeros ->
-            val bits = "0".repeat(zeros) + "1".repeat(chain.size - zeros)
-            Version(bits, bits)
-        }
-        val fact = claim(open.text) ?: return Stop.UNKNOWN
-        val from = chain.indexOfFirst { it.key == fact.key }
-        if (from != 0 && from != chain.lastIndex) return Stop.UNKNOWN
-        val to = chain.lastIndex - from
-        val known = Fact(from, fact == chain[from], open.id.toString())
-        val held = control?.let { row ->
-            val last = claim(row.text) ?: return Stop.UNKNOWN
-            if (last.key != chain[to].key) return Stop.UNKNOWN
-            Fact(to, last == chain[to], row.id.toString())
-        }
-        return CourtBoards.examine(versions, listOf(from), listOf(known), listOfNotNull(held)).stop
-    }
+    private fun examine(rules: List<Row>, open: Row, control: Row?) = court.examine(rules, open, control)
 
     private fun negate(s: String) = s.replaceFirst(" ", " не ")
     private fun rule(id: Int, a: String, b: String) = row(id, "Если $a, то $b.")

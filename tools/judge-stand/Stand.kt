@@ -285,6 +285,24 @@ fun main(args: Array<String>) {
                 args[1] == "full")
         }
         "--forge-demo" -> print(forgeDemo(comparison, directions))
+        "--episodes" -> {
+            try {
+                val control = when (args.drop(1)) {
+                    emptyList<String>() -> EpisodeCourt.Control.ONE
+                    listOf("double") -> EpisodeCourt.Control.TWO
+                    else -> throw IllegalArgumentException()
+                }
+                val bytes = System.`in`.readNBytes(131073)
+                require(bytes.size <= 131072)
+                print(EpisodeStudy.run(lexicon, bytes.decodeToString(throwOnInvalidSequence = true), control))
+            } catch (_: IllegalArgumentException) {
+                System.err.println("Проверьте поля и размер пакета эпизода.")
+                kotlin.system.exitProcess(2)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                System.err.println("Нужен текст UTF-8.")
+                kotlin.system.exitProcess(2)
+            }
+        }
         "--absence" -> print(AbsenceStudy.run(comparison.shadow))
         "--revisions" -> print(RevisionStudy.replay(comparison, File(args[1])))
         "--late" -> print(LateStudy.demo(comparison) + LateStudy.cycles())
@@ -306,6 +324,7 @@ fun main(args: Array<String>) {
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
+            EpisodeStudy.verify(lexicon)
             AbsenceStudy.run(comparison.shadow)
             RevisionStudy.verify(comparison)
             LateStudy.demo(comparison)
