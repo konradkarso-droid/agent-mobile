@@ -17,8 +17,15 @@ internal object ForgeBench {
         ForgeCases.Case(it.kind.dispute, it.a, it.b, agentFirst = true)
     }
 
-    fun tasks(dialogue: Boolean) = FalconStudy.references + cases(dialogue).flatMap {
+    fun tasks(series: FalconStudy.Series) = FalconStudy.references + selected(series).flatMap {
         listOf(FalconStudy.layer(it.a, it.b), FalconStudy.layer(it.b, it.a)) + FalconStudy.text(it.a, it.b)
+    }
+
+    private fun selected(series: FalconStudy.Series) = when (series) {
+        FalconStudy.Series.RESERVE -> ForgeCases.reserve
+        FalconStudy.Series.FORGE -> cases(false)
+        FalconStudy.Series.DIALOGUE -> cases(true)
+        else -> error("Неизвестный набор пар Кузницы")
     }
 
     private enum class Mode(val label: String) {
@@ -71,21 +78,41 @@ internal object ForgeBench {
     private const val HEADER = "Очередь | Сито | Найдено | Ложных | Потери до сита | Потери сита | " +
         "Вопросы на спорах | На ложных | Сбои и пропуски входа | Сито недоступно | Чтения | Генерации | Сэкономлено чтений | мс модели"
 
-    fun replay(court: CourtComparison, dialogue: Boolean, fetch: (ByteArray) -> Pair<Long, ByteArray>) = buildString {
-        val cases = cases(dialogue)
+    fun replay(court: CourtComparison, series: FalconStudy.Series, fetch: (ByteArray) -> Pair<Long, ByteArray>) = buildString {
+        val cases = selected(series)
         appendLine("Пары ${cases.size}, из них споров ${cases.count { it.conflict }}. Повтор одних показаний.")
         appendLine(HEADER)
         var followUp = ""
-        for (rule in listOf(CourtTransfer.Rule.CURRENT, CourtTransfer.Rule.WIDE, null)) {
+        val selections = if (series == FalconStudy.Series.RESERVE) CourtTransfer.Rule.entries + listOf(null)
+            else listOf(CourtTransfer.Rule.CURRENT, CourtTransfer.Rule.WIDE, null)
+        for (rule in selections) {
             val (full, short, text) = Mode.entries.map { run(court, cases, it, rule, fetch) }
-            if (rule == CourtTransfer.Rule.CURRENT) followUp = LateStudy.replay(dialogue, short.tickets)
+            if (rule == CourtTransfer.Rule.CURRENT && series != FalconStudy.Series.RESERVE)
+                followUp = LateStudy.replay(series == FalconStudy.Series.DIALOGUE, short.tickets)
             for ((x, y) in full.tickets.zip(short.tickets)) {
                 check(x.stage == y.stage && x.judgement == y.judgement && x.first == y.first && x.fast == y.fast) {
                     "Пути разошлись. Проверьте доли, ошибки чтения и решения."
                 }
             }
             for (r in listOf(full, short, text)) appendLine(r.stats)
-            if (rule == CourtTransfer.Rule.CURRENT) {
+            if (series == FalconStudy.Series.RESERVE) {
+                fun describe(row: KnowledgeForge.Ticket): String = row.judgement?.let {
+                    "${it.forward ?: '?'} / ${it.backward ?: '?'}"
+                } ?: row.stage.name
+                // Одни и те же итоги могут скрыть перестановку ошибок.
+                // Показываем каждый вход, включая не дошедшие до модели.
+                for (i in cases.indices) {
+                    val ticket = full.tickets[i]
+                    val theme = ticket.theme
+                    val topic = when {
+                        theme?.ring != null -> "слова"
+                        theme?.similarity == null -> "нет оценки"
+                        else -> "%.4f".format(java.util.Locale.ROOT, theme.similarity)
+                    }
+                    val label = if (cases[i].conflict) "спор" else "совместимы"
+                    appendLine("№${i + 1} · $label · $topic · с ситом ${describe(ticket)} · без ${describe(text.tickets[i])}")
+                }
+            } else if (rule == CourtTransfer.Rule.CURRENT) {
                 val errors = cases.indices.filter { i ->
                     cases[i].conflict != (full.tickets[i].judgement?.verdict == MemoryJudge.Verdict.DISPUTE)
                 }
@@ -99,10 +126,20 @@ internal object ForgeBench {
 
     /** Строгий обмен с локальным исполнителем. У обоих одна таблица подач.
      * Пустое состояние слоя отключает сито, обрыв канала прерывает опыт. */
-    fun live(court: CourtComparison, input: DataInputStream, out: DataOutputStream, full: Boolean) {
-        val index = tasks(false).mapIndexed { i, bytes -> bytes.toList() to i }.toMap()
-        val mode = if (full) Mode.FULL else Mode.SHORT
-        val run = run(court, cases(false), mode, CourtTransfer.Rule.CURRENT) { task ->
+    fun live(court: CourtComparison, input: DataInputStream, out: DataOutputStream,
+             modeName: String, reserve: String?) {
+        val series = if (reserve == null) FalconStudy.Series.FORGE else FalconStudy.Series.RESERVE
+        val rule = when (reserve) {
+            null, "current" -> CourtTransfer.Rule.CURRENT
+            "lemma" -> CourtTransfer.Rule.LEMMA
+            "person" -> CourtTransfer.Rule.PERSON
+            "wide" -> CourtTransfer.Rule.WIDE
+            "all" -> null
+            else -> error("Неизвестная очередь")
+        }
+        val index = tasks(series).mapIndexed { i, bytes -> bytes.toList() to i }.toMap()
+        val mode = Mode.entries.single { it.name.lowercase() == modeName }
+        val run = run(court, selected(series), mode, rule) { task ->
             val id = index.getValue(task.toList())
             out.writeInt(id)
             out.flush()

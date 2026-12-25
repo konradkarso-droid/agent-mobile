@@ -8,10 +8,11 @@ import time
 from measure import questions, reader, size
 
 
-def run(jar, tasks, ask, mode):
-    if mode not in ('short', 'full'):
+def run(jar, tasks, ask, mode, reserve=None):
+    if mode not in ('short', 'full', 'text'):
         raise ValueError('Неизвестный режим сита.')
-    with subprocess.Popen(['java', '-jar', str(jar), '--forge-live', mode],
+    flags = [] if reserve is None else [reserve]
+    with subprocess.Popen(['java', '-jar', str(jar), '--forge-live', mode, *flags],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
         try:
             last = -1
@@ -37,12 +38,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('jar', 'native', 'weights'):
         parser.add_argument(name, type=Path)
-    parser.add_argument('--mode', choices=['short', 'full'], default='short')
+    parser.add_argument('--mode', choices=['short', 'full', 'text'], default='short')
+    parser.add_argument('--reserve', choices=('current', 'lemma', 'person', 'wide', 'all'), help='Новая серия и способ отбора пар')
     args = parser.parse_args()
-    expected, tasks = questions(args.jar, 'forge')
+    expected, tasks = questions(args.jar, 'reserve' if args.reserve else 'forge')
     with reader(args.native, args.weights, expected) as ask:
         started = time.monotonic()
-        result = run(args.jar, tasks, ask, args.mode)
+        result = run(args.jar, tasks, ask, args.mode, args.reserve)
     print(result, end='')
     print('Весь прогон с запуском JVM и исполнителя, секунд', round(time.monotonic() - started, 2))
 
