@@ -11,7 +11,7 @@ import com.uroboros.memory.judge.lab.AdvanceQueue.Past
 internal object AdvanceStudy {
     private data class Example(val row: PairId, val conflict: Boolean)
 
-    suspend fun report(court: CourtComparison, study: PredicateStudy, ground: PairGround, cost: Boolean = false): String {
+    suspend fun report(court: CourtComparison, study: PredicateStudy, ground: PairGround, cost: Boolean = false, context: Boolean = false): String {
         val cases = buildList {
             for ((x, y) in study.cases.zip(study.controls)) {
                 add(ForgeCases.Case(true, x.first, x.second))
@@ -63,12 +63,12 @@ internal object AdvanceStudy {
         )
         check(unseen.flatMap { listOf(it.a, it.b) }.toSet().size == 2 * unseen.size)
         check(unseen.none { test -> cases.any { setOf(it.a, it.b) == setOf(test.a, test.b) } })
-        return compare(court, study, ground, cases, cost) + "Отдельная серия\n" +
-            compare(court, study, ground, unseen, cost)
+        return compare(court, study, ground, cases, cost, context) + "Отдельная серия\n" +
+            compare(court, study, ground, unseen, cost, context)
     }
 
     private suspend fun compare(court: CourtComparison, study: PredicateStudy, ground: PairGround,
-                                cases: List<ForgeCases.Case>, cost: Boolean): String {
+                                cases: List<ForgeCases.Case>, cost: Boolean, context: Boolean): String {
         val extra = mutableListOf<Example>()
         var regular = 0
         for ((i, pair) in cases.withIndex()) {
@@ -97,6 +97,7 @@ internal object AdvanceStudy {
         val truth = extra.associate { it.row.id to it.conflict }
         val results = Mode.entries.associateWith { Stats() }
         val fixedCost = if (cost) AdvanceCost(cases, ground) else null
+        val changes = if (context) ContextChange(cases, ground) else null
         var possible = 0
         for (step in 1 until extra.size) {
             if ((1..7).any { it * step % extra.size == 0 }) continue
@@ -119,6 +120,7 @@ internal object AdvanceStudy {
                 }
                 val choices = windows.mapValues { it.value.finish() }
                 val original = choices.getValue(Mode.FIFO).rows
+                changes?.measure((4..7).map { sample(it).row })
                 fixedCost?.measure((4..7).map { sample(it).row }, { past }, choices, truth)
                 // Верхняя граница только для отчёта, после выбора всех очередей.
                 if (!sample(5).conflict && (sample(6).conflict || sample(7).conflict)) possible++
@@ -176,6 +178,7 @@ internal object AdvanceStudy {
         }
         verify(results, possible)
         verify(rolling, rollingPossible)
+        if (changes != null && !cost) return changes.report()
         return buildString {
             appendLine("Всего ${cases.size} · штатных $regular · дополнений ${extra.size} · споров среди них ${truth.values.count { it }}")
             appendLine("Основания ${extra.groupingBy { it.row.basis }.eachCount()}")
