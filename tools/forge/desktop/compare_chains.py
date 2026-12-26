@@ -30,7 +30,7 @@ def value(factors, edits, additive):
     return x
 
 
-def play(fixture, factors, expected, controls, chains, additive, board=repair.RepairBoards):
+def play(fixture, factors, expected, controls, chains, additive, board=repair.RepairBoards, *, on_probe=None):
     functions, routes = fixture
     before = value(factors, set(), additive)
     boards = board(routes, {0}, [before], expected=[expected] if chains else None)
@@ -43,6 +43,8 @@ def play(fixture, factors, expected, controls, chains, additive, board=repair.Re
                 raise repair.Stop("limit")
             result = value(factors, mask, additive)
             cache[mask] = ({0} if result != expected else set()), [result]
+        if on_probe is not None:
+            on_probe(mask, cache[mask][1][0], bool(cache[mask][0]))
         return cache[mask]
 
     try:
