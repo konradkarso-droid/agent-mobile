@@ -21,7 +21,29 @@ import java.util.concurrent.CancellationException
  * В цикле суда только собирает ограниченную выборку. Доски включаются
  * после выхода из режима генерации. В диалог вопросы не передаются.
  */
-internal class CourtShadow {
+internal class CourtShadow(private val early: ((CourtSelection) -> CourtSelection.Count)? = null) {
+    var measured: CourtSelection.Count? = null
+        private set
+    private var usedNs = 0L
+
+    /** В первом прогоне и после остановки берём ту же выборку до модели.
+     * Даже при отказе прибора потраченное время не возвращается. */
+    fun queueReady(clock: () -> Long = System::nanoTime) {
+        val observe = early ?: return
+        val start = clock()
+        try {
+            measured = observe(selection)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Отказ дополнительного измерения не меняет очередь и вердикты.
+        } finally {
+            usedNs = (clock() - start).coerceIn(0L, BUDGET_NS)
+        }
+    }
+
+    val attemptedEarly get() = early != null
+
     val selection = CourtSelection()
     private data class Sample(val a: Sticker, val b: Sticker, val votes: String, val mark: String)
     private val disputes = ArrayList<Sample>()
@@ -131,7 +153,7 @@ internal class CourtShadow {
             val month = YearMonth.now()
             for ((a, b, votes, mark) in sample) {
                 if (!allowed()) return result("Проверка приостановлена защитой телефона.")
-                if (clock() - started >= BUDGET_NS) return result("Достигнут предел времени наблюдения.")
+                if (clock() - started >= BUDGET_NS - usedNs) return result("Достигнут предел времени наблюдения.")
                 val inquiry = review.open(a, b, votes, month, false, key, links.shared(a.id, b.id, key))
                 val report = inquiry?.next()
                 if (report?.previousQuestion == true) repeats++
@@ -174,6 +196,10 @@ internal class CourtShadow {
  * переносить долю совпадений на всю память или считать их спорами.
  */
 internal class CourtSelection {
+    // Объявленный предел сравнения со стендом. Не ограничивает выборку
+    // и никогда не передаётся в рабочую очередь.
+    private companion object { const val PLACES = 2 }
+
     private val sample = ArrayList<Pair<Sticker, Sticker>>()
     private var total = 0L
     private var stride = 1L
@@ -193,14 +219,21 @@ internal class CourtSelection {
     data class Count(
         val total: Long, val sampled: Int, val checked: Int, val excluded: Int,
         val shared: Int, val personal: Int, val other: Int, val millis: Long, val stop: String?,
+        val unscored: Int, val common: Int, val budgetMs: Long,
     ) {
         fun summary() = buildString {
             append("Вне очереди по словам · $total. Взято $sampled · сверено $checked · исключено $excluded.")
             if (checked > 0) {
                 append("\nКандидатов · ${shared + personal} (общее существительное $shared, сходство при «я» $personal).")
                 append(" Широкий отбор добавил бы ещё $other.")
+                append("\nБез оценки сходства · $unscored из $checked.")
+                val narrow = shared + personal
+                append("\nПри лимите $PLACES по порядку выборки · с учётом «я» ${minOf(narrow, PLACES)}" +
+                    " · широкий ${minOf(narrow + other, PLACES)} · общих пар $common.")
+                append(" Дополнительных вызовов модели нет.")
             }
-            append(" $millis мс.")
+            append("\nВремя отбора · $millis мс. Доступно в начале · $budgetMs мс.")
+            if (sampled > checked + excluded) append(" Не разобрано · ${sampled - checked - excluded}.")
             if (stop != null) append(" $stop")
         }
     }
@@ -219,8 +252,8 @@ internal class CourtSelection {
         }
     }
 
-    /** Вызывается после освобождения модели. Остаток времени общий
-     * с вопросами наблюдателя, приоритет у сохранённых решений. */
+    /** До первого вызова модели либо после её освобождения.
+     * Остаток времени общий с вопросами наблюдателя. */
     fun measure(semantic: SemanticFeatures?, usedNs: Long, allowed: () -> Boolean,
                 clock: () -> Long = System::nanoTime): Count {
         val begin = clock()
@@ -229,10 +262,14 @@ internal class CourtSelection {
         var shared = 0
         var personal = 0
         var other = 0
+        var unscored = 0
+        var common = 0
+        val budget = (CourtShadow.BUDGET_NS - usedNs).coerceAtLeast(0L)
         fun result(reason: String? = null) = Count(total, sample.size, checked, excluded,
-            shared, personal, other, (clock() - begin) / 1_000_000L, reason)
+            shared, personal, other, (clock() - begin) / 1_000_000L, reason,
+            unscored, common, budget / 1_000_000L)
         if (sample.isEmpty()) return result("Нет пар для сравнения.")
-        if (semantic == null) return result("Не загружены словарь или векторы.")
+        if (semantic == null) return result(if (allowed()) "Не загружены словарь или векторы." else "Остановлено защитой.")
         val topics = CourtTopics(semantic)
         val cache = mutableMapOf<Long, CourtTopics.Phrase?>()
         fun phrase(row: Sticker): CourtTopics.Phrase? {
@@ -243,7 +280,7 @@ internal class CourtSelection {
         try {
             for ((a, b) in sample) {
                 if (!allowed()) return result("Остановлено защитой.")
-                if (clock() - begin >= CourtShadow.BUDGET_NS - usedNs) return result("Время наблюдения истекло.")
+                if (clock() - begin >= budget) return result("Время наблюдения истекло.")
                 if (a.id == b.id || a.place != b.place || a.chat != b.chat || a.speaker != b.speaker) {
                     excluded++
                     continue
@@ -256,11 +293,15 @@ internal class CourtSelection {
                 }
                 val theme = topics.compare(left, right, ring = null)
                 checked++
-                if (theme.extra) when {
-                    theme.sameNoun -> shared++
-                    theme.bothFirstPerson -> personal++
-                    else -> other++
-                }
+                if (theme.similarity == null) unscored++
+                if (!theme.extra) continue
+                // Узкая очередь вложена в широкую. В первых PLACES широких
+                // совпадений любая узкая пара входит в обе очереди.
+                val early = shared + personal + other < PLACES
+                if (theme.sameNoun || theme.bothFirstPerson) {
+                    if (early) common++
+                    if (theme.sameNoun) shared++ else personal++
+                } else other++
             }
             return result()
         } catch (e: CancellationException) {

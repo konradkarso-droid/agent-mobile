@@ -233,12 +233,28 @@ class JudgeLauncher(
         onProgress: suspend (done: Int) -> Unit = {},
     ): String {
         carry(modelIdentity)
-        val shadow = CourtShadow()
+        val print = fingerprint(modelIdentity)
+        val key = shadowKey(print)
+        val context = currentCoroutineContext()
+        val early = try {
+            JudgeRunStatus.beforeModel(app, key, automatic)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        val shadow = if (!early) CourtShadow() else CourtShadow { sample ->
+            context.ensureActive()
+            val features = if (allowed()) SemanticFeatures.available() else null
+            sample.measure(features, 0L, {
+                context.ensureActive()
+                allowed()
+            })
+        }
         val meter = JudgeCallMeter(DeviceSafetyWatchdog.HARD_TIMEOUT_MS) {
             JudgeCallMeter.Reading(SystemClock.elapsedRealtime(), Process.getElapsedCpuTime())
         }
         val direct = sieve(modelIdentity, meter)
-        val print = fingerprint(modelIdentity)
         val before = temperature()
         val report = run(direct, shadow, meter).run(print, budgetMs, onProgress)
         val after = try { temperature() } catch (_: Exception) { "нет данных" }
@@ -267,22 +283,29 @@ class JudgeLauncher(
                 // На экране у последнего удачного измерения останется его дата.
             }
         }
-        // Дополнительное измерение идёт последним. Даже при сбое его
-        // хранилища основной замер и работа с журналом уже закончены.
+        // Сохраняем только сводку. После остановки показываем уже снятый
+        // замер, не обращаясь снова ни к словарю, ни к модели.
         if (report.outcome != RunOutcome.NOT_STARTED) {
             try {
                 currentCoroutineContext().ensureActive()
-                val selection = if (report.outcome == RunOutcome.INTERRUPTED || !allowed()) {
-                    "Вне очереди по словам · ${report.outsideSieve}. Сравнение пропущено из-за остановки."
-                } else {
-                    val context = currentCoroutineContext()
-                    shadow.selection.measure(SemanticFeatures.available(), used, {
+                val stopped = report.outcome == RunOutcome.INTERRUPTED || !allowed()
+                val outside = "Вне очереди по словам · ${report.outsideSieve}."
+                val selection = when {
+                    shadow.measured != null -> "До первого вызова модели. " + checkNotNull(shadow.measured).summary()
+                    stopped -> "$outside Сравнение пропущено из-за остановки."
+                    shadow.attemptedEarly -> "$outside Раннее измерение не состоялось."
+                    else -> shadow.selection.measure(SemanticFeatures.available(), used, {
                         context.ensureActive()
                         allowed()
                     }).summary()
                 }
                 val actual = "Суд · ${report.spentMs} мс · текст ${shadow.texts} · слой ${direct.layerCalls} · $before → $after"
-                JudgeRunStatus.saveSelection(app, shadowKey(print), automatic, "$actual\n$selection")
+                val end = when {
+                    report.outcome == RunOutcome.INTERRUPTED -> "Суд прерван."
+                    stopped -> "Сработала защита."
+                    else -> ""
+                }
+                JudgeRunStatus.saveSelection(app, key, automatic, "$actual $end\n$selection", earlyNext = stopped)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

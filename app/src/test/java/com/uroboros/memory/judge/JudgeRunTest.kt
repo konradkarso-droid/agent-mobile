@@ -351,6 +351,81 @@ class JudgeRunTest {
         assertTrue(shadow.observations.isEmpty())
     }
 
+    @Test fun interruptedJudgeRetainsEarlySelectionWithoutCallingTheModelAgain() = runBlocking {
+        val rows = listOf("Кот белый.", "Я сегодня читаю журнал.", "Я сегодня не читаю журнал.")
+            .mapIndexed { i, text -> Sticker(id = i + 1L, content = text, createdAt = i + 1L) }
+        val events = mutableListOf<String>()
+        val observer = CourtShadow { sample ->
+            events += "отбор"
+            sample.measure(features, 0L, { true }, { 0L })
+        }
+        val runner = JudgeRun({ events += "суд"; it() }, stickers(rows), verdicts, instant,
+            MemoryTimeouts(), shadow = observer)
+        assertTrue(runner.hasPending("limited"))
+        assertTrue(events.isEmpty())
+        val result = runner.run("limited", 60_000)
+        assertEquals(listOf("отбор", "суд"), events)
+        assertEquals(result.outsideSieve.toLong(), observer.measured!!.total)
+        assertEquals(2, observer.measured!!.checked)
+        saved.clear()
+        events.clear()
+        val interrupted = CourtShadow { sample ->
+            events += "отбор"
+            sample.measure(features, 0L, { true }, { 0L })
+        }
+        val stopped = JudgeRun({ events += "остановка"; throw JudgeGenerationException(
+            "остановка", com.uroboros.llm.GenerationEnd.WATCHDOG_CRITICAL) }, stickers(rows), verdicts,
+            instant, MemoryTimeouts(), shadow = interrupted)
+        assertEquals(RunOutcome.INTERRUPTED, stopped.run("limited", 60_000).outcome)
+        assertEquals(listOf("отбор", "остановка"), events)
+        assertEquals(2, interrupted.measured!!.checked)
+        assertTrue(interrupted.observations.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun earlyMeasurementSharesTimeAndPropagatesCancellation() {
+        val a = Sticker(id = 1, content = "Кот белый.")
+        val b = Sticker(id = 2, content = "Кот пушистый.")
+        val observer = CourtShadow { it.measure(features, 0L, { true }, { 0L }) }
+        observer.selection.outside(a, b)
+        var tick = 0L
+        observer.queueReady { tick++ * CourtShadow.BUDGET_NS }
+        observer.saved(a, b, '1', '1', MemoryJudge.Verdict.DISPUTE.name)
+        assertEquals(1, observer.measured!!.checked)
+        assertEquals(0, observer.review(TestVerbs.lemmas, null, { true }, { 0L }).checked)
+        val failed = CourtShadow { error("Нет словаря") }
+        failed.queueReady()
+        assertNull(failed.measured)
+        try {
+            CourtShadow { throw java.util.concurrent.CancellationException() }.queueReady()
+            error("Отмена потеряна")
+        } catch (_: java.util.concurrent.CancellationException) { }
+    }
+
+    @Test fun equalLimitsCountOverlapInSampleOrderWithoutSavingTexts() {
+        val noun = "Кот белый." to "Кот пушистый."
+        val wide = "Лекарство закончилось." to "Этого препарата осталось много."
+        val none = "Мне сейчас удобно." to "Мне сейчас неудобно."
+        fun compare(vararg rows: Pair<String, String>): CourtSelection.Count {
+            val selection = CourtSelection()
+            rows.forEachIndexed { i, (a, b) ->
+                selection.outside(Sticker(id = i * 2L + 1, content = a), Sticker(id = i * 2L + 2, content = b))
+            }
+            return selection.measure(features, 25_000_000L, { true }, { 0 })
+        }
+        val mixed = compare(none, wide, noun, noun)
+        assertEquals(125L, mixed.budgetMs)
+        assertEquals(1, mixed.unscored)
+        assertEquals(2, mixed.shared)
+        assertEquals(1, mixed.other)
+        assertEquals(1, mixed.common)
+        assertTrue("с учётом «я» 2 · широкий 2 · общих пар 1" in mixed.summary())
+        assertFalse(wide.first in mixed.summary())
+        assertEquals(0, compare(wide, wide, noun, noun).common)
+        assertEquals(2, compare(noun, noun, wide).common)
+        assertEquals(0, compare(none).common)
+    }
+
     @Test fun sampleCoversDifferentPartsOfTheQueueAndHonoursStops() {
         val sample = CourtSelection()
         val first = Sticker(id = 1, content = "Кот белый.")
@@ -371,6 +446,9 @@ class JudgeRunTest {
         val expired = sample.measure(features, CourtShadow.BUDGET_NS, { true }, { 0 })
         assertNotNull(expired.stop)
         assertEquals(0, expired.checked)
+        assertEquals(0L, expired.budgetMs)
+        assertTrue("Не разобрано · ${expired.sampled}" in expired.summary())
+        assertFalse("общих пар" in expired.summary())
         var calls = 0
         val pause = sample.measure(features, 0, { ++calls == 1 }, { 0 })
         assertNotNull(pause.stop)
