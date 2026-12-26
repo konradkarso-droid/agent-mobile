@@ -27,7 +27,7 @@ def run(root, stand, name, cases, role, kind="pair", *, self_correct=True):
 
 
 def run_project(root, stand, name, files, public, control, role, *, reference=None, self_correct=True,
-                language="python", group=None, cascade_library=None, conversation=None):
+                language="python", group=None, cascade_library=None, conversation=None, reserve_single=False):
     # Разные каталоги исключают срабатывание точной местной памяти.
     folder = name + "_" + (role or "plain")
     src = root / folder
@@ -43,6 +43,8 @@ def run_project(root, stand, name, files, public, control, role, *, reference=No
     original = {p: p.read_bytes() for p in [*src.iterdir(), *args[1:]]}
     options = {role: root.name if group is None else group} if role else {}
     options["self_correct"] = self_correct
+    if reserve_single:
+        options["reserve_single"] = True
     if conversation is not None:
         options["conversation"] = conversation
     if cascade_library is not None:
