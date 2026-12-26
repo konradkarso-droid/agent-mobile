@@ -1027,3 +1027,95 @@ class TransitionWindowTest(unittest.TestCase):
         _, (opening, changes), goal = json.loads(path.read_text(encoding="utf-8"))[0]
         spec = w.Spec(tuple(map(abs, changes)), (opening, None, None, goal), maximum=255)
         self.assertEqual(w.choices(spec, {}).both, ({w.ADD}, {w.SUB}, {w.ADD}))
+
+
+class DependencySectionsTest(unittest.TestCase):
+    def test_components_of_existing_projects(self):
+        import dependency_sections as ds
+        results = ds.fixtures()
+        expected = {
+            "shipping": [{"free_delivery", "Shipping.eligible", "Shipping.meets"}, {"bonus", "Bonus.eligible"}],
+            "expenses": [{"label"}, {"payable", "subtotal", "qualifies"}],
+            "ledger": [{"balance", "Account.apply", "Account.current"}],
+        }
+        for key, result in results.items():
+            name, language = key.split("/")
+            groups = [{f for f in group if not f.endswith(".__init__")} for group in result["groups"]]
+            self.assertCountEqual(groups, expected[name])
+            self.assertEqual((result["cuts"], result["uncertain"]), ([], []))
+            if language == "python" and name == "shipping":
+                self.assertIn("Shipping.__init__", next(g for g in result["groups"] if "free_delivery" in g))
+
+    def test_ast_and_psi_keep_the_same_edges(self):
+        import dependency_sections as ds
+        graph, _ = ds.profile(Random(53), "mixed")
+        expected = {f"f{node}": {f"f{v}" for v in calls} for node, calls in graph.items()}
+        for language in ("python", "kotlin"):
+            self.assertEqual(ds.analyze(language, ds.source(graph, language)), expected)
+
+    def test_bridge_search_against_removing_each_edge(self):
+        from itertools import combinations
+        import dependency_sections as ds
+        pairs = list(combinations(range(5), 2))
+        for mask in range(1 << len(pairs)):
+            graph = {i: set() for i in range(5)}
+            for i, (a, b) in enumerate(pairs):
+                if mask & (1 << i):
+                    graph[a].add(b)
+                    graph[b].add(a)
+            expected = set()
+            for a, b in pairs:
+                if b not in graph[a]:
+                    continue
+                reachable = {a}
+                for _ in graph:
+                    reachable |= {v for u in reachable for v in graph[u] if {u, v} != {a, b}}
+                if b not in reachable:
+                    expected.add(frozenset((a, b)))
+            self.assertEqual(ds.bridges(graph), expected)
+
+    def test_no_guess_on_path_or_leaf_and_no_dependency_on_order(self):
+        import dependency_sections as ds
+        chain = {0: set(), **{i: {i - 1} for i in range(1, 2000)}}
+        self.assertFalse(ds.detect(chain).cuts)
+        graph, truth = ds.profile(Random(18), "clean")
+        self.assertEqual(ds.pipeline(graph), (truth, set()))
+        graph[1000] = {0}
+        renamed = {f"x{1000 - i}": {f"x{1000 - j}" for j in graph[i]} for i in reversed(graph)}
+        expected = {(f"x{1000 - i}", f"x{1001 - i}") for i in truth}
+        self.assertEqual(ds.detect(renamed).cuts, expected)
+
+    def test_wrapper_is_an_interval_and_extra_link_removes_it(self):
+        import dependency_sections as ds
+        graph = {0: set(), 1: {0}, 2: {1, 0}, 3: {2}, 4: {3}, 5: {4}, 6: {4, 5}}
+        self.assertEqual(ds.pipeline(graph), (set(), {3, 4}))
+        graph[6].add(1)
+        self.assertEqual(ds.pipeline(graph), (set(), set()))
+
+    def test_shared_dependency_is_not_an_exclusive_handoff(self):
+        import dependency_sections as ds
+        graph = {0: set(), 1: {0}, 2: {1, 0}, 3: {2}, 4: {3}, 5: {4, 3},
+                 6: {2}, 7: {6}, 8: {7, 6}}
+        found = ds.detect(graph)
+        self.assertFalse(found.cuts)
+        self.assertEqual(found.uncertain, {(3, 2), (6, 2)})
+
+    def test_bad_graph_never_becomes_a_boundary(self):
+        import dependency_sections as ds
+        for graph in ({1: {2}}, {1: {2}, 2: {3}, 3: {1}}, {0: {0}}):
+            with self.assertRaises(ValueError):
+                ds.detect(graph)
+        with self.assertRaises(ValueError):
+            ds.analyze("python", {"a.py": b"def f(x): return missing(x)"})
+
+    def test_intervals_do_not_confirm_each_other(self):
+        import dependency_sections as ds
+        a, b = ({3, 7}, {4, 5}), ({3, 4}, {5, 6})
+        self.assertEqual(ds.agree(a, b), ({3}, {4}))
+        self.assertEqual(ds.agree(a, a), (a[0], set()))
+
+    def test_interval_with_two_points_does_not_break_the_tie(self):
+        import dependency_sections as ds
+        a, b = ({2, 4, 8}, set()), (set(), {2, 3, 4, 7, 8})
+        self.assertEqual(ds.agree(a, b), (set(), {8}))
+        self.assertEqual(ds.agree(a, b), ds.agree(b, a))
