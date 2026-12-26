@@ -843,3 +843,34 @@ class ExpectedReceiptTest(unittest.TestCase):
         rows = {(self.loop.form, 3): (True, False, False, False)}
         with self.assertRaises(ValueError):
             choose_policies(rows, rows, {}, 4)
+
+
+class FixtureTimingTest(unittest.TestCase):
+    def test_exact_outputs_required_even_when_failure_counts_match(self):
+        import fixture_timing as timing
+        # Два отличающихся ответа могут одинаково не попасть в ожидания.
+        with patch("fixture_timing.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "4\n")):
+            with self.assertRaisesRegex(RuntimeError, "Разные результаты"):
+                timing.kotlin([(len, [1], 7)], [5])
+
+    def test_incomplete_measurement_is_not_zero_cost(self):
+        import fixture_timing as timing
+        for output in ("5\n", "5\n1 10 5\n", "5\n1 0 5\n"):
+            with patch("fixture_timing.subprocess.run", return_value=subprocess.CompletedProcess([], 0, output)):
+                with self.assertRaises(RuntimeError):
+                    timing.kotlin([(len, [1], 5)], [5])
+
+    def test_fixed_probe_input_limits(self):
+        import fixture_timing as timing
+        for value in (True, 2**31, -(2**31)-1, "1\n2"):
+            with self.assertRaises(ValueError):
+                list(timing.encode([(len, [value], 0)]))
+        with self.assertRaises(ValueError):
+            list(timing.encode([(len, [1], "a\tb")]))
+
+    def test_measurement_groups_have_separate_medians(self):
+        import fixture_timing as timing
+        output = "true\n" + "".join(f"{size} {v} 8\n" for size in (1, 16, 256, 4096) for v in range(1, 12))
+        with patch("fixture_timing.subprocess.run", return_value=subprocess.CompletedProcess([], 0, output)):
+            report = timing.kotlin([(len, [1], True)], [True])
+        self.assertEqual(report[1], dict(serial_ns=6, parallel_ns=8, parallel_wins=3))
