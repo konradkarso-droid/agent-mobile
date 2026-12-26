@@ -26,9 +26,32 @@ internal class AdvanceCost(
     private val policies = listOf(Policy(Mode.EVIDENCE, 1), Policy(Mode.EVIDENCE, 2),
         Policy(Mode.EVIDENCE, 3), Policy(Mode.EVIDENCE, 4), Policy(Mode.REPEATED, 4))
     private val counts = policies.associateWith { Count() }
+    private class Order {
+        var checks = 0
+        var estimates = 0
+        var screens = 0
+        var protected = 0
+        var saved = 0
+        var extra = 0
+        fun record(baseline: Int, actual: Int) {
+            checks += actual
+            saved += maxOf(0, baseline - actual)
+            extra += maxOf(0, actual - baseline)
+        }
+    }
+
+    private enum class Strategy(val label: String) {
+        FLAT("равные"), CUES("по признакам"), FILTER("только форма"), BOTH("форма и прогноз")
+    }
+    private val orders = Strategy.entries.associateWith { Order() }
     private var eager = 0
     private var filtered = 0
     private var windows = 0
+
+    private fun compatible(id: Long): Boolean {
+        val pair = cases[id.toInt() - 1]
+        return ProbeOrder.compatible(pair.a, pair.b)
+    }
 
     private fun possible(id: Long): Boolean {
         val pair = cases[id.toInt() - 1]
@@ -70,6 +93,30 @@ internal class AdvanceCost(
                 // передаваемую из этого прохода в следующий.
                 check(!result.limited && result.seen == full.associate { it.id to it.basis })
             }
+            if (policy.mode == Mode.EVIDENCE && policy.limit == 4) {
+                for ((strategy, order) in orders) {
+                    if (strategy == Strategy.FILTER) {
+                        val filteredPick = PriceQueue.choose(blind, emptyList(), Mode.EVIDENCE, 4, {
+                            order.screens++
+                            compatible(it)
+                        }, ::inspect)
+                        check(filteredPick.ids == chosen)
+                        order.record(result.checks, filteredPick.checks)
+                        continue
+                    }
+                    val pick = ProbeOrder.choose(blind, {
+                        order.screens++
+                        if (strategy == Strategy.BOTH) compatible(it) else possible(it)
+                    }, {
+                        order.estimates++
+                        val pair = cases[it.toInt() - 1]
+                        if (strategy == Strategy.CUES) ProbeOrder.estimate(pair.a, pair.b) else 0.5
+                    }) { inspect(it) != null }
+                    check(pick.ids == chosen)
+                    order.record(result.checks, pick.checks)
+                    if (pick.protectFirst) order.protected++
+                }
+            }
             sum.checks += result.checks
             sum.learning += result.learning
             if (result.limited) sum.limited++
@@ -86,6 +133,13 @@ internal class AdvanceCost(
             appendLine("${policy.mode}/${policy.limit} · начало ${sum.screens} · выбор ${sum.checks} · история ${sum.learning} · " +
                 "лимит ${sum.limited} · отличий ${sum.differences} · споров ${sum.hits} · " +
                 "добавлено ${sum.gained}, вытеснено ${sum.lost}")
+        }
+        for ((name, order) in orders) {
+            val base = counts.getValue(Policy(Mode.EVIDENCE, 4)).checks
+            check(order.checks == base - order.saved + order.extra)
+            appendLine("Порядок ${name.label} · фильтр ${order.screens} · оценок ${order.estimates} · " +
+                "защита сначала ${order.protected} · разборов ${order.checks} · " +
+                "сэкономлено ${order.saved}, добавлено ${order.extra}")
         }
     }
 }

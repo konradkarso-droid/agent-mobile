@@ -18,6 +18,9 @@ class PairGroundTest {
         val b = Line(y, key)
         check(ground.predict(a, b, true, true) == result) { "$x / $y" }
         check(ground.predict(b, a, true, true) == result)
+        if (result == Basis.PROPERTY || result == Basis.RANGE) {
+            check(ProbeOrder.compatible(x, y) && ProbeOrder.compatible(y, x))
+        }
         check(ground.predict(a, b.copy(stream = key.copy(author = "другой")), true, true) == null)
         for (unknown in listOf(false, null)) {
             check(ground.predict(a, b, unknown, true) == null)

@@ -84,6 +84,9 @@ internal object AdvanceStudy {
                 else -> Kind.SIMILAR
             }
             val basis = ground.predict(line(pair.a), line(pair.b), sameMoment = true, sameObject = true)
+            if (cost && basis != null && basis != PairGround.Basis.STATE) {
+                check(ProbeOrder.compatible(pair.a, pair.b) && ProbeOrder.compatible(pair.b, pair.a))
+            }
             check(basis == ground.predict(line(pair.b), line(pair.a), true, true))
             extra.add(Example(PairId(i + 1L, kind, basis), pair.conflict))
         }
