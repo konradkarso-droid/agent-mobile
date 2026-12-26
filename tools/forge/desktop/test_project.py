@@ -539,3 +539,47 @@ class QueueRestartTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProbeLevelsTest(unittest.TestCase):
+    def test_move_the_test_with_the_argument(self):
+        import probe_levels as lab
+        row = tuple(range(10))
+        for source in lab.ROLES:
+            for target in lab.ROLES:
+                moved = lab.align(row, source, target)
+                self.assertEqual(moved[0], row[0])
+                for i in range(3):
+                    self.assertEqual(moved[1+target[i]], row[1+source[i]])
+                self.assertEqual(lab.align(moved, target, source), row)
+        with self.assertRaises(ValueError):
+            lab.align(row, (0, 0, 2), (0, 1, 2))
+
+    def test_skip_a_redundant_second_probe(self):
+        import probe_levels as lab
+        past = [(1, 1, 0), (1, 1, 0), (0, 0, 1)]
+        self.assertEqual(lab.schedule([0, 1, 2], past, 1), [0, 1, 2])
+        self.assertEqual(lab.schedule([0, 1, 2], past, 3), [0, 2, 1])
+        self.assertEqual(lab.schedule([2, 1, 0], [], 3), [2, 1, 0])
+
+    def test_new_roles_and_no_difference(self):
+        import probe_levels as lab
+        known = (lab.integer_ops.DIV, lab.integer_ops.ADD, "L", (0, 1, 2))
+        other = known[:3] + ((1, 0, 2),)
+        tables = lab.train({(known, 3): (False, True, False, False)})
+        self.assertEqual(lab.history(tables, other, 3)[0], 2)
+        self.assertEqual(lab.history(tables, other, 4), (4, [(False, False, True, False)]))
+        result = lab.measure(tables, {(other, 11): (False,) * 4})
+        self.assertEqual(result["found"], 0)
+        self.assertEqual(set(result["checks"].values()), {16})
+        self.assertEqual(set(result["first_hits"].values()), {0})
+        hit = lab.measure(tables, {(other, 11): (False, False, True, False)})
+        self.assertEqual(hit["checks"]["aligned_1"], 4)
+        self.assertEqual(hit["checks"]["original"], 10)
+
+    def test_incomplete_execution_cannot_count_as_success(self):
+        import probe_levels as lab
+        form = (lab.integer_ops.DIV, lab.integer_ops.MOD, "R", (0, 1, 2))
+        with patch("probe_levels.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="1\n")):
+            with self.assertRaises(RuntimeError):
+                lab.evaluate([form], [3])
