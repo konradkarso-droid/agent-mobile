@@ -107,26 +107,32 @@ def accumulating(send, home, language, seed, held, reverse):
     return history
 
 
-def experiment():
+def projects(root):
+    """Те же исполнения и отдельные входы оценки для опытов переноса."""
     samples, _, _, _ = gap.prepare(include_reserve=False)
+    folders = gap.lab.build(root, samples, {})
+    for src, dst in (("python", "kotlin"), ("kotlin", "python")):
+        seed = train(folders, samples[src, "expenses"], src)
+        target = samples[dst, "shipping"]
+        gap.align(samples[src, "shipping"], target, questions(100))
+        if target.sites != ("Bonus.eligible", "Shipping.meets"):
+            raise ValueError("Другие роли")
+        cases = []
+        for key, files in target.versions.items():
+            revision = gap.project.describe("shipping", {p: dst for p in sorted(files)}, files)[1]
+            row, control, repeat, truth = (gap.lab.run(folders, "shipping", key, dst, questions(n))
+                                           for n in (100, 201, 100, -37))
+            cases.append((Case(revision, row), control, repeat, truth))
+        if {c.row for c, *_ in cases} != set(dictionary(seed, seed)) or len(cases) != 16:
+            raise ValueError("Ожидались все сочетания четырёх сравнений")
+        yield dst, seed, cases
+
+
+def experiment():
     report = {}
     with tempfile.TemporaryDirectory() as work, engine() as send:
         root = Path(work)
-        folders = gap.lab.build(root, samples, {})
-        for src, dst in (("python", "kotlin"), ("kotlin", "python")):
-            seed = train(folders, samples[src, "expenses"], src)
-            target = samples[dst, "shipping"]
-            gap.align(samples[src, "shipping"], target, questions(100))
-            if target.sites != ("Bonus.eligible", "Shipping.meets"):
-                raise ValueError("Другие роли")
-            cases = []
-            for key, files in target.versions.items():
-                revision = gap.project.describe("shipping", {p: dst for p in sorted(files)}, files)[1]
-                row, control, repeat, truth = (gap.lab.run(folders, "shipping", key, dst, questions(n))
-                                               for n in (100, 201, 100, -37))
-                cases.append((Case(revision, row), control, repeat, truth))
-            if {c.row for c, *_ in cases} != set(dictionary(seed, seed)) or len(cases) != 16:
-                raise ValueError("Ожидались все сочетания четырёх сравнений")
+        for dst, seed, cases in projects(root):
             unknown = sorted(set(product((False, True), repeat=3)) - seed)
             results = {"real": defaultdict(Counter), "extra": defaultdict(Counter), "lessons": Counter()}
             # По очереди скрываем один знак доставки. Внутри серии лишь
