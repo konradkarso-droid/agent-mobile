@@ -306,6 +306,7 @@ fun main(args: Array<String>) {
                 kotlin.system.exitProcess(2)
             }
         }
+        "--expected-day" -> print(ExpectedStudy.run(comparison.shadow))
         "--absence" -> print(AbsenceStudy.run(comparison.shadow))
         "--revisions" -> print(RevisionStudy.replay(comparison, File(args[1])))
         "--late" -> print(LateStudy.demo(comparison) + LateStudy.cycles())
@@ -334,6 +335,7 @@ fun main(args: Array<String>) {
             EpisodeStudy.verify(lexicon)
             immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), cost = true, context = true) }
             AbsenceStudy.run(comparison.shadow)
+            ExpectedStudy.run(comparison.shadow)
             RevisionStudy.verify(comparison)
             LateStudy.demo(comparison)
             LessonStudy.demo()
