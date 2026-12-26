@@ -156,7 +156,7 @@ def narrow(windows, common):
             windows[pos] = max(lo, start), min(hi, end)
 
 
-def diagnose(whole, rules, truth):
+def breakdown(whole, rules, truth):
     """Только разбор после оценки. Все одинаковые по составу графы
     дают один результат. Ни одна подсказка не возвращается в выбор."""
     n = len(whole[0].links)
@@ -195,6 +195,11 @@ def diagnose(whole, rules, truth):
                   point=len((remaining - unlimited) & with_point), bands=len(bands),
                   one=len((remaining - unlimited - pair) & either),
                   neither=len(remaining - unlimited - either))
+    return counts, details, frozenset(bands - single)
+
+
+def diagnose(whole, rules, truth):
+    counts, details, _ = breakdown(whole, rules, truth)
     return counts, details
 
 
