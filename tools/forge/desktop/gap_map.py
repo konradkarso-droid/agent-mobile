@@ -45,6 +45,17 @@ def windows(policy):
         yield "scattered", tuple(range(11))
 
 
+def priority(closed, pairs, availability, count, policy):
+    """Сначала число однозначных ответов или редкость. Одинаковые
+    разбиения учитываются до вызова, независимо от числа их копий."""
+    scarcity = ()
+    if policy in ("map", "local_map", "rare", "scatter"):
+        frequency = Counter(availability[pair] for pair in pairs)
+        scarcity = tuple(frequency[n] for n in range(1, count + 1))
+    return ((*scarcity, closed, len(pairs)) if policy == "rare"
+            else (closed, *scarcity, len(pairs)))
+
+
 def choose(groups, rows, policy):
     """Сравниваем только прогнозы. У одной пары одинаковые разделения
     на двух уровнях или в двух копиях входа не добавляют доступности."""
@@ -56,7 +67,7 @@ def choose(groups, rows, policy):
             profiles.setdefault(splits, key)
     if not profiles:
         return None
-    counts = Counter((i, pair) for s in profiles for i, pairs in enumerate(s) for pair in pairs)
+    counts = [Counter(pair for split in profiles for pair in split[i]) for i in range(len(groups))]
     best = result = None
     for splits, key in profiles.items():
         # Приоритеты складываются, поэтому в свободной заявке достаточно
@@ -66,12 +77,7 @@ def choose(groups, rows, policy):
             if not pairs:
                 continue
             closed = int(len(pairs) * 2 == len(groups[i]) * (len(groups[i]) - 1))
-            scarcity = ()
-            if policy in ("map", "local_map", "rare", "scatter"):
-                frequency = Counter(counts[i, pair] for pair in pairs)
-                scarcity = tuple(frequency[n] for n in range(1, len(profiles) + 1))
-            scores[i] = ((*scarcity, closed, len(pairs)) if policy == "rare"
-                         else (closed, *scarcity, len(pairs)))
+            scores[i] = priority(closed, pairs, counts[i], len(profiles), policy)
         for level, window in windows(policy):
             indices = tuple(i for i in window if i in scores)
             # Одиночный вопрос помещается и в локальное окно.
