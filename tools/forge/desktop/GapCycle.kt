@@ -32,6 +32,11 @@ internal object GapCycle {
             require(rows.all { it.size == rows.first().size && it.size in entries.size..128 })
         }
 
+        fun extend(column: List<Int>): MapView {
+            require(column.size == rows.size)
+            return MapView(rows.mapIndexed { i, row -> row + column[i] }, entries)
+        }
+
         fun best(left: List<Int>, indices: Iterable<Int>): Probe? {
             var best: Probe? = null
             for (i in indices) {
@@ -67,9 +72,11 @@ internal object GapCycle {
     suspend fun run(
         view: MapView, order: List<Int>, mode: Mode, budget: Int, safety: SafetyZoneSource,
         energy: EnergyBudget = EnergyBudget(), curiosity: Curiosity = byCoverage,
+        construct: ((List<Int>) -> List<Int>?)? = null,
         read: (Int) -> Int?,
     ): State {
         require(budget in 0..16 && order.distinct() == order && order.all { it in view.entries.indices })
+        var current = view
         val start = State(view.versions)
         if (budget == 0) return start.copy(stop = Stop.LIMIT)
         val maxOffers = when (mode) {
@@ -81,7 +88,7 @@ internal object GapCycle {
         fun step(before: State): State {
             check(before.stop == null && before.used.size < budget)
             var state = before
-            val known = open(view, order, state, mode)
+            val known = open(current, order, state, mode)
             val index = if (known != null) {
                 if (mode != Mode.PROJECT && view.entries[known.index] != view.entries[order.first()]) {
                     state = state.copy(widened = true)
@@ -89,10 +96,17 @@ internal object GapCycle {
                 known.index
             } else {
                 if (state.offers >= maxOffers) return state.copy(stop = Stop.STALLED)
-                val available = view.reserve.filterNot { it in state.used }
                 state = state.copy(offers = state.offers + 1)
-                val proposed = curiosity.offer(view, state.left, available)
-                if (proposed == null || proposed !in available || view.best(state.left, listOf(proposed)) == null)
+                // Только после исчерпания доступных различий можно построить
+                // новый вопрос. Следующая попытка увидит уже суженный список.
+                if (construct != null && current.reserve.all { it in state.used }) {
+                    val column = construct(state.left) ?: return state.copy(stop = Stop.UNKNOWN)
+                    if (safety.zone.value == SafetyZone.CRITICAL) return state.copy(stop = Stop.STOPPED)
+                    current = current.extend(column)
+                }
+                val available = current.reserve.filterNot { it in state.used }
+                val proposed = curiosity.offer(current, state.left, available)
+                if (proposed == null || proposed !in available || current.best(state.left, listOf(proposed)) == null)
                     return state.copy(stop = Stop.UNKNOWN)
                 proposed
             }
@@ -100,7 +114,7 @@ internal object GapCycle {
             check(index !in state.used)
             val used = state.used + index
             val answer = read(index) ?: return state.copy(used = used, stop = Stop.NO_ANSWER)
-            val left = view.compatible(state.left, index, answer)
+            val left = current.compatible(state.left, index, answer)
             check(left.size < state.left.size)
             val stop = when (left.size) {
                 0 -> Stop.CONFLICT

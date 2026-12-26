@@ -232,13 +232,13 @@ def measure(table, other, routes, size):
     return report
 
 
-def prepare():
+def prepare(*, include_reserve=True):
     samples, public, rows, suites = {}, {}, {}, {}
     for name in lab.SOURCES:
         suite = mixed.read_controls(project.HERE / name / "tests.json")
         suites[name] = suite
         public[name] = lab.inputs(name, suite)
-        rows[name] = public[name] + tuple(probes(name))
+        rows[name] = public[name] + (tuple(probes(name)) if include_reserve else ())
         if not all(portable(*row) for row in rows[name]):
             raise ValueError("Разные правила вычисления на этих входах")
         if len(set(rows[name])) != len(rows[name]):

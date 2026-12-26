@@ -24,7 +24,7 @@ private suspend fun checkStops() {
     suspend fun run(
         order: List<Int> = both, mode: Mode = Mode.EXPLORE, budget: Int = 3,
         energy: Int = 100, ask: Curiosity = quiet, read: (Int) -> Int? = silent,
-    ) = GapCycle.run(view, order, mode, budget, guard, EnergyBudget(energy), ask, read)
+    ) = GapCycle.run(view, order, mode, budget, guard, EnergyBudget(energy), ask, read = read)
 
     val one = listOf(0)
     check(run(budget = 0).stop == Stop.LIMIT)
@@ -60,6 +60,25 @@ private suspend fun checkStops() {
     guard.zone.value = SafetyZone.COMFORT
     check(runCatching { run(listOf(0, 0)) }.exceptionOrNull() is IllegalArgumentException)
     check(runCatching { run(listOf(2)) }.exceptionOrNull() is IllegalArgumentException)
+    // У создаваемой пробы нет готовой колонки. Построение запрещено
+    // при полезном открытом вопросе и после исчерпания общего бюджета.
+    val blank = MapView(List(2) { listOf(0) }, listOf("a"))
+    val dynamic = GapCycle.run(blank, one, Mode.EXPLORE, 1, guard,
+        construct = { check(it == listOf(0, 1)); listOf(0, 1) }) { check(it == 1); 1 }
+    check(dynamic.stop == Stop.UNIQUE && dynamic.left == listOf(1) && blank.reserve.isEmpty())
+    for (column in listOf(null, listOf(0, 0))) {
+        val noGain = GapCycle.run(blank, one, Mode.EXPLORE, 1, guard,
+            construct = { column }, read = silent)
+        check(noGain.stop == Stop.UNKNOWN && noGain.used.isEmpty())
+    }
+    val hot = GapCycle.run(blank, one, Mode.EXPLORE, 1, guard,
+        construct = { guard.zone.value = SafetyZone.CRITICAL; listOf(0, 1) }, read = silent)
+    check(hot.stop == Stop.STOPPED && hot.used.isEmpty())
+    guard.zone.value = SafetyZone.COMFORT
+    val known = MapView((0..3).map { listOf(it / 2) }, listOf("a"))
+    val spent = GapCycle.run(known, one, Mode.EXPLORE, 1, guard,
+        construct = { error("Вопрос сверх лимита") }) { 0 }
+    check(spent.stop == Stop.LIMIT && spent.offers == 0)
     // Глобальный вход даёт четыре разных ответа, локальный только два.
     val wide = MapView((0..3).map { listOf(it / 2, it) }, view.entries)
     for (mode in listOf(Mode.FLEX, Mode.WIDEN)) {
