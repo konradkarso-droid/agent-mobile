@@ -3,26 +3,13 @@ package com.uroboros.memory.judge.lab
 import com.uroboros.memory.judge.lab.CourtBoards.Fact
 import com.uroboros.memory.judge.lab.CourtBoards.Stop
 import com.uroboros.memory.judge.lab.ShadowCourt.Schedule
-import com.uroboros.memory.nav.PersonKey
-import java.time.LocalDate
+import com.uroboros.memory.judge.lab.ExpectedDay.Sheet
 
 /** Учебный журнал с обязательной отметкой о каждой смене.
  * В чате такой гарантии нет. Никаких записей в память и вызовов модели.
  */
 internal object AbsenceStudy {
-    private data class Sheet(
-        val subject: PersonKey, val activity: String, val date: LocalDate,
-        val required: Boolean, val closed: Boolean, val readable: Boolean, val marked: Boolean,
-    )
-
-    // Пустая ячейка допустима только для проверяемого дня. Отсутствие
-    // самого листа, ошибка чтения и пустая ячейка — три разных события.
-    private fun missing(s: Schedule, row: Sheet): Fact? {
-        val i = s.dates.indexOf(row.date)
-        if (row.marked || !row.required || !row.closed || !row.readable || i !in s.open ||
-            row.subject != s.subject || row.activity != s.pattern) return null
-        return Fact(i, false, "табель-${row.date}")
-    }
+    private fun missing(s: Schedule, row: Sheet) = ExpectedDay.fact(s, row)?.takeUnless { it.yes }
 
     private enum class Rule { POSITIVE_ONLY, SILENCE, CHECKED, ASK_ONE, ASK_REST }
     private class Counts {
