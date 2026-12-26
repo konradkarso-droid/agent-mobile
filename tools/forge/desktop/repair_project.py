@@ -1175,7 +1175,8 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     def on_fork(window, effects):
         nonlocal advice, forecast
         import cascade_advice
-        forecast = cascade_advice.anticipate(language, window, functions, original, public, baseline, effects)
+        forecast = cascade_advice.anticipate(language, window, functions, original, public, baseline, effects,
+                                             shared=conversation is not None)
         if forecast is not None:
             # Прогноз фиксируется до проб обеих итоговых копий. Ничья грозит
             # ошибкой при выборе по первому успеху, но не доказывает её.

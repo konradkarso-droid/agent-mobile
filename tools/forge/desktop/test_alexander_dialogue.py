@@ -250,3 +250,133 @@ class ForecastTest(unittest.TestCase):
                 self.assertEqual(original, book.read_bytes())
             later = compare_lessons.run(root, root, "nextcase", [(18,3,4), (20,4,2), (14,2,3)], "consult")
             self.assertEqual("supported", later["lesson_decision"])
+
+
+def shared_files(root, language, expected):
+    paths = project_files(root)
+    src = paths[0].parent
+    if language == "python":
+        (src / "app.py").write_text("from amounts import area\n"
+            "def volume(a: int,b: int,c: int) -> int: return area(a,b) - a")
+    else:
+        (src / "app.py").unlink()
+        (src / "amounts.py").unlink()
+        (src / "Box.kt").write_text("fun area(x: Int, y: Int): Int = x / y\n"
+            "fun volume(a: Int,b: Int,c: Int): Int = area(y=b,x=a) - a")
+        paths[0].write_text(json.dumps(dict(project="box", languages=["kotlin"], files=["Box.kt"])))
+    paths[1].write_text('[["volume",[12,3,7],48],["volume",[6,2,9],18]]')
+    paths[2].write_text(json.dumps([["volume", [18,3,4], expected]]))
+    return paths
+
+
+class SharedInputTest(unittest.TestCase):
+    def test_only_the_independent_divisor_moves(self):
+        from itertools import permutations
+        from cascade_observer import shared_probe
+        for i, j, spare in permutations(range(3)):
+            args = [7] * 3
+            args[i], args[j] = 12, 3
+            q = shared_probe("cost", [["cost", args, 48]], (i, j, i))
+            self.assertEqual((q["inputs"][i], q["inputs"][j], q["inputs"][spare]), (12, 4, 7))
+            self.assertEqual((36, 60), (q["predicted_single"], q["predicted_pair"]))
+            self.assertNotIn("unchanged", q)
+            self.assertEqual(args[j], 3)
+        for args, expected in (([0, 2, 9], 0), ([6, 2, 9], 17), ([4, 0, 1], 0),
+                               ([2**30, 2, 0], 0), ([-6, 2, 0], 18), ([6, 2, False], 18)):
+            self.assertIsNone(shared_probe("cost", [["cost", args, expected]], (0, 1, 0)))
+        for roles in ((0, 1, 1), (0, 0, 0), (0, 1, 2), (-1, 1, -1)):
+            self.assertIsNone(shared_probe("cost", [["cost", [12, 3, 12], 48]], roles))
+
+    def test_dependent_inputs_do_not_borrow_the_other_lessons(self):
+        import cascade_advice
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            project, examples, _ = shared_files(root, "python", 72)
+            src = {p.name: p.read_bytes() for p in project.parent.glob("*.py")}
+            public = json.loads(examples.read_text())
+            functions, graph = repair_project.analyze("python", src, public)
+            repair_project.focus("python", src, functions, graph, {0, 1})
+            window = list(repair_project.candidates(functions, graph, {0, 1}, set()))
+            first, second, _ = window
+            effects = {(first[0], "*"): [24, 6], (second[0], "+"): [16, 9]}
+            args = ("python", window, functions, src, public, [-8, -3], effects)
+            with patch("cascade_library.Library", side_effect=AssertionError):
+                self.assertEqual(cascade_advice.observe(root, *args)["reason"], "outside")
+                self.assertIsNone(cascade_advice.anticipate(*args))
+                self.assertEqual(cascade_advice.anticipate(*args, shared=True)["probe"]["inputs"], [12, 4, 7])
+                effects[first[0], "*"][1] += 1
+                self.assertIsNone(cascade_advice.anticipate(*args, shared=True))
+
+    def test_all_ties_in_a_small_grid(self):
+        from itertools import permutations
+        from cascade_observer import change_probe, shared_probe
+        count = 0
+        for a in range(1, 37):
+            for b in range(2, 9):
+                value = a * b + a
+                if a // b * a != value:
+                    continue
+                for i, j, spare in permutations(range(3)):
+                    args = [7] * 3
+                    args[i], args[j] = a, b
+                    rows = [["cost", tuple(args), value]]
+                    roles = (i, j, i)
+                    self.assertIsNone(change_probe("cost", rows, roles))
+                    q = shared_probe("cost", rows, roles)
+                    sample = q["inputs"]
+                    self.assertEqual((sample[i], sample[spare]), (a, 7))
+                    d = sample[j]
+                    self.assertEqual(abs(d - b), 1)
+                    self.assertEqual(q["predicted_single"], a // d * a)
+                    self.assertEqual(q["predicted_pair"], a * d + a)
+                    self.assertNotEqual(q["predicted_single"], q["predicted_pair"])
+                    count += 1
+        self.assertEqual(count, 84)
+
+    def test_question_and_control_in_both_languages(self):
+        for language, answer, expected, status in (
+            ("python", 60, 72, "verified"), ("kotlin", 36, 108, "verified"),
+            ("python", 60, 108, "control_failed"), ("kotlin", 36, 72, "control_failed"),
+        ):
+            with self.subTest(language=language, status=status), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                (root / ".stand").mkdir()
+                paths = shared_files(root, language, expected)
+                src = paths[0].parent
+                original = {p: p.read_bytes() for p in src.iterdir()}
+                turns = []
+
+                def post(route, message, text):
+                    turns.append(text)
+                    if len(turns) == 1:
+                        self.assertIn("volume(12, 4, 7)", text)
+                        for hidden in ("36", "60", "18, 3, 4"):
+                            self.assertNotIn(hidden, text)
+                        self.assertFalse(chat.reply(route, message, "без изменений"))
+                        self.assertTrue(chat.reply(route, message, str(answer)))
+                    else:
+                        self.assertIn(f"volume(12, 4, 7) = {answer}", text)
+                        self.assertTrue(chat.reply(route, message, "Подтверждаю"))
+
+                def simulate_shared(boundary, lang, payload, parse):
+                    files = payload["program"]
+                    if lang == "kotlin":
+                        inner, outer = files["Box.kt"].splitlines()
+                    else:
+                        inner, outer = files["amounts.py"], files["app.py"]
+                    values = []
+                    for _, (a, b, _) in payload["tests"]:
+                        x = a // b if "/" in inner else a * b
+                        values.append(x - a if " - " in outer else x + a if " + " in outer else x * a)
+                    return values
+
+                chat = Conversation(Address("desktop", "chat", "thread", "author"), lambda _: True, post, timeout=5)
+                plan = repair_project.repair(*paths, conversation=chat)["plan"]
+                with patch("mixed.checked_boundary"), patch("mixed.invoke", simulate_shared):
+                    result = repair_project.repair(*paths, conversation=chat, confirm=plan, stand=root, out=root)
+                self.assertEqual(status, result["status"], result)
+                self.assertEqual(status == "verified", (root / "result.zip").exists())
+                self.assertEqual((2, 4, 6), (len(turns), result["before_answer"], result["trials"]))
+                if status == "verified":
+                    self.assertEqual("pair" if answer == 60 else "single", result["corrections"][0]["selected"])
+                self.assertEqual(original, {p: p.read_bytes() for p in src.iterdir()})

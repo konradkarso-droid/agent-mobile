@@ -13,7 +13,7 @@ def abstain(reason):
     return dict(action="abstain", reason=reason, samples=0)
 
 
-def shape(functions, sources, parent, child):
+def shape(functions, sources, parent, child, *, shared=False):
     path, outer = functions[parent]
     source, inner = functions[child]
     calls = [s for s in outer["sites"] if s["kind"] == "call"]
@@ -58,19 +58,24 @@ def shape(functions, sources, parent, child):
             call = sources[path].decode("utf-8-sig").splitlines()[calls[0]["line"] - 1]
             if not re.search(rf"\bval\s+\w+\s*=\s*{re.escape(child)}\s*\(", call):
                 return None
+    # Повтор делимого годится только для вопроса в диалоге.
+    # Опыт двух независимых операндов на него не переносим.
+    if shared and len(roles) == 3 and roles[0] == roles[2] != roles[1] and all(
+            type(i) is int and 0 <= i < 3 for i in roles):
+        return None, roles
     if sorted(roles) != [0, 1, 2]:
         return None
     return (library.LOCAL if local else library.DISCOUNT), roles
 
 
-def inspect_fork(language, window, functions, sources, public, baseline, effects):
+def inspect_fork(language, window, functions, sources, public, baseline, effects, *, shared=False):
     """До испытания финальных правок. Контроль и книга уроков сюда не передаются."""
     (first, child), (second, parent), (third, rival) = window
     if (second != third or child["old"] != ("//" if language == "python" else "/")
             or child["new"] != "*" or parent["new"] != "+" or rival["new"] != "*"):
         return abstain("outside")
     name = parent["function"]
-    info = shape(functions, sources, name, child["function"])
+    info = shape(functions, sources, name, child["function"], shared=shared)
     if not info:
         return abstain("outside")
     form, roles = info
@@ -89,12 +94,13 @@ def inspect_fork(language, window, functions, sources, public, baseline, effects
     return dict(name=name, form=form, roles=roles, rows=normalized, prediction=prediction)
 
 
-def anticipate(language, window, functions, sources, public, baseline, effects):
+def anticipate(language, window, functions, sources, public, baseline, effects, *, shared=False):
     try:
-        info = inspect_fork(language, window, functions, sources, public, baseline, effects)
+        info = inspect_fork(language, window, functions, sources, public, baseline, effects, shared=shared)
         if "prediction" in info and info["prediction"].state == "both":
+            choose = cascade_observer.shared_probe if info["form"] is None else cascade_observer.change_probe
             return dict(risk="open_tie", function=info["name"], roles=info["roles"],
-                        probe=cascade_observer.change_probe(info["name"], public, info["roles"]))
+                        probe=choose(info["name"], public, info["roles"]))
     except (ValueError, RecursionError, SyntaxError, KeyError, TypeError, IndexError):
         pass
     return None
