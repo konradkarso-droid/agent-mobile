@@ -874,3 +874,56 @@ class FixtureTimingTest(unittest.TestCase):
         with patch("fixture_timing.subprocess.run", return_value=subprocess.CompletedProcess([], 0, output)):
             report = timing.kotlin([(len, [1], True)], [True])
         self.assertEqual(report[1], dict(serial_ns=6, parallel_ns=8, parallel_wins=3))
+
+
+class SolutionProgressTest(unittest.TestCase):
+    def test_same_failed_requirement_can_precede_verified_solution(self):
+        from solution_progress import trial
+        status, progress = trial([2, 4, 8, 16], set(range(4)), True)
+        self.assertEqual(status, "verified")
+        self.assertGreaterEqual(progress.failures, 4)
+        self.assertEqual(progress.first_match, progress.failures + 1)
+        self.assertGreater(len(progress.seen), progress.first_match)
+
+    def test_repeated_observation_is_not_new_work(self):
+        from solution_progress import Progress
+        progress = Progress()
+        for _ in range(2):
+            progress.observe(frozenset({1}), 10, True)
+        self.assertEqual((progress.failures, progress.replays), (1, 1))
+        progress.observe(frozenset({2}), 10, True)
+        self.assertEqual((progress.failures, len(progress.values)), (2, 1))
+        with self.assertRaises(ValueError):
+            progress.observe(frozenset({1}), 11, True)
+
+    def test_undo_probe_does_not_add_to_initial_failure_streak(self):
+        from solution_progress import Progress
+        progress = Progress()
+        progress.observe(frozenset({1, 2}), 10, False)
+        progress.observe(frozenset({2}), 9, True)
+        self.assertEqual((progress.failures, progress.first_match), (0, 1))
+
+    def test_probe_observer_cannot_change_search_or_see_control(self):
+        import compare_chains as chains
+        args = chains.fixture(2, True), [2, 3], 5
+        observed = []
+        rejected = []
+        good = chains.play(*args, [([5, 0], 5)], True, True, on_probe=lambda *x: observed.append(x))
+        bad = chains.play(*args, [([5, 0], -5)], True, True, on_probe=lambda *x: rejected.append(x))
+        self.assertEqual(good, chains.play(*args, [([5, 0], 5)], True, True))
+        self.assertEqual((good[0], bad[0]), ("verified", "veto"))
+        self.assertEqual(observed, rejected)
+
+    def test_hint_changes_order_only_on_a_matching_case(self):
+        from next_order import Hint, propose, level_choice
+        selector = level_choice.Selector({}, {})
+        form = ("+", "-", "L", (0, 1, 2))
+        order = (0, 1, 2)
+        hint = Hint(form, 0)
+        self.assertEqual(propose(selector, form, order, hint), (0, 1))
+        self.assertEqual(propose(selector, form, order, None), (0, 0))
+        self.assertEqual(propose(selector, form, (0,), hint), (0, 0))
+        self.assertEqual(propose(selector, form, (1, 2), hint), (1, 1))
+        self.assertEqual(propose(selector, form[:3] + ((1, 0, 2),), order, hint), (0, 0))
+        with self.assertRaises(ValueError):
+            Hint(form, True)
