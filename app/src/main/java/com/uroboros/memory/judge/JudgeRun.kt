@@ -218,6 +218,8 @@ class JudgeRun internal constructor(
         val (tooLong, onlyQuestions, onlyRequests, onlySocial) = dropped
 
         val queue = queue(pool, shadow?.selection)
+        // Одна готовая выборка. hasPending не вызывает наблюдателя.
+        if (System.currentTimeMillis() - startedAt < budgetMs) shadow?.queueReady()
 
         var judged = 0
         var disputes = 0

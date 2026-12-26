@@ -30,9 +30,18 @@ internal object JudgeRunStatus {
     // не дошло ни одной пары. Старые измерения суда при этом остаются.
     private fun slot(automatic: Boolean) = if (automatic) "selection_auto" else "selection_manual"
 
-    fun saveSelection(context: Context, key: String, automatic: Boolean, summary: String) {
+    // Первое измерение для каждого вида запуска и отпечатка собираем до
+    // длинного вызова. Старую сводку без этого признака не разбираем по тексту.
+    fun beforeModel(context: Context, key: String, automatic: Boolean): Boolean {
+        val name = slot(automatic)
+        val state = prefs(context).all
+        return state["${name}_key"] != key || state["${name}_early"] != false
+    }
+
+    fun saveSelection(context: Context, key: String, automatic: Boolean, summary: String, earlyNext: Boolean) {
         val name = slot(automatic)
         prefs(context).edit().putString("${name}_key", key)
+            .putBoolean("${name}_early", earlyNext)
             .putLong("${name}_at", System.currentTimeMillis()).putString(name, summary).apply()
     }
 
