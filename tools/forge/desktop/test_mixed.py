@@ -4157,3 +4157,45 @@ class AnalysisPassTest(unittest.TestCase):
             self.assertEqual(baseline["analysis"], {"calls": 5, "reused": 0})
             self.assertEqual(reuse["analysis"], {"calls": 2, "reused": 3})
             self.assertEqual(reuse["total_ms"], sum(reuse["elapsed_ms"]) + reuse["forecast_ms"])
+
+
+class EarlyExampleTest(unittest.TestCase):
+    def test_only_a_distinguishing_open_example(self):
+        import early_example as lab
+        task = dict(lab.holdout.linked_cases("python"))["scale"]
+        public = task["public"]
+        probe = lab.propose("python", task["name"], task["files"], public)
+        self.assertEqual(probe, dict(inputs=[12, 4, 7], single=36, pair=60))
+        self.assertIsNone(lab.extend(task, probe, True))
+        self.assertIsNone(lab.extend(task, probe, 42))
+        extra = lab.extend(task, probe, 36)
+        self.assertEqual(len(task["public"]), 2)
+        self.assertEqual(extra["control"], task["control"])
+        self.assertIsNone(lab.propose("python", task["name"], task["files"], extra["public"]))
+        with self.assertRaises(ValueError):
+            lab.extend(extra, probe, 36)
+        with self.assertRaises(ValueError):
+            lab.extend(dict(task, control=[["cartons", [12, 4, 7], 60]]), probe, 36)
+
+    def test_no_guess_for_independent_arguments(self):
+        import early_example as lab
+        task = dict(lab.holdout.cases("python"))["sum"]
+        self.assertIsNone(lab.propose("python", task["name"], task["files"], task["public"]))
+
+    def test_crossed_replies_and_consequences(self):
+        import early_example as lab
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), \
+                patch("mixed.invoke", simulate_holdout):
+            rows = lab.experiment(Path(work), "python")["rows"]
+        for goal, right in (("scale", 36), ("sum", 60)):
+            self.assertEqual(rows[goal + "-skip"]["status"], "needs_example")
+            for answer, trials in ((36, 2), (60, 3)):
+                early = rows[f"{goal}-early-{answer}"]
+                late = rows[f"{goal}-late-{answer}"]
+                self.assertEqual(early["status"], "verified" if answer == right else "control_failed")
+                self.assertEqual(early["result"], late["result"])
+                self.assertEqual((early["trials"], late["trials"]), (trials, 6))
+                self.assertFalse(early["changed"])
+                self.assertEqual((early["next_trials"], early["next_decision"]), (3, "supported"))
+        self.assertEqual(rows["scale-consult-60"]["next_decision"], "refuted")
+        self.assertEqual(rows["scale-consult-60"]["next_trials"], 4)
