@@ -682,3 +682,91 @@ class MissingProbeTest(unittest.TestCase):
         self.assertEqual(counts["only_blocked"], 3)
         self.assertEqual(counts["silence_errors"], 9)
         self.assertEqual(counts["possible"], 6)
+
+
+class ExpectedReceiptTest(unittest.TestCase):
+    def setUp(self):
+        import expected_receipt as lab
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        job = queue_mirror.Job("project", "probe", "v2")
+        form = (lab.lab.integer_ops.ADD, lab.lab.integer_ops.SUB, "L", (0, 1, 2))
+        self.loop = lab.ExpectedReceipts(job, lab.level_choice.Selector({}, {}), form, (0, 1))
+
+    def reserve(self, index):
+        window = Window.create(self.root / f"{index}.db", self.loop.address(index))
+        self.loop.expect(index, window)
+        return window
+
+    def test_wait_then_resume_without_duplicate_launch(self):
+        first = self.reserve(0)
+        execution = first.enter("ticket", "compare")
+        second = self.reserve(1)
+        second.finish(second.enter("second", "compare"), 0)
+        second.close()
+        self.assertEqual(self.loop.plan().status, "wait")
+        first.finish(execution, 0)
+        self.assertEqual(self.loop.plan().pending, (0,))
+        first.close()
+        self.assertEqual(self.loop.plan().status, "all_checked")
+        self.assertEqual(self.loop.plan(), self.loop.plan())
+        self.assertEqual(len(first.snapshot().receipts), 1)
+        with self.assertRaises(ValueError):
+            self.loop.expect(0, first)
+
+    def test_no_retry_after_missed_or_unreadable(self):
+        first = self.reserve(0)
+        self.assertEqual(self.loop.plan().next_index, 1)
+        first.close()
+        self.assertEqual(self.loop.plan().gaps, ((0, "missed"),))
+        self.assertIsNone(self.loop.plan().next_index)
+        first.path.unlink()
+        self.assertEqual(self.loop.plan().gaps, ((0, "unknown"),))
+        self.assertFalse(first.path.exists())
+        self.assertIsNone(self.loop.plan().next_index)
+
+    def test_wrong_job_or_an_existing_launch(self):
+        wrong = Window.create(self.root / "other.db", queue_mirror.Job("project", "probe/probe/0", "v1"))
+        with self.assertRaises(ValueError):
+            self.loop.expect(0, wrong)
+        already = Window.create(self.root / "started.db", self.loop.address(0))
+        already.enter("ticket", "compare")
+        with self.assertRaises(ValueError):
+            self.loop.expect(0, already)
+        self.assertEqual(self.loop.plan().next_index, 0)
+
+    def test_unfinished_is_not_disagreement(self):
+        window = self.reserve(0)
+        window.enter("ticket", "compare")
+        window.close()
+        self.assertEqual(self.loop.plan().gaps, ((0, "unfinished"),))
+
+    def test_reject_out_of_protocol_result(self):
+        window = self.reserve(0)
+        window.finish(window.enter("ticket", "compare"), 2)
+        window.close()
+        self.assertEqual(self.loop.plan().gaps, ((0, "invalid_result"),))
+
+    def test_late_difference_withdraws_previously_suggested_probe(self):
+        window = self.reserve(0)
+        self.assertEqual(self.loop.plan().next_index, 1)
+        window.finish(window.enter("ticket", "compare"), 1)
+        window.close()
+        self.assertEqual(self.loop.plan().status, "different")
+        with self.assertRaises(ValueError):
+            self.reserve(1)
+
+    def test_wait_is_a_prediction_not_a_verdict(self):
+        import expected_receipt as lab
+        form = self.loop.form
+        row = (True, False, False, False)
+        selector = lab.level_choice.Selector({(form, 3): row}, {(form, 4): row})
+        self.loop = lab.ExpectedReceipts(self.loop.job, selector, form, (0, 1))
+        first = self.reserve(0)
+        self.assertEqual(self.loop.plan(conserve=True).status, "wait")
+        self.assertEqual(self.loop.plan().next_index, 1)
+        first.finish(first.enter("ticket", "compare"), 0)
+        self.assertEqual(self.loop.plan(conserve=True).status, "wait")
+        first.close()
+        self.assertEqual(self.loop.plan(conserve=True).next_index, 1)
