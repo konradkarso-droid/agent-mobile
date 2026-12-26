@@ -325,13 +325,14 @@ fun main(args: Array<String>) {
         "--reconsider" -> print(LessonStudy.demo() + LessonStudy.experiment())
         "--learning" -> print(QuestionStudy.describe())
         "--predicates" -> print(immediate { PredicateStudy(lexicon).report(comparison) })
+        "--advance-context" -> print(immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), context = true) })
         "--advance-cost" -> print(immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), cost = true) })
         "--advance" -> print(immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon)) })
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
             EpisodeStudy.verify(lexicon)
-            immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), cost = true) }
+            immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), cost = true, context = true) }
             AbsenceStudy.run(comparison.shadow)
             RevisionStudy.verify(comparison)
             LateStudy.demo(comparison)
