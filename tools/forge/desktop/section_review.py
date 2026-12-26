@@ -29,16 +29,22 @@ class Reading:
     points: frozenset
     intervals: frozenset
     links: tuple
+    spans: tuple
 
 
-def read(graph, task, origin, revision, level):
+def read(graph, task, origin, revision, level, *, spans=None):
     if (not task.strip() or not origin.strip() or type(revision) is not int or revision < 0
             or level not in ("whole", "local") or not graph
             or set(graph) != set(range(len(graph))) or any(
                 (i and i - 1 not in targets) or any(t < 0 or t >= i for t in targets)
                 for i, targets in graph.items())):
         raise ValueError("Нужна сопоставленная цепочка с источником")
-    selected = {i: {j for j in edges if level == "whole" or i - j <= LOCAL}
+    if spans is None:
+        spans = () if level == "whole" else (LOCAL,) * len(graph)
+    elif (level != "local" or type(spans) is not tuple or len(spans) != len(graph)
+          or any(type(d) is not int or d < 1 for d in spans)):
+        raise ValueError("Нужен масштаб для каждой операции локального прохода")
+    selected = {i: {j for j in edges if level == "whole" or i - j <= spans[i]}
                 for i, edges in graph.items()}
     points, intervals = ds.pipeline(selected)
     # Отдельно видим прямой вызов в обход стыка. Отсутствие точки
@@ -58,7 +64,7 @@ def read(graph, task, origin, revision, level):
                      else "many" if active >= 2 else "bypass" if active else "unknown")
     links = tuple(frozenset(selected[i]) for i in range(len(selected)))
     return Reading(task.strip(), origin.strip(), revision, level,
-                   tuple(marks), frozenset(points), frozenset(intervals), links)
+                   tuple(marks), frozenset(points), frozenset(intervals), links, spans)
 
 
 @dataclass(frozen=True)
@@ -70,7 +76,7 @@ class Question:
 
 def hearing(a, b):
     if (a.task != b.task or a.origin == b.origin or a.revision != b.revision or a.level != b.level
-            or len(a.marks) != len(b.marks)):
+            or a.spans != b.spans or len(a.marks) != len(b.marks)):
         raise ValueError("Нужны два разных источника одной редакции и уровня")
     exact, partial = ds.agree((a.points, a.intervals), (b.points, b.intervals))
     original = exact | partial
@@ -89,7 +95,7 @@ def independent(a, b, witness):
     return (witness is not None and witness.task == a.task
             and witness.origin not in (a.origin, b.origin) and witness.links not in (a.links, b.links)
             and witness.revision == a.revision and witness.level == a.level
-            and len(witness.marks) == len(a.marks))
+            and witness.spans == a.spans and len(witness.marks) == len(a.marks))
 
 
 def train(cases, cost=COST, *, symmetric=False):
@@ -173,12 +179,16 @@ def nested(graph, sizes, rng):
     return truth
 
 
-def examples(mode, seed, count, hierarchy=False):
+def examples(mode, seed, count, hierarchy=False, *, size_ranges=None):
     # Первые два графа прежних серий сохраняем побитно. У третьего
     # и у добавленных обобщающих вызовов отдельные генераторы.
     rng, third, outer = Random(seed), Random(seed + 117), Random(seed + 517)
     for case in range(count):
-        sizes = ds.lengths(rng) if mode == "mixed" else [rng.randint(4, 18) for _ in range(12)]
+        if size_ranges is None:
+            sizes = ds.lengths(rng) if mode == "mixed" else [rng.randint(4, 18) for _ in range(12)]
+        else:
+            low, high = size_ranges[case % len(size_ranges)]
+            sizes = [rng.randint(low, high) for _ in range(12)]
         first, truth = ds.profile(rng, mode, sizes)
         second, _ = ds.profile(rng, mode, sizes)
         extra, _ = ds.profile(third, mode, sizes)

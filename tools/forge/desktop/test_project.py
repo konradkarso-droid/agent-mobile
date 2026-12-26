@@ -1202,3 +1202,105 @@ class SectionReviewTest(unittest.TestCase):
             report = self.r.compare(self.r.examples(mode, seed, 128), {}, {}, {})
             self.assertEqual((report["base"]["right"], report["base"]["wrong"]), counts)
             self.assertEqual(report["base"], report["protected"])
+
+
+class SectionScaleTest(unittest.TestCase):
+    def setUp(self):
+        import section_scale as s
+        self.s = s
+        self.whole, _, self.local, self.truth = next(s.review.examples("irregular", 509, 1, True))
+
+    def samples(self, errors, count=32, task="training"):
+        s = self.s
+        costs = {width: errors.get(width, (50, 50)) for width in s.WIDTHS}
+        return [s.Sample(task + str(i), (2,) * 9, costs) for i in range(count)]
+
+    def test_strict_gain_and_no_self_calibration(self):
+        s = self.s
+        best = self.samples({12: (5, 0), 15: (0, 0)})
+        self.assertEqual(s.choose(best, "other", (2,) * 9), 15)
+        self.assertEqual(s.choose(best, "training0", (2,) * 9), 12)
+        self.assertEqual(s.choose(best, "other", ()), 12)
+        tie = self.samples({12: (4, 0), 15: (0, 1)})
+        self.assertEqual(s.choose(tie, "other", (2,) * 9), 12)
+        trade = self.samples({12: (5, 0), 15: (0, 1)})
+        self.assertEqual(s.choose(trade, "other", (2,) * 9), 15)
+        self.assertEqual(s.choose(trade, "other", (2,) * 9, guard=True), 12)
+
+    def test_scale_is_bound_to_both_boards_and_witness(self):
+        s = self.s
+        n = len(self.whole[0].links)
+        a, b, c = self.local
+        self.assertEqual(s.project(self.whole[0], (12,) * n), a)
+        other = s.project(self.whole[2], (9,) * n)
+        self.assertFalse(s.review.independent(a, b, other))
+        with self.assertRaises(ValueError):
+            s.review.hearing(a, other)
+        for spans in ((9,), (0,) * n, (True,) * n):
+            with self.assertRaises(ValueError):
+                s.project(self.whole[0], spans)
+        with self.assertRaises(ValueError):
+            s.project(c, (12,) * n)
+
+    def test_region_plan_uses_only_two_schemas_and_one_budget(self):
+        s = self.s
+        a, b, _ = self.whole
+        samples = self.samples({12: (4, 0), 6: (0, 0)})
+        spans = s.select(a, b, samples, regional=True)
+        self.assertEqual(len(spans), len(a.links))
+        self.assertEqual(spans, s.select(b, a, samples, regional=True))
+        for start, end in s.regions(a, b):
+            self.assertEqual(len(set(spans[start:end])), 1)
+        local = tuple(s.project(view, spans) for view in self.whole)
+        rules = {q.pattern: (1, {"many"}) for row in (self.whole, local)
+                 for q in s.review.hearing(*row[:2])[1]}
+        cuts, count = s.run(self.whole, spans, rules)
+        self.assertLessEqual(count, s.review.BUDGET)
+        outer, _ = s.review.review(a, b, rules, self.whole[2])
+        self.assertLessEqual(outer, cuts)
+        _, no_source = s.run((a, b, None), spans, rules)
+        self.assertEqual(no_source, 0)
+
+    def test_real_scale_change_per_region(self):
+        s = self.s
+        graph = {0: set(), **{i: {i - 1} for i in range(1, 12)}}
+        graph[3].add(0)
+        graph[11].add(4)
+        a, b = [s.review.read(graph, "case", name, 1, "whole") for name in "AB"]
+        samples = self.samples({12: (1, 0), 9: (0, 0)})
+        samples += [s.Sample("long" + str(i), (7,) * 9, {w: (int(w != 15), 0) for w in s.WIDTHS})
+                    for i in range(32)]
+        self.assertEqual(s.select(a, b, samples, regional=True), (9,) * 4 + (15,) * 8)
+
+    def test_diagnosis_is_exhaustive_and_not_an_extra_vote(self):
+        s = self.s
+        spans = (s.DEFAULT,) * len(self.whole[0].links)
+        original = s.run(self.whole, spans, {})
+        stats, details = s.diagnose(self.whole, {}, self.truth)
+        self.assertEqual(stats["bands"], details["single"] + details["wider"])
+        self.assertEqual(stats["missing"], len(self.truth - original[0]))
+        self.assertEqual(sum(stats.values()), 2 * stats["missing"])
+        self.assertEqual(original, s.run(self.whole, spans, {}))
+
+    def test_reference_still_has_812_misses(self):
+        r = self.s.review
+        examples = r.examples("irregular", 9041 + 20000, 256, True)
+        rules = r.train(((row[i], row[i + 1]) for row in examples for i in (0, 2)),
+                        r.STRICT_COST, symmetric=True)
+        summary = Counter()
+        for whole, _, _, truth in r.examples("irregular", 9041 + 60000, 128, True):
+            spans = (self.s.DEFAULT,) * len(whole[0].links)
+            cuts, asked = self.s.run(whole, spans, rules)
+            self.assertLessEqual(asked, r.BUDGET)
+            summary.update(right=len(cuts & truth), wrong=len(cuts - truth), missed=len(truth - cuts))
+        self.assertEqual(summary, dict(right=596, wrong=21, missed=812))
+
+    def test_overlap_narrows_only_with_a_different_edge(self):
+        windows = {}
+        self.s.narrow(windows, {1, 2, 3, 5, 6})
+        self.s.narrow(windows, {1, 2, 3})
+        self.assertEqual(windows[3], (1, 4))
+        self.s.narrow(windows, {3, 4, 5})
+        self.assertEqual(windows[3], (3, 4))
+        self.assertEqual(windows[4], (3, 6))
+        self.assertEqual(windows[5], (5, 6))
