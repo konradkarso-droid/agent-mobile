@@ -1675,3 +1675,128 @@ class GapMapTest(unittest.TestCase):
             result = gm.run(groups, self.values, self.pool, "map", 1, self.answers, finish="last")
             self.assertEqual(result.steps[0][0].level, level)
             self.assertEqual(len(result.steps), 1)
+
+
+class CodeGapMapTest(unittest.TestCase):
+    def setUp(self):
+        import code_gap_map
+        self.g = code_gap_map
+        self.keys = (("+", ">"), ("+", "<"), ("-", ">"), ("-", "<"))
+        self.table = {k: (k[0], 0, 0, k[1]) for k in self.keys}
+        self.order = (0, 1, 2, 3)
+        self.routes = ({0}, set(), set(), {1})
+
+    def test_scattered_probes_ask_only_for_the_distinguishing_pair(self):
+        for policy, batches in (("slide", ((0,), (3,))), ("last", ((0,), (3,))),
+                                ("free", ((0, 3),)), ("rare", ((0, 3),))):
+            for key, row in self.table.items():
+                calls = []
+
+                def read(indices):
+                    calls.append(indices)
+                    return tuple(row[i] for i in indices)
+
+                result = self.g.identify(self.table, self.order, self.routes, policy, read)
+                self.assertEqual(result.keys, (key,))
+                self.assertEqual(result.batches, batches)
+                self.assertEqual(tuple(calls), batches)
+
+    def test_no_new_budget_for_extra_and_no_guess(self):
+        result = self.g.identify(self.table, (0,), self.routes, "last",
+                                 lambda _: ("+",), extra=(3,), budget=1)
+        self.assertEqual(result.stop, "budget")
+        self.assertEqual(result.keys, self.keys[:2])
+        result = self.g.identify(self.table, (1, 2), self.routes, "last", self.fail)
+        self.assertEqual((result.stop, result.keys), ("ambiguous", self.keys))
+        stop = self.g.identify(self.table, self.order, self.routes, "queue", self.fail, budget=0)
+        self.assertEqual(stop.stop, "budget")
+
+    def test_can_request_one_new_input_after_stall(self):
+        out = self.g.identify(self.table, (0, 1), self.routes, "last",
+                              lambda ids: tuple(self.table[self.keys[0]][i] for i in ids), extra=(2, 3))
+        self.assertEqual(out.keys, self.keys[:1])
+        self.assertEqual(out.batches, ((0,), (3,)))
+        with self.assertRaises(ValueError):
+            self.g.identify(self.table, (0, 1), self.routes, "last", self.fail, extra=(1,))
+
+    def test_typed_answers_and_missing_or_wrong_result(self):
+        forecasts = {("a",): (False,), ("b",): (0,)}
+        for value, keys in ((False, (("a",),)), (0, (("b",),)), (1, ())):
+            result = self.g.identify(forecasts, (0,), ({0},), "last", lambda _: (value,))
+            self.assertEqual(result.keys, keys)
+        for missing in ((), (None,), (1, 2)):
+            with self.assertRaises(ValueError):
+                self.g.identify(forecasts, (0,), ({0},), "last", lambda _: missing)
+
+    def test_same_partition_is_one_vote(self):
+        rows = {k: (k[0], k[0], k[1]) for k in self.keys}
+        profiles, counts, _ = self.g.split(self.keys, rows, (0, 1, 2))
+        self.assertEqual(profiles[0], profiles[1])
+        self.assertEqual(counts[self.keys[0], self.keys[2]], 1)
+
+    def test_ownership_and_dependencies_are_not_inferred_from_matching_tokens(self):
+        g = self.g
+        a = g.lab.Snapshot(("X.f", "Y.f"), {"entry": {"X.f"}}, self.table)
+        b = g.lab.Snapshot(("Y.f", "X.f"), a.routes, self.table)
+        with self.assertRaises(ValueError):
+            g.align(a, b, (("entry", ()),))
+        g.verify_routes(self.table, self.routes)
+        with self.assertRaises(ValueError):
+            g.verify_routes(self.table, ({0}, set(), set(), {0}))
+
+    def test_overflow_is_checked_before_the_last_step(self):
+        self.assertFalse(self.g.portable("balance", (2**31 - 1, 1, -1)))
+        self.assertFalse(self.g.portable("balance", (-2**31, -2**31)))
+        self.assertFalse(self.g.portable("payable", (65536, 65536, 10)))
+        self.assertTrue(self.g.portable("balance", (40, 9, -3, -6)))
+
+    def test_untrusted_or_changed_source_never_runs(self):
+        lab = self.g.lab
+        with patch("subprocess.run") as launch:
+            with self.assertRaises(ValueError):
+                lab.check_source("ledger", "kotlin", {"Report.kt": b"fun balance() = 0"})
+            with self.assertRaises(ValueError):
+                lab.inputs("ledger", [["balance", [1, [False]], 0]])
+            with self.assertRaises(ValueError):
+                lab.inputs("expenses", [["other", [], 0]])
+            launch.assert_not_called()
+
+    def test_incomplete_or_nonportable_library_is_rejected_before_read(self):
+        for bad in (None, 2**31, []):
+            forecasts = {("a",): (0,), ("b",): (bad,)}
+            with self.assertRaises(ValueError):
+                self.g.identify(forecasts, (0,), ({0},), "last", self.fail)
+
+    def test_lexical_window_does_not_count_strings_or_comments(self):
+        tokens = self.g.lab.python_tokens(b'def f(a,b):\n    s = "a + b" # a > b\n    return a - b\n')
+        self.assertEqual(list(tokens), ["NAME:-:NAME"])
+
+    def test_controlled_style_variant_only_for_shipping(self):
+        with patch("subprocess.run") as launch:
+            with self.assertRaises(ValueError):
+                self.g.lab.snapshot("ledger", "kotlin", [], implicit=True)
+            launch.assert_not_called()
+
+    def test_rare_pair_can_outweigh_larger_coverage(self):
+        # Третий вход различает девять пар. Первый различает восемь,
+        # но только он отличает четвёртую версию от шестой.
+        rows = [(0, 0, 0)] * 3 + [(0, 1, 1), (1, 0, 1), (1, 1, 1)]
+        forecasts = {(i,): row for i, row in enumerate(rows)}
+        args = tuple(forecasts), forecasts, (0, 1, 2), ({0},) * 3
+        self.assertEqual(self.g.choose(*args, "coverage", 1), (2,))
+        self.assertEqual(self.g.choose(*args, "rare", 1), (0,))
+
+    def test_decide_what_is_missing_without_spending_another_answer(self):
+        g = self.g
+        short = g.identify(self.table, self.order, self.routes, "coverage", lambda _: ("+",), budget=1)
+        self.assertEqual(short.stop, "budget")
+        self.assertEqual(g.next_step(short, self.table, self.order, ()), "open")
+        self.assertEqual(g.next_step(short, self.table, (0, 1, 2), (3,)), "reserve")
+        self.assertEqual(g.next_step(short, self.table, (0, 1, 2), ()), "unknown")
+        self.assertEqual(g.next_step(g.Result((), (), "conflict"), self.table, (), ()), "conflict")
+        self.assertEqual(short.batches, ((0,),))
+
+    def test_best_case_is_per_version_and_excludes_reserve(self):
+        table = {("a",): (0, 0), ("b",): (1, 0), ("c",): (1, 1)}
+        self.assertEqual(self.g.best_remaining(table, 1), [{3: 3}, {1: 1, 2: 2}])
+        self.assertEqual(self.g.best_remaining(table, 2), [{3: 3}, {1: 2, 2: 1}, {1: 3}])
