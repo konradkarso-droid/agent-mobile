@@ -4086,3 +4086,74 @@ class RoleTransferTest(unittest.TestCase):
             self.assertIn((True, "return amount + a"), calls[3:])
             self.assertEqual(result["trials"], len(calls) - 1)
             self.assertEqual(result["trials"], 5)
+
+
+class AnalysisPassTest(unittest.TestCase):
+    def test_exact_snapshot_and_no_mutable_alias(self):
+        import repair_project as repair
+        files = {"first.py": b"one", "second.py": b"two"}
+
+        def parsed(language, sources, *, trace):
+            return {p: dict(status="parsed", functions=[{"name": p}]) for p in sources}
+
+        with patch("project.inspect_language", side_effect=parsed) as inspect:
+            with repair.analysis_pass(reuse=True) as counts:
+                first = repair._inspect("python", files, "--graph")
+                first["first.py"]["functions"].clear()
+                again = repair._inspect("python", files, "--graph")
+                self.assertEqual(len(again["first.py"]["functions"]), 1)
+                again.clear()
+                self.assertEqual(len(repair._inspect("python", files, "--graph")), 2)
+                repair._inspect("python", files, "--repair")
+                self.assertEqual(counts, {"calls": 2, "reused": 2})
+                repair._inspect("python", dict(reversed(list(files.items()))), "--graph")
+                repair._inspect("python", files, "--repair")
+                repair._inspect("python", dict(files, **{"first.py": b"one "}), "--graph")
+                repair._inspect("python", files, "--graph")
+                repair._inspect("kotlin", files, "--graph")
+                self.assertEqual(counts, {"calls": 7, "reused": 2})
+            repair._inspect("kotlin", files, "--graph")
+            self.assertEqual(inspect.call_count, 8)
+
+    def test_failed_or_interrupted_analysis_does_not_survive(self):
+        import repair_project as repair
+        files = {"a.py": b"sample"}
+        ok = {"a.py": dict(status="parsed")}
+        with patch("project.inspect_language", side_effect=[{"a.py": dict(status="timeout")}, {}, ok, ok]) as run:
+            with self.assertRaisesRegex(RuntimeError, "остановка"):
+                with repair.analysis_pass(reuse=True) as counts:
+                    for _ in range(4):
+                        repair._inspect("python", files, "--graph")
+                    self.assertEqual(counts, {"calls": 3, "reused": 1})
+                    with self.assertRaises(ValueError):
+                        with repair.analysis_pass(reuse=True):
+                            pass
+                    raise RuntimeError("остановка")
+            with repair.analysis_pass(reuse=True) as fresh:
+                repair._inspect("python", files, "--graph")
+                self.assertEqual(fresh, {"calls": 1, "reused": 0})
+            self.assertEqual(run.call_count, 4)
+
+    def test_closed_inputs_are_checked_even_after_graph_reuse(self):
+        import repair_project as repair
+        import role_transfer as lab
+        case = dict(lab.jobs("python"))["one"]
+        raw = {name: text.encode() for name, text in case["files"].items()}
+        with repair.analysis_pass(reuse=True) as counts:
+            repair.analyze("python", raw, case["public"])
+            with self.assertRaisesRegex(ValueError, "точки входа"):
+                repair.analyze("python", raw, case["public"] + [["missing", [1], 0]])
+            self.assertEqual(counts, {"calls": 1, "reused": 1})
+
+    def test_same_lessons_and_outcomes_in_both_orders(self):
+        import role_transfer as lab
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), \
+                patch("mixed.invoke", simulate_holdout):
+            rows = lab.experiment(Path(work), "python", cost=True)
+        for key in ("scale", "sum", "one", "two", "same"):
+            baseline, reuse = (rows[key + suffix] for suffix in ("-guard", "-reuse"))
+            for field in ("status", "trials", "changed", "next_decision", "reserved", "action"):
+                self.assertEqual(baseline[field], reuse[field])
+            self.assertEqual(baseline["analysis"], {"calls": 5, "reused": 0})
+            self.assertEqual(reuse["analysis"], {"calls": 2, "reused": 3})
+            self.assertEqual(reuse["total_ms"], sum(reuse["elapsed_ms"]) + reuse["forecast_ms"])
