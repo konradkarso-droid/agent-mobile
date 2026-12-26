@@ -19,7 +19,8 @@ import transfer_audit as bench
 
 def layout(language, name, files, public):
     """Роли приходят из AST и PSI, не из совпадения чисел на примерах."""
-    raw = {path: text.encode() for path, text in files.items()}
+    # Тот же порядок, что у снимка проекта. Позиции ответов анализатора зависят от него.
+    raw = {path: files[path].encode() for path in sorted(files)}
     functions, routes = repair_project.analyze(language, raw, public)
     if not public:
         return None
@@ -67,7 +68,7 @@ def jobs(language):
     yield "same", dict(holdout.cases(language))["next"]
 
 
-def experiment(stand, language):
+def experiment(stand, language, *, cost=False):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         seed = bench.workspace(stand, root / "seed")
@@ -95,28 +96,45 @@ def experiment(stand, language):
         if reference["status"] != "verified" or reference.get("lesson_decision") != "supported":
             raise RuntimeError("Нет независимого эталона второго заказа")
         rows = {}
-        for key, case in jobs(language):
-            start = perf_counter_ns()
-            roles = layout(language, case["name"], case["files"], case["public"])
-            action = decide(layouts, roles, case["name"], case["public"])
-            cost = (perf_counter_ns() - start) // 1_000_000
-            for mode in ("hint", "guard"):
+        for number, (key, case) in enumerate(jobs(language)):
+            modes = ("hint", "guard")
+            if cost:
+                # Меняем очерёдность сравниваемых режимов между заказами.
+                modes = ("hint", "guard", "reuse") if number % 2 == 0 else ("reuse", "guard", "hint")
+            baseline = None
+            for mode in modes:
+                guarded = mode != "hint"
                 label = key + "-" + mode
-                consult = mode == "hint" or action in ("consult", "review")
-                review = mode == "guard" and action != "consult"
-                reserve = mode == "guard" and action == "isolate"
-                first, t1, snapshot = run(label, case, original, consult, review, reserve)
+                with repair_project.analysis_pass(reuse=mode == "reuse") as analysis:
+                    start = perf_counter_ns()
+                    action = "hint"
+                    if guarded:
+                        roles = layout(language, case["name"], case["files"], case["public"])
+                        action = decide(layouts, roles, case["name"], case["public"])
+                    forecast_ms = (perf_counter_ns() - start) // 1_000_000 if guarded else 0
+                    consult = action in ("hint", "consult", "review")
+                    review = guarded and action != "consult"
+                    reserve = action == "isolate"
+                    first, t1, snapshot = run(label, case, original, consult, review, reserve)
                 if not consult and snapshot != original:
                     raise RuntimeError("Изолированный заказ изменил урок")
+                # Второй заказ всегда с чистым разбором. Через границу
+                # эксперимента переходит только своя копия уроков.
                 second, t2, _ = run(label + "-next", following, snapshot, True, True)
                 if second["status"] == "verified" and second["result"] != reference["result"]:
                     raise RuntimeError("Расхождение на втором заказе")
-                rows[label] = dict(action=action if mode == "guard" else "hint",
-                                   status=[first["status"], second["status"]],
-                                   trials=[first["trials"], second["trials"]],
-                                   changed=snapshot != original, next_decision=second.get("lesson_decision"),
-                                   reserved=first.get("reserved_trial"),
-                                   elapsed_ms=[t1, t2], forecast_ms=cost if mode == "guard" else 0)
+                row = dict(action=action, status=[first["status"], second["status"]],
+                           trials=[first["trials"], second["trials"]],
+                           changed=snapshot != original, next_decision=second.get("lesson_decision"),
+                           reserved=first.get("reserved_trial"))
+                if guarded:
+                    identity = (row, first.get("result"), second.get("result"), snapshot)
+                    if baseline is not None and baseline != identity:
+                        raise RuntimeError("Повторный разбор изменил решение, опыт или число проб")
+                    baseline = identity
+                rows[label] = dict(row, elapsed_ms=[t1, t2], forecast_ms=forecast_ms)
+                if cost:
+                    rows[label].update(analysis=analysis, total_ms=forecast_ms + t1 + t2)
         if path.read_bytes() != original:
             raise RuntimeError("Изменены исходные уроки")
         return rows
@@ -126,4 +144,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stand", type=Path, required=True)
     parser.add_argument("--language", choices=("python", "kotlin"), required=True)
+    parser.add_argument("--cost", action="store_true", help="Сравнить время и число повторных разборов")
     print(json.dumps(experiment(**vars(parser.parse_args())), indent=2))

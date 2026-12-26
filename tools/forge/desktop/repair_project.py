@@ -2,6 +2,8 @@
 
 import argparse
 from collections import deque
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 import difflib
 import fcntl
@@ -78,8 +80,51 @@ def read(manifest, tests, controls):
     return name, files, sources, revision, public, control, digest
 
 
+# Стенд может передать статический разбор от прогноза к плану и пробам
+# одного заказа. Не запоминаем результаты запуска, маршруты примеров,
+# подтверждение плана или содержимое книги. Вне опыта каждый раз запускаем
+# анализатор. Для каждого режима держим только последний успешный разбор.
+_analysis = ContextVar("f33_analysis", default=None)
+
+
+@contextmanager
+def analysis_pass(*, reuse):
+    if type(reuse) is not bool or _analysis.get() is not None:
+        raise ValueError("Нужен отдельный проход разбора")
+    stats = dict(calls=0, reused=0)
+    cache = {}
+    token = _analysis.set((reuse, cache, stats))
+    try:
+        yield stats
+    finally:
+        cache.clear()
+        _analysis.reset(token)
+
+
+def _inspect(language, files, trace):
+    active = _analysis.get()
+    if active is None:
+        return project.inspect_language(language, files, trace=trace)
+    reuse, cache, stats = active
+    # Порядок файлов задаёт соответствие ответов анализатора. Сравниваем
+    # сами байты, включая пробелы и окончания строк, без нормализации.
+    key = language, tuple((name, bytes(data)) for name, data in files.items())
+    old = cache.get(trace)
+    if old is not None and old[0] == key:
+        stats["reused"] += 1
+        return deepcopy(old[1])
+    if old is not None:
+        cache.clear()
+    stats["calls"] += 1
+    result = project.inspect_language(language, files, trace=trace)
+    if reuse and files and result.keys() == files.keys() and all(
+            part.get("status") == "parsed" for part in result.values()):
+        cache[trace] = key, deepcopy(result)
+    return result
+
+
 def analyze(language, sources, tests):
-    report = project.inspect_language(language, sources, trace="--graph")
+    report = _inspect(language, sources, "--graph")
     functions, graph = {}, {}
     for path, part in report.items():
         if part["status"] != "parsed":
@@ -135,7 +180,7 @@ def focus(language, original, functions, routes, failed):
     """Уточняем только ветки с расхождением. После принятой правки множество ошибок лишь сужается."""
     targets = set().union(*(routes[i] for i in failed))
     files = sorted({functions[name][0] for name in targets})
-    details = project.inspect_language(language, {p: original[p] for p in files}, trace="--repair")
+    details = _inspect(language, {p: original[p] for p in files}, "--repair")
     found = set()
     for path, part in details.items():
         if part["status"] != "parsed":
