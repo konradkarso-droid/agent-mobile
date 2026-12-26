@@ -97,13 +97,16 @@ class Journal:
         high = 1 + sum(b.first < operation for b in self.bands)
         return range(low, high + 1)
 
-    def candidates(self):
+    def candidate_groups(self):
         """После полного чтения оставляем только позиции, подходящие
         хотя бы одному стыку вместе со всем префиксом и суффиксом."""
         if self.bands is None or len(self.seen) != self.contract.size - 1:
             raise ValueError("Нужен полный согласованный журнал")
-        return tuple(sorted({pos for value, b in zip(self.contract.values, self.bands)
-                             for pos in range(b.first, b.last + 1) if self.seen[pos] == value}))
+        return tuple(tuple(p for p in range(b.first, b.last + 1) if self.seen[p] == value)
+                     for b, value in zip(self.bands, self.contract.values))
+
+    def candidates(self):
+        return tuple(sorted({p for group in self.candidate_groups() for p in group}))
 
     def proposals(self, midpoint=False):
         if self.bands is None:

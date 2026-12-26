@@ -1431,3 +1431,99 @@ class SlidingBoundaryTest(unittest.TestCase):
                 sb.run(spec, order, lambda i: 4, "slide")
         with self.assertRaises(ValueError):
             sb.run(spec, [1, 2, 3], lambda i: 4, "slide", 0)
+
+
+class BoundaryPickerTest(unittest.TestCase):
+    def setUp(self):
+        import boundary_picker as bp
+        self.bp = bp
+
+    def test_positions_need_complete_log_and_preserve_holes(self):
+        bp = self.bp
+        log = bp.Journal(bp.Contract(5, (1,)))
+        log.accept(1, 1)
+        with self.assertRaises(ValueError):
+            log.candidate_groups()
+        for pos, value in enumerate((2, 1, 0), 2):
+            log.accept(pos, value)
+        self.assertEqual(log.candidate_groups(), ((1, 3),))
+        log.withdraw(2)
+        with self.assertRaises(ValueError):
+            log.candidate_groups()
+
+    def test_update_matches_all_ordered_paths(self):
+        from itertools import combinations, product
+        groups = ((1, 2, 4), (2, 3, 5), (3, 4, 6))
+        for row in product(range(2), repeat=6):
+            forecast = dict(enumerate(row, 1))
+            for expected in product(range(2), repeat=3):
+                paths = [path for path in combinations(range(1, 7), 3)
+                         if all(p in g and forecast[p] == x for p, g, x in zip(path, groups, expected))]
+                if not paths:
+                    with self.assertRaises(ValueError):
+                        self.bp.update(groups, forecast, expected)
+                else:
+                    self.assertEqual(self.bp.update(groups, forecast, expected),
+                                     tuple(tuple(sorted(set(col))) for col in zip(*paths)))
+
+    def test_copies_do_not_inflate_availability(self):
+        groups = ((1, 2), (3, 4), (5, 6))
+        pool = {0: dict(enumerate((0, 0, 0, 1, 0, 1), 1)),
+                1: dict(enumerate((0, 1, 0, 0, 0, 0), 1)),
+                2: dict(enumerate((0, 0, 0, 1, 0, 0), 1)),
+                3: dict(enumerate((0, 0, 0, 0, 0, 1), 1)),
+                4: dict(enumerate((2, 3, 2, 2, 2, 2), 1))}
+        self.assertEqual(self.bp.pick(groups, pool, "rare"), 1)
+        self.assertEqual(self.bp.pick(groups, pool, "pairs"), 0)
+        self.assertEqual(self.bp.pick(groups, pool, "close"), 0)
+
+    def test_only_chosen_answers_open_and_neighbors_can_close(self):
+        groups = ((1, 3), (2, 4))
+        pool = {0: dict.fromkeys(range(1, 5), 1), 1: {1: 0, 2: 0, 3: 1, 4: 0},
+                2: {1: 0, 2: 0, 3: 0, 4: 1}}
+        calls = []
+
+        def answer(key):
+            calls.append(key)
+            return (1, 0)
+
+        self.assertEqual(self.bp.ask(groups, pool, "close", 0, answer), ([], "budget"))
+        self.assertEqual(calls, [])
+        self.assertEqual(self.bp.ask(groups, pool, "close", 2, answer),
+                         ([(1, ((3,), (4,)))], "complete"))
+        self.assertEqual(calls, [1])
+
+    def test_no_guess_on_silence_or_conflict(self):
+        groups = ((1, 2),)
+        pool = {0: {1: 1, 2: 1}}
+        self.assertEqual(self.bp.ask(groups, pool, "rare", 2, self.fail), ([], "indistinguishable"))
+        self.assertEqual(self.bp.ask(((1,),), pool, "close", 1, self.fail), ([], "complete"))
+        with self.assertRaises(ValueError):
+            self.bp.ask(groups, {0: {1: 1}}, "rare", 1, self.fail)
+        with self.assertRaises(ValueError):
+            self.bp.ask(groups, pool, "rare", -1, self.fail)
+        for value in ((), (3,), (None,), (True,)):
+            with self.assertRaises(ValueError):
+                self.bp.ask(groups, {0: {1: 1, 2: 2}}, "first", 1, lambda _: value)
+
+    def test_replan_skips_spent_and_redundant_questions(self):
+        groups = ((1, 2, 3),)
+        pool = {0: {1: 0, 2: 1, 3: 1}, 1: {1: 1, 2: 2, 3: 2}, 2: {1: 0, 2: 1, 3: 0}}
+        for policy in ("first", "rare", "close", "switch", "pairs"):
+            calls = []
+
+            def answer(key):
+                calls.append(key)
+                return (pool[key][2],)
+
+            steps, reason = self.bp.ask(groups, pool, policy, 2, answer)
+            self.assertEqual(calls, [0, 2])
+            self.assertEqual((steps[-1][1], reason), (((2,),), "complete"))
+
+    def test_shared_bad_label_can_pass_two_checks(self):
+        stats = Counter()
+        pool = {0: {1: 0, 2: 1}, 1: {1: 7, 2: 6}}
+        self.bp.audit(stats, ((1, 2),), pool, (0, ((1,),)), lambda k: (pool[k][1],), [1])
+        self.assertEqual(stats["disputed"], 1)
+        self.assertEqual(stats["false_agreed"], 0)
+        self.assertEqual(stats["shared_error_runs"], 1)
