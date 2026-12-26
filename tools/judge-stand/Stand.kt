@@ -252,6 +252,7 @@ fun main(args: Array<String>) {
     fun series() = when (args.drop(1)) {
         emptyList<String>() -> FalconStudy.Series.MAIN
         listOf("forge") -> FalconStudy.Series.FORGE
+        listOf("retelling") -> FalconStudy.Series.RETELLING
         listOf("reserve") -> FalconStudy.Series.RESERVE
         listOf("dialogue") -> FalconStudy.Series.DIALOGUE
         listOf("fast") -> FalconStudy.Series.FAST
@@ -285,6 +286,7 @@ fun main(args: Array<String>) {
             ForgeBench.live(comparison, java.io.DataInputStream(System.`in`), java.io.DataOutputStream(System.out),
                 args[1], args.getOrNull(2))
         }
+        "--selection" -> print(ForgeBench.selection(comparison))
         "--forge-demo" -> print(forgeDemo(comparison, directions))
         "--episodes" -> {
             try {
