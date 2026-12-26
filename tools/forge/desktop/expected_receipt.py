@@ -26,6 +26,43 @@ class Plan:
     gaps: tuple
 
 
+@dataclass(frozen=True)
+class Estimate:
+    examples: int
+    extra_cost: int
+    delay_cost: int
+    policy: str = "forecast"
+
+    @property
+    def wait(self):
+        # При равенстве сохраняем прежний порядок.
+        return self.policy == "wait" or (self.policy == "forecast" and self.extra_cost > self.delay_cost)
+
+
+@dataclass(frozen=True)
+class Fork:
+    pending: int
+    parallel: int
+    after_match: int
+    after_difference: str
+    estimate: Estimate | None
+
+
+def continuation(selector, form, required, observed, first):
+    """Два условных исхода одной ещё не завершённой пробы."""
+    if first in observed:
+        raise ValueError("Ответ уже известен")
+
+    def assume(different):
+        return next_probe(selector, form, required, {**observed, first: different}, set())
+
+    follow, after_match = assume(False)
+    stop, after_difference = assume(True)
+    if follow != "probe" or stop != "different" or after_difference is not None:
+        raise RuntimeError("Нарушена развилка одной пробы")
+    return after_match, stop
+
+
 class ExpectedReceipts:
     """Один набор входов одной редакции. Каждый номер получает своё окно.
     В стендовом протоколе 0 значит совпадение, 1 означает расхождение."""
@@ -45,16 +82,26 @@ class ExpectedReceipts:
             raise ValueError("Проба вне плана")
         return Job(self.job.project, f"{self.job.task}/probe/{index}", self.job.revision)
 
-    def expect(self, index, window):
+    def expect(self, index, window, *, price=None):
         """Резервируем до входа обработчика. Повторное чтение только через plan."""
-        if window.job != self.address(index) or self.plan().next_index != index:
+        if window.job != self.address(index) or self.plan(price=price).next_index != index:
             raise ValueError("Чужая проба или изменившийся план")
         snapshot = window.snapshot()
         if not snapshot.complete or snapshot.closed or snapshot.receipts:
             raise ValueError("Нужно новое окно без запусков")
         self.windows[index] = window
 
-    def plan(self, *, conserve=False):
+    def plan(self, *, conserve=False, price=None):
+        if price is not None and conserve:
+            raise ValueError("Нужно одно правило ожидания")
+        return self._review(conserve, price)[0]
+
+    def quote(self, price):
+        """Решение и его основания по одному чтению текущих окон."""
+        return self._review(False, price)
+
+    def _review(self, conserve, price):
+        fork = None
         observed, pending, gaps = {}, [], []
         for index, window in self.windows.items():
             snapshot = window.snapshot()
@@ -72,6 +119,17 @@ class ExpectedReceipts:
             status, index = "inspect_delivery", None
         elif status == "incomplete" and pending:
             status = "wait"
+        elif price is not None and len(pending) == 1 and status == "probe":
+            history = [row for row in self.selector.evidence(self.form)
+                       if all(row[i] == value for i, value in observed.items())]
+            # Вопрос «что проверим после совпадения» отличается от
+            # «что проверим сейчас». Оба прогноза остаются вне журнала.
+            first, = pending
+            after_match, stop = continuation(self.selector, self.form, self.required, observed, first)
+            estimate = price.estimate(history, first, index)
+            fork = Fork(first, index, after_match, stop, estimate)
+            if estimate and estimate.wait:
+                status, index = "wait", None
         elif conserve and pending and status == "probe":
             # Объявленное правило экономии. Если во всех сопоставимых
             # случаях одна из начатых проб уже находила разницу, ждём её
@@ -80,7 +138,7 @@ class ExpectedReceipts:
                        if all(row[i] == value for i, value in observed.items())]
             if history and all(any(row[i] for i in pending) for row in history):
                 status, index = "wait", None
-        return Plan(status, index, tuple(pending), tuple(gaps))
+        return Plan(status, index, tuple(pending), tuple(gaps)), fork
 
 
 def experiment():
