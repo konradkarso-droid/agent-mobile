@@ -1800,3 +1800,29 @@ class CodeGapMapTest(unittest.TestCase):
         table = {("a",): (0, 0), ("b",): (1, 0), ("c",): (1, 1)}
         self.assertEqual(self.g.best_remaining(table, 1), [{3: 3}, {1: 1, 2: 2}])
         self.assertEqual(self.g.best_remaining(table, 2), [{3: 3}, {1: 2, 2: 1}, {1: 3}])
+
+
+class ToteGapTest(unittest.TestCase):
+    def setUp(self):
+        import tote_gap
+        self.t = tote_gap
+        self.table = {(x, y): (x, y, x, y) for x in range(2) for y in range(2)}
+        self.inputs = self.table, (0,) * 4, ({0}, {1}, {0}, {1}), (("a", ()), ("b", ()))
+
+    def test_trace_distinguishes_three_reasons_for_stopping(self):
+        self.assertEqual(self.t.verify("FLEX", *self.inputs, (0,), 2, (0,))[1:], ("STALLED", False, 0))
+        self.assertEqual(self.t.verify("ONCE", *self.inputs, (0,), 1, (0,))[1:], ("LIMIT", False, 0))
+        self.assertEqual(self.t.verify("ONCE", *self.inputs, (0,), 2, (0, 3))[1:], ("UNIQUE", False, 1))
+        self.assertEqual(self.t.verify("ONCE", *self.inputs, (0, 1), 2, (0, 1))[1:], ("UNIQUE", True, 0))
+
+    def test_reject_early_curiosity_repeated_missing_and_excess_input(self):
+        for trace in ((2, 1), (0, 3), (0, 0), (0,), (0, 1, 2)):
+            with self.assertRaises(ValueError):
+                self.t.verify("EXPLORE", *self.inputs, (0, 1), 2, trace)
+
+    def test_no_removed_test_is_reintroduced(self):
+        cases = list(self.t.orders(5))
+        self.assertEqual(Counter(k for k, _, _ in cases), {"three": 5, "four": 5, "minus_one": 5, "minus_two": 10})
+        for series, budget, order in cases:
+            self.assertEqual(budget, 3 if series == "three" else 4)
+            self.assertEqual(len(set(order)), {"minus_one": 4, "minus_two": 3}.get(series, 5))
