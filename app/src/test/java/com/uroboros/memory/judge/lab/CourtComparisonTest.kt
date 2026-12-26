@@ -175,6 +175,26 @@ class CourtComparisonTest {
         check(runCatching { sample(true, answer.copy(judgement = null)) }.isFailure)
     }
 
+    @Test fun predicateCoverageBeforeInference() = runBlocking {
+        val study = PredicateStudy(TestVerbs.lemmas)
+        val lines = study.report(court).trim().lines()
+        check(lines.size == 6)
+        check("из 12 широкий 5 · дополнительно 4 [1, 3, 5, 7]" in lines[0])
+        check("из 12 широкий 4 · дополнительно 0 []" in lines[1])
+        check("Штатных пар 31, дополнительных мест 2. Сдвигов 72." == lines[2])
+        check("всего 1298" in lines[3] && "всего 1304" in lines[4] && "всего 1368" in lines[5])
+        for (row in CourtTransfer.book.values.flatten()) {
+            noPredicate(row.base, row.conflict)
+            noPredicate(row.base, row.compatible)
+        }
+    }
+
+    private fun noPredicate(x: String, y: String) {
+        val stream = StreamKey("автор", "чат", "тема")
+        fun line(text: String) = PredicateStudy.Line(text, stream, "адресат")
+        check(PredicateStudy(TestVerbs.lemmas).pick(line(x), line(y), true) == PredicateStudy.Pick.PASS)
+    }
+
     @Test fun compareLexicalAndSemanticCoverageBeforeInference() = runBlocking {
         var total = 0
         var extra = 0
@@ -191,6 +211,7 @@ class CourtComparisonTest {
                 for (i in 0 until group.length()) {
                     val pair = group.getJSONArray(i)
                     total++
+                    noPredicate(pair.getString(0), pair.getString(1))
                     val result = court.compare(pair.getString(0), pair.getString(1), month, null, null)
                     check(result.judgement == null && result.reading == null)
                     val hint = result.theme ?: continue

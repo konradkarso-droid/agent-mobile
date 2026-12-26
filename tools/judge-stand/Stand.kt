@@ -322,6 +322,7 @@ fun main(args: Array<String>) {
         }
         "--reconsider" -> print(LessonStudy.demo() + LessonStudy.experiment())
         "--learning" -> print(QuestionStudy.describe())
+        "--predicates" -> print(immediate { PredicateStudy(lexicon).report(comparison) })
         "--coverage" -> print(immediate { CourtTransfer.measure(comparison) }.describe())
         "--test" -> {
             CourtStudy.run(lexicon, raw)
