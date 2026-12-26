@@ -69,10 +69,10 @@ def workspace(stand, folder):
     return folder
 
 
-def run(root, language, case, role, *, self_correct=True):
+def run(root, language, case, role, *, self_correct=True, conversation=None, reserve_single=False):
     start = perf_counter_ns()
     report = compare_lessons.run_project(root, root, role=role, language=language, group="audit",
-                                         self_correct=self_correct, **case)
+                                         self_correct=self_correct, conversation=conversation, reserve_single=reserve_single, **case)
     elapsed = (perf_counter_ns() - start) // 1_000_000
     if report["status"] not in ("verified", "control_failed", "no_progress", "limit",
                                 "needs_example", "no_failure") or type(report.get("trials")) is not int:
