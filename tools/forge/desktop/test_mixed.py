@@ -3902,7 +3902,9 @@ def simulate_holdout(boundary, language, payload, parse):
     files = payload["program"]
     inner, outer = (("units.py", "order.py") if language == "python" else ("Units.kt", "Order.kt"))
     name = payload["tests"][0][0]
-    source = holdout.bench.calculation(language, name, [])["files"]
+    shared = name == "cartons"
+    make = holdout.linked_case if shared else holdout.bench.calculation
+    source = make(language, name, [])["files"]
     div = " // " if language == "python" else " / "
     before = files[inner]
     after = files[outer]
@@ -3915,6 +3917,8 @@ def simulate_holdout(boundary, language, payload, parse):
     for target, (a, b, c) in payload["tests"]:
         if target != name or a < 0 or b <= 0:
             raise ValueError("Вне общего диапазона")
+        if shared:
+            c = a
         x = a // b if div in before else a * b
         answers.append({"-": x-c, "+": x+c, "*": x*c}[operations[0]])
     return answers
@@ -3951,3 +3955,44 @@ class HoldoutTest(unittest.TestCase):
                 self.assertEqual(rows["sum-hint"]["score"], "false_alarm")
                 for tag in ("sum-warning", "scale-warning"):
                     self.assertEqual(rows[tag]["next_decision"], "supported")
+
+    def test_linked_inputs_are_not_three_independent_slots(self):
+        import holdout
+        for language in ("python", "kotlin"):
+            case = dict(holdout.linked_cases(language))["scale"]
+            name, files, public = (case[k] for k in ("name", "files", "public"))
+            forecast = holdout.linked_forecast(language, name, files, public)
+            self.assertEqual(forecast.state, "both")
+            self.assertTrue(forecast.risk)
+            self.assertNotEqual(holdout.cascade_observer.forecast(name, public, False).state, "both")
+            unrelated = holdout.bench.calculation(language, name, [])["files"]
+            with self.assertRaises(ValueError):
+                holdout.linked_forecast(language, name, unrelated, public)
+
+    def test_confirmed_reply_cannot_replace_control_or_refute_the_other_lesson(self):
+        import holdout
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work, \
+                    patch("mixed.checked_boundary"), patch("mixed.invoke", simulate_holdout):
+                jobs = dict(holdout.linked_cases(language))
+                for field in ("files", "public"):
+                    self.assertEqual(jobs["scale"][field], jobs["sum"][field])
+                self.assertNotEqual(jobs["scale"]["control"], jobs["sum"]["control"])
+                rows = holdout.experiment(Path(work), language, linked=True)
+                self.assertEqual(len(rows), 10)
+                self.assertEqual(rows["scale-hint"]["score"], "hit")
+                self.assertEqual(rows["scale-hint"]["next_decision"], "refuted")
+                self.assertEqual(rows["scale-hint"]["extra_next"], 1)
+                self.assertEqual(rows["sum-hint"]["score"], "false_alarm")
+                for goal, correct in (("scale", 36), ("sum", 60)):
+                    warning = rows[goal + "-warning"]
+                    self.assertEqual(warning["status"], ["needs_example", "verified"])
+                    self.assertEqual(warning["trials"], [4, 3])
+                    for reply in (36, 60):
+                        result = rows[f"{goal}-reply{reply}"]
+                        status = "verified" if reply == correct else "control_failed"
+                        self.assertEqual(result["status"], [status, "verified"])
+                        self.assertEqual(result["trials"], [6, 3])
+                        self.assertFalse(result["changed"])
+                        self.assertEqual(result["next_decision"], "supported")
+                        self.assertEqual(result["extra_next"], 0)
