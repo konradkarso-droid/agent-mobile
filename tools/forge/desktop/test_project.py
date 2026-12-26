@@ -646,3 +646,39 @@ class LevelChoiceTest(unittest.TestCase):
                 self.assertEqual(sorted(plan), sorted(set(order) - {removed}))
         with self.assertRaises(ValueError):
             selector.withdraw(self.form, order, 4, current)
+
+
+class MissingProbeTest(unittest.TestCase):
+    def setUp(self):
+        import missing_probe as lab
+        self.lab = lab
+        self.form = (lab.lab.integer_ops.DIV, lab.lab.integer_ops.SUB, "L", (0, 1, 2))
+        self.selector = lab.level_choice.Selector({}, {})
+
+    def test_silence_recovery_and_confirmed_absence(self):
+        def probe(observed, blocked):
+            return self.lab.next_probe(self.selector, self.form, (0, 1), observed, blocked)
+        self.assertEqual(probe({}, {0, 1}), ("incomplete", None))
+        self.assertEqual(probe({0: False}, {1}), ("incomplete", None))
+        self.assertEqual(probe({0: False}, set()), ("probe", 1))
+        self.assertEqual(probe({0: False, 1: False}, set()), ("all_checked", None))
+        self.assertEqual(probe({0: True}, {1}), ("different", None))
+
+    def test_no_vote_from_a_missing_answer(self):
+        for observed, blocked in (({0: None}, set()), ({0: 0}, set()), ({0: False}, {0}),
+                                  ({2: False}, set()), ({}, {3})):
+            with self.assertRaises(ValueError):
+                self.lab.next_probe(self.selector, self.form, (0, 1), observed, blocked)
+
+    def test_only_matching_past_guides_the_next_question(self):
+        rows = [(True, True, False, False), (True, True, False, False), (False, False, True, False)]
+        selector = self.lab.level_choice.Selector({}, {(self.form, i): row for i, row in enumerate(rows)})
+        self.assertEqual(self.lab.next_probe(selector, self.form, (1, 2, 0, 3), {}, {0, 3}), ("probe", 1))
+        self.assertEqual(self.lab.next_probe(selector, self.form, (1, 2, 0, 3), {0: False}, {3}), ("probe", 2))
+
+    def test_difference_only_in_blocked_probe(self):
+        data = {(self.form, 11): (False, False, False, True)}
+        counts = self.lab.measure(self.selector, data, 4)
+        self.assertEqual(counts["only_blocked"], 3)
+        self.assertEqual(counts["silence_errors"], 9)
+        self.assertEqual(counts["possible"], 6)
