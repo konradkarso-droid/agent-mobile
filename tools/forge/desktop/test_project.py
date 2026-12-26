@@ -1119,3 +1119,86 @@ class DependencySectionsTest(unittest.TestCase):
         a, b = ({2, 4, 8}, set()), (set(), {2, 3, 4, 7, 8})
         self.assertEqual(ds.agree(a, b), (set(), {8}))
         self.assertEqual(ds.agree(a, b), ds.agree(b, a))
+
+
+class SectionReviewTest(unittest.TestCase):
+    def setUp(self):
+        import section_review as r
+        self.r = r
+        chain = {0: set(), **{i: {i - 1} for i in range(1, 7)}}
+        pair = {**chain, 2: {0, 1}, 5: {3, 4}}
+        self.a = r.read(pair, "case", "A", 1, "whole")
+        self.b = r.read({**pair, 6: {3, 5}}, "case", "B", 1, "whole")
+        self.c = r.read({**pair, 5: {0, 1, 3, 4}}, "case", "C", 1, "whole")
+        self.silent = r.read(chain, "case", "C", 1, "whole")
+        self.key = r.hearing(self.a, self.b)[1][0].pattern
+        self.rules = {self.key: (1, {"many"})}
+
+    def test_challenge_and_return_to_original_when_evidence_disappears(self):
+        from dataclasses import replace
+        r = self.r
+        self.assertEqual(r.review(self.a, self.b, self.rules, self.c), (set(), (3,)))
+        for invalid in (None, self.a, self.b, replace(self.c, task="other"),
+                        replace(self.c, revision=2), replace(self.c, level="local")):
+            self.assertEqual(r.review(self.a, self.b, self.rules, invalid), ({3}, ()))
+        self.assertEqual(r.review(self.a, self.b, self.rules, self.silent), ({3}, (3,)))
+        self.assertEqual(r.review(self.a, self.b, self.rules, self.c, blocked={3}), ({3}, ()))
+        self.assertEqual(r.review(self.a, self.b, self.rules, self.c, budget=0), ({3}, ()))
+        with self.assertRaises(ValueError):
+            r.hearing(self.a, self.a)
+
+    def test_recover_only_with_a_separate_observation(self):
+        from dataclasses import replace
+        r = self.r
+        a, b = self.a, self.c
+        original, questions = r.hearing(a, b)
+        self.assertFalse(original)
+        rules = {questions[0].pattern: (1, {"point"})}
+        self.assertEqual(r.review(a, b, rules, self.a), (set(), ()))
+        self.assertEqual(r.review(a, b, rules, replace(self.a, origin="alias")), (set(), ()))
+        self.assertEqual(r.review(a, b, rules, self.b), ({3}, (3,)))
+        self.assertEqual(r.review(a, b, rules, replace(self.b, origin="C")), (set(), ()))
+
+    def test_cost_of_retracting_can_be_protected_too(self):
+        r = self.r
+        case = self.a, self.b, self.c
+        self.assertEqual(r.train([(case, set())] * (r.MIN_CASES - 1)), {})
+        self.assertEqual(r.train([((self.a, self.b, self.a), set())] * 30), {})
+        rows = [(case, set())] * 19 + [(case, {3})]
+        self.assertIn(self.key, r.train(rows, 19))
+        self.assertNotIn(self.key, r.train(rows, 19, symmetric=True))
+        self.assertIn(self.key, r.train(rows + [(case, set())], 19, symmetric=True))
+
+    def test_blocked_question_releases_a_place_without_becoming_a_vote(self):
+        r = self.r
+        qs = [r.Question(i, i >= 3, (i,)) for i in range(6)]
+        rules = {q.pattern: (10 - q.pos, {"point"}) for q in qs}
+        self.assertEqual(r.plan(qs, rules, 3, {3}, "reserve"), [qs[4], qs[5], qs[0]])
+        self.assertEqual(r.plan(qs, rules, 3, {3, 4, 5}, "reserve"), qs[:3])
+        self.assertEqual(r.plan(qs, rules, 1, set(), "ranked"), qs[:1])
+
+    def test_shared_rule_uses_the_same_answer_and_smaller_gain(self):
+        shared = self.r.shared_rules({1: (1, {"point", "band"}), 2: (2, {"band"})},
+                                     {1: (2, {"point"}), 2: (4, {"point"})})
+        self.assertEqual(shared, {1: (1, {"point"})})
+
+    def test_modules_cover_every_position_once_with_one_budget(self):
+        from dataclasses import replace
+        r = self.r
+        for whole, _, local, _ in r.examples("mixed", 200, 8, True):
+            rules = {q.pattern: (1, {"point", "band"} if not q.proposed else {"many"})
+                     for pair in (whole, local) for q in r.hearing(*pair[:2])[1]}
+            tree = r.layout(whole, local, rules)
+            self.assertLessEqual(len(tree.outer_questions) + len(tree.inner_questions), r.BUDGET)
+            spans = [span for module in tree.modules for span in module]
+            self.assertEqual([x for a, b in spans for x in range(a, b)], list(range(len(whole[0].marks))))
+            outer, _ = r.review(*whole[:2], rules, whole[2])
+            self.assertEqual({group[0][0] for group in tree.modules[1:]}, outer)
+            with self.assertRaises(ValueError):
+                r.layout(whole, (replace(local[0], task="different"), *local[1:]), rules)
+
+    def test_original_flat_series_reproduced_without_review(self):
+        for mode, seed, counts in (("mixed", 50137, (751, 34)), ("irregular", 9041, (300, 25))):
+            report = self.r.compare(self.r.examples(mode, seed, 128), {}, {}, {})
+            self.assertEqual((report["base"]["right"], report["base"]["wrong"]), counts)
+            self.assertEqual(report["base"], report["protected"])
