@@ -20,7 +20,10 @@ class AdvanceQueueTest {
         check(guarded(known + Past(2, NOUN, null)) == null)
         check(guarded(known + Past(3, STATE, null)) == null)
         check(guarded(known + listOf(Past(4, PERSON, null), Past(5, PERSON, false))) == null)
-        for (mode in Mode.entries) check(AdvanceQueue.forecast(emptyList(), mode) == null)
+        for (mode in Mode.entries) {
+            val fixed = mode == Mode.STATE_ONLY || mode == Mode.EVIDENCE
+            check((AdvanceQueue.forecast(emptyList(), mode) != null) == fixed)
+        }
         check(AdvanceQueue.forecast(known, Mode.ONE)?.kind == STATE)
         check(AdvanceQueue.forecast(known + Past(3, STATE, false), Mode.TWO) == null)
         check(AdvanceQueue.forecast(known.take(1) + known.first(), Mode.TWO) == null)
