@@ -26,6 +26,13 @@ def decide(options, evidence, current=None):
     if not evidence:
         return current
     costs = {name: sum(price(plan, row) for row in evidence) for name, plan in options.items()}
+    return best_cost(costs, current)
+
+
+def best_cost(costs, current):
+    """При нехватке данных или ничьей сохраняем исходный выбор."""
+    if not costs:
+        return current
     best = min(costs, key=costs.get)
     if current is not None and costs[current] <= costs[best]:
         return current
