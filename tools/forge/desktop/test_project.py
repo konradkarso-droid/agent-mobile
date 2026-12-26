@@ -927,3 +927,103 @@ class SolutionProgressTest(unittest.TestCase):
         self.assertEqual(propose(selector, form[:3] + ((1, 0, 2),), order, hint), (0, 0))
         with self.assertRaises(ValueError):
             Hint(form, True)
+
+
+class TransitionWindowTest(unittest.TestCase):
+    def test_known_boundary_with_unknown_inner_order(self):
+        import transition_window as w
+        view = w.choices(w.Spec((1, 1, 3), (5, None, None, 8)), {})
+        self.assertEqual(view.balances[2], 1 << 5)
+        self.assertEqual(view.both, ({w.ADD, w.SUB}, {w.ADD, w.SUB}, {w.ADD}))
+
+    def test_only_the_two_passes_together_determine_middle_operation(self):
+        import transition_window as w
+        view = w.choices(w.Spec((1, 1, 2, 2), (5, None, None, None, 9)), {})
+        self.assertEqual(view.both[2], {w.ADD})
+        self.assertEqual(view.forward[2], {w.ADD, w.SUB})
+        self.assertEqual(view.backward[2], {w.ADD, w.SUB})
+
+    def test_compare_every_sign_and_intermediate_value_with_full_search(self):
+        from itertools import product
+        import transition_window as w
+        rng = Random(772)
+        for size in range(1, 8):
+            for _ in range(12):
+                amounts, balances, signs = w.example(rng, size)
+                public = tuple(x if i in (0, size) or rng.randrange(3) == 0 else None
+                               for i, x in enumerate(balances))
+                known = {i: sign for i, sign in enumerate(signs) if rng.randrange(4) == 0}
+                view = w.choices(w.Spec(amounts, public), known)
+                values = [0] * (size + 1)
+                ops = [set() for _ in amounts]
+                for path in product((w.ADD, w.SUB), repeat=size):
+                    if any(path[i] != sign for i, sign in known.items()):
+                        continue
+                    trace = [public[0]]
+                    for op, value in zip(path, amounts):
+                        trace.append(trace[-1] + (value if op == w.ADD else -value))
+                    if any(not 0 <= v <= 31 or goal not in (v, None) for v, goal in zip(trace, public)):
+                        continue
+                    for i, x in enumerate(trace):
+                        values[i] |= 1 << x
+                    for i, op in enumerate(path):
+                        ops[i].add(op)
+                self.assertEqual(view.both, tuple(ops))
+                self.assertEqual(view.balances, tuple(values))
+                for i, options in enumerate(ops):
+                    self.assertLessEqual(options, view.forward[i] & view.backward[i])
+
+    def test_withdrawing_receipt_cancels_the_proposal(self):
+        import transition_window as w
+        spec = w.Spec((1, 1), (2, None, 2))
+        options = w.choices(spec, {0: w.ADD}).both
+        draft = w.prepare(options, [1], {})
+        self.assertEqual(draft, {1: w.SUB})
+        self.assertEqual(w.prepare(w.choices(spec, {}).both, [1, 0], draft), {})
+        self.assertEqual(w.prepare(w.choices(spec, {0: w.SUB}).both, [1], draft), {1: w.ADD})
+
+    def test_missing_and_contradictory_evidence(self):
+        import transition_window as w
+        spec = w.Spec((2, 2), (0, None, 0))
+        self.assertEqual(w.choices(spec, {}).both, ({w.ADD}, {w.SUB}))
+        with self.assertRaises(ValueError):
+            w.choices(spec, {1: w.ADD})
+        with self.assertRaises(ValueError):
+            w.choices(spec, {0: None})
+        with self.assertRaises(ValueError):
+            w.trial(spec, [0, 0], lambda i: w.ADD, 0)
+        with self.assertRaises(ValueError):
+            w.trial(spec, [0, 1], lambda i: w.SUB, 0)
+
+    def test_one_slot_and_width_are_independent(self):
+        import transition_window as w
+        options = ({w.ADD, w.SUB}, {w.ADD}, {w.SUB})
+        self.assertEqual(w.prepare(options, [0, 1, 2], {}, width=1), {})
+        draft = w.prepare(options, [0, 1, 2], {})
+        self.assertEqual(draft, {1: w.ADD})
+        self.assertEqual(w.prepare(options, [1, 2], draft, capacity=1), draft)
+        self.assertEqual(w.prepare(options, [1, 2], draft), {1: w.ADD, 2: w.SUB})
+
+    def test_receipts_once_and_in_declared_order_even_when_known(self):
+        import transition_window as w
+        spec = w.Spec((1,) * 8, (0,) + (None,) * 7 + (8,))
+        calls = []
+        order = list(reversed(range(8)))
+
+        def receive(i):
+            calls.append(i)
+            return w.ADD
+
+        report = w.trial(spec, order, receive, 2)
+        self.assertEqual(calls, order)
+        self.assertEqual(report["all_auto"], 8)
+        self.assertEqual(report["rare_auto"], 2)
+        self.assertEqual(report["rare_width_1"], 2)
+        self.assertEqual(report["wait"], 0)
+
+    def test_ledger_open_example_in_both_directions(self):
+        import transition_window as w
+        path = Path(__file__).parent / "ledger/tests.json"
+        _, (opening, changes), goal = json.loads(path.read_text(encoding="utf-8"))[0]
+        spec = w.Spec(tuple(map(abs, changes)), (opening, None, None, goal), maximum=255)
+        self.assertEqual(w.choices(spec, {}).both, ({w.ADD}, {w.SUB}, {w.ADD}))
