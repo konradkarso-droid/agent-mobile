@@ -3894,3 +3894,60 @@ class LinkedCheckTest(unittest.TestCase):
         moves = repair.candidates(functions, paths, {0, 1}, set())
         order = [next(moves)[1]["function"] for _ in range(4)]
         self.assertEqual(order, ["z_number", "scalar", "z_number", "scalar"])
+
+
+def simulate_holdout(boundary, language, payload, parse):
+    """Только арифметика закрытого набора выражений, без исполнения исходников."""
+    import holdout
+    files = payload["program"]
+    inner, outer = (("units.py", "order.py") if language == "python" else ("Units.kt", "Order.kt"))
+    name = payload["tests"][0][0]
+    source = holdout.bench.calculation(language, name, [])["files"]
+    div = " // " if language == "python" else " / "
+    before = files[inner]
+    after = files[outer]
+    if before not in (source[inner], source[inner].replace(div, " * ")):
+        raise ValueError(before)
+    operations = [op for op in "-+*" if after == source[outer].replace(" - ", f" {op} ")]
+    if len(operations) != 1:
+        raise ValueError(after)
+    answers = []
+    for target, (a, b, c) in payload["tests"]:
+        if target != name or a < 0 or b <= 0:
+            raise ValueError("Вне общего диапазона")
+        x = a // b if div in before else a * b
+        answers.append({"-": x-c, "+": x+c, "*": x*c}[operations[0]])
+    return answers
+
+
+class HoldoutTest(unittest.TestCase):
+    def test_orders(self):
+        import holdout
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work, \
+                    patch("mixed.checked_boundary"), patch("mixed.invoke", simulate_holdout):
+                rows = holdout.experiment(Path(work), language)
+                source = dict(holdout.cases(language))
+                for field in ("files", "public"):
+                    self.assertEqual(source["sum"][field], source["scale"][field])
+                self.assertNotEqual(source["sum"]["control"], source["scale"]["control"])
+                expected = {
+                    "scale-plain": ("verified", [3, 4]),
+                    "scale-hint": ("control_failed", [3, 4]),
+                    "sum-plain": ("control_failed", [3, 4]),
+                    "sum-hint": ("verified", [3, 3]),
+                    "scale-warning": ("needs_example", [4, 3]),
+                    "sum-warning": ("needs_example", [4, 3]),
+                }
+                self.assertEqual(rows.keys(), expected.keys())
+                for tag, (status, trials) in expected.items():
+                    self.assertEqual(rows[tag]["status"], [status, "verified"])
+                    self.assertEqual(rows[tag]["trials"], trials)
+                    self.assertEqual(rows[tag]["changed"], tag == "scale-hint")
+                    self.assertEqual(rows[tag]["extra_next"], trials[1] - 3)
+                self.assertEqual(rows["scale-hint"]["lesson"], "refuted")
+                self.assertEqual(rows["scale-hint"]["next_decision"], "refuted")
+                self.assertEqual(rows["scale-hint"]["score"], "hit")
+                self.assertEqual(rows["sum-hint"]["score"], "false_alarm")
+                for tag in ("sum-warning", "scale-warning"):
+                    self.assertEqual(rows[tag]["next_decision"], "supported")
