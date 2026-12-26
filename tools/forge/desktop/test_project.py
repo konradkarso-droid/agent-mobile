@@ -1826,3 +1826,62 @@ class ToteGapTest(unittest.TestCase):
         for series, budget, order in cases:
             self.assertEqual(budget, 3 if series == "three" else 4)
             self.assertEqual(len(set(order)), {"minus_one": 4, "minus_two": 3}.get(series, 5))
+
+
+class ConstructProbeTest(unittest.TestCase):
+    def setUp(self):
+        import construct_probe
+        self.c = construct_probe
+        self.sites = ("Bonus.eligible", "Shipping.meets")
+        self.used = (("bonus", (100, 100)),)
+
+    def test_equal_or_side_is_derived_from_survivors_and_current_inputs(self):
+        for pair, kind in (((">", ">="), "equal"), (("<", ">"), "side")):
+            left = [(">", op) for op in pair]
+            q = self.c.construct(self.sites, left, self.used)
+            self.assertEqual((q.fn, q.kind), ("free_delivery", kind))
+            self.assertNotEqual(q.predict(left[0]), q.predict(left[1]))
+            other = self.c.challenge(q)
+            self.assertNotEqual(q.row, other.row)
+            self.assertNotEqual(other.predict(left[0]), other.predict(left[1]))
+            self.assertNotEqual(q, self.c.construct(self.sites, left, self.used + (q.row,)))
+
+    def test_arithmetic_and_no_portable_probe(self):
+        left = [("+",), ("-",), ("*",)]
+        q = self.c.construct(("subtotal",), left, self.used)
+        self.assertEqual(len({q.predict(k) for k in left}), 3)
+        self.assertIsNone(self.c.construct(("subtotal",), left, (("subtotal", (2**31 - 1, 1)),)))
+        self.assertIsNone(self.c.construct(("subtotal",), left[:1], self.used))
+
+    def test_control_cannot_replace_the_original_trial_or_see_another_answer(self):
+        import research_gap as research
+        left = ((">",), (">=",))
+        q = self.c.construct(("qualifies",), left, ())
+        d = research.Decision(left[0], left, (q,), (False,), 1, "UNIQUE")
+        for reply in (("stop", "UNKNOWN"), ("selected", "1")):
+            with self.assertRaises(ValueError):
+                research.review(lambda *args: reply, d, 0, self.fail)
+        events = []
+
+        def send(*args):
+            events.append(args[0])
+            return ("selected", "0") if args[0] == "court" else ("stop", "NO_CONTROL")
+
+        self.assertEqual(research.review(send, d, 0, lambda row: events.append(row)), "NO_CONTROL")
+        self.assertEqual(events, ["court", self.c.challenge(q).row, "-"])
+
+    def test_gate_for_learning_and_shift(self):
+        lessons = self.c.Lessons()
+        a = self.c.Probe(0, "bonus", (9, 9))
+        b = self.c.Probe(0, "bonus", (9, 8))
+        for verdict, replay in (("VETO", None), ("VETO", True), ("NO_CONTROL", False), ("FIT", False)):
+            lessons.observe("one", b, True, verdict, replay)
+        self.assertEqual(lessons.freeze(), {})
+        lessons.observe("one", b, True, "VETO", False)
+        lessons.observe("one", a, True, "FIT", True)
+        self.assertEqual(lessons.freeze(), {"side": 1})
+        gate = self.c.Transfer(lessons.freeze())
+        self.assertEqual(gate.choose((a, b)), 1)
+        gate.observe(b, "FIT")
+        self.assertEqual(gate.choose((a, b)), 0)
+        self.assertEqual(lessons.freeze(), {"side": 1})
