@@ -770,3 +770,76 @@ class ExpectedReceiptTest(unittest.TestCase):
         self.assertEqual(self.loop.plan(conserve=True).status, "wait")
         first.close()
         self.assertEqual(self.loop.plan(conserve=True).next_index, 1)
+
+    def test_wait_price_and_tie(self):
+        from wait_value import Price
+        price = Price(5, 2, 3, 1)
+        self.assertEqual(price.losses(True, True), (3, 3))
+        self.assertEqual(price.losses(False, True), (0, 5))
+        self.assertEqual(price.losses(True, False), (3, 0))
+        self.assertEqual(price.losses(False, False), (0, 0))
+        self.assertEqual(Price(1, 2, 3, 1).losses(True, True), (3, 0))
+        self.assertFalse(price.estimate([(True, True)], 0, 1).wait)
+        for bad in ((-1, 1, 1, 1), (1, 0, 1, 1), (True, 1, 1, 1), (1, 1, -1, 1)):
+            with self.assertRaises(ValueError):
+                Price(*bad)
+
+    def test_fork_does_not_invent_receipt_or_reserve(self):
+        from wait_value import Price
+        price = Price(2, 3, 1, 1)
+        self.assertIsNone(self.loop.quote(price)[1])
+        first = self.reserve(0)
+        before = first.snapshot()
+        plan, fork = self.loop.quote(price)
+        self.assertIsNone(fork.estimate)
+        self.assertEqual(plan, self.loop.plan())
+        self.assertEqual(first.snapshot(), before)
+        self.assertEqual(list(self.loop.windows), [0])
+        first.close()
+        plan, fork = self.loop.quote(price)
+        self.assertIsNone(fork)
+        self.assertEqual(plan.status, "inspect_delivery")
+
+    def test_branch_predicts_replan_and_reservation_rechecks_price(self):
+        import expected_receipt as lab
+        from wait_value import Price
+        form = self.loop.form
+        rows = [(True, True, False, False)] * 2 + [(False, False, True, False)]
+        selector = lab.level_choice.Selector({(form, 3): rows[0]},
+                                              {(form, 4+i): row for i, row in enumerate(rows)})
+        self.loop = lab.ExpectedReceipts(self.loop.job, selector, form, (0, 1, 2))
+        first = self.reserve(0)
+        price = Price(1, 2, 1, 1)
+        plan, fork = self.loop.quote(price)
+        self.assertEqual((fork.parallel, fork.after_match, fork.after_difference), (1, 2, "different"))
+        self.assertEqual(plan.status, "wait")
+        self.assertEqual(self.loop.plan(price=Price(5, 2, 1, 1)).next_index, 1)
+        other = Window.create(self.root / "other.db", self.loop.address(1))
+        with self.assertRaises(ValueError):
+            self.loop.expect(1, other, price=price)
+        first.finish(first.enter("first", "compare"), 0)
+        self.assertEqual(self.loop.quote(price), (plan, fork))
+        first.close()
+        self.assertEqual(self.loop.plan(price=price).next_index, fork.after_match)
+        with self.assertRaises(ValueError):
+            self.loop.expect(1, other, price=price)
+
+    def test_no_second_test_after_difference_or_two_pending(self):
+        import expected_receipt as lab
+        from wait_value import Price
+        price = Price(5, 2, 1, 1)
+        self.loop = lab.ExpectedReceipts(self.loop.job, self.loop.selector, self.loop.form, range(3))
+        first = self.reserve(0)
+        _, fork = self.loop.quote(price)
+        self.reserve(1)
+        self.assertIsNone(self.loop.quote(price)[1])
+        first.finish(first.enter("first", "compare"), 1)
+        first.close()
+        self.assertEqual(self.loop.plan(price=price).status, fork.after_difference)
+        self.assertIsNone(self.loop.quote(price)[1])
+
+    def test_policy_training_rejects_reuse(self):
+        from wait_value import choose_policies
+        rows = {(self.loop.form, 3): (True, False, False, False)}
+        with self.assertRaises(ValueError):
+            choose_policies(rows, rows, {}, 4)
