@@ -7,11 +7,14 @@ package com.uroboros.memory.judge.lab
  */
 internal object AdvanceQueue {
     enum class Kind { NOUN, PERSON, SIMILAR, STATE }
-    data class Past(val root: Long, val kind: Kind, val conflict: Boolean?)
-    data class PairId(val id: Long, val kind: Kind)
-    enum class Mode { FIFO, ONE, TWO, GUARDED }
+    data class Past(val root: Long, val kind: Kind, val conflict: Boolean?, val basis: PairGround.Basis? = null)
+    data class PairId(val id: Long, val kind: Kind, val basis: PairGround.Basis? = null)
+    enum class Mode { FIFO, ONE, TWO, GUARDED, STATE_ONLY, EVIDENCE, REPEATED }
     enum class Outcome { NONE, RELEASED, ALREADY, PROTECTED, REPLACED }
-    data class Booking(val kind: Kind, val replaceable: Set<Kind> = Kind.entries.toSet())
+    data class Booking(val kind: Kind?, val replaceable: Set<Kind> = Kind.entries.toSet(),
+                       val bases: Set<PairGround.Basis> = emptySet()) {
+        fun matches(row: PairId) = row.kind == kind || row.basis in bases
+    }
     data class Result(val rows: List<PairId>, val outcome: Outcome)
 
     /** Четыре последних разных источника одного опыта. Последняя
@@ -20,6 +23,16 @@ internal object AdvanceQueue {
     fun forecast(history: List<Past>, mode: Mode): Booking? {
         if (mode == Mode.FIFO) return null
         val latest = history.asReversed().filter { it.root > 0 }.distinctBy { it.root }.take(4)
+        // Сравниваем постоянную бронь с прогнозом по прошлым проверкам.
+        // Решение о брони принимается до поступления новых пар.
+        if (mode == Mode.STATE_ONLY) return Booking(Kind.STATE)
+        if (mode == Mode.EVIDENCE) return Booking(null, bases = PairGround.Basis.entries.toSet())
+        if (mode == Mode.REPEATED) {
+            val supported = PairGround.Basis.entries.filter { basis ->
+                latest.firstOrNull { it.basis == basis }?.conflict == true
+            }
+            return if (supported.isEmpty()) null else Booking(null, bases = supported.toSet())
+        }
         if (mode == Mode.GUARDED) {
             // До прохода должны быть известны обе стороны замены.
             // Отсутствие оценки не означает неудачу конкурента.
@@ -51,7 +64,7 @@ internal object AdvanceQueue {
             require(row.id > 0)
             if (first?.id == row.id || second?.id == row.id || match?.id == row.id) return
             if (first == null) first = row else if (second == null) second = row
-            if (row.kind == booked?.kind && match == null) match = row
+            if (match == null && booked?.matches(row) == true) match = row
         }
 
         fun finish(): Result {

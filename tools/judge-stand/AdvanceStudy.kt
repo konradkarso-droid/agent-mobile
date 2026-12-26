@@ -11,7 +11,7 @@ import com.uroboros.memory.judge.lab.AdvanceQueue.Past
 internal object AdvanceStudy {
     private data class Example(val row: PairId, val conflict: Boolean)
 
-    suspend fun report(court: CourtComparison, study: PredicateStudy): String {
+    suspend fun report(court: CourtComparison, study: PredicateStudy, ground: PairGround): String {
         val cases = buildList {
             for ((x, y) in study.cases.zip(study.controls)) {
                 add(ForgeCases.Case(true, x.first, x.second))
@@ -24,6 +24,51 @@ internal object AdvanceStudy {
                 add(ForgeCases.Case(false, row.base, row.compatible))
             }
         }.distinctBy { listOf(it.a, it.b).sorted() }
+        // Дополнительная серия с другими предметами. Условие опыта
+        // фиксирует один объект, единицы, автора и момент в каждой паре.
+        val unseen = listOf(
+            ForgeCases.Case(false, "Длина 8 м.", "Длина не меньше 8 м."),
+            ForgeCases.Case(true, "Замок исправен.", "Замок неисправен."),
+            ForgeCases.Case(false, "Груз лёгкий.", "Груз не промок."),
+            ForgeCases.Case(true, "Ширина 2,5 м.", "Ширина меньше 2,50 м."),
+            ForgeCases.Case(false, "Срок не истёк.", "Срок продлён."),
+            ForgeCases.Case(true, "Мне приятно.", "Мне неприятно."),
+            ForgeCases.Case(true, "Высота больше 4 м.", "Высота не больше 4 м."),
+            ForgeCases.Case(false, "Объём меньше 9 л.", "Объём больше 3 л."),
+            ForgeCases.Case(false, "Платёж принят.", "Платёж небольшой."),
+            ForgeCases.Case(true, "Пропуск действителен.", "Пропуск недействителен."),
+            ForgeCases.Case(true, "Масса 2 кг.", "Масса 3 кг."),
+            ForgeCases.Case(false, "Трос 5 м.", "Трос 500 см."),
+            ForgeCases.Case(true, "Мне комфортно.", "Мне некомфортно."),
+            ForgeCases.Case(false, "Отчёт готов.", "Отчёт не отправлен."),
+            ForgeCases.Case(false, "Глубина не больше 3 м.", "Глубина не меньше 3 м."),
+            ForgeCases.Case(true, "Билет доступен.", "Билет недоступен."),
+            // Короткое имя часто проходит мимо штатного отбора по словам.
+            ForgeCases.Case(false, "Суп горячий.", "Суп не остыл."),
+            ForgeCases.Case(true, "Шов 8 см.", "Шов меньше 8 см."),
+            ForgeCases.Case(false, "Куб 2 м.", "Куб не больше 2 м."),
+            ForgeCases.Case(true, "Мне уютно.", "Мне неуютно."),
+            ForgeCases.Case(false, "Мёд густой.", "Мёд не горчит."),
+            ForgeCases.Case(true, "Чек верен.", "Чек неверен."),
+            ForgeCases.Case(false, "Вал 3 м.", "Вал больше 2 м."),
+            ForgeCases.Case(true, "Шаг 50 см.", "Шаг 60 см."),
+            ForgeCases.Case(true, "Люк закрыт.", "Люк открыт."),
+            ForgeCases.Case(false, "Дом пуст.", "Дом не горит."),
+            ForgeCases.Case(true, "Мне легко.", "Мне нелегко."),
+            ForgeCases.Case(false, "Лёд 8 см.", "Лёд не меньше 8 см."),
+            ForgeCases.Case(true, "Кот спит.", "Кот бодрствует."),
+            ForgeCases.Case(false, "Зал готов.", "Зал не занят."),
+            ForgeCases.Case(false, "Брус 9 м.", "Брус меньше 10 м."),
+            ForgeCases.Case(true, "Ток опасен.", "Ток неопасен."),
+        )
+        check(unseen.flatMap { listOf(it.a, it.b) }.toSet().size == 2 * unseen.size)
+        check(unseen.none { test -> cases.any { setOf(it.a, it.b) == setOf(test.a, test.b) } })
+        return compare(court, study, ground, cases) + "Отдельная серия\n" +
+            compare(court, study, ground, unseen)
+    }
+
+    private suspend fun compare(court: CourtComparison, study: PredicateStudy, ground: PairGround,
+                                cases: List<ForgeCases.Case>): String {
         val extra = mutableListOf<Example>()
         var regular = 0
         for ((i, pair) in cases.withIndex()) {
@@ -38,7 +83,9 @@ internal object AdvanceStudy {
                 theme.bothFirstPerson -> Kind.PERSON
                 else -> Kind.SIMILAR
             }
-            extra.add(Example(PairId(i + 1L, kind), pair.conflict))
+            val basis = ground.predict(line(pair.a), line(pair.b), sameMoment = true, sameObject = true)
+            check(basis == ground.predict(line(pair.b), line(pair.a), true, true))
+            extra.add(Example(PairId(i + 1L, kind, basis), pair.conflict))
         }
         // Объявленная постановка. По четыре прошлых проверки и четыре
         // новых кандидата. Перебираем начало и все шаги без повтора в восьмёрке,
@@ -58,7 +105,7 @@ internal object AdvanceStudy {
                     listOf(pair.a, pair.b)
                 }
                 if (claims.distinct().size != claims.size) continue
-                val past = (0..3).map { sample(it).let { x -> Past(x.row.id, x.row.kind, x.conflict) } }
+                val past = (0..3).map { sample(it).let { x -> Past(x.row.id, x.row.kind, x.conflict, x.row.basis) } }
                 val windows = Mode.entries.associateWith { mode ->
                     AdvanceQueue.Window(AdvanceQueue.forecast(past, mode))
                 }
@@ -107,7 +154,7 @@ internal object AdvanceStudy {
                     // Разметка видна только после фиксации всех очередей.
                     // У каждого варианта собственные ответы на выбранные пары.
                     for (row in result.rows) {
-                        history.getValue(mode).add(Past(row.id, row.kind, truth.getValue(row.id)))
+                        history.getValue(mode).add(Past(row.id, row.kind, truth.getValue(row.id), row.basis))
                     }
                 }
             }
@@ -124,6 +171,7 @@ internal object AdvanceStudy {
         verify(rolling, rollingPossible)
         return buildString {
             appendLine("Всего ${cases.size} · штатных $regular · дополнений ${extra.size} · споров среди них ${truth.values.count { it }}")
+            appendLine("Основания ${extra.groupingBy { it.row.basis }.eachCount()}")
             appendLine("Четыре прошлых проверки и четыре новые пары · улучшение возможно в $possible окнах")
             for ((mode, stats) in results) appendLine("$mode · ${stats.describe()}")
             appendLine("С нуля · пар и сдвигов ${stream.size} · обратная связь только по выбранным · улучшение возможно в $rollingPossible окнах")
