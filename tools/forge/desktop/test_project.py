@@ -1957,3 +1957,125 @@ class SourceCheckTest(unittest.TestCase):
         self.assertEqual(book.freeze(), {"equal": 1})
         self.s.learn(book, graph, reported, control, replay, q, (">=",), "VETO")
         self.assertEqual(book.count["equal"], 1)
+
+
+class TaskScaleTest(unittest.TestCase):
+    def setUp(self):
+        import task_scale
+        from dataclasses import replace
+        from task_scale_study import questions
+        self.t, self.replace = task_scale, replace
+        self.scopes = tuple(self.t.Scope("delivery", "r", q) for q in questions(100))
+        self.known = [(a, b, not a) for a in (True, False) for b in (True, False)]
+        self.rows = self.t.dictionary(self.known, self.known)
+
+    def reader(self, row):
+        def read(scope):
+            i = self.scopes.index(scope)
+            return self.t.Receipt(self.t.Trace(scope, "meter", str(i)), row[i])
+        return read
+
+    def test_exhaustive_roundtrip_without_repeated_questions(self):
+        # Совпадение целей допускает несколько программ в одном листе.
+        for rows in (self.rows, self.t.dictionary(None, self.known), self.t.dictionary()):
+            for name, goal in self.t.TASKS.items():
+                model = self.t.Scale(rows, name)
+                costs = []
+                for row in rows:
+                    result = model.run(self.scopes, self.reader(row))
+                    self.assertEqual(result.status, "READY")
+                    self.assertEqual(model.decode(result.code), goal(row))
+                    self.assertEqual(result.answer, goal(row))
+                    self.assertEqual(result.code.size, len({r.trace.scope for r in result.receipts}))
+                    costs.append(result.code.size)
+                self.assertEqual(model.cost, (max(costs), sum(costs)))
+
+    def test_equal_width_different_questions_and_domains(self):
+        row = (True, False, False) * 2
+        up, equal, wide = (self.t.Scale(self.rows, "above"), self.t.Scale(self.rows, "equal"),
+                           self.t.Scale(self.t.dictionary(), "above"))
+        a, b = [m.run(self.scopes, self.reader(row), budget=1) for m in (up, equal)]
+        self.assertEqual((a.answer, b.answer), (True, False))
+        self.assertEqual((a.receipts[0].trace.scope, b.receipts[0].trace.scope), self.scopes[:2])
+        for wrong in (equal, wide):
+            with self.assertRaises(ValueError):
+                wrong.decode(a.code)
+        for size, bits in ((2, 2), (0, 0), (1, 2), (1, -1), (True, 1)):
+            with self.assertRaises(ValueError):
+                up.decode(self.replace(a.code, size=size, bits=bits))
+
+    def test_switch_only_when_worthwhile(self):
+        for forms, expected in ((self.known, (64, 44, 44)), (None, (160, 112, 88))):
+            rows = self.t.dictionary(forms, self.known)
+            model = self.t.Scale(rows, "delivery_only")
+            reads = []
+            for mode in ("fixed", "early", "auto"):
+                results = [model.run(self.scopes, self.reader(row), mode=mode) for row in rows]
+                for result, row in zip(results, rows):
+                    self.assertEqual(result.answer, any(a and not b for a, b in zip(row[:3], row[3:])))
+                reads.append(sum(len(r.receipts) for r in results))
+            self.assertEqual(tuple(reads), expected)
+
+    def test_unknown_sign_does_not_inherit_missing_bit(self):
+        # != и > совпадают на равенстве и выше. Под порогом ответы разные.
+        greater = (True, False, False)
+        unusual = (True, False, True) + greater
+        open_model = self.t.Scale(self.t.dictionary(None, self.known), "profile")
+        self.assertEqual(open_model.run(self.scopes, self.reader(unusual)).answer, unusual)
+        self.assertEqual(open_model.run(self.scopes, self.reader(unusual), budget=4).status, "LIMIT")
+        # Отрицательный контроль с ложной гарантией о составе словаря.
+        closed = self.t.Scale(self.rows, "profile")
+        self.assertEqual(closed.run(self.scopes, self.reader(unusual)).answer, greater + greater)
+
+    def test_no_guess_on_limit_or_missing(self):
+        model = self.t.Scale(self.rows, "profile")
+        for reason, budget, read in (("LIMIT", 0, lambda s: self.fail()),
+                                     ("LIMIT", 3, self.reader(self.rows[0])),
+                                     ("MISSING", 4, lambda s: None)):
+            r = model.run(self.scopes, read, budget=budget)
+            self.assertEqual((r.status, r.code, r.answer), (reason, None, None))
+        r = model.run(self.scopes, self.reader(self.rows[0]), budget=4)
+        self.assertEqual(r.answer, self.rows[0])
+
+    def test_wrong_origin_packet_and_non_boolean(self):
+        model = self.t.Scale(self.rows, "profile")
+        read = self.reader(self.rows[0])
+        for change in (lambda r: self.replace(r, value=1),
+                       lambda r: self.replace(r, trace=self.replace(r.trace, direct=False)),
+                       lambda r: self.replace(r, trace=self.replace(r.trace, packet="repeat")),
+                       lambda r: self.replace(r, trace=self.replace(r.trace,
+                                              scope=self.replace(r.trace.scope, revision="old")))):
+            self.assertEqual(model.run(self.scopes, lambda s: change(read(s))).status, "INVALID")
+        with self.assertRaises(ValueError):
+            model.run(self.scopes[::-1], lambda s: self.fail())
+        with self.assertRaises(ValueError):
+            self.t.dictionary([], self.known)
+        with self.assertRaises(ValueError):
+            self.t.dictionary([(0, True, False)], self.known)
+
+    def test_best_fixed_even_if_order_is_chosen_afterwards(self):
+        # Оценка на тех же 16 вариантах с неизвестным знаком доставки.
+        # Для остановки всё ещё нужно исключить противоречия со всеми 32.
+        from itertools import permutations
+        domain = self.t.dictionary(None, self.known)
+        task = self.t.TASKS["delivery_only"]
+        rivals = {row: [s for s in domain if task(s) != task(row)] for row in self.rows}
+
+        def price(order):
+            total = 0
+            for row, left in rivals.items():
+                for bit in order:
+                    total += 1
+                    left = [s for s in left if s[bit] == row[bit]]
+                    if not left:
+                        break
+            return total
+
+        self.assertEqual(min(map(price, permutations(range(6)))), 56)
+        model = self.t.Scale(domain, "delivery_only")
+        results = [model.run(self.scopes, self.reader(row)) for row in self.rows]
+        self.assertEqual(sum(r.code.size for r in results), 44)
+        self.assertEqual({r.receipts[0].trace.scope for r in results}, {self.scopes[3]})
+        for result in results:
+            first, second = result.receipts[:2]
+            self.assertEqual(second.trace.scope, self.scopes[2 if first.value else 0])
