@@ -33,6 +33,75 @@ internal object LessonStudy {
         return checked
     }
 
+    /** Работа над парой остановлена до контроля. Он может прийти уже
+     * после других задач. Проверяем, чему помог выбор первого вопроса
+     * на самом деле, не пересчитывая прошлые вопросы задним числом. */
+    fun horizon(): String = buildString {
+        for (lag in listOf(0, 1, 2, 3, 6, 12)) {
+            var bytes = 0L
+            for ((label, pattern) in listOf(
+                "устойчивая причина" to List(12) { 1 },
+                "смена причины" to List(12) { if (it < 6) 1 else 0 },
+                "чередование" to List(12) { 1 + it % 2 },
+                "три причины" to List(12) { it % 3 },
+                "обрыв чередования" to List(12) { if (it < 6) 1 + it % 2 else 0 },
+            )) {
+                val dir = Files.createTempDirectory("court-horizon-")
+                val file = dir.resolve("lessons")
+                try {
+                    var loop = LateCourt()
+                    val asked = mutableListOf<Pair<Long, Cause>>()
+                    val forecast = mutableListOf<Cause>()
+                    var at = 0L
+                    for (i in 0 until pattern.size + lag) {
+                        if (i < pattern.size) {
+                            at += 2
+                            val id = at
+                            // Одна серия ограничена двенадцатью делами.
+                            // Восстанавливаем подтверждения из журнала без
+                            // отдельной памяти о правильном расписании.
+                            val known = asked.map { loop.status(key, it.first) }
+                                .takeWhile { it?.step == Step.VERIFIED }.map { checkNotNull(it?.cause) }
+                            val suggestion = nextPhase(known, asked.size)
+                            val first = loop.ask(id)
+                            asked += id to first
+                            forecast += suggestion ?: first
+                            at++
+                            val clue = loop.hear(at, key, id, data[pattern[i]].first, at)
+                            check(clue?.step == Step.NEED_CONTROL)
+                        }
+                        // Разрыв после последней подсказки первой половины,
+                        // до её контроля. Неотвеченные дела остаются в журнале.
+                        if (i == pattern.size / 2 - 1) {
+                            loop.save(file)
+                            bytes = maxOf(bytes, Files.size(file))
+                            loop = LateCourt.restore(file)
+                            check(loop.status(key, asked.last().first)?.step == Step.NEED_CONTROL)
+                        }
+                        if (i >= lag) {
+                            val j = i - lag
+                            val (id, first) = asked[j]
+                            at++
+                            val checked = checkNotNull(loop.verify(at, key, id, at, x, data[pattern[j]].second))
+                            check(checked.step == Step.VERIFIED && checked.first == first)
+                        }
+                    }
+                    val hits = asked.indices.count { asked[it].second == x.compare(data[pattern[it]].second) }
+                    val ordinary = pattern.count { it == 0 }
+                    val predicted = forecast.indices.count { forecast[it] == x.compare(data[pattern[it]].second) }
+                    if (lag == pattern.size) check(hits == ordinary && predicted == ordinary)
+                    if (lag == 0 && label == "чередование") check(hits == 0 && predicted == 8)
+                    appendLine("Задержка $lag · $label · первый вопрос верен $hits/${pattern.size} · по фазе $predicted · без опыта $ordinary")
+                } finally {
+                    Files.deleteIfExists(file)
+                    Files.deleteIfExists(dir.resolve("lessons.lock"))
+                    Files.deleteIfExists(dir)
+                }
+            }
+            appendLine("Наибольший снимок при задержке $lag · $bytes байт")
+        }
+    }
+
     fun demo(): String {
         val dir = Files.createTempDirectory("court-lessons-")
         val file = dir.resolve("lessons")

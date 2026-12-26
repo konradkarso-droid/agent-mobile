@@ -324,6 +324,7 @@ fun main(args: Array<String>) {
                 kotlin.system.exitProcess(2)
             }
         }
+        "--horizon" -> print(LessonStudy.horizon())
         "--reconsider" -> print(LessonStudy.demo() + LessonStudy.experiment())
         "--learning" -> print(QuestionStudy.describe())
         "--predicates" -> print(immediate { PredicateStudy(lexicon).report(comparison) })
@@ -341,6 +342,7 @@ fun main(args: Array<String>) {
             RevisionStudy.verify(comparison)
             LateStudy.demo(comparison)
             LessonStudy.demo()
+            LessonStudy.horizon()
             stand.checkCollision()
             forgeDemo(comparison, directions)
             check(CourtBoards.Stop.FIT.text in stand.demo())
