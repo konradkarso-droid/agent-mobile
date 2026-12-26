@@ -232,7 +232,7 @@ def measure(table, other, routes, size):
     return report
 
 
-def experiment():
+def prepare():
     samples, public, rows, suites = {}, {}, {}, {}
     for name in lab.SOURCES:
         suite = mixed.read_controls(project.HERE / name / "tests.json")
@@ -246,6 +246,21 @@ def experiment():
         for lang in ("python", "kotlin"):
             samples[lang, name] = lab.snapshot(name, lang, suite)
 
+    return samples, public, rows, suites
+
+
+def run_tables(samples, folders, name, inputs):
+    left, right = samples["python", name], samples["kotlin", name]
+    routes = align(left, right, inputs)
+    tables = {}
+    for lang in ("python", "kotlin"):
+        tables[lang] = {key: lab.run(folders, name, key, lang, inputs) for key in left.versions}
+        verify_routes(tables[lang], routes)
+    return routes, tables
+
+
+def experiment():
+    samples, public, rows, suites = prepare()
     report, choices, errors = {}, {}, {}
     with tempfile.TemporaryDirectory() as work:
         implicit = lab.snapshot("shipping", "kotlin", suites["shipping"], implicit=True)
@@ -253,12 +268,8 @@ def experiment():
         bare = implicit.versions
         folders = lab.build(Path(work), samples, bare)
         for name in lab.SOURCES:
-            left, right = samples["python", name], samples["kotlin", name]
-            routes = align(left, right, rows[name])
-            tables = {}
-            for lang in ("python", "kotlin"):
-                tables[lang] = {key: lab.run(folders, name, key, lang, rows[name]) for key in left.versions}
-                verify_routes(tables[lang], routes)
+            left = samples["python", name]
+            routes, tables = run_tables(samples, folders, name, rows[name])
             if name == "shipping":
                 # Убираем только явное this. Эти ответы не участвуют
                 # в выборе примера, подсказках и контроле исправления.
