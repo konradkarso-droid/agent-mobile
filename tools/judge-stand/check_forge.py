@@ -61,6 +61,37 @@ def check(jar):
                 assert calls[:4] == frames[:4]
     assert report.count('№') == 80
     assert '0.4218' in report and '0.4293' in report
+    original = frames
+    expected, frames = questions(jar, 'retelling')
+    assert len(frames) == len(set(frames)) == 68 and frames[:4] == original[:4]
+    assert set(frames[4:]).isdisjoint(original[4:])
+    calls.clear()
+    with redirect_stderr(io.StringIO()):
+        report = evaluate(jar, expected, frames, ask, 'retelling').decode()
+    assert calls == frames
+    selection = subprocess.check_output(['java', '-jar', str(jar), '--selection'], timeout=30).decode()
+    assert selection in report and 'Штатные номера [3, 5, 7, 9, 10]' in selection
+    assert 'из них условных 4 | добавлены [11, 13, 15]' in selection
+    assert report.count('№') == 160
+    whole, limited = report.split('До 2 дополнительных пар')
+    assert '№15 · спор · лимит' not in whole
+    assert limited.count('№15 · спор · лимит') == 2
+    for part, counts in [(whole, [5, 6, 7, 8, 16]), (limited, [5, 6, 7, 7, 7])]:
+        rows = [line.split(' | ') for line in part.splitlines() if ' · слой/текст' not in line
+                and any(f' | {mode} | ' in line for mode in ('Два чтения', 'Короткий путь', 'Без сита'))]
+        assert len(rows) == 15
+        for i, count in enumerate(counts):
+            for row, layers in zip(rows[i*3:i*3+3], (4 + 2*count, 5 + count, 0)):
+                assert list(map(int, row[10:12])) == [layers, 2*count]
+                assert int(row[-1]) == layers*10 + count*100
+    # Одинаковое число запросов не позволяет подставить другую серию.
+    with redirect_stderr(io.StringIO()):
+        try:
+            evaluate(jar, expected, original, ask, 'retelling')
+        except subprocess.CalledProcessError:
+            pass
+        else:
+            raise AssertionError('Приняты ответы другой серии.')
     # Для прежней серии отмена и нарушение порядка должны ловиться как прежде.
     _, frames = questions(jar, 'forge')
 

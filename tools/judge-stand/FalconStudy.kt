@@ -63,10 +63,10 @@ internal object FalconStudy {
         frame('T', MemoryJudge.SYSTEM, MemoryJudge.request(x, y))
     }
 
-    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT, FAST, FORK, FORGE, DIALOGUE, RESERVE }
+    enum class Series { MAIN, GAPS, PEOPLE, CONTEXT, FAST, FORK, FORGE, DIALOGUE, RESERVE, RETELLING }
 
     private fun tasks(series: Series) = when (series) {
-        Series.FORGE, Series.DIALOGUE, Series.RESERVE -> ForgeBench.tasks(series)
+        Series.FORGE, Series.DIALOGUE, Series.RESERVE, Series.RETELLING -> ForgeBench.tasks(series)
         Series.FAST -> ObshchStudy.fastTasks()
         Series.FORK -> ObshchStudy.forkTasks()
         Series.MAIN -> references + cases().flatMap { it.layers + it.text }
@@ -123,7 +123,7 @@ internal object FalconStudy {
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
             return FloatArray(3072) { buf.float }
         }
-        if (series in listOf(Series.FORGE, Series.DIALOGUE, Series.RESERVE))
+        if (series in listOf(Series.FORGE, Series.DIALOGUE, Series.RESERVE, Series.RETELLING))
             return ForgeBench.replay(comparison, series) { task ->
                 val sample = samples.getValue(key(task))
                 sample.ms to sample.value
