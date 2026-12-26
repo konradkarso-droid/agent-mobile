@@ -3996,3 +3996,93 @@ class HoldoutTest(unittest.TestCase):
                         self.assertFalse(result["changed"])
                         self.assertEqual(result["next_decision"], "supported")
                         self.assertEqual(result["extra_next"], 0)
+
+
+class RoleTransferTest(unittest.TestCase):
+    def test_isolated_advice_and_one_reserved_trial(self):
+        import role_transfer
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work, \
+                    patch("mixed.checked_boundary"), patch("mixed.invoke", simulate_holdout):
+                results = role_transfer.experiment(Path(work), language)
+                self.assertEqual(len(results), 10)
+                for key in ("scale", "sum", "one", "two", "same"):
+                    row = results[key + "-guard"]
+                    self.assertFalse(row["changed"])
+                    self.assertEqual((row["status"][1], row["trials"][1]), ("verified", 3))
+                    self.assertEqual(row["next_decision"], "supported")
+                    if key != "one":
+                        self.assertIsNone(row["reserved"])
+                self.assertEqual(results["scale-hint"]["next_decision"], "refuted")
+                self.assertEqual(results["scale-hint"]["trials"], [3, 4])
+                self.assertEqual(results["sum-hint"]["status"][0], "verified")
+                for key in ("scale", "sum"):
+                    row = results[key + "-guard"]
+                    self.assertEqual((row["action"], row["status"][0]), ("isolate_review", "needs_example"))
+                self.assertEqual(results["one-hint"]["status"][0], "no_progress")
+                trial = results["one-guard"]
+                self.assertEqual(trial["status"][0], "verified")
+                self.assertEqual(trial["trials"], [2, 3])
+                self.assertEqual(trial["reserved"], dict(trial=2, matched=True))
+                for key in ("same", "two"):
+                    row = results[key + "-guard"]
+                    self.assertEqual((row["action"], row["status"][0]), ("consult", "verified"))
+
+    def test_reservation_has_its_own_plan_budget_and_final_control(self):
+        import role_transfer as lab
+        repair = lab.repair_project
+        for cap, control, status in ((1, 108, "limit"), (2, 72, "control_failed"), (2, 108, "verified")):
+            with self.subTest(cap=cap, control=control), tempfile.TemporaryDirectory() as work, \
+                    patch("mixed.checked_boundary"), patch("mixed.invoke", simulate_holdout), \
+                    patch.object(repair, "TRIALS", cap):
+                folder = lab.bench.workspace(Path(work), Path(work) / "sample")
+                case = dict(lab.jobs("python"))["one"]
+                case["control"][0][-1] = control
+                result, _ = lab.bench.run(folder, "python", case, None, reserve_single=True)
+                self.assertEqual((result["status"], result["trials"]), (status, cap))
+                args = (folder / "cartons_plain/project.json", folder / "tests.json", folder / "controls.json")
+                normal = repair.repair(*args)["plan"]
+                self.assertEqual(repair.repair(*args, reserve_single=True, confirm=normal)["status"], "stale")
+                for forbidden in (dict(high_cost=True), dict(urgent=True), dict(consult="audit"),
+                                  dict(self_correct=False), dict(teach="audit")):
+                    with self.assertRaises(ValueError):
+                        repair.repair(*args, reserve_single=True, **forbidden)
+
+    def test_no_inference_from_equal_values_or_mixed_sources(self):
+        import role_transfer as lab
+        free, linked = (0, 1, 2), (0, 1, 0)
+        case = dict(lab.jobs("python"))["scale"]
+        public = case["public"]
+        for _, args, _ in public:
+            args[2] = args[0]
+        self.assertEqual(lab.decide([free, free], free, "cartons", public), "review")
+        self.assertEqual(lab.decide([free, free], linked, "cartons", public), "isolate_review")
+        for keys in ([], [None], [linked, free]):
+            self.assertEqual(lab.decide(keys, linked, "cartons", public), "unknown")
+        case["files"]["order.py"] = case["files"]["order.py"].replace("amount - a", "amount - b")
+        self.assertIsNone(lab.layout("python", case["name"], case["files"], public))
+
+    def test_partial_is_not_replaced_by_a_failed_reservation(self):
+        import role_transfer as lab
+        calls = []
+
+        def simulate(boundary, language, payload, parse):
+            files = payload["program"]
+            inner = files["units.py"]
+            outer = files["order.py"]
+            calls.append((" // " in inner, outer.splitlines()[-1].strip()))
+            if calls[-1] == (True, "return amount * a"):
+                return [0] * len(payload["tests"])
+            return simulate_holdout(boundary, language, payload, parse)
+
+        with tempfile.TemporaryDirectory() as work, patch("mixed.checked_boundary"), patch("mixed.invoke", simulate):
+            root = Path(work)
+            folder = lab.bench.workspace(root, root / "sample")
+            case = dict(lab.jobs("python"))["one"]
+            result, _ = lab.bench.run(folder, "python", case, None, reserve_single=True)
+            self.assertEqual(result["status"], "no_progress")
+            self.assertEqual(calls.count((True, "return amount * a")), 1)
+            self.assertIn((False, "return amount + a"), calls[3:])
+            self.assertIn((True, "return amount + a"), calls[3:])
+            self.assertEqual(result["trials"], len(calls) - 1)
+            self.assertEqual(result["trials"], 5)

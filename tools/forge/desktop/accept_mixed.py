@@ -1400,6 +1400,18 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertIn(b"x * y", archive.read("project/" + child))
             print("F33", language.capitalize(), "roles 0 2 1 verified", report["trials"], call, right, flush=True)
 
+    def test_reserved_alternative_in_sandbox(self):
+        import role_transfer as lab
+        stand = Path(os.environ["FORGE_STAND"])
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                folder = lab.bench.workspace(stand, Path(work) / "reserved")
+                case = dict(lab.jobs(language))["one"]
+                result, _ = lab.bench.run(folder, language, case, None, reserve_single=True)
+                self.assertEqual(result["status"], "verified", result)
+                self.assertEqual(result["trials"], 2)
+                self.assertEqual(result["reserved_trial"], dict(trial=2, matched=True))
+
     def test_shared_dividend_in_sandbox(self):
         import repair_project
         from alexander_dialogue import Address, Conversation

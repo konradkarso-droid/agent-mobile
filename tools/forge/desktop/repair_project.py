@@ -1058,9 +1058,42 @@ def observe(boundary, language, sources, suite):
     return mixed.invoke(boundary, language, payload, lambda raw: answers(raw, len(suite)))
 
 
+def reserved_single(language, original, functions, routes, public, baseline, failed, group, measured):
+    """Только для стендового сравнения. Проверяем частичную замену
+    деления умножением, пока исходная копия ещё доступна для другой пробы.
+    Не используем имена, числа контроля или совет из книги."""
+    import cascade_advice
+    import cascade_observer
+    if len(group) != 1 or len(functions) != 2 or not public:
+        return None
+    _, change = group[0]
+    if change.get("old") != ("//" if language == "python" else "/") or change.get("new") != "*":
+        return None
+    name = public[0][0]
+    child = change["function"]
+    if name == child or any(target != name or len(args) != 3 for target, args, _ in public):
+        return None
+    parsed = cascade_advice.shape(functions, original, name, child, shared=True)
+    if not parsed or parsed[0] is not None:
+        return None
+    roles = parsed[1]
+    rows = []
+    for (target, args, expected), start, value in zip(public, baseline, measured, strict=True):
+        a, b, c = (args[i] for i in roles)
+        predictions = cascade_observer.predictions(a, b, c)
+        if not predictions or start != predictions[0] or value != a * b - c:
+            return None
+        rows.append([target, [a, b, c], expected])
+    if cascade_observer.forecast(name, rows, False).state != "single":
+        return None
+    return next((move for move in candidates(functions, routes, failed, set())
+                 if move[1]["function"] == name and move[1]["old"] == "-" and move[1]["new"] == "*"), None)
+
+
 def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, allowed=lambda: True,
            urgent=False, high_cost=False, teach=None, consult=None, self_correct=True,
-           evidence=(), on_question=None, clarify=None, approve=None, conversation=None, cascade_library=None):
+           evidence=(), on_question=None, clarify=None, approve=None, conversation=None, cascade_library=None,
+           reserve_single=False):
     """Без подтверждения показываем только объём работы. Выдача всегда в отдельный каталог."""
     paths = manifest, tests, controls
     if type(urgent) is not bool or type(high_cost) is not bool:
@@ -1079,6 +1112,13 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
     if type(self_correct) is not bool:
         raise ValueError("Нужен признак самопроверки")
     plan = fingerprint(["F33-roles-1", snapshot, urgent, high_cost])
+    if type(reserve_single) is not bool:
+        raise ValueError("Нужен признак резервной пробы")
+    if reserve_single:
+        if (role or urgent or high_cost or not self_correct or conversation is not None or
+                evidence or on_question or clarify or approve or cascade_library is not None):
+            raise ValueError("Резервная проба только для отдельного опыта без подсказок")
+        plan = fingerprint([plan, "F33-reserved-single-1"])
     if self_correct and role != "teach":
         plan = fingerprint([plan, "open-alternative-roles-8"])
     advice = None
@@ -1516,6 +1556,21 @@ def repair(manifest, tests, controls, *, stand=None, confirm=None, out=None, all
                     else:
                         boards.observe_group(values)
                     continue
+                if (reserve_single and remaining and not changes and attempt is not None and trial == 1
+                        and report["trials"] < TRIALS and "reserved_trial" not in report):
+                    alternative = reserved_single(language, original, functions, routes, public,
+                                                  baseline, failed, group, values)
+                    if alternative and not rejected.blocked((*alternative[0], alternative[1]["new"]), current):
+                        reserved_trial, separate = probe((alternative,))
+                        guard()
+                        matched = separate is not None and not separate[0]
+                        report["reserved_trial"] = dict(trial=reserved_trial, matched=matched)
+                        # На неудаче продолжаем с прежним частичным успехом.
+                        if matched:
+                            group = (alternative,)
+                            trial = reserved_trial
+                            remaining, values = separate
+                            fixed = failed
                 # Группа обязана исправить общий контрпример. Совпадения балла
                 # или одного лишь пути в статическом графе недостаточно.
                 if common is not None:
