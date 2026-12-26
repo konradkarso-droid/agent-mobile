@@ -583,3 +583,66 @@ class ProbeLevelsTest(unittest.TestCase):
         with patch("probe_levels.subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="1\n")):
             with self.assertRaises(RuntimeError):
                 lab.evaluate([form], [3])
+
+
+class LevelChoiceTest(unittest.TestCase):
+    def setUp(self):
+        import level_choice as choice
+        self.choice = choice
+        self.form = (choice.lab.integer_ops.DIV, choice.lab.integer_ops.ADD, "L", (0, 1, 2))
+
+    def test_strict_cost_and_ties(self):
+        options = dict(a=(0, 1, 2), b=(2, 0, 1))
+        decide = self.choice.decide
+        self.assertEqual(decide(options, [], "b"), "b")
+        self.assertEqual(decide(options, [(False, False, False)], "b"), "b")
+        self.assertEqual(decide(options, [(False, False, True)], "a"), "b")
+        self.assertEqual(decide(options, [(True, False, False)], "b"), "a")
+
+    def test_no_control_leak_or_duplicate_input(self):
+        data = {(self.form, 3): (True, False, False, False)}
+        with self.assertRaises(ValueError):
+            self.choice.Selector(data, data)
+        with self.assertRaises(ValueError):
+            self.choice.measure(data, {}, data, [(0, 1)])
+        with self.assertRaises(ValueError):
+            self.choice.measure({}, {}, data, [(1, 1)])
+        without = self.choice.measure({}, {}, data, [(1, 0)])
+        self.assertEqual(without["chosen"], {"original": 1})
+        self.assertEqual(without["checks"]["revised"], 2)
+
+    def test_no_repetition_after_switch(self):
+        # Два прежних случая с успехом первой пробы не влияют
+        # на выбор продолжения, когда она уже дала совпадение.
+        calibration = {(self.form, n): row for n, row in enumerate([
+            (True, True, False, False), (True, True, False, False), (False, False, True, False)])}
+        selector = self.choice.Selector({}, calibration)
+        options = {"language": (0, 1, 2, 3), "roles": (2, 0, 1, 3)}
+        self.assertEqual(selector.after_miss(self.form, "language", options), ("roles", (0, 2, 1, 3)))
+        self.assertEqual(options["language"], (0, 1, 2, 3))
+
+    def test_unseen_roles_and_complete_negative(self):
+        other = self.form[:3] + ((1, 0, 2),)
+        previous = (False, True, False, False)
+        result = self.choice.measure({(self.form, 3): previous}, {(self.form, 4): previous},
+                                     {(other, 11): (False,) * 4}, [(0, 1, 2, 3)])
+        self.assertEqual(result["chosen"], {"aligned": 1})
+        self.assertEqual(result["counts"]["quiet"], 1)
+        self.assertEqual(set(result["checks"].values()), {4})
+
+    def test_cost_of_one_regression_and_cancelled_probe(self):
+        options = dict(a=(0, 1, 2), b=(2, 0, 1))
+        evidence = [(True, False, False), (False, False, True), (False, False, True)]
+        self.assertEqual(self.choice.decide(options, evidence, "a"), "b")
+        self.assertEqual(self.choice.protect(options, evidence, "a"), "a")
+        self.assertEqual(self.choice.protect(options, evidence[1:], "a"), "b")
+        previous = (True, False, False, False)
+        selector = self.choice.Selector({(self.form, 3): previous}, {(self.form, 4): previous})
+        order = (0, 1, 2, 3)
+        current, _, _ = selector.choose(self.form, order)
+        for removed in order:
+            _, fixed, changed, _, guarded = selector.withdraw(self.form, order, removed, current)
+            for plan in (fixed, changed, guarded):
+                self.assertEqual(sorted(plan), sorted(set(order) - {removed}))
+        with self.assertRaises(ValueError):
+            selector.withdraw(self.form, order, 4, current)
