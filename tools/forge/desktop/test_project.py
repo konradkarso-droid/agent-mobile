@@ -1885,3 +1885,75 @@ class ConstructProbeTest(unittest.TestCase):
         gate.observe(b, "FIT")
         self.assertEqual(gate.choose((a, b)), 0)
         self.assertEqual(lessons.freeze(), {"side": 1})
+
+
+class SourceCheckTest(unittest.TestCase):
+    def setUp(self):
+        import source_check
+        from dataclasses import replace
+        self.s = source_check
+        self.replace = replace
+        self.graph = {"a": ("first",), "first": (), "copy": ("digest",), "digest": ("other", "first"),
+                      "other": (), "b": ("independent",), "independent": ()}
+        self.scope = self.s.Scope("project", "r1", ("qualifies", (20, 20)))
+        self.initial = self.s.Trace(replace(self.scope, question=("qualifies", (10, 10))), "a", "initial")
+        self.clean = self.s.Trace(self.scope, "b", "control")
+
+    def test_partial_copy_and_new_address_do_not_count(self):
+        copy = self.replace(self.clean, source="copy")
+        self.assertIsNone(self.s.select(self.scope, [self.initial], [copy], self.graph))
+        self.assertEqual(self.s.select(self.scope, [self.initial], [copy, self.clean], self.graph), self.clean)
+        # Второй исходный источник имеет общий корень с кандидатом.
+        extra = self.replace(self.initial, source="independent", packet="prior")
+        self.assertIsNone(self.s.select(self.scope, [self.initial, extra], [self.clean], self.graph))
+
+    def test_packet_binding_and_direct_trace(self):
+        for bad in (self.replace(self.clean, direct=False), self.replace(self.clean, packet="initial"),
+                    self.replace(self.clean, packet=" "), self.replace(self.clean, source="wrong"),
+                    self.replace(self.clean, scope=self.replace(self.scope, project="project2")),
+                    self.replace(self.clean, scope=self.replace(self.scope, revision="r2")),
+                    self.replace(self.clean, scope=self.replace(self.scope, question=("bonus", (20, 20))))):
+            self.assertIsNone(self.s.select(self.scope, [self.initial], [bad], self.graph))
+        self.assertIsNone(self.s.select(self.scope, [], [self.clean], self.graph))
+        self.assertIsNone(self.s.select(self.scope, [self.clean], [self.clean], self.graph))
+
+    def test_unknowns_loops_and_incomplete_dependencies(self):
+        for changes in ({"b": ("independent", "lost")}, {"first": ("a",)}, {"b": None},
+                        {"b": ("cycle",), "cycle": ("b",)}, {"first": ("",)}):
+            self.assertIsNone(self.s.select(self.scope, [self.initial], [self.clean], self.graph | changes))
+        deep = {str(i): (str(i + 1),) for i in range(65)}
+        self.assertIsNone(self.s.lineage(deep | {"65": ()}, "0"))
+        diamond = {"top": ("a", "b"), "a": ("c",), "b": ("c",), "c": ()}
+        self.assertEqual(self.s.lineage(diamond, "top"), set(diamond))
+
+    def test_receipt_is_not_another_vote(self):
+        r = self.s.Receipt(self.initial, False)
+        self.assertEqual(self.s.audit(self.initial, r, False), "same")
+        self.assertEqual(self.s.audit(self.initial, r, 0), "changed")
+        self.assertEqual(self.s.audit(self.initial, r, None), "missing")
+        self.assertEqual(self.s.audit(self.clean, r, False), "missing")
+        self.assertEqual(self.s.audit(self.initial, None, False), "missing")
+
+    def test_only_separate_replay_can_teach_the_ring(self):
+        from construct_probe import Lessons, Probe
+        book = Lessons()
+        q = Probe(0, *self.initial.scope.question)
+        reported = self.s.Receipt(self.initial, True)
+        from construct_probe import challenge
+        control_scope = self.replace(self.scope, question=challenge(q).row)
+        control = self.s.Receipt(self.replace(self.clean, scope=control_scope), False)
+        graph = self.graph | {"process": ()}
+        replay = self.s.Receipt(self.s.Trace(self.initial.scope, "process", "rerun"), False)
+        for trace in (self.initial, self.clean, self.replace(replay.trace, source="copy"),
+                      self.replace(replay.trace, source="independent"),
+                      self.replace(replay.trace, packet="control"), self.replace(replay.trace, direct=False)):
+            self.s.learn(book, graph, reported, control, self.s.Receipt(trace, False), q, (">=",), "VETO")
+        self.s.learn(book, graph, reported, control, replay, q, (">=",), "NO_CONTROL")
+        self.s.learn(book, graph, reported, self.s.Receipt(self.clean, False), replay, q, (">=",), "VETO")
+        self.s.learn(book, graph, reported, control, replay, q, (">",), "VETO")
+        self.s.learn(book, graph, reported, control, replay, q, (">=",), "FIT")
+        self.assertEqual(book.freeze(), {})
+        self.s.learn(book, graph, reported, control, replay, q, (">=",), "VETO")
+        self.assertEqual(book.freeze(), {"equal": 1})
+        self.s.learn(book, graph, reported, control, replay, q, (">=",), "VETO")
+        self.assertEqual(book.count["equal"], 1)
