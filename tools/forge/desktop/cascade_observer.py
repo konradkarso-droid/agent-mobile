@@ -71,6 +71,41 @@ def change_probe(name, public, roles):
     return None
 
 
+def shared_probe(name, public, roles):
+    """Только для (a // b) - a. Сдвигаем независимый делитель.
+    Обе версии могут измениться, поэтому требуется точное число.
+    """
+    if len(roles) != 3 or any(type(i) is not int or i not in range(3) for i in roles):
+        return None
+    left, right, outside = roles
+    if left != outside or right == left:
+        return None
+    rows = []
+    for target, args, anchor in public:
+        if target != name or len(args) != 3 or not all(map(int32, (*args, anchor))):
+            return None
+        a, b = args[left], args[right]
+        initial = predictions(a, b, a)
+        if not initial or initial[1:] != (anchor, anchor):
+            return None
+        rows.append((list(args), a, b, anchor))
+    for args, a, b, anchor in rows:
+        for delta in (1, -1):
+            sample = list(args)
+            sample[right] += delta
+            divisor = sample[right]
+            values = predictions(a, divisor, a)
+            if not values or values[1] == values[2]:
+                continue
+            if any(row[0] == sample for row in rows):
+                continue
+            _, single, pair = values
+            # Встречная сверка по изменению от известного результата.
+            if single - anchor == (a // divisor - a // b) * a and pair - anchor == a * delta:
+                return dict(function=name, inputs=sample, predicted_single=single, predicted_pair=pair)
+    return None
+
+
 def forecast(name, public, review):
     """Только известная форма (a // b) - c и её аналог на Kotlin."""
     unknown = Forecast("unknown", 0, 0, (), review)

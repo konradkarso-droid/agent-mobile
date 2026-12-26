@@ -1400,6 +1400,31 @@ class WholeProjectTest(unittest.TestCase):
                 self.assertIn(b"x * y", archive.read("project/" + child))
             print("F33", language.capitalize(), "roles 0 2 1 verified", report["trials"], call, right, flush=True)
 
+    def test_shared_dividend_in_sandbox(self):
+        import repair_project
+        from alexander_dialogue import Address, Conversation
+        from test_alexander_dialogue import shared_files
+        owner = Address("desktop", "box", "repair", "owner")
+        stand = Path(os.environ["FORGE_STAND"])
+        for language, answer, expected in (("python", "60", 72), ("kotlin", "36", 108)):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                paths = shared_files(root, language, expected)
+                before = project.read_snapshot(paths[0])
+                replies = iter((answer, "Подтверждаю"))
+
+                def post(route, message, text):
+                    self.assertIn("volume(12, 4, 7)", text)
+                    self.assertTrue(chat.reply(route, message, next(replies)))
+
+                chat = Conversation(owner, lambda who: who == owner, post)
+                plan = repair_project.repair(*paths, conversation=chat)["plan"]
+                result = repair_project.repair(*paths, stand=stand, out=root, conversation=chat, confirm=plan)
+                self.assertEqual(result["status"], "verified", result)
+                self.assertEqual((result["before_answer"], result["trials"]), (4, 6))
+                self.assertEqual(before, project.read_snapshot(paths[0]))
+                self.assertTrue((root / "result.zip").is_file())
+
     def test_alexander_dialogue_in_sandbox(self):
         import repair_project
         from alexander_dialogue import Address, Conversation
