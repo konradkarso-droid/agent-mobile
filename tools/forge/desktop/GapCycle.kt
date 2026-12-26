@@ -9,7 +9,7 @@ import com.uroboros.safety.SafetyZoneSource
  * Лишь UNIQUE означает распознанную версию, не одобрение исправления. */
 internal object GapCycle {
     enum class Mode { LOCAL, WIDEN, PROJECT, FLEX, ONCE, EXPLORE }
-    enum class Stop { UNIQUE, CONFLICT, NO_ANSWER, STALLED, UNKNOWN, LIMIT, STOPPED }
+    enum class Stop { UNIQUE, ANSWER, CONFLICT, NO_ANSWER, STALLED, UNKNOWN, LIMIT, STOPPED }
 
     data class State(
         val left: List<Int>,
@@ -73,11 +73,14 @@ internal object GapCycle {
         view: MapView, order: List<Int>, mode: Mode, budget: Int, safety: SafetyZoneSource,
         energy: EnergyBudget = EnergyBudget(), curiosity: Curiosity = byCoverage,
         construct: ((List<Int>) -> List<Int>?)? = null,
+        // Единый ответ на задачу может оказаться известен раньше версии.
+        resolved: (List<Int>) -> Boolean = { false },
         read: (Int) -> Int?,
     ): State {
         require(budget in 0..16 && order.distinct() == order && order.all { it in view.entries.indices })
         var current = view
         val start = State(view.versions)
+        if (resolved(start.left)) return start.copy(stop = Stop.ANSWER)
         if (budget == 0) return start.copy(stop = Stop.LIMIT)
         val maxOffers = when (mode) {
             Mode.ONCE -> 1
@@ -119,7 +122,7 @@ internal object GapCycle {
             val stop = when (left.size) {
                 0 -> Stop.CONFLICT
                 1 -> Stop.UNIQUE
-                else -> null
+                else -> if (resolved(left)) Stop.ANSWER else null
             }
             return state.copy(left = left, used = used, stop = stop)
         }

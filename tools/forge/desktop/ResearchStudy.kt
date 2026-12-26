@@ -28,6 +28,35 @@ private suspend fun trial(fields: List<String>) {
     println(listOf("done", state.stop, state.left.joinToString(","), state.used.size).joinToString("\t"))
 }
 
+/** После короткого кода в таблице остаются только совместимые прогнозы.
+ * Известные позиции идут первыми. Резерв открывает только Любопытство.
+ * Цель — один ответ на вопрос, даже если его дают разные версии. */
+private suspend fun refine(fields: List<String>) {
+    val guard = object : SafetyZoneSource {
+        override val zone = MutableStateFlow(SafetyZone.COMFORT)
+    }
+    val known = fields[1].toInt()
+    val labels = fields[4].ints()
+    val rows = fields.drop(5).map { it.ints() }
+    require(known in 1..5 && rows.size == labels.size && rows.all { it.size == 6 })
+    require(rows.all { it.take(known) == rows.first().take(known) })
+    val entries = List(known) { "известно" }
+    val view = GapCycle.MapView(rows, entries)
+    val choose = when (fields[3]) {
+        "coverage" -> GapCycle.byCoverage
+        "task" -> GapCycle.Curiosity { _, left, _ ->
+            ask("offer	" + left.joinToString(",")).toIntOrNull()
+        }
+        else -> error("Неизвестный режим уточнения")
+    }
+    val state = GapCycle.run(view, entries.indices.toList(), GapCycle.Mode.EXPLORE,
+        fields[2].toInt(), guard, curiosity = choose,
+        resolved = { left -> left.all { labels[it] == labels[left.first()] } },
+        read = { index -> ask("read	$index").toIntOrNull() },
+    )
+    println(listOf("done", state.stop, state.left.joinToString(","), state.used.size).joinToString("	"))
+}
+
 /** Каждое целочисленное наблюдение представлено вопросами о равенстве.
  * Открытые ответы относятся к одному источнику. Закрытое показание
  * принимается лишь после независимого повторения выбора доской А. */
@@ -60,6 +89,7 @@ fun main() = runBlocking {
         val fields = (readLine() ?: break).split('\t')
         when (fields.first()) {
             "trial" -> trial(fields)
+            "refine" -> refine(fields)
             "calendar" -> calendarStudy(fields[1].toBooleanStrict())
             "court" -> review(fields)
             else -> error("Неизвестный запрос стенда")
