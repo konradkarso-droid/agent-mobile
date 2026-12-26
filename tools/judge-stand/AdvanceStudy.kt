@@ -11,7 +11,7 @@ import com.uroboros.memory.judge.lab.AdvanceQueue.Past
 internal object AdvanceStudy {
     private data class Example(val row: PairId, val conflict: Boolean)
 
-    suspend fun report(court: CourtComparison, study: PredicateStudy, ground: PairGround): String {
+    suspend fun report(court: CourtComparison, study: PredicateStudy, ground: PairGround, cost: Boolean = false): String {
         val cases = buildList {
             for ((x, y) in study.cases.zip(study.controls)) {
                 add(ForgeCases.Case(true, x.first, x.second))
@@ -63,12 +63,12 @@ internal object AdvanceStudy {
         )
         check(unseen.flatMap { listOf(it.a, it.b) }.toSet().size == 2 * unseen.size)
         check(unseen.none { test -> cases.any { setOf(it.a, it.b) == setOf(test.a, test.b) } })
-        return compare(court, study, ground, cases) + "Отдельная серия\n" +
-            compare(court, study, ground, unseen)
+        return compare(court, study, ground, cases, cost) + "Отдельная серия\n" +
+            compare(court, study, ground, unseen, cost)
     }
 
     private suspend fun compare(court: CourtComparison, study: PredicateStudy, ground: PairGround,
-                                cases: List<ForgeCases.Case>): String {
+                                cases: List<ForgeCases.Case>, cost: Boolean): String {
         val extra = mutableListOf<Example>()
         var regular = 0
         for ((i, pair) in cases.withIndex()) {
@@ -93,6 +93,7 @@ internal object AdvanceStudy {
         check(extra.size >= 8)
         val truth = extra.associate { it.row.id to it.conflict }
         val results = Mode.entries.associateWith { Stats() }
+        val fixedCost = if (cost) AdvanceCost(cases, ground) else null
         var possible = 0
         for (step in 1 until extra.size) {
             if ((1..7).any { it * step % extra.size == 0 }) continue
@@ -115,6 +116,7 @@ internal object AdvanceStudy {
                 }
                 val choices = windows.mapValues { it.value.finish() }
                 val original = choices.getValue(Mode.FIFO).rows
+                fixedCost?.measure((4..7).map { sample(it).row }, { past }, choices, truth)
                 // Верхняя граница только для отчёта, после выбора всех очередей.
                 if (!sample(5).conflict && (sample(6).conflict || sample(7).conflict)) possible++
                 for ((mode, result) in choices) {
@@ -135,6 +137,7 @@ internal object AdvanceStudy {
             }
         }
         val rolling = Mode.entries.associateWith { Stats() }
+        val rollingCost = if (cost) AdvanceCost(cases, ground) else null
         var rollingPossible = 0
         for (start in stream.indices) {
             val history = Mode.entries.associateWith { mutableListOf<Past>() }
@@ -147,6 +150,7 @@ internal object AdvanceStudy {
                     window.finish()
                 }
                 val original = choices.getValue(Mode.FIFO).rows
+                rollingCost?.measure(batch.map { it.row }, history::getValue, choices, truth)
                 if (batch.size > 2 && !batch[1].conflict && batch.drop(2).any { it.conflict }) rollingPossible++
                 for ((mode, result) in choices) {
                     check(result.rows.size == original.size && result.rows.first() == original.first())
@@ -173,9 +177,11 @@ internal object AdvanceStudy {
             appendLine("Всего ${cases.size} · штатных $regular · дополнений ${extra.size} · споров среди них ${truth.values.count { it }}")
             appendLine("Основания ${extra.groupingBy { it.row.basis }.eachCount()}")
             appendLine("Четыре прошлых проверки и четыре новые пары · улучшение возможно в $possible окнах")
-            for ((mode, stats) in results) appendLine("$mode · ${stats.describe()}")
+            if (fixedCost != null) append(fixedCost.report())
+            else for ((mode, stats) in results) appendLine("$mode · ${stats.describe()}")
             appendLine("С нуля · пар и сдвигов ${stream.size} · обратная связь только по выбранным · улучшение возможно в $rollingPossible окнах")
-            for ((mode, stats) in rolling) appendLine("$mode · ${stats.describe()}")
+            if (rollingCost != null) append(rollingCost.report())
+            else for ((mode, stats) in rolling) appendLine("$mode · ${stats.describe()}")
         }
     }
 
