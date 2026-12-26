@@ -1304,3 +1304,130 @@ class SectionScaleTest(unittest.TestCase):
         self.assertEqual(windows[3], (3, 4))
         self.assertEqual(windows[4], (3, 6))
         self.assertEqual(windows[5], (5, 6))
+
+
+class SlidingBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        import sliding_boundary as sb
+        self.sb = sb
+
+    def test_extremes_owners_and_candidates_against_enumeration(self):
+        from itertools import combinations, product
+        sb = self.sb
+        for expected in product(range(2), repeat=2):
+            spec = sb.Contract(6, expected)
+            for row in product((0, 1, None), repeat=5):
+                seen = {i: x for i, x in enumerate(row, 1) if x is not None}
+                paths = [path for path in combinations(range(1, 6), 2)
+                         if all(seen.get(p, v) == v for p, v in zip(path, expected))]
+                if not paths:
+                    with self.assertRaises(ValueError):
+                        spec.fit(seen)
+                    continue
+                log = sb.Journal(spec)
+                for pos, value in seen.items():
+                    log.accept(pos, value)
+                for i, band in enumerate(log.bands):
+                    possible = {path[i] for path in paths}
+                    self.assertEqual((band.first, band.last), (min(possible), max(possible)))
+                for op in range(1, 7):
+                    owners = {1 + sum(p < op for p in path) for path in paths}
+                    self.assertEqual(set(log.sections(op)), owners)
+                self.assertIn(tuple(log.proposals(midpoint=True).values()), paths)
+                if len(seen) == 5:
+                    self.assertEqual(set(log.candidates()), {p for path in paths for p in path})
+
+    def test_repeated_values_share_work_not_positions(self):
+        sb = self.sb
+        log = sb.Journal(sb.Contract(5, (7, 7)))
+        self.assertEqual(list(log.sections(3)), [1, 2, 3])
+        for pos, value in enumerate([0, 7, 7, 0], 1):
+            log.accept(pos, value)
+            log.accept(pos, value)
+        self.assertEqual(log.reads, 4)
+        self.assertEqual(log.proposals(), {0: 2, 1: 3})
+        self.assertEqual(list(log.sections(3)), [2])
+        log.withdraw(1)
+        self.assertEqual(list(log.sections(3)), [2, 3])
+        self.assertEqual(log.proposals(), {})
+
+    def test_conflict_blocks_until_withdrawal(self):
+        sb = self.sb
+        log = sb.Journal(sb.Contract(3, (5,)))
+        log.accept(1, 5)
+        log.accept(2, 6)
+        self.assertEqual(log.proposals(), {0: 1})
+        with self.assertRaises(ValueError):
+            log.accept(2, 5)
+        self.assertFalse(log.proposals())
+        self.assertFalse(log.sections(2))
+        with self.assertRaises(ValueError):
+            log.candidates()
+        log.withdraw(2)
+        log.accept(2, 5)
+        self.assertEqual(log.bands, (sb.Band(1, 2),))
+        log.withdraw(2)
+        log.withdraw(1)
+        log.accept(1, 6)
+        with self.assertRaises(ValueError):
+            log.accept(2, 6)
+        self.assertFalse(log.proposals())
+        log.withdraw(1)
+        log.accept(1, 5)
+        self.assertEqual(log.proposals(), {0: 1})
+
+    def test_window_moves_and_never_charges_twice(self):
+        sb = self.sb
+        spec = sb.Contract(12, (2, 7))
+        order = [6, 5, 7, 1, 2, 4, 10, 11, 3, 8, 9]
+        for name in ("fixed", "blocks", "slide", "ready", "queue"):
+            calls = []
+
+            def read(i):
+                self.assertNotIn(i, calls)
+                calls.append(i)
+                return i
+
+            result = sb.run(spec, order, read, name, 2)
+            self.assertEqual(result.final, {0: 2, 1: 7})
+            self.assertEqual(result.reads, len(order))
+            self.assertEqual(len(result.checked) + result.late, len(order))
+            if name == "ready":
+                self.assertEqual(result.late, 0)
+                self.assertEqual(result.shared, len(order))
+        self.assertEqual(sb.windows(12, {1}, 2, "slide", {})[0], [2, 3])
+        self.assertEqual(sb.windows(12, {1}, 2, "blocks", {})[0], [2])
+        self.assertEqual(sb.windows(12, {1, 2}, 2, "fixed", {})[0], [])
+
+    def test_second_trace_only_reads_candidates(self):
+        sb = self.sb
+        log = sb.Journal(sb.Contract(7, (2, 3)))
+        with self.assertRaises(ValueError):
+            sb.refine(log, (1, 1), lambda _: 0)
+        for pos, value in enumerate((3, 2, 2, 6, 3, 2), 1):
+            log.accept(pos, value)
+        self.assertEqual(log.candidates(), (2, 3, 5))
+        other = {2: -1, 3: -2, 5: 1}
+        self.assertEqual(sb.refine(log, (-1, 1), other.__getitem__), ({0: 2, 1: 5}, 3))
+        # Согласованная ошибка второго примера может выбрать другое место.
+        self.assertEqual(sb.refine(log, (-2, 1), other.__getitem__), ({0: 3, 1: 5}, 3))
+        with self.assertRaises(ValueError):
+            sb.refine(log, (0, 1), other.__getitem__)
+        self.assertEqual(log.proposals(), {1: 5})
+
+    def test_missing_and_invalid_records_are_not_negative_answers(self):
+        sb = self.sb
+        spec = sb.Contract(4, (4,))
+        log = sb.Journal(spec)
+        log.accept(1, 2)
+        log.accept(3, 2)
+        self.assertEqual(log.bands, (sb.Band(2, 2),))
+        self.assertFalse(log.proposals())
+        for pos, value in ((0, 4), (2, None), (True, 4)):
+            with self.assertRaises(ValueError):
+                log.accept(pos, value)
+        for order in ([1, 2], [1, 1, 2]):
+            with self.assertRaises(ValueError):
+                sb.run(spec, order, lambda i: 4, "slide")
+        with self.assertRaises(ValueError):
+            sb.run(spec, [1, 2, 3], lambda i: 4, "slide", 0)
