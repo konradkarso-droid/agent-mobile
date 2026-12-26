@@ -18,10 +18,16 @@ def update(groups, forecast, expected):
     полное размещение. Край каждого соседа ограничивает следующий."""
     if len(expected) != len(groups) or any(type(x) is not int for x in expected):
         raise ValueError("Нужны итоги всех передач")
+    return ordered(tuple(p for p in group if forecast[p] == value)
+                   for group, value in zip(groups, expected))
+
+
+def ordered(groups):
+    """Пересечение проходов слева и справа после изменения части позиций."""
     left = []
     floor = 0
-    for group, value in zip(groups, expected):
-        keep = tuple(p for p in group if p > floor and forecast[p] == value)
+    for group in groups:
+        keep = tuple(p for p in group if p > floor)
         if not keep:
             raise ValueError("Нет согласованного размещения")
         left.append(keep)
@@ -190,11 +196,9 @@ def compare(report, groups, rows, targets, focus):
     stats["best_one"] += max(len(points(update(groups, row, answer(k)))) for k, row in pool.items())
 
 
-def study(seed, count, rules=None):
-    rng, other = Random(seed + 711), Random(seed + 1481)
-    more, local = Random(seed + 2121), Random(seed + 3013)
-    report = {"whole": {}, "local": {}}
-    for whole, _, _, truth in review.examples("irregular", seed, count, True):
+def cases(seed, count, *, size_ranges=None):
+    rng = Random(seed + 711)
+    for whole, modules, local, truth in review.examples("irregular", seed, count, True, size_ranges=size_ranges):
         size = len(whole[0].links)
         _, values, _ = example(rng, size)
         order = list(range(1, size))
@@ -204,7 +208,15 @@ def study(seed, count, rules=None):
         for p in order:
             log.accept(p, values[p])
         groups = log.candidate_groups()
-        focus = section_scale.breakdown(whole, rules, truth)[2] if rules is not None else set()
+        yield whole, modules, local, targets, values, groups
+
+
+def study(seed, count, rules=None):
+    other = Random(seed + 1481)
+    more, local = Random(seed + 2121), Random(seed + 3013)
+    report = {"whole": {}, "local": {}}
+    for whole, _, _, targets, values, groups in cases(seed, count):
+        focus = section_scale.breakdown(whole, rules, set(targets))[2] if rules is not None else set()
         # Первый вход совпадает с дополнительным примером опыта с окном.
         rows = list(forecasts(values, other, 1)) + list(forecasts(values, more, 7))
         compare(report["whole"], groups, rows, targets, focus)

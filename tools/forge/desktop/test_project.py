@@ -1527,3 +1527,151 @@ class BoundaryPickerTest(unittest.TestCase):
         self.assertEqual(stats["disputed"], 1)
         self.assertEqual(stats["false_agreed"], 0)
         self.assertEqual(stats["shared_error_runs"], 1)
+
+
+class GapMapTest(unittest.TestCase):
+    def setUp(self):
+        import gap_map
+        self.gm = gap_map
+        self.values = tuple(i % 2 for i in range(46))
+        self.groups = tuple((4 * i + 1, 4 * i + 3) for i in range(11))
+        self.pool = (self.values,) * 8
+
+    def answers(self, row, indices):
+        return tuple(row[self.groups[i][-1]] for i in indices)
+
+    def test_slide_can_span_blocks_and_outer_can_span_windows(self):
+        gm = self.gm
+        for indices, policy in (((2, 3, 4), "slide"), (gm.OUTER, "map")):
+            row = gm.target(self.values, [self.groups[i][-1] for i in indices])
+            page = gm.choose(self.groups, [row], policy)
+            self.assertEqual(page.indices, indices)
+            self.assertLess(len(gm.choose(self.groups, [row], "blocks").indices), 3)
+        self.assertEqual(page.level, "modules")
+        self.assertEqual(len(gm.choose(self.groups, [row], "local_map").indices), 1)
+
+    def test_multiple_changes_preserve_signs_and_do_not_cancel(self):
+        gm = self.gm
+        self.assertEqual(gm.target((0, 9, 0, 1, 0), (1, 2, 3, 4)), (0, 8, 0, 2, 0))
+        choices, closed = gm.pivots(self.groups, "map")
+        self.assertEqual(closed, 3)
+        row = gm.target(self.values, choices)
+        page = gm.choose(self.groups, [row], "map")
+        self.assertEqual(page.indices, gm.OUTER)
+        overlap = ((1, 5), (3, 7)) + tuple((i,) for i in range(8, 17))
+        self.assertEqual(len(gm.pivots(overlap, "map")[0]), 1)
+
+    def test_only_strict_improvement_gets_initiative(self):
+        gm = self.gm
+        for count in (1, 3):
+            pivots = tuple(g[-1] for g in self.groups[:count])
+            row = gm.target(self.values, pivots)
+            result = gm.run(self.groups, self.values, (row,) * 8, "map", 1,
+                            self.answers, finish="compete")
+            self.assertEqual(result.extra, int(count == 1))
+            self.assertEqual(len(gm.picker.points(result.groups)), 3)
+            self.assertEqual(result.stop, "budget")
+
+    def test_one_budget_and_no_repeated_reads_across_levels(self):
+        gm = self.gm
+        for limit in (0, 1, 4, 6, 11):
+            seen = set()
+
+            def read(row, indices):
+                self.assertLessEqual(len(indices), 3)
+                for i in indices:
+                    self.assertNotIn((tuple(row), i), seen)
+                    seen.add((tuple(row), i))
+                return self.answers(row, indices)
+
+            result = gm.run(self.groups, self.values, self.pool, "map", 8,
+                            read, finish="batch", limit=limit)
+            self.assertEqual(len(seen), limit)
+            self.assertEqual(len(gm.picker.points(result.groups)), limit)
+            self.assertEqual(result.stop, "complete" if limit == 11 else "budget")
+        self.assertEqual({p.level for p, _ in result.steps}, {"modules", "sections"})
+
+    def test_no_guess_and_no_new_budget_at_end(self):
+        gm = self.gm
+        result = gm.run(self.groups, self.values, self.pool, "map", 8, self.fail)
+        self.assertEqual((result.groups, result.stop), (self.groups, "indistinguishable"))
+        zero = gm.run(self.groups, self.values, self.pool, "map", 0, self.fail, finish="early")
+        self.assertEqual((zero.steps, zero.extra), ((), 0))
+        for bad in ((), (None,), (False,), (100,)):
+            with self.assertRaises(ValueError):
+                gm.run(self.groups, self.values, self.pool, "map", 1,
+                       lambda *_: bad, finish="target")
+
+    def test_partial_answer_reopens_no_eliminated_path(self):
+        gm = self.gm
+        groups = ((1, 3), (2, 4), (3, 5))
+        narrowed = gm.accept(groups, tuple(range(6)), (1,), (2,))
+        self.assertEqual(narrowed, ((1,), (2,), (3, 5)))
+        with self.assertRaises(ValueError):
+            gm.accept(narrowed, tuple(range(6)), (0,), (3,))
+        with self.assertRaises(ValueError):
+            gm.accept(groups, tuple(range(6)), (0, 2), (3, 3))
+
+    def test_missing_copied_and_wrong_revision_witnesses_are_silent(self):
+        from dataclasses import replace
+        gm = self.gm
+        whole, _, local, _, _, groups = next(gm.picker.cases(69041, 1))
+        for witness in (None, whole[0], replace(whole[2], revision=2),
+                        replace(whole[2], links=whole[0].links)):
+            self.assertEqual(gm.opinion((*whole[:2], witness), local, {}, groups), ({}, 0))
+
+    def test_one_hit_cannot_support_two_competing_owners(self):
+        gm = self.gm
+        whole, _, local, _, _, _ = next(gm.picker.cases(69041, 1))
+        layout = gm.review.Layout((((0, 3), (3, 8), (8, 20)), ((20, 30),)), (1,), ())
+        with patch.object(gm.review, "layout", return_value=layout):
+            votes, count = gm.opinion(whole, local, {}, ((1, 3), (3, 6), (8, 20)))
+            self.assertEqual((votes, count), ({2: 20}, 1))
+            stats = Counter()
+            gm.audit(stats, {0: 1, 1: 3, 2: 8}, votes, [1, 6, 20])
+            self.assertEqual(stats, dict(right_silent=1, wrong_silent=1, wrong_dispute=1))
+
+    def test_scattered_request_can_reach_both_ends(self):
+        gm = self.gm
+        groups = tuple(g if i in (0, 5, 10) else (g[-1],) for i, g in enumerate(self.groups))
+        partial = gm.run(groups, self.values, self.pool, "map", 1, self.answers, finish="compete")
+        self.assertEqual(partial.stop, "budget")
+        result = gm.run(groups, self.values, self.pool, "scatter", 1, self.answers, finish="compete")
+        self.assertEqual(result.stop, "complete")
+        self.assertEqual(result.steps[0][0], gm.Page(8, "scattered", (0, 5, 10)))
+        self.assertEqual(result.extra, 1)
+
+    def test_every_prefix_matches_its_own_answers_and_keeps_truth(self):
+        gm = self.gm
+        for _, _, _, truth, values, groups in gm.picker.cases(1234, 3):
+            pool = tuple(gm.picker.forecasts(values, Random(937), 8, True))
+            for policy, mode in gm.VARIANTS.values():
+                calls = []
+
+                def read(row, indices):
+                    self.assertLessEqual(len(indices), gm.WIDTH)
+                    answers = tuple(row[truth[i]] for i in indices)
+                    calls.append((row, indices, answers))
+                    return answers
+
+                out = gm.run(groups, values, pool, policy, 8, read, finish=mode, reserve=pool)
+                self.assertEqual(len(out.steps), len(calls))
+                self.assertLessEqual(len(calls), 8)
+                before = groups
+                for (page, after), (row, indices, answers) in zip(out.steps, calls):
+                    self.assertEqual(indices, page.indices)
+                    for i, (g, h) in enumerate(zip(before, after)):
+                        self.assertIn(truth[i], h)
+                        self.assertTrue(set(h) <= set(g))
+                    for i, value in zip(indices, answers):
+                        self.assertEqual({row[p] for p in after[i]}, {value})
+                    self.assertNotEqual(before, after)
+                    before = after
+
+    def test_scattered_endgame_starts_only_when_remaining_gaps_fit(self):
+        gm = self.gm
+        for indices, level in (((0, 5, 10), "scattered"), ((0, 3, 7, 10), "sections")):
+            groups = tuple(g if i in indices else (g[-1],) for i, g in enumerate(self.groups))
+            result = gm.run(groups, self.values, self.pool, "map", 1, self.answers, finish="last")
+            self.assertEqual(result.steps[0][0].level, level)
+            self.assertEqual(len(result.steps), 1)
