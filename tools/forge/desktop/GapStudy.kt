@@ -27,6 +27,15 @@ private suspend fun checkStops() {
     ) = GapCycle.run(view, order, mode, budget, guard, EnergyBudget(energy), ask, read = read)
 
     val one = listOf(0)
+    // Общий ответ на задачу не требует разгадки всей версии.
+    val ready = GapCycle.run(view, both, Mode.EXPLORE, 0, guard, resolved = { true }, read = silent)
+    check(ready.stop == Stop.ANSWER && ready.used.isEmpty() && ready.left == view.versions)
+    val part = GapCycle.run(view, both, Mode.EXPLORE, 1, guard,
+        resolved = { left -> left.all { it < 2 } }, read = { check(it == 0); 0 })
+    check(part.stop == Stop.ANSWER && part.left == listOf(0, 1) && part.used == one)
+    val need = GapCycle.run(view, one, Mode.EXPLORE, 1, guard,
+        resolved = { left -> left.all { it < 2 } }, read = { 1 })
+    check(need.stop == Stop.LIMIT && need.left == listOf(2, 3))
     check(run(budget = 0).stop == Stop.LIMIT)
     check(run(energy = 19).stop == Stop.STOPPED)
     guard.zone.value = SafetyZone.CRITICAL

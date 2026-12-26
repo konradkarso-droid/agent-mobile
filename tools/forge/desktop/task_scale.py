@@ -166,16 +166,20 @@ class Scale:
             receipt = read(scopes[i])
             if receipt is None:
                 return Result("MISSING", None, tuple(log))
-            if (not isinstance(receipt, Receipt) or not isinstance(receipt.trace, Trace)
-                    or receipt.trace.scope != scopes[i] or receipt.trace.direct is not True
-                    or not gap.portable(*receipt.trace.scope.question)
-                    or not identifier(receipt.trace.source) or not identifier(receipt.trace.packet)
-                    or any(r.trace.packet == receipt.trace.packet for r in log)
-                    or type(receipt.value) is not bool):
+            if not valid_receipt(receipt, scopes[i], log):
                 return Result("INVALID", None, tuple(log))
             log.append(receipt)
             left = tuple(k for k in left if self.table[k][i] == receipt.value)
         return Result("CONFLICT", None, tuple(log))
+
+
+def valid_receipt(receipt, scope, log):
+    return (isinstance(receipt, Receipt) and isinstance(receipt.trace, Trace)
+            and receipt.trace.scope == scope and receipt.trace.direct is True
+            and gap.portable(*scope.question) and gap.portable(*receipt.trace.scope.question)
+            and identifier(receipt.trace.source) and identifier(receipt.trace.packet)
+            and all(r.trace.packet != receipt.trace.packet for r in log)
+            and type(receipt.value) is bool)
 
 
 def validate(scopes):
