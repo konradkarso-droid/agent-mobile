@@ -8,7 +8,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import com.uroboros.util.PromptBudget
 import com.uroboros.will.CompileResult
-import com.uroboros.will.TermuxKotlinCompiler
 
 /**
  * Шов к настоящему kotlinc и модели; охлаждение и бюджет остаются снаружи L1.
@@ -26,12 +25,6 @@ class ForgeWiring internal constructor(
     private val compile: suspend (String) -> CompileResult,
     private val infer: suspend (String, String) -> String?,
 ) {
-    constructor(compiler: TermuxKotlinCompiler, infer: suspend (String, String) -> String?) :
-        this(compiler::compile, infer) {
-            compileTogether = compiler::compileTogether
-            compileStage = compiler::compileStage
-        }
-
     internal var newPace: ((String) -> ForgePace)? = null
     private fun pace(input: ForgeAdmission.Input) = newPace?.let { create ->
         val count = input.module?.files?.size ?: (input.compileDependencies.size + 1)

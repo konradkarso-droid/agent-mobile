@@ -1,5 +1,6 @@
 package com.uroboros.audio
 
+import com.uroboros.audio.android.AudioNative
 import com.uroboros.whisper_lib.WhisperEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,7 +27,7 @@ class WhisperAsrTest {
 
     @Test
     fun `слова ложатся в итог прибора`() {
-        val r = WhisperAsr(Fake(words = WhisperEngine.Words("привет, как дела", 2)))
+        val r = AudioNative.whisper(Fake(words = WhisperEngine.Words("привет, как дела", 2)))
             .transcribe(DoubleArray(16000))
         assertEquals("привет, как дела", r.text)
         assertEquals("whisper ggml-base-q5_1", r.engine)
@@ -49,7 +50,7 @@ class WhisperAsrTest {
 
     @Test
     fun `модель не открылась — причина от движка`() {
-        val r = WhisperAsr(Fake(loadedNow = false, error = "файл битый"))
+        val r = AudioNative.whisper(Fake(loadedNow = false, error = "файл битый"))
             .transcribe(DoubleArray(16000))
         assertTrue(r.text == null)
         assertEquals("файл битый", r.reason)
@@ -58,7 +59,7 @@ class WhisperAsrTest {
 
     @Test
     fun `распознавание не удалось — причина от движка`() {
-        val r = WhisperAsr(Fake(error = "распознавание не удалось"))
+        val r = AudioNative.whisper(Fake(error = "распознавание не удалось"))
             .transcribe(DoubleArray(16000))
         assertTrue(r.text == null)
         assertTrue(r.reason!!.contains("распознавание"))
@@ -66,7 +67,7 @@ class WhisperAsrTest {
 
     @Test
     fun `пустой текст — речи нет, не ошибка`() {
-        val r = WhisperAsr(Fake(words = WhisperEngine.Words("  ", 0)))
+        val r = AudioNative.whisper(Fake(words = WhisperEngine.Words("  ", 0)))
             .transcribe(DoubleArray(16000))
         assertTrue(r.text == null)
         assertEquals("речь не найдена", r.reason)
@@ -75,7 +76,7 @@ class WhisperAsrTest {
 
     @Test
     fun `снятые по «не речь» участки — числом в причине молчания`() {
-        val r = WhisperAsr(Fake(words = WhisperEngine.Words("  ", 1, dropped = 3)))
+        val r = AudioNative.whisper(Fake(words = WhisperEngine.Words("  ", 1, dropped = 3)))
             .transcribe(DoubleArray(16000))
         assertTrue(r.text == null)
         assertEquals("речь не найдена (снято участков: 3)", r.reason)
@@ -92,7 +93,7 @@ class WhisperAsrTest {
 
     @Test
     fun `время движка и VAD-остаток едут в итог — живой замер читает их`() {
-        val r = WhisperAsr(
+        val r = AudioNative.whisper(
             Fake(words = WhisperEngine.Words("привет", 1, vadMs = 4200, spentMs = 800)),
         ).transcribe(DoubleArray(16000 * 6))
         assertEquals(800L, r.spentMs)
@@ -107,7 +108,7 @@ class WhisperAsrTest {
     fun `подмена без измерений — строка времени не врёт нулями`() {
         // Дефолты Words (vadMs=-1, spentMs=0) — движок не мерил:
         // ни времени, ни VAD в строке быть не должно.
-        val r = WhisperAsr(Fake(words = WhisperEngine.Words("привет", 1)))
+        val r = AudioNative.whisper(Fake(words = WhisperEngine.Words("привет", 1)))
             .transcribe(DoubleArray(16000 * 3))
         assertEquals("", Engines.wordsMeasured(r, 3.0))
     }
@@ -116,7 +117,7 @@ class WhisperAsrTest {
     fun `VAD нашёл ноль речи — остаток честно нулевой, не пустой`() {
         // Свип порогов: порог задран — VAD срезал всё, речи нет,
         // но остаток 0.0 с виден — это и есть цена порога.
-        val r = WhisperAsr(
+        val r = AudioNative.whisper(
             Fake(words = WhisperEngine.Words("  ", 0, vadMs = 0, spentMs = 300)),
         ).transcribe(DoubleArray(16000 * 5))
         assertTrue(r.text == null)

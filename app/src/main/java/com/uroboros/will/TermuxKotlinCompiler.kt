@@ -23,29 +23,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
-sealed class CompileResult {
-    data class Success(val stdout: String, val rawStderr: String? = null, val clipped: Boolean = false) : CompileResult()
-    data class CompileFailure(val stdout: String, val stderr: String, val exitCode: Int, val rawStderr: String = stderr, val clipped: Boolean = false) : CompileResult()
-    data class Unavailable(val reason: String, val rawStderr: String? = null, val clipped: Boolean = false, val exitCode: Int? = null) : CompileResult()
-    data class Denied(val reason: String) : CompileResult()
-}
-
-/**
- * Item 8a stage B result — bytecode size of a standalone-compiled fragment,
- * used by BytecodeShrinkEscalator to refine stage C's gray-zone verdicts.
- */
-sealed class BytecodeMeasurement {
-    data class Success(val jarSizeBytes: Long) : BytecodeMeasurement()
-    data class CompileFailure(val stderr: String) : BytecodeMeasurement()
-    data class Unavailable(val reason: String) : BytecodeMeasurement()
-    data class Denied(val reason: String) : BytecodeMeasurement()
-}
-
-class TermuxKotlinCompiler(private val context: Context) {
+class TermuxKotlinCompiler(private val context: Context) : FragmentCompiler {
 
     private var callsSinceCleanup = 0
 
-    suspend fun compile(fragment: String): CompileResult = compileTogether(fragment, emptyList())
+    override suspend fun compile(fragment: String): CompileResult = compileTogether(fragment, emptyList())
 
     internal suspend fun compileTogether(fragment: String, dependencies: List<String>): CompileResult {
         require(dependencies.isEmpty() || KotlinModule.fitsBundle(fragment, dependencies)) {
@@ -196,7 +178,7 @@ class TermuxKotlinCompiler(private val context: Context) {
      * скомпилированной логики, не поддающийся косметическому переформатированию
      * текста. Используется BytecodeShrinkEscalator только для серой зоны stage C.
      */
-    suspend fun measureBytecodeSize(fragment: String): BytecodeMeasurement {
+    override suspend fun measureBytecodeSize(fragment: String): BytecodeMeasurement {
         val verdict = GatedAction.evaluate(
             context,
             ActionRequest(

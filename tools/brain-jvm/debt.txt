@@ -1,5 +1,2 @@
 # Файлы мозга (L1/L3), которые пока не собираются без Android, и первая причина.
 # Список строится командой --refresh и должен только сокращаться.
-audio/WhisperAsr.kt  # unresolved reference: whisper_lib
-will/BytecodeShrinkEscalator.kt  # unresolved reference: TermuxKotlinCompiler
-will/tasks/KotlinCodingTask.kt  # unresolved reference: LlmEngine
