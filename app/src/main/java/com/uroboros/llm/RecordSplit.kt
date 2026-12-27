@@ -15,6 +15,18 @@ package com.uroboros.llm
  */
 object RecordSplit {
 
+    /** Подготовка кэша отделена от права задавать вопросы модели. */
+    fun interface Builder {
+        suspend fun buildRecordChunks(lines: List<String>, finish: Boolean): Build
+    }
+
+    interface Cache {
+        val on: Boolean
+        var nightLine: String?
+        suspend fun candidates(): List<com.uroboros.memory.RecordChunks.Candidate>
+    }
+
+
     /** Строка вспоминания: подпись (с двоеточием) и содержание (с пробелом в начале). */
     data class Line(val sig: String, val content: String)
 

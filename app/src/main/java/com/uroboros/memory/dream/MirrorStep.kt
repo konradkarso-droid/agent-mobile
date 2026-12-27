@@ -1,9 +1,7 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.llm.ConversationTurns
-import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.llm.ConversationHistory
+import com.uroboros.llm.ModelGateway
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import com.uroboros.safety.HomeEvents.Work
@@ -21,7 +19,7 @@ import kotlinx.coroutines.ensureActive
  * зеркала не зовёт.
  *
  * ВЫДАЧА СЛУЧАЙНАЯ — решение владельца. Вызов НЕ обёрнут в
- * [LlmEngine.withDeterministicSampling]: зеркало сочиняет, и три варианта на
+ * [com.uroboros.llm.MemoryModel.withDeterministicSampling]: зеркало сочиняет, и три варианта на
  * повторяемой выдаче были бы одним и тем же ответом каждую ночь. Идёт на
  * разговорных настройках, которые движку вернул шаг перед ним.
  *
@@ -41,19 +39,19 @@ object MirrorStep {
      * Пройти шаг и вернуть одну строку итога для отчёта ночи и для
      * [DreamNight.mirrorOutcome]. Исключений не выпускает, кроме отмены.
      *
-     * @param talk последний разговор (ConversationTurns.lastTalk); null —
+     * @param talk последний разговор (ConversationHistory.lastTalk); null —
      *   открытая лента пуста, а архив не прочитался.
      * @param whyNot условия модели прямо перед вызовом; null — можно звать.
      */
     suspend fun run(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        dao: MirrorDao,
+        engine: ModelGateway,
         nightAt: Long,
-        talk: ConversationTurns.LastTalk?,
+        talk: ConversationHistory.LastTalk?,
         automatic: Boolean,
         whyNot: () -> String?,
     ): String = try {
-        attempt(db, engine, nightAt, talk, automatic, whyNot)
+        attempt(dao, engine, nightAt, talk, automatic, whyNot)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (t: Throwable) {
@@ -61,10 +59,10 @@ object MirrorStep {
     }
 
     private suspend fun attempt(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        dao: MirrorDao,
+        engine: ModelGateway,
         nightAt: Long,
-        talk: ConversationTurns.LastTalk?,
+        talk: ConversationHistory.LastTalk?,
         automatic: Boolean,
         whyNot: () -> String?,
     ): String {
@@ -76,7 +74,7 @@ object MirrorStep {
         whyNot()?.let { return Mirror.silentOutcome(it) }
 
         val key = pending.key(request, talk.turns.lastOrNull()?.at)
-        if (pending.waiting(key, nightAt, automatic) { db.mirrorDao().awaitingFirstReply(it) }) {
+        if (pending.waiting(key, nightAt, automatic) { dao.awaitingFirstReply(it) }) {
             return Mirror.silentOutcome("разговор прежний, прошлый прогноз ждёт первой реплики")
         }
 
@@ -89,12 +87,6 @@ object MirrorStep {
             EngineJudgeLlm(engine, ANSWER_TOKENS, Work.MIRROR).answer(Mirror.SYSTEM, request.text)
         } catch (broken: JudgeGenerationException) {
             return failed("модель не ответила: ${broken.message ?: "без пояснения"}")
-        }
-        // Ответ, обрезанный сторожем, — не ответ (ARCHITECTURE.md §3.1).
-        when (engine.lastGenerationEnd) {
-            GenerationEnd.WATCHDOG_CRITICAL -> return failed("ответ оборван сторожем: опасная зона")
-            GenerationEnd.WATCHDOG_TIMEOUT -> return failed("ответ оборван сторожем: потолок работы")
-            else -> Unit
         }
 
         val parsed = Mirror.parse(answer)
@@ -111,7 +103,7 @@ object MirrorStep {
         // Отмена, пришедшая за время ответа, не должна успеть оставить варианты.
         currentCoroutineContext().ensureActive()
         val excluded = Mirror.joinStems(request.excludedStems)
-        db.mirrorDao().insertAll(
+        dao.insertAll(
             variants.map {
                 MirrorVariant(
                     nightAt = nightAt,

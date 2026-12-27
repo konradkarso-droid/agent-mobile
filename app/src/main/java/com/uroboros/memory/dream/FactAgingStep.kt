@@ -1,8 +1,7 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.llm.MemoryModel
+import com.uroboros.memory.MemoryDaos
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import com.uroboros.memory.nav.FactAging
@@ -34,8 +33,8 @@ object FactAgingStep {
      * Исключений не выпускает, кроме отмены.
      */
     suspend fun run(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        engine: MemoryModel,
         ownerKey: String?,
         dictionary: LemmaDictionary?,
         whyNot: () -> String?,
@@ -49,8 +48,8 @@ object FactAgingStep {
     }
 
     private suspend fun attempt(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        engine: MemoryModel,
         ownerKey: String?,
         dictionary: LemmaDictionary,
         whyNot: () -> String?,
@@ -81,12 +80,6 @@ object FactAgingStep {
             } catch (broken: JudgeGenerationException) {
                 stoppedBy = "модель не ответила: ${broken.message ?: "без пояснения"}"
                 break
-            }
-            // Ответ, обрезанный сторожем, — не ответ (ARCHITECTURE.md §3.1).
-            when (engine.lastGenerationEnd) {
-                GenerationEnd.WATCHDOG_CRITICAL -> { stoppedBy = "ответ оборван сторожем: опасная зона"; break }
-                GenerationEnd.WATCHDOG_TIMEOUT -> { stoppedBy = "ответ оборван сторожем: потолок работы"; break }
-                else -> Unit
             }
             // Отмена, пришедшая за время ответа, не должна успеть оставить пару.
             currentCoroutineContext().ensureActive()

@@ -2,9 +2,8 @@ package com.uroboros.memory.dream
 
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.LemmaHolder
-import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.llm.MemoryModel
+import com.uroboros.memory.MemoryDaos
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import kotlinx.coroutines.CancellationException
@@ -24,7 +23,7 @@ import kotlinx.coroutines.ensureActive
  * Не пишет в записи памяти, не зовёт посредника, не трогает касания,
  * вспоминание, подхват и основание строки о себе. Модели выводы не подаются.
  *
- * ВЫДАЧА ПОВТОРЯЕМАЯ ([LlmEngine.withDeterministicSampling]), как у строки о
+ * ВЫДАЧА ПОВТОРЯЕМАЯ ([MemoryModel.withDeterministicSampling]), как у строки о
  * себе. Поэтому сон, по которому строка уже есть — принятая или отброшенная,
  * — с тем же отпечатком ([Conclusion.askPrint]: загрузка модели и вопрос) не
  * пробуется снова: запрос тот же, ответ был бы тем же, а это ~30 с модели
@@ -65,8 +64,8 @@ object ConclusionStep {
      * @param whyNot условия модели прямо перед каждым вызовом; null — можно звать.
      */
     suspend fun run(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        engine: MemoryModel,
         nightAt: Long,
         whyNot: () -> String?,
     ): String = try {
@@ -78,8 +77,8 @@ object ConclusionStep {
     }
 
     private suspend fun attempt(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        engine: MemoryModel,
         nightAt: Long,
         whyNot: () -> String?,
     ): String {
@@ -153,7 +152,7 @@ object ConclusionStep {
      * обращения, как у показа выводов; сон с молчащим звеном не
      * перепроверяется (см. [Conclusion.recheck]).
      */
-    private suspend fun recheckRejected(db: MemoryDatabase, nightAt: Long, dictionary: LemmaDictionary?): Conclusion.Recheck {
+    private suspend fun recheckRejected(db: MemoryDaos, nightAt: Long, dictionary: LemmaDictionary?): Conclusion.Recheck {
         val conclusions = db.conclusionDao()
         val rejected = conclusions.rejected()
         if (rejected.isEmpty()) return Conclusion.Recheck(0, emptyList())
@@ -186,19 +185,13 @@ object ConclusionStep {
     }
 
     /** Спросить модель о записях одного сна, разобрать и проверить. */
-    private suspend fun conclude(engine: LlmEngine, texts: List<String>, dictionary: LemmaDictionary?): Attempt {
+    private suspend fun conclude(engine: MemoryModel, texts: List<String>, dictionary: LemmaDictionary?): Attempt {
         val answer = try {
             engine.withDeterministicSampling {
                 EngineJudgeLlm(engine, Conclusion.ANSWER_TOKENS).answer(Conclusion.SYSTEM, Conclusion.request(texts))
             }
         } catch (broken: JudgeGenerationException) {
             return Attempt.Failed("модель не ответила: ${broken.message ?: "без пояснения"}")
-        }
-        // Ответ, обрезанный сторожем, — не ответ (ARCHITECTURE.md §3.1).
-        when (engine.lastGenerationEnd) {
-            GenerationEnd.WATCHDOG_CRITICAL -> return Attempt.Failed("ответ оборван сторожем: опасная зона")
-            GenerationEnd.WATCHDOG_TIMEOUT -> return Attempt.Failed("ответ оборван сторожем: потолок работы")
-            else -> Unit
         }
         val text = when (val parsed = Conclusion.parse(answer)) {
             is Conclusion.Parsed.Refused -> return Attempt.Answered(parsed.raw, parsed.reason)

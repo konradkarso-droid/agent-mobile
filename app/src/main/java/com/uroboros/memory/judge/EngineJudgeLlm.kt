@@ -1,10 +1,11 @@
 package com.uroboros.memory.judge
 
-import com.dark.gguf_lib.models.GenerationEvent
-import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
-import com.uroboros.safety.HomeEvents.Work
 import com.uroboros.llm.LiveReadOrder
+import com.uroboros.llm.ModelGateway
+import com.uroboros.llm.ModelReply
+import com.uroboros.safety.HomeEvents.Work
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /**
  * Переходник между [MemoryJudge] и движком.
@@ -22,11 +23,11 @@ import com.uroboros.llm.LiveReadOrder
  * судьи строится на том, что модель дважды сказала одно и то же про одну пару;
  * на разговорных настройках ответ разыгрывается, и такое совпадение означает
  * удачу, а не согласие модели с собой. Повторяемость ставит вызывающий, обернув
- * весь прогон в [LlmEngine.withDeterministicSampling]. Снятый без этого вердикт
+ * весь прогон в [com.uroboros.llm.MemoryModel.withDeterministicSampling]. Снятый без этого вердикт
  * не значит ничего, и по самому вердикту это не видно.
  */
 class EngineJudgeLlm(
-    private val engine: LlmEngine,
+    private val engine: ModelGateway,
     /** Потолок выдачи на вопрос; судья берёт [ANSWER_TOKENS], тема строки о себе — свой (SelfLineStep). */
     private val answerTokens: Int = ANSWER_TOKENS,
     private val work: Work = Work.MEMORY,
@@ -35,25 +36,18 @@ class EngineJudgeLlm(
     override suspend fun answer(system: String, request: String): String = answer(system, request, null)
 
     suspend fun answer(system: String, request: String, read: LiveReadOrder?): String {
-        val said = StringBuilder()
-        var failure: String? = null
-        engine.generateConversationFlow(
+        currentCoroutineContext().ensureActive()
+        val reply = engine.complete(
             messages = listOf(SYSTEM_ROLE to system, USER_ROLE to request),
             maxTokens = answerTokens,
             liveRead = read,
             work = work,
-        ).collect { event ->
-            when (event) {
-                is GenerationEvent.Token -> said.append(event.text)
-                is GenerationEvent.Error -> failure = event.message
-                else -> Unit
-            }
+        )
+        currentCoroutineContext().ensureActive()
+        return when (reply) {
+            is ModelReply.Completed -> reply.text
+            is ModelReply.Interrupted -> throw JudgeGenerationException(reply.reason, reply.end)
         }
-        val end = engine.lastGenerationEnd
-        if (end != GenerationEnd.COMPLETED || failure != null) {
-            throw JudgeGenerationException(failure ?: engine.getGenerationEndReport(), end)
-        }
-        return said.toString()
     }
 
     companion object {

@@ -1,8 +1,7 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.llm.MemoryModel
+import com.uroboros.memory.MemoryDaos
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import com.uroboros.memory.nav.PersonFacts
@@ -19,7 +18,7 @@ import kotlinx.coroutines.ensureActive
  * тем снов. Шаг не привязан к ночи: размечает то, что ещё не размечено, на
  * любом заходе.
  *
- * ВЫДАЧА ПОВТОРЯЕМАЯ ([LlmEngine.withDeterministicSampling]), как у тем снов:
+ * ВЫДАЧА ПОВТОРЯЕМАЯ ([MemoryModel.withDeterministicSampling]), как у тем снов:
  * одна фраза — одна отметка.
  *
  * СБОЙ — НЕ ПРОБА (как у DreamTopicStep): модель не ответила или ответ
@@ -34,8 +33,8 @@ object FactMarkStep {
      * телеграме (чьи записи из канала — его). Исключений не выпускает, кроме отмены.
      */
     suspend fun run(
-        db: MemoryDatabase,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        engine: MemoryModel,
         ownerKey: String?,
         whyNot: () -> String?,
     ): String = try {
@@ -46,7 +45,7 @@ object FactMarkStep {
         "${PersonFacts.OUTCOME_HEAD}не вышло — ${t.javaClass.simpleName}: ${t.message ?: "без пояснения"}"
     }
 
-    private suspend fun attempt(db: MemoryDatabase, engine: LlmEngine, ownerKey: String?, whyNot: () -> String?): String {
+    private suspend fun attempt(db: MemoryDaos, engine: MemoryModel, ownerKey: String?, whyNot: () -> String?): String {
         val dao = db.factMarkDao()
         val marked = dao.all().mapTo(HashSet()) { PersonFacts.Key(it.recordId, it.sentence) }
         val pending = PersonFacts.toMark(db.stickerDao().getAll(), ownerKey, marked)
@@ -67,12 +66,6 @@ object FactMarkStep {
             } catch (broken: JudgeGenerationException) {
                 stoppedBy = "модель не ответила: ${broken.message ?: "без пояснения"}"
                 break
-            }
-            // Ответ, обрезанный сторожем, — не ответ (ARCHITECTURE.md §3.1).
-            when (engine.lastGenerationEnd) {
-                GenerationEnd.WATCHDOG_CRITICAL -> { stoppedBy = "ответ оборван сторожем: опасная зона"; break }
-                GenerationEnd.WATCHDOG_TIMEOUT -> { stoppedBy = "ответ оборван сторожем: потолок работы"; break }
-                else -> Unit
             }
             // Отмена, пришедшая за время ответа, не должна успеть оставить отметку.
             currentCoroutineContext().ensureActive()

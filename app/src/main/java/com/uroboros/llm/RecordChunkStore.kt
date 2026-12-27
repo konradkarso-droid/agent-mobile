@@ -22,25 +22,25 @@ import java.io.File
  * Выключатель по умолчанию выключен: склейка меняет ответы (ответ со склейкой —
  * другой, чем при обсчёте целиком), и включает её человек.
  */
-class RecordChunkStore private constructor(private val context: Context) {
+class RecordChunkStore private constructor(private val context: Context) : RecordSplit.Cache {
 
     private val lock = Mutex()
     private val prefs get() = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /** Склейка включена. Читается на каждый запрос разговора — дёшево. */
-    var on: Boolean
+    override var on: Boolean
         get() = prefs.getBoolean(KEY_ON, false)
         set(value) { prefs.edit().putBoolean(KEY_ON, value).apply() }
 
     /** Итог последней ночной сборки кусков словами; null — сборки ещё не было. */
-    var nightLine: String?
+    override var nightLine: String?
         get() = prefs.getString(KEY_NIGHT, null)
         set(value) { prefs.edit().putString(KEY_NIGHT, value).apply() }
 
     private val file get() = File(File(context.filesDir, ROOT), CANDIDATES_FILE)
 
     /** Запомненные строки; не прочитались — пусто. */
-    suspend fun candidates(): List<RecordChunks.Candidate> = lock.withLock { withContext(Dispatchers.IO) { read() } }
+    override suspend fun candidates(): List<RecordChunks.Candidate> = lock.withLock { withContext(Dispatchers.IO) { read() } }
 
     /** Добавить строки хода (см. [RecordChunks.remember]). Сбой записи — молча мимо: это кэш. */
     suspend fun remember(used: List<RecordChunks.Candidate>, now: Long) {

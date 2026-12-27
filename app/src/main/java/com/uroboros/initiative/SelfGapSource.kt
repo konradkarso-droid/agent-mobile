@@ -1,6 +1,6 @@
 package com.uroboros.initiative
 
-import com.uroboros.llm.ConversationTurns
+import com.uroboros.llm.ConversationHistory
 import com.uroboros.memory.dream.SelfGap
 import com.uroboros.memory.dream.SelfGapReader
 
@@ -16,12 +16,12 @@ import com.uroboros.memory.dream.SelfGapReader
  * Зовётся раз в минуту бодрствования: читает ленту и архив (как экран на
  * каждом ходе), облако — только когда есть что сказать.
  */
-class SelfGapSource(private val turns: ConversationTurns, private val reader: SelfGapReader) : InitiativeSource {
+class SelfGapSource(private val turns: ConversationHistory, private val reader: SelfGapReader) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
-        val archive = turns.store.readArchive()
+        val archive = turns.readArchive()
             ?: return InitiativeSource.Offer.Silent("имя — архив ленты не прочитался")
-        val state = SelfGap.of(reader.turns(archive, turns.journal.history()))
+        val state = SelfGap.of(reader.turns(archive, turns.history()))
         when (val d = SelfGap.decideFirst(state)) {
             is SelfGap.Decision.Refuse -> return InitiativeSource.Offer.Silent("имя — ${d.reason}")
             SelfGap.Decision.Offer -> Unit
