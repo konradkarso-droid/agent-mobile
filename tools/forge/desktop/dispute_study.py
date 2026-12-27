@@ -16,7 +16,10 @@ from task_transfer import projects
 
 
 def begin(send, models, examples, totals):
-    entries, offers = prepare(models, examples)
+    return open_queue(send, *prepare(models, examples), totals)
+
+
+def open_queue(send, entries, offers, totals):
     ordered = schedule(offers)
     jobs, pending, donors, scoring = {}, {}, {}, {}
     budget = sum(o.kind == "LONG" for o in offers)
