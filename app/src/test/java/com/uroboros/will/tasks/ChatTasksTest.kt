@@ -2,6 +2,7 @@ package com.uroboros.will.tasks
 
 import com.uroboros.documents.ChatDocuments
 import com.uroboros.gate.TaskConversation
+import com.uroboros.llm.ConversationJournal
 import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.safety.SafetyZone
 import com.uroboros.search.DeferredSearchTelegram
@@ -42,6 +43,52 @@ class ChatTasksTest {
     )
     private suspend fun until(test: () -> Boolean) = withTimeout(5000) { while (!test()) delay(5) }
     private fun state(key: String = "app") = store.read(key)?.let(::JSONObject)?.optString("state")
+
+    @Test fun oldPauseStaysAvailableWithoutOpeningANewTurn() = runBlocking {
+        val row = JSONObject().put("id", "old").put("request", request).put("state", "paused")
+            .put("why", "Нужен план").put("retry", false).put("results", JSONArray())
+            .put("events", JSONArray()).put("context", "")
+        store.write("app", row.toString())
+        val worker = tasks(this) { error("Ждём решения владельца") }
+        val journal = ConversationJournal()
+        repeat(2) {
+            worker.recover()
+            val old = requireNotNull(worker.appStatus.value)
+            assertTrue(old.answer.contains("Нужен план"))
+            journal.showTask(old.id, old.question, old.answer, updateOnly = old.updateOnly)
+            assertTrue(journal.screenTurns.value.isEmpty())
+        }
+        assertEquals(row.toString(), store.read("app"))
+        assertTrue(worker.accepts("Продолжи"))
+        journal.showTask("old", request, "Идёт работа")
+        val paused = requireNotNull(worker.appStatus.value)
+        journal.showTask(paused.id, paused.question, paused.answer, updateOnly = paused.updateOnly)
+        assertEquals(paused.answer, (journal.screenTurns.value.single() as ConversationJournal.Web).answer)
+    }
+
+    @Test fun automaticRetryIsStillVisibleWhileWaitingForTheModel() = runBlocking {
+        val row = JSONObject().put("id", "active").put("request", request).put("state", "paused")
+            .put("why", "Жду модель").put("retry", true).put("results", JSONArray())
+            .put("events", JSONArray()).put("context", "")
+        store.write("app", row.toString())
+        val worker = ChatTasks(this, guard, store, { true }, { false },
+            { _, _ -> error("память") }, { _, _ -> error("поиск") }, { _, _, _ -> error("отправка") },
+            { error("суд") }, { _, _ -> error("модель") })
+        worker.recover()
+        val active = requireNotNull(worker.appStatus.value)
+        assertFalse(active.updateOnly)
+        assertTrue(active.answer.contains("Жду модель"))
+    }
+
+    @Test fun freshPauseRemainsVisibleAcrossRecovery() = runBlocking {
+        val worker = tasks(this) { "план не разобран" }
+        worker.submit(request, "")
+        until { state() == "paused" }
+        worker.recover()
+        val fresh = requireNotNull(worker.appStatus.value)
+        assertTrue(fresh.answer.contains("Пауза"))
+        assertFalse(fresh.updateOnly)
+    }
 
     @Test fun forgeNeedsAnActionAndLocalConsent() = runBlocking {
         val worker = tasks(this) { error("модель") }
@@ -255,6 +302,7 @@ class ChatTasksTest {
         next.recover()
         until { state() == "done" }
         assertEquals("Сохранённый ответ", next.appStatus.value?.answer)
+        assertFalse(requireNotNull(next.appStatus.value).updateOnly)
     }
 
     @Test fun warmPhoneWaitsBeforePlanningAndBeforeJudging() = runBlocking {
