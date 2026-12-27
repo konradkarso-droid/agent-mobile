@@ -47,7 +47,7 @@ def control(values):
     return candidates, read
 
 
-def challenge_lesson(send, language, case, checks, replay, seed, base, wide, mode):
+def challenge_lesson(send, language, case, checks, replay, seed, base, wide, mode, *, guard=None):
     # Прячем одну форму из исходной библиотеки. В каждой пробе это ровно
     # тот кандидат, который предложит открытое наблюдение. В текущей задаче
     # полный словарь расширен только для доставки, как в task_transfer.
@@ -62,7 +62,9 @@ def challenge_lesson(send, language, case, checks, replay, seed, base, wide, mod
         root = Path(work)
         (root / ".stand").mkdir()
         ring = Ring(root, language, seed - {case.row[:3]}, seed)
-        outcome = ring.close(send, base, wide, case.scopes, result, graph, *control(checks), repeat)
+        decision = guard(case, result, graph) if guard is not None else "PASS"
+        outcome = (ring.close(send, base, wide, case.scopes, result, graph, *control(checks), repeat)
+                   if decision == "PASS" else decision)
         new = Ring(root, language, seed - {case.row[:3]}, seed).snapshot()
         if bool(new.forms) != (outcome in ("saved", "refuted")) or new.forms - {case.row[:3]}:
             raise ValueError("Снимок и решение Кольца расходятся")
