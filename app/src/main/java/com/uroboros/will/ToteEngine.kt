@@ -100,6 +100,12 @@ data class StepOutcome(
     val awaitingFirstAttempt: Boolean = false,
 )
 
+/**
+ * Исполнитель явно отказал в шаге. Повтор и исправление кода по такому
+ * отказу бессмысленны. Отмена корутины и программные ошибки идут отдельно.
+ */
+internal class StepUnavailable(val reason: String) : Exception(reason)
+
 fun interface StepTest<S> {
     suspend fun invoke(state: S): StepOutcome
 }
@@ -215,9 +221,16 @@ class ToteEngine<S>(
         // был бы догадкой, выдающей себя за измерение. Сперва числа, потом правило.
         val seenSignatures = HashSet<String>()
 
+        fun stopped(stop: StepUnavailable) =
+            ToteResult.Evacuated(state, iteration, stop.reason, lastOutcome, seenSignatures.size)
+
         while (iteration < maxIterations) {
             iteration++
-            val outcome = test.invoke(state)
+            val outcome = try {
+                test.invoke(state)
+            } catch (stop: StepUnavailable) {
+                return stopped(stop)
+            }
             lastOutcome = outcome
 
             // Item 9: шов опрашивается ЗДЕСЬ, сразу после test() и ДО всех веток
@@ -306,14 +319,22 @@ class ToteEngine<S>(
                         )
                     }
 
-                    state = operate.invoke(state, outcome)
+                    state = try {
+                        operate.invoke(state, outcome)
+                    } catch (stop: StepUnavailable) {
+                        return stopped(stop)
+                    }
                 }
             }
         }
         // Последний опрос: сюда цикл приходит после operate() последней итерации,
         // и вопрос, заданный во время неё, иначе не был бы забран никогда — новой
         // итерации, на шве которой его подобрали бы, уже не будет.
-        if (verifyLastOperation) lastOutcome = test.invoke(state)
+        if (verifyLastOperation) lastOutcome = try {
+            test.invoke(state)
+        } catch (stop: StepUnavailable) {
+            return stopped(stop)
+        }
         serveQuery(state, lastOutcome, taskDescription)
         if (verifyLastOperation && lastOutcome?.let { it.success && it.usefulProgress } == true) {
             return ToteResult.Success(state, iteration)

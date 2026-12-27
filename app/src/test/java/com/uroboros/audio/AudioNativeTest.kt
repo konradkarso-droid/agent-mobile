@@ -2,6 +2,7 @@ package com.uroboros.audio
 
 import com.dark.gguf_lib.NativeComputeLock
 import com.uroboros.audio.android.AudioNative
+import com.uroboros.whisper_lib.WhisperEngine
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -34,13 +35,23 @@ class AudioNativeTest {
             }
             assertTrue(ggufEntered.await(5, TimeUnit.SECONDS))
 
+            val reader = AudioNative.whisper(object : WhisperEngine("test.bin") {
+                override val loaded: Boolean
+                    get() {
+                        events += "whisper-enter"
+                        whisperEntered.countDown()
+                        return true
+                    }
+
+                override fun transcribe(pcm: FloatArray): Words {
+                    check(pcm.contentEquals(floatArrayOf(-0.25f, 0.5f)))
+                    return Words("тест", 1)
+                }
+            })
             val whisper = executor.submit {
                 whisperThread.set(Thread.currentThread())
                 whisperAttempting.countDown()
-                AudioNative.run {
-                    events += "whisper-enter"
-                    whisperEntered.countDown()
-                }
+                check(reader.transcribe(doubleArrayOf(-0.25, 0.5)).text == "тест")
             }
             assertTrue(whisperAttempting.await(5, TimeUnit.SECONDS))
             val blockedDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)

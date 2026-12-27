@@ -2,8 +2,8 @@
 # Список строится командой --refresh; руками править только удаление.
 ComaCause.kt
 HangPlace.kt
-NativeCrash.kt
 JavaCrash.kt
+NativeCrash.kt
 audio/AudioGate.kt
 audio/AudioKind.kt
 audio/Decimate3.kt
@@ -27,6 +27,7 @@ audio/Tracks.kt
 audio/VoicedParts.kt
 audio/Wav.kt
 audio/Wer.kt
+audio/WhisperAsr.kt
 documents/ChatDocuments.kt
 gate/ChatAddress.kt
 gate/ChatFeed.kt
@@ -200,18 +201,18 @@ memory/dream/SleepDecision.kt
 memory/dream/SleepPressure.kt
 memory/dream/UnpromptedLeader.kt
 memory/dream/UnpromptedLeaderGauge.kt
+memory/judge/CourtBounds.kt
+memory/judge/CourtDirection.kt
 memory/judge/CourtJournal.kt
 memory/judge/CourtLearning.kt
+memory/judge/CourtLinks.kt
+memory/judge/CourtPhrases.kt
+memory/judge/CourtPolarity.kt
+memory/judge/CourtRoles.kt
 memory/judge/CourtScreen.kt
+memory/judge/CourtSense.kt
 memory/judge/CourtShadow.kt
 memory/judge/CourtWitness.kt
-memory/judge/CourtPhrases.kt
-memory/judge/CourtDirection.kt
-memory/judge/CourtPolarity.kt
-memory/judge/CourtBounds.kt
-memory/judge/CourtLinks.kt
-memory/judge/CourtRoles.kt
-memory/judge/CourtSense.kt
 memory/judge/DirectJudge.kt
 memory/judge/DirectSieve.kt
 memory/judge/EngineJudgeLlm.kt
@@ -313,7 +314,9 @@ util/StructuralBoundary.kt
 util/TextFold.kt
 util/WordSpots.kt
 will/ActionTrajectory.kt
+will/BytecodeShrinkEscalator.kt
 will/EnergyBudget.kt
+will/FragmentCompiler.kt
 will/PendingQuerySource.kt
 will/QueryUrgencyClassifier.kt
 will/ToteEngine.kt
@@ -330,6 +333,8 @@ will/forge/ExpenseProject.kt
 will/forge/FileRepair.kt
 will/forge/FirstDraft.kt
 will/forge/ForgeAdmission.kt
+will/forge/ForgeArchive.kt
+will/forge/ForgeBoard.kt
 will/forge/ForgeChoice.kt
 will/forge/ForgeCore.kt
 will/forge/ForgeGates.kt
@@ -339,6 +344,8 @@ will/forge/ForgeOrder.kt
 will/forge/ForgePace.kt
 will/forge/ForgeRepair.kt
 will/forge/ForgeRun.kt
+will/forge/ForgeWiring.kt
+will/forge/FragmentBook.kt
 will/forge/FragmentSearch.kt
 will/forge/FunctionGraph.kt
 will/forge/IntChain.kt
@@ -361,5 +368,6 @@ will/tasks/ChatTaskPlan.kt
 will/tasks/ChatTasks.kt
 will/tasks/ForgeDialogue.kt
 will/tasks/ForgeTask.kt
+will/tasks/KotlinCodingTask.kt
 will/tasks/TaskReview.kt
 will/tasks/TaskTrajectory.kt

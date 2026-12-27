@@ -202,7 +202,10 @@ object ProcessObjects {
         // Даже краткое подключение питания между частями прерывает
         // замер разряда. Используем действующую подписку на показания.
         val powerBreaks = java.util.concurrent.atomic.AtomicLong()
-        val forgeWiring = ForgeWiring(TermuxKotlinCompiler(app), inference(forgeWriter)).apply {
+        val forgeCompiler = TermuxKotlinCompiler(app)
+        val forgeWiring = ForgeWiring(forgeCompiler::compile, inference(forgeWriter)).apply {
+            compileTogether = forgeCompiler::compileTogether
+            compileStage = forgeCompiler::compileStage
             newPace = { kind ->
                 val epoch = powerBreaks.get()
                 val history by lazy { app.getSharedPreferences("forge_pace", Context.MODE_PRIVATE) }

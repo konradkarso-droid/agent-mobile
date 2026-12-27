@@ -5811,9 +5811,16 @@ class MainActivity : AppCompatActivity() {
         termuxCompiler = TermuxKotlinCompiler(applicationContext)
         pendingQuerySource = SimplePendingQuerySource()
         codingTask = KotlinCodingTask(
-            termuxCompiler = termuxCompiler,
-            llmEngine = llmEngine,
-            mediator = mediator,
+            compiler = termuxCompiler,
+            model = KotlinCodingTask.Model(
+                llmEngine::generateFlow, { llmEngine.lastGenerationEnd },
+                llmEngine::getGenerationEndReport, llmEngine::getBarrierReport,
+            ),
+            memory = KotlinCodingTask.Memory(
+                mediator::saveStableSnapshot,
+                { mediator.getStableSnapshot() != null },
+                { text, source, confidence -> mediator.saveEvent(text, source, confidence) },
+            ),
             watchdog = watchdog,
             pendingQuerySource = pendingQuerySource,
             onAnswer = { answer ->

@@ -2,12 +2,12 @@ package com.uroboros.will.tasks
 
 import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
+import com.uroboros.llm.ModelReply
+import com.uroboros.llm.collectModelReply
 import com.uroboros.safety.HomeEvents.Work
 import com.uroboros.memory.ConfidenceLevel
 import com.uroboros.memory.SourceKind
-import com.uroboros.memory.TrustedMediator
-import com.uroboros.safety.DeviceSafetyWatchdog
+import com.uroboros.safety.SafetyZoneSource
 import com.uroboros.safety.SafetyZone
 import com.uroboros.util.ErrorSignature
 import com.uroboros.util.PromptBudget
@@ -24,8 +24,11 @@ import com.uroboros.will.StepOutcome
 import com.uroboros.will.StepTest
 import com.uroboros.will.ToteEngine
 import com.uroboros.will.ToteResult
-import com.uroboros.will.TermuxKotlinCompiler
-import kotlinx.coroutines.flow.collect
+import com.uroboros.will.FragmentCompiler
+import com.uroboros.will.StepUnavailable
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.onEach
 
 /**
  * Кодинг-инстанциация общего TOTE-цикла (item 7a) — первая конкретная реализация
@@ -46,7 +49,7 @@ import kotlinx.coroutines.flow.collect
  *
  * Item 9, второй проход (2026-08-21): pendingQuerySource + queryHandler теперь
  * доведены до реального ответа пользователю, не только до классификации.
- * queryHandler генерирует ответ через llmEngine.generateFlow(query) и отдаёт его
+ * queryHandler генерирует ответ через тот же одиночный запрос и отдаёт его
  * наружу через опциональный onAnswer — UI-слой (MainActivity) сам решает, куда его
  * показать. ВАЖНО: пауза/приоритет доставки по-прежнему не реализованы (решение
  * 2026-08-20 из backlog: HeavyUrgent/HeavyDeferred не останавливают operate() —
@@ -106,17 +109,32 @@ private sealed class StructuralCheckOutcome {
 }
 
 class KotlinCodingTask(
-    private val termuxCompiler: TermuxKotlinCompiler,
-    private val llmEngine: LlmEngine,
-    private val mediator: TrustedMediator,
-    private val watchdog: DeviceSafetyWatchdog,
-    private val bytecodeEscalator: BytecodeShrinkEscalator = BytecodeShrinkEscalator(termuxCompiler),
+    private val compiler: FragmentCompiler,
+    private val model: Model,
+    private val memory: Memory,
+    private val watchdog: SafetyZoneSource,
+    private val bytecodeEscalator: BytecodeShrinkEscalator = BytecodeShrinkEscalator(compiler),
     private val pendingQuerySource: PendingQuerySource? = null,
     // Item 9 (2026-08-21): вызывается с готовым текстом ответа после того, как
     // queryHandler сгенерировал его через LLM. null по умолчанию — тот же паттерн,
     // что pendingQuerySource: канал наружу опционален, класс не обязан знать про UI.
     private val onAnswer: (suspend (String) -> Unit)? = null
 ) {
+
+    /** Одиночный запрос с приборами. Телефон сохраняет прежний путь генерации и защиту. */
+    class Model(
+        val generate: (String, Int, Work) -> Flow<GenerationEvent>,
+        val end: () -> GenerationEnd,
+        val report: () -> String,
+        val barrier: () -> String,
+    )
+
+    /** Содержимое предыдущего снимка циклу не требуется. Запись на телефоне идёт через посредника. */
+    class Memory(
+        val saveStableSnapshot: suspend (String) -> Unit,
+        val hasStableSnapshot: suspend () -> Boolean,
+        val saveEvent: suspend (String, SourceKind, ConfidenceLevel) -> Unit,
+    )
 
     private val debugLog = mutableListOf<String>()
 
@@ -160,6 +178,10 @@ class KotlinCodingTask(
     // этих двух признаков не хватает, число завести.
     private var queriesHandledInRun = 0
 
+    // Сбой ответа не отменяет уже подтверждённый результат теста. Если ещё
+    // требуется правка, повторно звать тот же остановленный движок нельзя.
+    private var questionInterrupted = false
+
     // Худшая зона, которую устройство прошло за прогон.
     //
     // Мгновенная зона в конце соврала бы: прогон идёт минутами, устройство
@@ -201,29 +223,12 @@ class KotlinCodingTask(
         }
         debugLog.add("[item9] Запрос: \"$query\" -> $label")
 
-        val answerText = StringBuilder()
-        var generationError: String? = null
-        var tokensPredicted = 0
-        // finally, а не строка следом за collect: оборванный сбор улетает
-        // исключением дальше, и запись не случилась бы именно у той генерации,
-        // ради которой прибор и заводился, — у прерванной.
-        try {
-            llmEngine.generateFlow(query, maxTokens = QUERY_TOKEN_LIMIT, work = Work.CODE).collect { event ->
-                noteZone()
-                when (event) {
-                    is GenerationEvent.Token -> answerText.append(event.text)
-                    is GenerationEvent.Error -> generationError = event.message
-                    is GenerationEvent.Metrics -> tokensPredicted = event.metrics.tokensPredicted
-                    else -> Unit
-                }
+        val finalAnswer = when (val reply = generate("ответ на вопрос", query, QUERY_TOKEN_LIMIT)) {
+            is ModelReply.Completed -> reply.text
+            is ModelReply.Interrupted -> {
+                questionInterrupted = true
+                "[Ошибка генерации: ${reply.reason}]"
             }
-        } finally {
-            recordGeneration("ответ на вопрос", tokensPredicted, QUERY_TOKEN_LIMIT)
-        }
-        val finalAnswer = if (generationError != null) {
-            "[Ошибка генерации: $generationError]"
-        } else {
-            answerText.toString()
         }
         debugLog.add("[item9] Ответ ($label): $finalAnswer")
         // Считается ЗДЕСЬ, а не при получении вопроса: до этой точки вопрос
@@ -254,7 +259,7 @@ class KotlinCodingTask(
 
     private val test = StepTest<KotlinCodeState> { state ->
         val iterationNum = ++iterationCounter
-        when (val result = termuxCompiler.compile(state.code)) {
+        when (val result = compiler.compile(state.code)) {
             is CompileResult.Success -> {
                 val outcome = resolveStructuralVerdict(state)
                 val structural = (outcome as? StructuralCheckOutcome.Flagged)?.result
@@ -286,7 +291,7 @@ class KotlinCodingTask(
                         // Чистый, надёжный успех — единственный случай, когда снимок
                         // последнего стабильного состояния имеет смысл перезаписывать
                         // (item 6b/8, решение 2026-08-18: не при SUSPICIOUS/NEEDS_CONFIRMATION).
-                        mediator.saveStableSnapshot(state.code)
+                        memory.saveStableSnapshot(state.code)
                         StepOutcome(
                             success = true,
                             usefulProgress = true,
@@ -315,21 +320,11 @@ class KotlinCodingTask(
             }
             is CompileResult.Unavailable -> {
                 debugLog.add("Итерация $iterationNum:\nкомпиляция: НЕДОСТУПНА (${result.reason})\nструктурная проверка: пропущена")
-                StepOutcome(
-                    success = false,
-                    usefulProgress = false,
-                    signature = "UNAVAILABLE:${result.reason}",
-                    detail = result.reason
-                )
+                throw StepUnavailable("компилятор недоступен")
             }
             is CompileResult.Denied -> {
                 debugLog.add("Итерация $iterationNum:\nкомпиляция: ОТКЛОНЕНА (${result.reason})\nструктурная проверка: пропущена")
-                StepOutcome(
-                    success = false,
-                    usefulProgress = false,
-                    signature = "DENIED:${result.reason}",
-                    detail = result.reason
-                )
+                throw StepUnavailable("нет разрешения на компиляцию")
             }
         }
     }
@@ -375,34 +370,40 @@ class KotlinCodingTask(
         return StructuralCheckOutcome.Flagged(resolved)
     }
 
-    private val operate = StepOperate<KotlinCodeState> { state, outcome ->
-        val prompt = buildPrompt(state, outcome)
-        val generated = StringBuilder()
-        var generationError: String? = null
-        var tokensPredicted = 0
-        // Про finally — см. тот же приём в queryHandler выше.
+    /** Оборванная выдача не становится следующей редакцией или ответом собеседнику. */
+    private suspend fun generate(label: String, prompt: String, limit: Int): ModelReply {
+        var tokens = 0
         try {
-            llmEngine.generateFlow(prompt, maxTokens = OPERATE_TOKEN_LIMIT, work = Work.CODE).collect { event ->
+            val reply = model.generate(prompt, limit, Work.CODE).onEach { event ->
                 noteZone()
-                when (event) {
-                    is GenerationEvent.Token -> generated.append(event.text)
-                    is GenerationEvent.Error -> generationError = event.message
-                    // Метрики нужны ради одного числа — сколько токенов выдано.
-                    // Без него обрезку на потолке отличить не от чего: обрезанный
-                    // ответ кончается так же молча, как законченный.
-                    is GenerationEvent.Metrics -> tokensPredicted = event.metrics.tokensPredicted
-                    else -> Unit
-                }
-            }
+                if (event is GenerationEvent.Metrics) tokens = event.metrics.tokensPredicted
+            }.collectModelReply(model.end, model.report)
+            if (reply is ModelReply.Interrupted &&
+                (reply.end == GenerationEnd.CANCELLED || reply.end == GenerationEnd.STOPPED_BY_CALLER)
+            ) throw CancellationException("Генерация остановлена")
+            return reply
         } finally {
-            recordGeneration("правка кода", tokensPredicted, OPERATE_TOKEN_LIMIT)
+            recordGeneration(label, tokens, limit)
         }
-        if (generationError != null) {
-            // Генерация упала — возвращаем состояние как есть, но с пометкой ошибки,
-            // чтобы следующий Test честно провалился на том же коде, а не на пустом.
-            return@StepOperate state.copy(lastError = "Ошибка генерации: $generationError")
+    }
+
+    private val operate = StepOperate<KotlinCodeState> { state, outcome ->
+        if (questionInterrupted) throw StepUnavailable("ответ прерван, правка не запускалась")
+        val reply = generate("правка кода", buildPrompt(state, outcome), OPERATE_TOKEN_LIMIT)
+        val cleanCode = when (reply) {
+            is ModelReply.Completed -> extractKotlinCode(reply.text)
+            is ModelReply.Interrupted -> {
+                // Текст ошибки движка может включать ввод. В память идёт только вид остановки.
+                val cause = when (reply.end) {
+                    GenerationEnd.WATCHDOG_CRITICAL -> "опасная зона"
+                    GenerationEnd.WATCHDOG_TIMEOUT -> "предел времени"
+                    GenerationEnd.ENGINE_ERROR -> "ошибка движка"
+                    else -> "нет подтверждения завершения"
+                }
+                throw StepUnavailable("правка прервана: $cause")
+            }
         }
-        val cleanCode = extractKotlinCode(generated.toString())
+        if (cleanCode.isBlank()) throw StepUnavailable("модель не вернула код")
         state.copy(code = cleanCode, lastError = outcome.detail, previousCode = state.code)
     }
 
@@ -453,11 +454,11 @@ class KotlinCodingTask(
      */
     private fun recordGeneration(label: String, tokensPredicted: Int, tokenLimit: Int) {
         generationsInRun++
-        val end = llmEngine.lastGenerationEnd
+        val end = model.end()
         if (end == GenerationEnd.WATCHDOG_CRITICAL || end == GenerationEnd.WATCHDOG_TIMEOUT) {
             barrierStopsInRun++
         }
-        val lines = mutableListOf("$label: ${llmEngine.getGenerationEndReport()}")
+        val lines = mutableListOf("$label: ${model.report()}")
         // Число печатается ВСЕГДА, а не только при обрезке. Иначе несработавший
         // потолок и неприехавшие метрики выглядят в журнале одинаково — в обоих
         // случаях про токены не сказано ничего, — и прибор молчит ровно там, где
@@ -467,7 +468,7 @@ class KotlinCodingTask(
         } else {
             "Движок числа выданных токенов не прислал."
         }
-        lines += llmEngine.getBarrierReport()
+        lines += model.barrier()
         // Сравнение только на равенство и больше: перебрать потолок движок не
         // может, а меньшее значение означает, что модель закончила сама.
         if (tokenLimit > 0 && tokensPredicted >= tokenLimit) {
@@ -526,7 +527,7 @@ class KotlinCodingTask(
      * разбор — в HourglassMemory.searchByWords.
      *
      * Но дело не только в размере. Итоговый код УЖЕ сохраняется отдельно и
-     * раньше — mediator.saveStableSnapshot() в test(), на ветке чистого успеха.
+     * раньше — memory.saveStableSnapshot() в test(), на ветке чистого успеха.
      * Вакцина-строка клала его в общую память вторым экземпляром, а на ветке
      * эвакуации сама же читала снимок и вклеивала третьим. Текст ошибки
      * компилятора долгим фактом не является вовсе: внутри цикла он уже отработал
@@ -584,9 +585,9 @@ class KotlinCodingTask(
                 // Снимок больше не попадает в память (он был там третьим экземпляром
                 // того же кода), но факт его наличия остаётся видимым в логе прогона:
                 // при эвакуации это единственное, что говорит, есть ли куда вернуться.
-                val snapshot = mediator.getStableSnapshot()
+                val hasSnapshot = memory.hasStableSnapshot()
                 debugLog.add(
-                    if (snapshot != null) {
+                    if (hasSnapshot) {
                         "Эвакуация: снимок стабильного состояния есть, автоматически НЕ восстановлен"
                     } else {
                         "Эвакуация: снимка стабильного состояния ещё не было"
@@ -607,11 +608,7 @@ class KotlinCodingTask(
         // Tag намеренно оставлен "general" по умолчанию — смена тега изменила бы
         // группировку hotPool в RiskTrigger, это отдельное решение, не побочный
         // эффект правки провенанса.
-        mediator.saveEvent(
-            content = text,
-            source = SourceKind.AGENT_INFERRED,
-            confidence = ConfidenceLevel.INFERRED
-        )
+        memory.saveEvent(text, SourceKind.AGENT_INFERRED, ConfidenceLevel.INFERRED)
     }
 
     suspend fun run(): ToteResult<KotlinCodeState> {
@@ -621,6 +618,7 @@ class KotlinCodingTask(
         ceilingHitsInRun = 0
         barrierStopsInRun = 0
         queriesHandledInRun = 0
+        questionInterrupted = false
         worstZoneInRun = watchdog.zone.value
         // Отметка о начале — ради того, чтобы пустой журнал что-то значил.
         // Первая содержательная запись появляется только после компиляции, то

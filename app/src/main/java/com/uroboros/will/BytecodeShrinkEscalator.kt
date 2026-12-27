@@ -3,27 +3,11 @@ package com.uroboros.will
 import com.uroboros.util.StructuralBoundary
 
 /**
- * Item 8a stage B (2026-08-17): when stage C (StructuralBoundary, construct-signal
- * heuristic) lands a function's shrink in the gray zone (NEEDS_CONFIRMATION), this
- * stage compiles BOTH the before and after versions of that single function through
- * the already-existing TermuxKotlinCompiler channel and compares real bytecode size —
- * a signal that text-level reformatting (whitespace, comments, cosmetic renaming)
- * cannot fake, unlike stage C's text-based heuristic.
- *
- * Cost note (user confirmed 2026-08-17): this doubles the RUN_COMMAND/Termux cost
- * (two compiles instead of one) but ONLY for gray-zone cases from stage C, not every
- * step — consistent with the project's escalate-only-when-ambiguous principle.
- *
- * Fail-closed: if either compile can't be measured (syntax error in an isolated
- * function extract, Termux unavailable, action denied), this stage does NOT guess —
- * it leaves the verdict as NEEDS_CONFIRMATION rather than resolving it either way,
- * consistent with the project's fail-closed-to-review pattern.
- *
- * Stage A (full AST via kotlin-compiler-embeddable) remains deferred until stronger
- * hardware (item 7b) — this stage is a middle ground that reuses the existing
- * compiler channel instead of adding a new heavy dependency.
+ * Спорное сокращение функции проверяем по размеру двух скомпилированных
+ * версий. В телефоне обе пробы проходят через тот же допуск Termux, что
+ * и обычная проверка. Если измерение недоступно, решение остаётся открытым.
  */
-class BytecodeShrinkEscalator(private val compiler: TermuxKotlinCompiler) {
+class BytecodeShrinkEscalator(private val compiler: BytecodeMeter) {
 
     /**
      * Refines [result] using bytecode size comparison. Only acts on
@@ -38,16 +22,8 @@ class BytecodeShrinkEscalator(private val compiler: TermuxKotlinCompiler) {
         val afterSource = result.afterSource
         if (beforeSource == null || afterSource == null) return result
 
-        val beforeMeasure = compiler.measureBytecodeSize(beforeSource)
-        val afterMeasure = compiler.measureBytecodeSize(afterSource)
-
-        val beforeSize = (beforeMeasure as? BytecodeMeasurement.Success)?.jarSizeBytes
-        val afterSize = (afterMeasure as? BytecodeMeasurement.Success)?.jarSizeBytes
-        if (beforeSize == null || afterSize == null || beforeSize == 0L) {
-            // Не удалось измерить одну или обе стороны — остаёмся в серой зоне,
-            // а не гадаем (fail-closed-to-review).
-            return result
-        }
+        val beforeSize = size(beforeSource) ?: return result
+        val afterSize = size(afterSource) ?: return result
 
         val bytecodeRatio = 1.0 - (afterSize.toDouble() / beforeSize.toDouble())
         val textRatio = result.shrinkRatio
@@ -65,6 +41,10 @@ class BytecodeShrinkEscalator(private val compiler: TermuxKotlinCompiler) {
 
         return result.copy(verdict = refinedVerdict)
     }
+
+    // После отказа на первой пробе вторая уже не может уточнить результат.
+    private suspend fun size(source: String): Long? =
+        (compiler.measureBytecodeSize(source) as? BytecodeMeasurement.Success)?.jarSizeBytes?.takeIf { it > 0 }
 
     companion object {
         // Насколько ниже должен быть bytecode-ratio относительно text-ratio, чтобы
