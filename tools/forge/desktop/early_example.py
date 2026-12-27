@@ -7,6 +7,7 @@ import argparse
 import json
 from pathlib import Path
 import tempfile
+from time import perf_counter_ns
 
 import cascade_observer
 import holdout
@@ -43,7 +44,38 @@ def extend(case, probe, answer):
     return dict(case, public=case["public"] + [row])
 
 
-def experiment(stand, language):
+def schedule(paired_only):
+    # В каждой цели обе очередности. Ответы заданы, контроль не выбирает порядок.
+    if not paired_only:
+        yield "skip", None
+    for mode in ("late", "early"):
+        yield mode, 36
+    for mode in ("early", "late"):
+        yield mode, 60
+    if not paired_only:
+        yield "consult", 60
+
+
+def costs(rows):
+    """Только парные наблюдения. При несовпадении исходов сравнение не публикуем."""
+    totals = {}
+    for mode in ("late", "early"):
+        selected = []
+        for goal, right in (("scale", 36), ("sum", 60)):
+            for answer in (36, 60):
+                row = rows[f"{goal}-{mode}-{answer}"]
+                expected = "verified" if right == answer else "control_failed"
+                if row["status"] != expected or row["result"] != rows[f"{goal}-late-{answer}"]["result"]:
+                    raise RuntimeError("Разошлись контроль или выданная программа")
+                if mode == "early" and (row["changed"] or row["next_decision"] != "supported"):
+                    raise RuntimeError("Ранний ответ повредил урок для следующего заказа")
+                selected.append(row)
+        totals[mode] = {field: sum(row[field] for row in selected)
+                        for field in ("trials", "next_trials", "first_ms", "next_ms")}
+    return totals
+
+
+def experiment(stand, language, *, paired_only=False):
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         seed = bench.workspace(stand, root / "seed")
@@ -74,17 +106,17 @@ def experiment(stand, language):
         rows = {}
         question = None
         for goal, case in cases.items():
-            probe = propose(language, case["name"], case["files"], case["public"])
-            if not probe or (question is not None and probe != question):
-                raise RuntimeError("Разные прогнозы на одинаковых открытых данных")
-            question = probe
-            # Все ответы скрещиваем со всеми целями. Ни один ответ не
-            # подбирается по закрытому примеру. Сравнение без ответа отдельно.
-            for mode, answer in (("skip", None), ("late", 36), ("early", 36),
-                                 ("late", 60), ("early", 60), ("consult", 60)):
+            for mode, answer in schedule(paired_only):
                 key = f"{goal}-{mode}" + (f"-{answer}" if answer is not None else "")
+                # Обоим режимам начисляем подготовку папки и проверку результата.
+                # Раннему также начисляем подбор пробы и выбор по ролям.
+                start = perf_counter_ns()
                 with repair_project.analysis_pass(reuse=True):
                     if mode in ("early", "consult"):
+                        probe = propose(language, case["name"], case["files"], case["public"])
+                        if not probe or (question is not None and probe != question):
+                            raise RuntimeError("Разные прогнозы на одинаковых открытых данных")
+                        question = probe
                         task = extend(case, probe, answer)
                         if not task:
                             raise RuntimeError("Пример не различает две правки")
@@ -104,23 +136,25 @@ def experiment(stand, language):
                             raise RuntimeError("Нарушена поздняя проверка")
                     else:
                         first, snapshot = run(key, case, original, True)
+                first_ms = (perf_counter_ns() - start) // 1_000_000
                 if mode == "early" and snapshot != original:
                     raise RuntimeError("Ранний ответ изменил урок")
+                start = perf_counter_ns()
                 second, _ = run(key + "-next", following, snapshot, True)
+                next_ms = (perf_counter_ns() - start) // 1_000_000
                 if second["status"] != "verified" or second["result"] != reference["result"]:
                     raise RuntimeError("Изменился результат следующего заказа")
                 rows[key] = dict(status=first["status"], trials=first["trials"],
+                                 first_ms=first_ms, next_ms=next_ms,
                                  next_trials=second["trials"], changed=snapshot != original,
                                  next_decision=second.get("lesson_decision"), result=first.get("result"))
-                if mode in ("early", "consult"):
+                if mode == "consult":
                     late = rows[f"{goal}-late-{answer}"]
                     if any(rows[key][field] != late[field] for field in ("status", "result")):
-                        raise RuntimeError("Ранняя проверка изменила исход или программу")
-                    if mode == "early" and second.get("lesson_decision") != "supported":
-                        raise RuntimeError("Урок не перенёсся")
+                        raise RuntimeError("Обращение к книге изменило исход или программу")
         if path.read_bytes() != original:
             raise RuntimeError("Изменена исходная книга")
-        return dict(probe=question, rows=rows)
+        return dict(probe=question, rows=rows, costs=costs(rows))
 
 
 if __name__ == "__main__":

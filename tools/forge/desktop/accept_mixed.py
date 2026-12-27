@@ -707,6 +707,25 @@ class WholeProjectTest(unittest.TestCase):
                         content = content.replace(b"amount > limit", b"amount >= limit")
                     self.assertEqual(z.read("project/" + path), content)
 
+    def test_early_example_cost_in_sandbox(self):
+        import early_example
+        lines = ["### F33 и P05 · цена уточнения в Песочнице", "",
+                 "Четыре сравнения на язык. Время в миллисекундах. Меньше проб не гарантирует ускорения.", "",
+                 "| Язык | Вопрос | Первые заказы, проб | мс | Следующие, проб | мс |",
+                 "|---|---|---:|---:|---:|---:|"]
+        for language in ("python", "kotlin"):
+            report = early_example.experiment(Path(os.environ["FORGE_STAND"]), language, paired_only=True)
+            print("F33 P05", language, json.dumps(report["costs"]), flush=True)
+            for mode, label, expected in (("late", "Поздний", 24), ("early", "Ранний", 10)):
+                cost = report["costs"][mode]
+                self.assertEqual((cost["trials"], cost["next_trials"]), (expected, 12))
+                lines.append(f"| {language} | {label} | {cost['trials']} | {cost['first_ms']} | "
+                             f"{cost['next_trials']} | {cost['next_ms']} |")
+        # Публикуем только счётчики законченного сравнения без кода и контрольных строк.
+        if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_STEP_SUMMARY"):
+            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as out:
+                print("\n".join(lines), file=out)
+
     def test_paired_transfer_in_sandbox(self):
         import calendar
         import inspect
