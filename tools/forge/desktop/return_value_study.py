@@ -42,8 +42,8 @@ def expected(scores, fixed, seats, *, draw=None):
     return total
 
 
-def run(send, queue, jobs, limit, scoring):
-    outcomes, stats = resume(send, queue, jobs, limit)
+def run(send, queue, jobs, limit, scoring, *, reuse=None):
+    outcomes, stats = resume(send, queue, jobs, limit, reuse=reuse)
     closed, fixed = set(), set()
     for key, (status, answer) in outcomes.items():
         if status == "DEFERRED":
