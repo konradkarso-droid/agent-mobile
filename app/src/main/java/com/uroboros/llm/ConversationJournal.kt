@@ -857,7 +857,7 @@ class ConversationJournal {
      * ОТВЕЧАЕТ НА ОДИН ВОПРОС: поместится ли сюда хоть что-нибудь.
      * Ноль и меньше означают, что не поместится даже короткий вопрос, и
      * лечение у этого одно — закрыть разговор. Влезет ли КОНКРЕТНЫЙ текст,
-     * отвечает [maxContentChars], и лечение там другое: укоротить.
+     * отвечает [maxContentChars]. Экран может продолжить разговор на следующей странице.
      * Две неудачи не сводятся в одну величину намеренно — совет закрыть
      * разговор там, где хватило бы сократить одно сообщение, стоил бы
      * человеку всего разговора.
@@ -891,6 +891,21 @@ class ConversationJournal {
         if (tokens <= 0) return 0
         return (tokens * CHARS_PER_TOKEN_FLOOR).toInt()
     }
+
+    /** При нулевом пределе нет места даже для короткого вопроса. */
+    internal data class Shortage(val chars: Int, val limit: Int)
+
+    internal fun shortage(
+        content: String, recall: String?, contextSize: Int = ReplyBudget.CONTEXT, answerLimit: Int = ReplyBudget.SCREEN,
+    ): Shortage? {
+        val chars = content.length + (recall?.length ?: 0)
+        if (roomLeft(contextSize, answerLimit) <= 0) return Shortage(chars, 0)
+        val limit = maxContentChars(contextSize, answerLimit)
+        return if (chars > limit) Shortage(chars, limit) else null
+    }
+
+    /** Проверяем исходный запрос ещё раз под замком. Выдержки сами не должны вызвать переход. */
+    data class Page(val expected: List<Turn>, val carry: Carry, val originalContent: String)
 
     /** Заполненность ленты в процентах — для показа человеку. */
     fun fillPercent(contextSize: Int): Int =
