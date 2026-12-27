@@ -13,11 +13,10 @@ from gate_unlock_study import reader, review
 import program_build as calc
 
 
-def sample(rng, index):
-    # У задачи четыре возможные формулы и три входа. На малых числах
-    # разные выражения часто совпадают. Не выбрасываем неразрешимые случаи.
-    trees = rng.sample(calc.rules(3), 4)
-    points = rng.sample(list(product(range(3), repeat=3)), 3)
+def sample(rng, index, *, width=3, variants=4):
+    # На малых числах разные выражения часто совпадают. Не выбрасываем неразрешимые случаи.
+    trees = rng.sample(calc.rules(3), variants)
+    points = rng.sample(list(product(range(3), repeat=3)), width)
     inputs = tuple(("total", row) for row in points)
     prices = tuple(rng.randint(1, 3) for _ in points)
     graph = {"total": ()}

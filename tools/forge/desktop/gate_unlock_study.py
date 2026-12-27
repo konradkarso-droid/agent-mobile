@@ -30,7 +30,7 @@ def reader(rows, origin):
 def review(jobs, other, run):
     """После остановки независимо от прогноза отбираем строки исполнителя.
     У проверяемой функции все достижимые места должны иметь одно значение."""
-    if run.status not in ("unique", "budget", "ambiguous"):
+    if run.status not in ("unique", "budget", "ambiguous", "deadline"):
         raise ValueError(f"Досрочная остановка {run.status}")
     left = [set(table) for table in other]
 
