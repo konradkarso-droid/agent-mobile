@@ -3355,37 +3355,15 @@ class MainActivity : AppCompatActivity() {
         renderMetricsPanel()
     }
 
-    /**
-     * Этот вопрос не влезет в остаток ленты.
-     *
-     * Отдельный длинный вопрос не закрывает разговор. Если старая лента
-     * полна, проверяем размер на пустой до переноса.
-     *
-     * НИЧЕГО НЕ УНИЧТОЖАЕТ. Одна кнопка, никакого выбора: набранный текст
-     * остаётся в поле, лента не тронута, ход не потрачен.
-     *
-     * ЧИСЛА ТОЛЬКО ИЗМЕРЕННЫЕ. Занятость — отчёт движка, длины — знаки.
-     * Вес текста в токенах не называется: мерить его нечем. [maxChars] —
-     * не оценка веса, а наше собственное правило, и потому величина
-     * точная.
-     *
-     * ЧЕГО ЭТОТ ДИАЛОГ НЕ ГАРАНТИРУЕТ: что укороченный до предела текст
-     * пройдёт наверняка. Правило осторожно, но не точно, и на тексте,
-     * который дробится мельче обычного, движок всё ещё может вернуть ноль
-     * — тогда об этом скажет сообщение о нулевом ответе.
-     */
+    /** Порог оценочный. При отказе даже пустая страница не вмещает весь запрос. */
     private fun showQuestionTooLongDialog(contentChars: Int, maxChars: Int) {
         AlertDialog.Builder(this)
-            .setTitle("Вопрос не влезет")
+            .setTitle("Запрос слишком длинный для одной страницы")
             .setMessage(
-                "Запрос занимает $contentChars знаков с учётом подсказок и памяти. " +
-                    "Сейчас для него доступно до $maxChars знаков.\n\n" +
-                    "Разговор цел, ход не потрачен, текст остался в поле. Сократите " +
-                    "его и отправьте снова.\n\n" +
-                "В память текст тоже НЕ записан: он никуда не ушёл, значит сказанным " +
-                    "не считается. Нужно его запомнить — нажмите «Сохранить».\n\n" +
-                    "Если записи памяти подложились к вопросу, они тоже считаются: " +
-                    "в движок уходит вопрос вместе с ними."
+                "Вместе с подсказками и памятью получилось $contentChars знаков. " +
+                    "На новой странице доступно до $maxChars.\n\n" +
+                    "Текст остался в поле. Ход не потрачен, в память ничего не записано. " +
+                    "Сократите запрос или отправьте его по частям."
             )
             .setPositiveButton("Понятно", null)
             .show()
@@ -7399,15 +7377,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val documentBlock = document?.promptBlock(newAttachment = draft != null)
                 val pageAt = System.currentTimeMillis()
-                val pageFull = journal.roomLeft(CONTEXT_SIZE, ConversationTurns.ANSWER_TOKEN_LIMIT) <= 0
-                // Если переход удался, а ответа не было, первая реплика всё
-                // ещё нуждается в условиях. Успешный ход хранит их в userContent.
-                val conditions = if (pageFull || (ribbonNow.isEmpty() && journal.carry != null))
-                    TaskConversation.continuation(ribbonNow, pageAt, journal.carry) else null
-                val page = if (pageFull && conditions != null) ConversationTurns.Page(
-                    ribbonNow, ConversationJournal.Carry(pageAt, conditions.lines, conditions.skipped)
-                ) else null
-                val userContent = journal.composeUserContent(
+                fun composeForPage(previous: String?) = journal.composeUserContent(
                     userText, disputeText,
                     selfClaims = listOfNotNull(
                         claimFound?.getOrNull()?.let { SelfClaim.note(it) },
@@ -7426,7 +7396,7 @@ class MainActivity : AppCompatActivity() {
                         ?: toldTeller?.let { CuriosityAsk.tellLine(it) }
                         ?: askedLeader?.let { CuriosityAsk.line(it) },
                     document = documentBlock,
-                    previousConditions = conditions?.note(),
+                    previousConditions = previous,
                 )
                 // Записи — не в реплике, а сообщением агента перед ней (см.
                 // ConversationJournal.recallOf).
@@ -7439,6 +7409,8 @@ class MainActivity : AppCompatActivity() {
                     name = ownName?.found?.name,
                     topic = portraitReason == Portrait.Reason.TOPIC,
                 )
+                val request = TaskConversation.prepareScreen(journal, ribbonNow, pageAt, recall, ::composeForPage)
+                val userContent = request.content
                 // Прибор ставится ЗДЕСЬ, сразу за сборкой, а не по итогам
                 // хода: ниже стоят два выхода по return@launch, и на них
                 // отчёта о прогоне не будет, а реплика уже собрана. Перерисовка
@@ -7643,7 +7615,7 @@ class MainActivity : AppCompatActivity() {
                 val razvilkaPlan = Razvilka.plan(userText, RazvilkaHolder.direction, RazvilkaHolder.etalon)
                 val razvilkaOrder = (razvilkaPlan as? Razvilka.Plan.Read)?.order
                 val outcome = turns.run(
-                    page = page,
+                    page = request.page,
                     onArchived = { count ->
                         expandedTurns.clear()
                         expandedResults.retain(journal.screenTurns.value)

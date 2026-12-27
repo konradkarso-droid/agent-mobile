@@ -400,6 +400,29 @@ internal object TaskConversation {
         return prior to recent.filterIndexed { i, _ -> episodes[i + 1] == episodes.last() }
     }
 
+    data class ScreenRequest(val content: String, val page: ConversationJournal.Page? = null)
+
+    /**
+     * Учитываем готовый вопрос вместе с подсказками и памятью. Собираем выдержки
+     * только при переходе или после обрыва на пустой странице. Здесь нет записи
+     * на диск. Исполнитель повторно проверит обе страницы под замком хода.
+     */
+    fun prepareScreen(
+        journal: ConversationJournal, turns: List<ConversationJournal.Turn>, now: Long, recall: String?,
+        compose: (String?) -> String,
+    ): ScreenRequest {
+        if (turns.isEmpty()) {
+            val note = journal.carry?.let { continuation(turns, now, it).note() }
+            return ScreenRequest(compose(note))
+        }
+        val original = compose(null)
+        if (journal.shortage(original, recall) == null) return ScreenRequest(original)
+        val conditions = continuation(turns, now, journal.carry)
+        val carry = ConversationJournal.Carry(now, conditions.lines, conditions.skipped)
+        val content = conditions.note()?.let(compose) ?: original
+        return ScreenRequest(content, ConversationJournal.Page(turns, carry, original))
+    }
+
     fun continuation(
         turns: List<ConversationJournal.Turn>, now: Long, carry: ConversationJournal.Carry?,
     ): ConversationConditions {

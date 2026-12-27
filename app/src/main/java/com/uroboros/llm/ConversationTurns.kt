@@ -322,9 +322,6 @@ class ConversationTurns(
         ) : Outcome()
     }
 
-    /** Снимок для сверки под замком. Служба эту заявку не создаёт. */
-    data class Page(val expected: List<ConversationJournal.Turn>, val carry: ConversationJournal.Carry)
-
     /**
      * Провести ход: реплика [content] уходит в движок вслед за лентой, ответ
      * ложится в ленту парой с ней.
@@ -376,7 +373,7 @@ class ConversationTurns(
         onGlance: () -> Unit = {},
         liveRead: LiveReadOrder? = null,
         questionForScreen: String = question,
-        page: Page? = null,
+        page: ConversationJournal.Page? = null,
         onArchived: (Int) -> Unit = {},
     ): Outcome {
         var closedIndex: Int? = null
@@ -384,7 +381,7 @@ class ConversationTurns(
             if (page != null) {
                 // Только экран и только до приёма первого токена. Никакого
                 // повторного входа в отправку, инструменты или лестницу.
-                if (gate(journal, content, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall) != Outcome.JournalFull)
+                if (gate(journal, page.originalContent, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall) == null)
                     return@locked Outcome.JournalFull
                 gate(ConversationJournal(), content, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall)?.let {
                     return@locked it
@@ -632,11 +629,9 @@ class ConversationTurns(
             answerLimit: Int,
             recall: String? = null,
         ): Outcome? {
-            if (journal.roomLeft(contextSize, answerLimit) <= 0) return Outcome.JournalFull
-            val maxChars = journal.maxContentChars(contextSize, answerLimit)
-            val chars = content.length + (recall?.length ?: 0)
-            if (chars > maxChars) return Outcome.TooLong(chars, maxChars)
-            return null
+            val shortage = journal.shortage(content, recall, contextSize, answerLimit) ?: return null
+            return if (shortage.limit == 0) Outcome.JournalFull
+                else Outcome.TooLong(shortage.chars, shortage.limit)
         }
     }
 }
