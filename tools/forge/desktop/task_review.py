@@ -49,7 +49,17 @@ def next_question(model, left, predicted, remaining):
     return max(scores, key=lambda i: (scores[i], i == default))
 
 
-def investigate(send, small, wide, scopes, read, *, policy="task", budget=6, extra=6, priority=None):
+def replay(small, scopes, first, budget=6):
+    """Проверяем путь, область и квитанции до нового чтения. Недостающее
+    показание нельзя незаметно оплатить второй раз при смене словаря."""
+    known = {r.trace.scope: r for r in first.receipts}
+    if first.status != "READY" or small.run(scopes, known.get, budget=budget) != first:
+        raise ValueError("Исходный вывод не воспроизводится")
+    return first
+
+
+def investigate(send, small, wide, scopes, read, *, policy="task", budget=6, extra=6, priority=None,
+                previous=None):
     """Проверяем, сохранился ли ответ при снятии ограничения словаря.
     В TOTE передаём оставшийся бюджет, прогнозы и номера целей. Полученные
     ранее биты общие для оставшихся строк и второй раз не оплачиваются."""
@@ -57,7 +67,8 @@ def investigate(send, small, wide, scopes, read, *, policy="task", budget=6, ext
             or policy not in ("task", "coverage", "change") or type(extra) is not int or extra < 0
             or type(budget) is not int or budget not in range(7)):
         raise ValueError("Разные задачи, несовместимые словари или неверный лимит")
-    first = small.run(scopes, read, budget=budget)
+    first = (small.run(scopes, read, budget=budget) if previous is None
+             else replay(small, scopes, previous, budget))
     if first.status != "READY":
         return first, first
     log = list(first.receipts)
