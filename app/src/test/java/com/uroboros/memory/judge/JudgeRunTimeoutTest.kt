@@ -2,6 +2,7 @@ package com.uroboros.memory.judge
 
 import com.uroboros.llm.GenerationEnd
 import com.uroboros.llm.LayerRead
+import com.uroboros.memory.Layer
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.StickerDao
 import com.uroboros.memory.judge.lab.CourtComparison
@@ -155,6 +156,34 @@ class JudgeRunTimeoutTest {
         assertEquals(2, report.droppedByDirect)
         assertEquals(1, report.remaining)
         assertEquals(1, report.deferredByTimeout.size)
+    }
+
+    @Test fun deferredPairWaitsWhileOneRecordIsColdOrUnderReview() = runBlocking {
+        var calls = 0
+        val report = judge {
+            if (++calls == 1) throw JudgeGenerationException("лимит", GenerationEnd.WATCHDOG_TIMEOUT)
+            "2"
+        }.run("test", 60_000)
+        val (first, second) = report.deferredByTimeout.single()
+        val record = records.single { it.id == first }
+        val timeout = timeouts.all().single()
+        val silent = judge { error("Запись временно недоступна для суда") }
+
+        record.layer = Layer.BLUE.name
+        assertFalse(silent.hasPending("test"))
+        assertEquals(0, silent.run("test", 60_000).judged)
+        record.layer = Layer.GREEN.name
+        record.reviewPending = true
+        assertFalse(silent.hasPending("test"))
+        assertEquals(0, silent.run("test", 60_000).judged)
+        assertEquals(timeout, timeouts.all().single())
+
+        record.reviewPending = false
+        assertTrue(silent.hasPending("test"))
+        assertEquals(1, judge { "2" }.run("test", 60_000).judged)
+        assertEquals(1, saved.count { it.firstId == first && it.secondId == second })
+        assertTrue(timeouts.all().isEmpty())
+        assertFalse(silent.hasPending("test"))
     }
 
     @Test
