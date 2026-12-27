@@ -5,7 +5,7 @@ from fractions import Fraction
 from itertools import combinations
 
 from construct_probe import Probe, challenge
-from source_check import Scope, select
+from source_check import Receipt, Scope, Trace, select
 from task_scale import POSITIONS, Result, valid_receipt, validate
 
 
@@ -59,26 +59,39 @@ def replay(small, scopes, first, budget=6):
 
 
 def investigate(send, small, wide, scopes, read, *, policy="task", budget=6, extra=6, priority=None,
-                previous=None):
+                previous=None, continuation=()):
     """Проверяем, сохранился ли ответ при снятии ограничения словаря.
     В TOTE передаём оставшийся бюджет, прогнозы и номера целей. Полученные
     ранее биты общие для оставшихся строк и второй раз не оплачиваются."""
     if (small.task != wide.task or small.domain & wide.domain != small.domain
             or policy not in ("task", "coverage", "change") or type(extra) is not int or extra < 0
-            or type(budget) is not int or budget not in range(7)):
+            or type(budget) is not int or budget not in range(7)
+            or (continuation and previous is None)):
         raise ValueError("Разные задачи, несовместимые словари или неверный лимит")
     first = (small.run(scopes, read, budget=budget) if previous is None
              else replay(small, scopes, previous, budget))
     if first.status != "READY":
         return first, first
     log = list(first.receipts)
+    for r in continuation:
+        if (len(log) >= budget or not isinstance(r, Receipt) or not isinstance(r.trace, Trace)
+                or r.trace.scope not in scopes
+                or not valid_receipt(r, r.trace.scope, log)
+                or any(old.trace.scope == r.trace.scope for old in log)):
+            raise ValueError("Нарушена история уточнений")
+        log.append(r)
     known = tuple(scopes.index(r.trace.scope) for r in log)
     pool = compatible(wide, [(i, r.value) for i, r in zip(known, log)])
-    if answers(wide, pool) == {first.answer}:
+    if continuation and not pool:
+        raise ValueError("История не укладывается в словарь")
+    possible = answers(wide, pool)
+    if continuation and len(possible) == 1:
+        return first, Result("READY", possible.pop(), tuple(log))
+    if possible == {first.answer}:
         return first, first
     # При конкуренции за место можно сейчас рассмотреть лишь знакомый
     # риск. Незнакомое сомнение остаётся открытым, не становится успехом.
-    if priority is not None and not priority(first.receipts):
+    if priority is not None and not priority(tuple(log)):
         return first, Result("DEFERRED", None, tuple(log))
     remaining = min(extra, budget - len(log))
     if not remaining:
