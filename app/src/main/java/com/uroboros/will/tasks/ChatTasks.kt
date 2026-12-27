@@ -55,11 +55,13 @@ internal class ChatTasks(
     private val active = mutableSetOf<String>()
     data class Display(
         val id: String, val question: String, val answer: String, val trajectory: String, val finished: Boolean = false,
+        val updateOnly: Boolean = false,
     )
     val appStatus = MutableStateFlow<Display?>(null)
-    private fun display(row: JSONObject) = Display(
+    private fun display(row: JSONObject, updateOnly: Boolean) = Display(
         row.getString("id"), ChatDocuments.chatLabel(row.getString("request"), row.optString("attachmentName").ifBlank { null }), status(row),
         TaskTrajectory.summary(row), finished = row.getString("state") in setOf("ready", "done"),
+        updateOnly = updateOnly,
     )
     private var cut = 0L
 
@@ -75,14 +77,18 @@ internal class ChatTasks(
         if (key == "app") publishApp(row)
     }
 
-    private fun publishApp(row: JSONObject) {
+    private fun publishApp(row: JSONObject, restored: Boolean = false) {
         if (!appTask(row)) return
         if (row.has("format") && row.optString("state") == "done") {
             val result = row.getJSONArray("results")
             storage.write("app-file", JSONObject().put("format", row.getString("format")).put("state", "done")
                 .put("fileRequested", true).put("results", JSONArray().put(result.getString(result.length() - 1))).toString())
         }
-        appStatus.value = display(row)
+        // Пауза без автоматического повтора ждёт решения владельца. С диска
+        // поднимаем её для приборов и управления. Создавать из неё новый
+        // ход до восстановления самого разговора нельзя.
+        val waiting = row.optString("state") == "paused" && !row.optBoolean("retry")
+        appStatus.value = display(row, updateOnly = restored && waiting)
     }
 
     private fun record(row: JSONObject, tool: String, outcome: String,
@@ -224,7 +230,9 @@ internal class ChatTasks(
             val row = read(key) ?: continue
             if (key == "app") {
                 if (!appTask(row)) continue
-                publishApp(row)
+                // Сторож вызывает recover и при изменении питания. Живой
+                // статус уже опубликован через save, в том числе свежая пауза.
+                if (appStatus.value == null) publishApp(row, restored = true)
             }
             if (row.getString("state") in listOf("work", "ready") ||
                 (row.optString("state") == "paused" && row.optBoolean("retry"))) start(key)
