@@ -83,11 +83,12 @@ def generate(addresses):
     return drafts, totals
 
 
-def build(root, lang, drafts, *, coupon=False):
-    # Один и тот же сгенерированный фрагмент на трёх сериях входов.
+def build(root, lang, drafts, *, coupon=False, probes=False):
+    # Дополнительные серии для двух способов проверки на других порогах.
     # В первой и третьей используется порог по умолчанию.
     keys = tuple(drafts) if coupon else PAIRS
     width = 9 if coupon else 6
+    limits = (100, 201, 100, 503, 701) if probes else (100, 201, 100)
 
     def inputs(limit):
         yield from questions(limit)
@@ -96,8 +97,11 @@ def build(root, lang, drafts, *, coupon=False):
                 yield "coupon", (limit + delta, limit)
 
     def calls(index):
-        return [f"Case{index}.{fn}({amount}{', 201' if limit == 201 else ''})"
-                for limit in (100, 201, 100) for fn, (amount, _) in inputs(limit)]
+        tests = []
+        for limit in limits:
+            extra = "" if limit == 100 else f", {limit}"
+            tests.extend(f"Case{index}.{fn}({amount}{extra})" for fn, (amount, _) in inputs(limit))
+        return tests
 
     source, tests = [], []
     for i, pair in enumerate(keys):
@@ -124,9 +128,9 @@ def build(root, lang, drafts, *, coupon=False):
     result = {}
     for pair, line in zip(keys, data, strict=True):
         row = tuple({"false": False, "true": True}[v] for v in line.lower().split())
-        if len(row) != 3 * width:
+        if len(row) != len(limits) * width:
             raise ValueError("Неполный ответ программы")
-        result[pair] = row[:width], row[width:2 * width], row[2 * width:]
+        result[pair] = tuple(row[i:i+width] for i in range(0, len(row), width))
     return result
 
 
