@@ -70,7 +70,7 @@ def reserve(job, log):
     return depth, len(log) + 2 * depth
 
 
-def resume(send, pending, jobs, budget, *, release=True):
+def resume(send, pending, jobs, budget, *, release=True, reuse=None):
     """Один проход по очереди. Отсутствие источника не отменяет задачу.
     Явное снятие обозначено None. Ожидающее дело сохраняет место перед
     новыми, но не мешает пройти более короткому, если резерва не хватило."""
@@ -87,11 +87,18 @@ def resume(send, pending, jobs, budget, *, release=True):
             del pending[key]
             continue
         first, log = restore(job, rows)
+        # Доверенный снимок сокращает только открытую часть пути.
+        # Пересчитываем резерв вместе со всем независимым контролем.
+        paid = len(log)
+        if reuse is not None:
+            log = reuse.extend(job.full, job.scopes, log)
         depth, hold = reserve(job, log)
         if hold > remaining:
             outcomes[key] = "DEFERRED", None
             continue
         remaining -= hold
+        if reuse is not None:
+            stats["reused"] += len(log) - paid
         stats["series"] += int(depth > 1)
         stats["reserved_questions"] += depth
         used = 0

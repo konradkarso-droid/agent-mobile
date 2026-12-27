@@ -4,24 +4,14 @@ from collections import defaultdict
 from fractions import Fraction
 
 from dispute_queue import reserve, restore
+from open_readings import OpenReadings
 from task_review import compatible
-from task_scale import valid_receipt, validate
 
 
 def initial_index(prefixes):
     """Одна очередь, до уточнений. Повтор того же запуска на другой доске
     не даёт нового голоса. Закрытое показание или чужой вход недопустимы."""
-    known = {}
-    for scopes, log in prefixes:
-        validate(scopes)
-        for j, r in enumerate(log):
-            i = scopes.index(r.trace.scope)
-            if (not valid_receipt(r, scopes[i], log[:j]) or r.trace.source != "execution"
-                    or r.trace.packet != f"open-{i}"):
-                raise ValueError("Нужно исходное открытое показание этой редакции")
-            if known.setdefault(scopes[i], r.value) != r.value:
-                raise ValueError("Противоречивые показания одного запуска")
-    return known
+    return OpenReadings(prefixes).values()
 
 
 def change_share(model, scopes, first, log, known):
