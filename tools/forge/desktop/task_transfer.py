@@ -107,9 +107,31 @@ def accumulating(send, home, language, seed, held, reverse):
     return history
 
 
-def projects(root):
+def extra_rules(target, language):
+    """Ещё четыре формы доставки для каждого бонуса. Только фиксированные
+    замены в проверенной учебной копии. Варианты с постоянным ответом
+    нужны как крайние случаи, в библиотеку исходных сравнений не входят."""
+    if target.sites != ("Bonus.eligible", "Shipping.meets") or language not in ("kotlin", "python"):
+        raise ValueError("Другие роли или язык")
+    kotlin = language == "kotlin"
+    path = "Delivery.kt" if kotlin else "delivery.py"
+    expr = b"amount > this.limit" if kotlin else b"amount > self.limit"
+    rules = {"==": expr.replace(b">", b"=="), "!=": expr.replace(b">", b"!="),
+             "always": b"true" if kotlin else b"True", "never": b"false" if kotlin else b"False"}
+    for bonus in (">", ">=", "<", "<="):
+        files = target.versions[bonus, ">"]
+        if files[path].count(expr) != 1:
+            raise ValueError("Изменился исходник доставки")
+        for rule, value in rules.items():
+            target.versions[bonus, rule] = {**files, path: files[path].replace(expr, value)}
+
+
+def projects(root, *, extended=False):
     """Те же исполнения и отдельные входы оценки для опытов переноса."""
     samples, _, _, _ = gap.prepare(include_reserve=False)
+    if extended:
+        for language in ("python", "kotlin"):
+            extra_rules(samples[language, "shipping"], language)
     folders = gap.lab.build(root, samples, {})
     for src, dst in (("python", "kotlin"), ("kotlin", "python")):
         seed = train(folders, samples[src, "expenses"], src)
@@ -123,8 +145,9 @@ def projects(root):
             row, control, repeat, truth = (gap.lab.run(folders, "shipping", key, dst, questions(n))
                                            for n in (100, 201, 100, -37))
             cases.append((Case(revision, row), control, repeat, truth))
-        if {c.row for c, *_ in cases} != set(dictionary(seed, seed)) or len(cases) != 16:
-            raise ValueError("Ожидались все сочетания четырёх сравнений")
+        expected = set(dictionary(None if extended else seed, seed))
+        if {c.row for c, *_ in cases} != expected or len(cases) != len(expected):
+            raise ValueError("Ожидались все сочетания выбранных правил")
         yield dst, seed, cases
 
 
