@@ -4199,3 +4199,22 @@ class EarlyExampleTest(unittest.TestCase):
                 self.assertEqual((early["next_trials"], early["next_decision"]), (3, "supported"))
         self.assertEqual(rows["scale-consult-60"]["next_decision"], "refuted")
         self.assertEqual(rows["scale-consult-60"]["next_trials"], 4)
+
+    def test_paired_cost_includes_the_following_order(self):
+        import early_example as lab
+        self.assertEqual(list(lab.schedule(True)),
+                         [("late", 36), ("early", 36), ("early", 60), ("late", 60)])
+        for language in ("python", "kotlin"):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as work, \
+                    patch("mixed.checked_boundary"), patch("mixed.invoke", simulate_holdout), \
+                    patch.object(lab, "perf_counter_ns", side_effect=(i * 2_000_000 for i in range(32))):
+                report = lab.experiment(Path(work), language, paired_only=True)
+                self.assertEqual(len(report["rows"]), 8)
+                for mode, trials in (("late", 24), ("early", 10)):
+                    self.assertEqual(report["costs"][mode],
+                                     dict(first_ms=8, next_ms=8, trials=trials, next_trials=12))
+                row = report["rows"]["sum-early-36"]
+                for change in (dict(status="verified"), dict(changed=True), dict(next_decision="refuted"),
+                               dict(result="changed")):
+                    with self.assertRaises(RuntimeError):
+                        lab.costs({**report["rows"], "sum-early-36": dict(row, **change)})
