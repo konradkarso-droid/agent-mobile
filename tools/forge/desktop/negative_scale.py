@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from task_lessons import shortcut
-from task_review import answers, compatible
+from task_review import answers, compatible, forecast
 from task_scale import Code, FUNCTIONS, POSITIONS, validate
 
 
@@ -43,13 +43,7 @@ def describe(small, wide, facts):
     # Отдельный соперник без памяти. Условная доля вариантов, в которых
     # один следующий ответ даст определённый и отличный от исходного итог.
     i = wide.questions[left][0]
-    gain = 0
-    for bit in (False, True):
-        group = [k for k in left if wide.table[k][i] == bit]
-        outcomes = answers(wide, group)
-        if len(outcomes) == 1 and predicted not in outcomes:
-            gain += len(group)
-    return Risk(small.task, local, frozenset(gaps), Fraction(gain, len(left)))
+    return Risk(small.task, local, frozenset(gaps), forecast(wide, left, predicted)[i])
 
 
 def leaves(model, left, facts=(), bits=0):
