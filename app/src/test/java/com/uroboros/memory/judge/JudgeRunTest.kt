@@ -237,7 +237,7 @@ class JudgeRunTest {
 
     /** Все учебные пары из репозитория проходят отдельно, с одним автором.
      * Печатный ответ фиксирован. Здесь измеряется только проход до судьи. */
-    @Test fun measureTrainingPairsBeforeModel() = runBlocking {
+    @Test fun measureTrainingPairsBeforeModel() = withDictionaries {
         val folder = listOf("../docs/pryamoy_sud", "docs/pryamoy_sud").map { java.io.File(it) }
             .first { it.resolve("pary_sud.json").isFile }
         var total = 0
@@ -533,37 +533,43 @@ class JudgeRunTest {
         }
     }
 
-    /** Без настоящего движка сравниваем попадание в реальную очередь и в её
-     * стендовую оценку. Здесь один автор, обе записи свежие и уже приняты. */
-    @Test fun transferUsesTheSameGateAsTheWorkingQueue() = runBlocking {
+    /** Отбор зависит от словарей даже до модели. Соседние тесты могут
+     * оставить их загруженными или вернуть пустое состояние. */
+    private fun withDictionaries(check: suspend () -> Unit) = runBlocking {
         val old = Triple(PersonForm.verbs, PersonForm.words, PersonForm.lemmas)
         try {
             TestVerbs.install()
-            val lab = CourtComparison(TestVerbs.lemmas, TestVerbs.vectors, DirectJudgeDirections.Parsed.Bad("без сита"))
-            for (row in CourtTransfer.book.values.flatten()) for (other in listOf(row.conflict, row.compatible))
-                for ((a, b) in listOf(row.base to other, other to row.base)) {
-                    saved.clear()
-                    val pair = records(listOf(null, null)).mapIndexed { i, record ->
-                        record.copy(content = if (i == 0) a else b)
-                    }
-                    val shadow = CourtShadow()
-                    val actual = JudgeRun({ it() }, stickers(pair), verdicts, instant, MemoryTimeouts(),
-                        shadow = shadow).run("transfer", 60_000)
-                    val picked = lab.compare(a, b, CourtStudy.may, null, null).theme
-                    assertEquals(actual.judged == 1, CourtTransfer.Rule.CURRENT in CourtTransfer.rules(picked))
-                    assertEquals(1, actual.judged + actual.outsideSieve)
-                    val stats = shadow.selection.measure(features, 0, { true }, { 0 })
-                    assertEquals(actual.outsideSieve, stats.checked)
-                    val rules = CourtTransfer.rules(picked)
-                    assertEquals(CourtTransfer.Rule.LEMMA in rules, actual.judged + stats.shared == 1)
-                    assertEquals(CourtTransfer.Rule.PERSON in rules, actual.judged + stats.shared + stats.personal == 1)
-                    assertEquals(CourtTransfer.Rule.WIDE in rules, actual.judged + stats.shared + stats.personal + stats.other == 1)
-                }
+            check()
         } finally {
             PersonForm.verbs = old.first
             PersonForm.words = old.second
             PersonForm.lemmas = old.third
         }
+    }
+
+    /** Без настоящего движка сравниваем попадание в реальную очередь и в её
+     * стендовую оценку. Здесь один автор, обе записи свежие и уже приняты. */
+    @Test fun transferUsesTheSameGateAsTheWorkingQueue() = withDictionaries {
+        val lab = CourtComparison(TestVerbs.lemmas, TestVerbs.vectors, DirectJudgeDirections.Parsed.Bad("без сита"))
+        for (row in CourtTransfer.book.values.flatten()) for (other in listOf(row.conflict, row.compatible))
+            for ((a, b) in listOf(row.base to other, other to row.base)) {
+                saved.clear()
+                val pair = records(listOf(null, null)).mapIndexed { i, record ->
+                    record.copy(content = if (i == 0) a else b)
+                }
+                val shadow = CourtShadow()
+                val actual = JudgeRun({ it() }, stickers(pair), verdicts, instant, MemoryTimeouts(),
+                    shadow = shadow).run("transfer", 60_000)
+                val picked = lab.compare(a, b, CourtStudy.may, null, null).theme
+                assertEquals(actual.judged == 1, CourtTransfer.Rule.CURRENT in CourtTransfer.rules(picked))
+                assertEquals(1, actual.judged + actual.outsideSieve)
+                val stats = shadow.selection.measure(features, 0, { true }, { 0 })
+                assertEquals(actual.outsideSieve, stats.checked)
+                val rules = CourtTransfer.rules(picked)
+                assertEquals(CourtTransfer.Rule.LEMMA in rules, actual.judged + stats.shared == 1)
+                assertEquals(CourtTransfer.Rule.PERSON in rules, actual.judged + stats.shared + stats.personal == 1)
+                assertEquals(CourtTransfer.Rule.WIDE in rules, actual.judged + stats.shared + stats.personal + stats.other == 1)
+            }
     }
 
     /** Мгновенный судья, как в JudgeRunSpeakersTest: ответ «2» читается вердиктом. */
