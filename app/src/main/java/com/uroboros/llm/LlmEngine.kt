@@ -188,7 +188,7 @@ class LlmEngine(
      * Приходит снаружи, как [readLearned]; читается теми же путями (см. [passport]).
      */
     private val readPassport: suspend () -> BuildSelfDescription.PassportWall = { BuildSelfDescription.PassportWall() },
-) {
+) : MemoryModel, RecordSplit.Builder {
 
     private val engine = GGMLEngine()
 
@@ -271,7 +271,7 @@ class LlmEngine(
      * Привязывать ленту в этом случае не к чему — значит поднимать её
      * нельзя, и сохранять её как пригодную для подъёма тоже.
      */
-    val loadFingerprint: String? get() = if (promptCacheDir != null) loadPrint else null
+    override val loadFingerprint: String? get() = if (promptCacheDir != null) loadPrint else null
 
     /**
      * Сменилась ли системная стена с прошлой загрузки той же модели с теми
@@ -1433,7 +1433,7 @@ class LlmEngine(
      * Смена настроек идёт на IO: нативная сторона берёт под неё тот же
      * замок, что и под генерацию.
      */
-    suspend fun <T> withDeterministicSampling(block: suspend () -> T): T {
+    override suspend fun <T> withDeterministicSampling(block: suspend () -> T): T {
         withContext(Dispatchers.IO) { applyDeterministicSampling() }
         try {
             return block()
@@ -2198,6 +2198,15 @@ class LlmEngine(
     fun generateFlow(prompt: String, maxTokens: Int = 512, work: HomeEvents.Work? = null): Flow<GenerationEvent> =
         guardedFlow(singleUserMessage(prompt), maxTokens, conversation = false, work = work)
 
+    override suspend fun complete(
+        messages: List<Pair<String, String>>,
+        maxTokens: Int,
+        liveRead: LiveReadOrder?,
+        work: HomeEvents.Work,
+    ): ModelReply = generateConversationFlow(
+        messages = messages, maxTokens = maxTokens, liveRead = liveRead, work = work,
+    ).collectModelReply({ lastGenerationEnd }, ::getGenerationEndReport)
+
     /**
      * Тот же прогон, но запросом идёт вся лента разговора, а не одна
      * реплика: пары «роль — текст» в том порядке, в каком их отдаёт
@@ -2717,7 +2726,7 @@ class LlmEngine(
      * работы ([barrierStopReason]; время работы меряет сам движок) просит
      * движок остановиться. Остановка прерывает порцию между строками.
      */
-    suspend fun buildRecordChunks(lines: List<String>, finish: Boolean): RecordSplit.Build = withContext(Dispatchers.IO) {
+    override suspend fun buildRecordChunks(lines: List<String>, finish: Boolean): RecordSplit.Build = withContext(Dispatchers.IO) {
         coroutineScope {
             val clock = launch {
                 while (isActive) {

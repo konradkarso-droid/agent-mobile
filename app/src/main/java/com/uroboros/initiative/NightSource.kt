@@ -1,6 +1,6 @@
 package com.uroboros.initiative
 
-import com.uroboros.llm.ConversationTurns
+import com.uroboros.llm.ConversationHistory
 import com.uroboros.memory.dream.CuriosityAskMarker
 import com.uroboros.memory.dream.ConclusionDao
 import com.uroboros.memory.dream.CuriosityGauge
@@ -26,7 +26,7 @@ class NightSource(
     private val conclusions: ConclusionDao,
     private val gauge: CuriosityGauge,
     private val marker: CuriosityAskMarker,
-    private val turns: ConversationTurns,
+    private val turns: ConversationHistory,
 ) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
@@ -34,8 +34,8 @@ class NightSource(
         val topics = DreamTopic.load(night.dreamTopics)
         val thought = conclusions.lastAcceptedText(night.nightAt)
         val line = DreamTopic.line(topics, thought)
-        val ribbon = turns.journal.history()
-        val archive = turns.store.readArchive()
+        val ribbon = turns.history()
+        val archive = turns.readArchive()
             ?: return InitiativeSource.Offer.Silent("ночь — архив ленты не прочитался")
         val lastTold = (ribbon.filter { it.dreamNote != null }.map { it.at } +
             archive.filter { it.dreamNote != null }.map { it.at }).filterNotNull().maxOrNull()

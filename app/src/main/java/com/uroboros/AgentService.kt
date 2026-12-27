@@ -281,7 +281,7 @@ class AgentService : Service() {
                 TellSource(applicationContext),
                 NightSource(applicationContext, turns),
                 CuriositySource(applicationContext),
-                GapSource(turns, conversationTimes),
+                GapSource(turns, conversationTimes::ownerReplyAt),
             )
         )
     }
@@ -834,12 +834,12 @@ class AgentService : Service() {
                 val outcomes = arrayListOf(loadForNight(session, progress))
                 recheckAutomaticNight(judge = false)
                 if (missing.selfLine) {
-                    outcomes += noteSelfLine(db, nightAt, SelfLineStep.run(db, objects.mediator, objects.llmEngine) { why() })
+                    outcomes += noteSelfLine(db, nightAt, SelfLineStep.run(db, objects.mediator::proposeSelfLine, objects.llmEngine) { why() })
                 }
                 if (missing.mirror) {
                     // Лента читается здесь, на главном потоке, как в ночи по кнопке.
                     val talk = objects.turns.lastTalk()
-                    outcomes += noteMirror(db, nightAt, MirrorStep.run(db, objects.llmEngine, nightAt, talk, automatic = true) { why() })
+                    outcomes += noteMirror(db, nightAt, MirrorStep.run(db.mirrorDao(), objects.llmEngine, nightAt, talk, automatic = true) { why() })
                 }
                 if (missing.conclusions) {
                     // Словарь для проверки выводов: экран мог не открываться с
@@ -1134,7 +1134,7 @@ class AgentService : Service() {
                     // Условия модели переспрашиваются перед вызовом: судья шёл
                     // долго. «Разбор уже идёт» не в счёт — идёт наш.
                     val selfLine = if (dreamFirst) {
-                        val outcome = SelfLineStep.run(db, objects.mediator, objects.llmEngine) {
+                        val outcome = SelfLineStep.run(db, objects.mediator::proposeSelfLine, objects.llmEngine) {
                             whyModelCannotRun(applicationContext)
                         }
                         noteSelfLine(db, nightAt, outcome)
@@ -1148,7 +1148,7 @@ class AgentService : Service() {
                     // (ConversationTurns.lastTalk).
                     val mirror = if (dreamFirst) {
                         val talk = withContext(Dispatchers.Main) { objects.turns.lastTalk() }
-                        val outcome = MirrorStep.run(db, objects.llmEngine, nightAt, talk, automatic = false) {
+                        val outcome = MirrorStep.run(db.mirrorDao(), objects.llmEngine, nightAt, talk, automatic = false) {
                             whyModelCannotRun(applicationContext)
                         }
                         noteMirror(db, nightAt, outcome)

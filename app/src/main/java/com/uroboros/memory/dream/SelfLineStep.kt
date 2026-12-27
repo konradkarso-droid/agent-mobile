@@ -1,10 +1,8 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.llm.GenerationEnd
-import com.uroboros.llm.LlmEngine
-import com.uroboros.memory.MemoryDatabase
+import com.uroboros.llm.MemoryModel
+import com.uroboros.memory.MemoryDaos
 import com.uroboros.memory.SaveResult
-import com.uroboros.memory.TrustedMediator
 import com.uroboros.memory.judge.EngineJudgeLlm
 import com.uroboros.memory.judge.JudgeGenerationException
 import kotlinx.coroutines.CancellationException
@@ -50,9 +48,9 @@ object SelfLineStep {
      *   null — можно звать.
      */
     suspend fun run(
-        db: MemoryDatabase,
-        mediator: TrustedMediator,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        proposeLine: suspend (String, Long) -> SaveResult,
+        engine: MemoryModel,
         whyNot: () -> String?,
     ): String = try {
         val stickers = db.stickerDao()
@@ -77,8 +75,8 @@ object SelfLineStep {
         )
         when (decision) {
             is SelfLine.Decision.Silent -> SelfLine.silentOutcome(decision.reason)
-            is SelfLine.Decision.Probe -> attempt(decision.baseId, propose = false, db, mediator, engine, whyNot)
-            is SelfLine.Decision.Propose -> attempt(decision.baseId, propose = true, db, mediator, engine, whyNot)
+            is SelfLine.Decision.Probe -> attempt(decision.baseId, propose = false, db, proposeLine, engine, whyNot)
+            is SelfLine.Decision.Propose -> attempt(decision.baseId, propose = true, db, proposeLine, engine, whyNot)
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -89,7 +87,7 @@ object SelfLineStep {
     /**
      * Спросить модель о теме [baseId], проверить и — при [propose] — сохранить.
      *
-     * ВЫДАЧА ПОВТОРЯЕМАЯ ([LlmEngine.withDeterministicSampling]), попытка одна
+     * ВЫДАЧА ПОВТОРЯЕМАЯ ([MemoryModel.withDeterministicSampling]), попытка одна
      * за ночь, без повторов внутри ночи. Одна и та же запись каждую ночь даёт
      * одну и ту же тему, поэтому подобрать ответ под проверку повторами нельзя.
      * Цена: запись, чей пересказ не прошёл проверку, строку не получит, пока
@@ -98,9 +96,9 @@ object SelfLineStep {
     private suspend fun attempt(
         baseId: Long,
         propose: Boolean,
-        db: MemoryDatabase,
-        mediator: TrustedMediator,
-        engine: LlmEngine,
+        db: MemoryDaos,
+        proposeLine: suspend (String, Long) -> SaveResult,
+        engine: MemoryModel,
         whyNot: () -> String?,
     ): String {
         fun failed(reason: String) =
@@ -117,12 +115,6 @@ object SelfLineStep {
         } catch (broken: JudgeGenerationException) {
             return failed("модель не ответила: ${broken.message ?: "без пояснения"}")
         }
-        // Ответ, обрезанный сторожем, — не ответ (ARCHITECTURE.md §3.1).
-        when (engine.lastGenerationEnd) {
-            GenerationEnd.WATCHDOG_CRITICAL -> return failed("ответ оборван сторожем: опасная зона")
-            GenerationEnd.WATCHDOG_TIMEOUT -> return failed("ответ оборван сторожем: потолок работы")
-            else -> Unit
-        }
 
         val topic = when (val parsed = SelfLine.parseTopic(answer)) {
             is SelfLine.Parsed.Refused -> return failed(parsed.reason)
@@ -133,7 +125,7 @@ object SelfLineStep {
 
         // Отмена, пришедшая за время ответа, не должна успеть оставить строку.
         currentCoroutineContext().ensureActive()
-        return when (val saved = mediator.proposeSelfLine(SelfLine.compose(topic), baseId)) {
+        return when (val saved = proposeLine(SelfLine.compose(topic), baseId)) {
             is SaveResult.Saved -> SelfLine.proposedOutcome(saved.id, baseId, topic, null)
             is SaveResult.SavedNearDuplicate ->
                 SelfLine.proposedOutcome(saved.id, baseId, topic, saved.similarToContent)

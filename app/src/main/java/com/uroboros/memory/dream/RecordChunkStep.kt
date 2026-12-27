@@ -1,7 +1,5 @@
 package com.uroboros.memory.dream
 
-import com.uroboros.llm.LlmEngine
-import com.uroboros.llm.RecordChunkStore
 import com.uroboros.llm.RecordSplit
 import com.uroboros.memory.RecordChunks
 import kotlinx.coroutines.CancellationException
@@ -15,19 +13,19 @@ import kotlinx.coroutines.CancellationException
  * только для той загрузки, на которой будет разговор, а ночь грузит модель со
  * своей накладкой.
  *
- * Только при включённой склейке ([RecordChunkStore.on]): выключенная склейка
+ * Только при включённой склейке ([RecordSplit.Cache.on]): выключенная склейка
  * кусков не берёт, и греть телефон ради них незачем.
  *
  * Порциями по [RecordChunks.BATCH] строк; перед каждой порцией — сверка со
  * сторожем ([whyNot]), внутри порции движок останавливается при опасной зоне
- * (LlmEngine.buildRecordChunks). Итог ложится строкой «Куски ночи:» и
+ * (RecordSplit.Builder.buildRecordChunks). Итог ложится строкой «Куски ночи:» и
  * возвращается для отчёта ночи.
  *
  * Не пишет в записи памяти и ничего в них не меняет: кусок — кэш.
  */
 object RecordChunkStep {
 
-    suspend fun run(store: RecordChunkStore, engine: LlmEngine, now: Long, whyNot: () -> String?): String {
+    suspend fun run(store: RecordSplit.Cache, engine: RecordSplit.Builder, now: Long, whyNot: () -> String?): String {
         val line = try {
             attempt(store, engine, now, whyNot)
         } catch (cancelled: CancellationException) {
@@ -39,7 +37,7 @@ object RecordChunkStep {
         return line
     }
 
-    private suspend fun attempt(store: RecordChunkStore, engine: LlmEngine, now: Long, whyNot: () -> String?): String {
+    private suspend fun attempt(store: RecordSplit.Cache, engine: RecordSplit.Builder, now: Long, whyNot: () -> String?): String {
         if (!store.on) return RecordSplit.nightLine(0, null, "склейка выключена")
         whyNot()?.let { return RecordSplit.nightLine(0, null, it) }
         val lines = RecordChunks.linesFor(store.candidates(), now)
