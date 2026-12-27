@@ -27,7 +27,7 @@ def score(send, full, example, first, result):
                    fixed=int(ok and wrong), confirmed=int(ok and not wrong), pending=int(not ok))
 
 
-def batch(send, models, examples):
+def prepare(models, examples):
     entries, offers = [], []
     for small, wide, full in models:
         for example in examples:
@@ -36,6 +36,11 @@ def batch(send, models, examples):
             offers.append(assess(small, wide, full, case.scopes, first))
             entries.append((small, wide, full, example, first))
 
+    return entries, offers
+
+
+def batch(send, models, examples):
+    entries, offers = prepare(models, examples)
     # Решения очереди заморожены до открытия хотя бы одного нового бита.
     ordered = schedule(offers)
     plans = {"strict": schedule(offers, average=True),
@@ -105,23 +110,26 @@ def batch(send, models, examples):
     return report
 
 
+def queues(seed):
+    extra = sorted(set(product((False, True), repeat=3)) - seed)
+    full = {n: Scale(dictionary(None, seed), n) for n in TASKS}
+    small = {(n, omit): Scale(dictionary(seed - {omit}, seed), n)
+             for n in TASKS for omit in sorted(seed)}
+    for count in range(len(extra) + 1):
+        for subset in combinations(extra, count):
+            wide = {n: Scale(dictionary(seed | set(subset), seed), n) for n in TASKS}
+            for omit in sorted(seed):
+                yield [(small[n, omit], wide[n], full[n]) for n in TASKS]
+
+
 def experiment():
     report = {}
     with tempfile.TemporaryDirectory() as work, engine() as send:
         for lang, seed, examples in projects(Path(work), extended=True):
-            extra = sorted(set(product((False, True), repeat=3)) - seed)
-            full = {n: Scale(dictionary(None, seed), n) for n in TASKS}
-            small = {(n, omit): Scale(dictionary(seed - {omit}, seed), n)
-                     for n in TASKS for omit in sorted(seed)}
             total = defaultdict(Counter)
-            for count in range(len(extra) + 1):
-                for subset in combinations(extra, count):
-                    wide = {n: Scale(dictionary(seed | set(subset), seed), n) for n in TASKS}
-                    for omit in sorted(seed):
-                        models = [(small[n, omit], wide[n], full[n]) for n in TASKS]
-                        result = batch(send, models, examples)
-                        for name, stats in result.items():
-                            total[name].update(stats)
+            for models in queues(seed):
+                for name, stats in batch(send, models, examples).items():
+                    total[name].update(stats)
             report[lang] = total
     return report
 
