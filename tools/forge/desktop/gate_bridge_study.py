@@ -132,6 +132,26 @@ def levels(lang, root, drafts, executions, index):
     return tally
 
 
+def scenario(lang, drafts, executions, index, mode):
+    """Материал одного опыта до подачи этапов проверяющему."""
+    pair = PAIRS[index]
+    other = (pair[0] ^ 1, pair[1])
+    source = other if mode == "wrong_request" else pair
+    plan = other if mode in ("plan", "recovered", "wrong_request") else pair
+    version = other if mode in ("plan", "draft", "cancelled_errors", "wrong_request") else pair
+    code = drafts[version][lang]
+    actual = executions[version]
+    if any(row != expected(version) for row in actual):
+        raise ValueError("Программа не соответствует выбранной учебной версии")
+    # При общей подмене расходятся показания и поведение программы.
+    # При ошибке плана программа действительно собрана по другому правилу.
+    corrupt = mode in ("observation", "answer", "cancelled_errors", "missing")
+    received = tuple(switch(r, 1) for r in actual) if corrupt else actual
+    observed = actual[0] if mode == "answer" else received[0]
+    text = words(source, mask=2 if mode == "missing" else 3, english=bool(index % 2))
+    return text, words(plan), code, observed, received, actual
+
+
 def run(send, lang, root, drafts, executions, peer):
     profiles = tuple(row[0] for row in peer.values())
     forms = {p[:3] for p in profiles}
@@ -140,24 +160,12 @@ def run(send, lang, root, drafts, executions, peer):
     by_code = {drafts[k][lang]: rows for k, rows in executions.items()}
     index_by_code = spectra(lang, by_code)
     totals = defaultdict(Counter)
-    for index, pair in enumerate(PAIRS):
-        other = (pair[0] ^ 1, pair[1])
+    for index in range(len(PAIRS)):
         for mode in SCENARIOS:
-            source = other if mode == "wrong_request" else pair
-            plan = other if mode in ("plan", "recovered", "wrong_request") else pair
-            version = other if mode in ("plan", "draft", "cancelled_errors", "wrong_request") else pair
-            code = drafts[version][lang]
+            text, plan, code, observed, received, actual = scenario(
+                lang, drafts, executions, index, mode)
             revision = describe("shipping", {"shop": lang}, {"shop": code.encode()})[1]
-            actual = executions[version]
-            if any(row != expected(version) for row in actual):
-                raise ValueError("Программа не соответствует выбранной учебной версии")
-            # При общей подмене расходятся показания и поведение программы.
-            # При ошибке плана программа действительно собрана по другому правилу.
-            corrupt = mode in ("observation", "answer", "cancelled_errors", "missing")
-            received = tuple(switch(r, 1) for r in actual) if corrupt else actual
-            observed = actual[0] if mode == "answer" else received[0]
-            text = words(source, mask=2 if mode == "missing" else 3, english=bool(index % 2))
-            steps = (text, words(plan), code, json.dumps(observed), json.dumps(received[0]))
+            steps = (text, plan, code, json.dumps(observed), json.dumps(received[0]))
             chain, trail, decision = replay(root / f"{lang}-{index}-{mode}.sqlite3", lang, steps)
             counts = totals[mode]
             counts.update(cases=1, **{decision.status: 1, "first_"+str(decision.first): 1,
@@ -173,7 +181,7 @@ def run(send, lang, root, drafts, executions, peer):
                 counts.update(retried=1, retained=retained, repeated=repeated)
             # Сравниваем с остановкой до следующего этапа на новой цепочке.
             online, calls = early(root / f"early-{lang}-{index}-{mode}", lang,
-                                  (text, words(plan), code, observed, received[0]), index_by_code)
+                                  (text, plan, code, observed, received[0]), index_by_code)
             if online.first != ("request" if mode == "missing" else decision.first):
                 raise ValueError("Расхождение при ранней проверке")
             counts["early_"+online.status] += 1

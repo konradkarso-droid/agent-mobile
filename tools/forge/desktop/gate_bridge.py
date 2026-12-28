@@ -180,3 +180,29 @@ class Bridge:
             db.execute("UPDATE branch SET last_accepted=last_accepted+1 WHERE generation=?",
                        (packet.route.generation,))
             return "STORED"
+
+    def reserve_trial(self, trail):
+        """Первая попытка в отдельной таблице. Запись резерва не является
+        переходом. Таблица создаётся и для ранее начатых журналов."""
+        with self._transaction(True) as db:
+            if self._load(db) != trail:
+                return "STALE"
+            db.execute("""CREATE TABLE IF NOT EXISTS trial(
+                origin INTEGER PRIMARY KEY, generation INTEGER NOT NULL,
+                pos INTEGER NOT NULL, status TEXT, body TEXT) STRICT""")
+            count = db.execute("INSERT INTO trial VALUES (?, ?, ?, NULL, NULL) "
+                               "ON CONFLICT(origin) DO NOTHING",
+                               (trail.origin_generation, trail.source.route.generation,
+                                len(trail.received))).rowcount
+            return "RESERVED" if count else "SPENT"
+
+    def record_trial(self, trail, status, text):
+        """Квитанция пробного хода никогда не попадает в hop. Смена редакции
+        или переход во время расчёта лишают результат даже пробной силы."""
+        with self._transaction(True) as db:
+            if self._load(db) != trail:
+                return False
+            return db.execute("""UPDATE trial SET status=?, body=?
+                WHERE origin=? AND generation=? AND pos=? AND status IS NULL""",
+                              (status, text, trail.origin_generation,
+                               trail.source.route.generation, len(trail.received))).rowcount == 1
