@@ -46,7 +46,8 @@ import com.uroboros.audio.android.AgentVoice
 import com.uroboros.audio.android.MicRecorder
 import com.uroboros.audio.android.MicWav
 import com.uroboros.audio.android.VoiceStore
-import com.uroboros.audio.android.WhisperOnPhone
+import com.uroboros.audio.android.SpeechMode
+import com.uroboros.audio.android.SpeechOnPhone
 import com.uroboros.audio.android.WhisperStore
 import com.uroboros.databinding.ActivityMainBinding
 import com.uroboros.llm.ModelFolder
@@ -1544,8 +1545,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Остановить запись: прибор услышит PCM, вердикт — и при «речь» слова
-     * записи — строкой в ленту приложения; слова — тот же движок whisper из
-     * папки моделей, что и у голосовых врат. Распознавание долго — строка
+     * записи — строкой в ленту приложения. Распознаватель общий с голосовыми врат.
+     * Распознавание долго — строка
      * приезжает, когда слова дочитаны, не сразу.
      */
     private fun stopScreenHearing() {
@@ -1561,7 +1562,7 @@ class MainActivity : AppCompatActivity() {
             val read = heard?.let {
                 MicLine.read(
                     it.first, it.second,
-                    WhisperOnPhone.asr(this@MainActivity),
+                    SpeechOnPhone.asr(this@MainActivity),
                     MicRecorder.lastTuning,
                 )
             }
@@ -1613,6 +1614,51 @@ class MainActivity : AppCompatActivity() {
                 if (why == null) "Голос скачан — говорит руслан" else "Голос не скачался: $why",
                 Toast.LENGTH_LONG,
             ).show()
+            renderMetricsPanel()
+        }
+    }
+
+    /** Короткое нажатие по-прежнему управляет записью. */
+    private fun chooseSpeech() {
+        if (!presenceLock.isUnlocked || MicRecorder.isRecording) return
+        if (SpeechOnPhone.busy()) {
+            Toast.makeText(this, "Подготовка TinyASR ещё идёт", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val modes = SpeechMode.entries
+        val current = SpeechOnPhone.current(this)
+        AlertDialog.Builder(this)
+            .setTitle("Распознавание речи")
+            .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(current)) { dialog, index ->
+                dialog.dismiss()
+                val choice = modes[index]
+                if (choice.language == null || SpeechOnPhone.installed(this)) {
+                    selectSpeech(choice, download = false)
+                } else {
+                    AlertDialog.Builder(this)
+                        .setTitle("Скачать TinyASR и включить?")
+                        .setMessage(
+                            "Модель и детектор речи с GitHub займут 35,3 МБ при загрузке и 40,5 МБ на телефоне. " +
+                                "Один комплект для трёх языков. Выбранный язык действует и для Telegram.\n\n" +
+                                "Речь распознаётся на телефоне. TinyASR · GPL-3.0.",
+                        )
+                        .setPositiveButton("Скачать") { _, _ -> selectSpeech(choice, download = true) }
+                        .setNegativeButton("Отмена", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun selectSpeech(choice: SpeechMode, download: Boolean) {
+        if (!presenceLock.isUnlocked || MicRecorder.isRecording) return
+        if (download) Toast.makeText(this, "Загружаю TinyASR…", Toast.LENGTH_SHORT).show()
+        val app = applicationContext
+        lifecycleScope.launch {
+            val why = withContext(Dispatchers.IO) { SpeechOnPhone.select(app, choice, download) }
+            val message = if (why == null) "Выбрано — ${choice.label}" else "Оставил прежний выбор. $why"
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
             renderMetricsPanel()
         }
     }
@@ -3751,7 +3797,14 @@ class MainActivity : AppCompatActivity() {
         val telegramVoiceMeter = "Голосовые ответы Telegram: " +
             (if (telegramVoiceOn) "включены" else "выключены") + " — " +
             (if (telegramVoiceOn) TG_VOICE_OFF_WORD else TG_VOICE_ON_WORD)
-        val whisperMeter = WhisperStore.line(this)
+        val recognizer = SpeechOnPhone.current(this)
+        val speechMeter = "Распознавание речи · ${recognizer.label} — изменить"
+        val whisperMeter = when {
+            SpeechOnPhone.busy() -> "Слух · подготовка распознавателя"
+            recognizer == SpeechMode.WHISPER -> WhisperStore.line(this)
+            SpeechOnPhone.installed(this) -> "Слух · TinyASR на телефоне"
+            else -> "Слух · выберите язык TinyASR ещё раз для загрузки файлов"
+        }
         group(
             "Сны, любопытство, зеркало",
             dreamsLine, recallLine, mirror, conclusions, curiosityLine(), curiosityAskMeter(),
@@ -3765,7 +3818,8 @@ class MainActivity : AppCompatActivity() {
             "Ход", lastMetricsLine, recordsLine ?: "Записи: чисел хода на экране нет", echoLine, interceptMeter(),
             selfClaimLine ?: "Выдумки: чисел хода на экране нет",
             glanceLine ?: "Взгляд: чисел хода на экране нет",
-            voiceMeter, telegramVoiceMeter, whisperMeter,
+            voiceMeter, telegramVoiceMeter, speechMeter, whisperMeter,
+            SpeechOnPhone.lastWhisper, SpeechOnPhone.lastTiny,
             WordDamageHolder.meterLine(), disputeNoticeLine,
             foreignSpeechLine ?: "Чья речь: чисел хода на экране нет",
             prochnostLine ?: "Прочность: чисел хода на экране нет",
@@ -3836,6 +3890,19 @@ class MainActivity : AppCompatActivity() {
                     end - linkLength, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
+        }
+        val speechAt = metrics.lastIndexOf(speechMeter)
+        if (speechAt >= 0) {
+            metrics.setSpan(
+                object : ClickableSpan() {
+                    override fun onClick(widget: View) = chooseSpeech()
+                    override fun updateDrawState(ds: TextPaint) {
+                        ds.color = colorRecordsLink
+                        ds.isUnderlineText = false
+                    }
+                },
+                speechAt, speechAt + speechMeter.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
         }
         // Ссылка слуха: есть, только пока модели слов нет и она не качается.
         run {
@@ -6297,6 +6364,12 @@ class MainActivity : AppCompatActivity() {
         // приборами, строка вердикта — в ленту приложения. Не ход: показание
         // прибора на экране, в модель и память не идёт.
         binding.buttonMic.setOnClickListener { micTapped() }
+        binding.buttonMic.setOnLongClickListener {
+            if (MicRecorder.isRecording) false else {
+                chooseSpeech()
+                true
+            }
+        }
         if (MicRecorder.isRecording) binding.buttonMic.setImageResource(R.drawable.ic_stop_record)
 
         // Голосовое прерывание (docs/audio.md п.9): строку о перебивании
@@ -6304,7 +6377,7 @@ class MainActivity : AppCompatActivity() {
         // разницы между «сказал в микрофон» и «нажал кнопку» слух не видит;
         // показывается строка так же — в ленту приложения.
         AgentVoice.hearing = AgentVoice.Hearing { pcm, millis ->
-            MicLine.read(pcm, millis, WhisperOnPhone.asr(this@MainActivity), MicRecorder.lastTuning)
+            MicLine.read(pcm, millis, SpeechOnPhone.asr(this@MainActivity), MicRecorder.lastTuning)
         }
         AgentVoice.onHeardLine = { read -> handleMicRead(read) }
 

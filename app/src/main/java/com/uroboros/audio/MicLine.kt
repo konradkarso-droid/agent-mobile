@@ -97,7 +97,7 @@ object MicLine {
             val flat = r.text.replace(Regex("\\s+"), " ").trim()
             "слова: «$flat»$measured"
         } else {
-            "слова не прочитаны — движок слов (whisper) молчит: ${r.reason ?: "промолчал"}$measured"
+            Engines.refusal(r) + measured
         }
     }
 }

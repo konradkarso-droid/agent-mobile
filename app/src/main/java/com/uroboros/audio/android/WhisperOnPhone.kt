@@ -30,7 +30,7 @@ import com.uroboros.whisper_lib.WhisperEngine
  * (см. whisper_lib.cpp). Скачанный файл — настоящий путь, он открывается
  * `load()` без дескриптора. Загрузка синхронная и небыстрая: первый
  * голосовой после старта приложения ждёт её — дальше контекст whisper
- * живёт до конца процесса, один на всех (нативный замок выстраивает
+ * живёт до переключения на TinyASR или конца процесса, один на всех (нативный замок выстраивает
  * конкурентные вызовы).
  *
  * ПРОВАЛ ЗАПОМИНАЕТСЯ ДО СМЕНЫ ФАЙЛА. Смонтированный движок кэшируется;
@@ -58,7 +58,18 @@ import com.uroboros.whisper_lib.WhisperEngine
  */
 object WhisperOnPhone {
 
-    /** Смонтированный движок: один на процесс, живёт до конца. */
+    private var active: WhisperEngine? = null
+
+    /** Только под общим замком распознавания. Файлы Whisper остаются на месте. */
+    @Synchronized
+    internal fun release() {
+        active?.release()
+        active = null
+        mounted = null
+    }
+
+    private fun remember(engine: WhisperEngine) = AudioNative.whisper(engine).also { active = engine }
+
     @Volatile
     private var mounted: Engines.AsrEngine? = null
 
@@ -121,7 +132,7 @@ object WhisperOnPhone {
             return openRefused(engine, e.javaClass.simpleName)
         }
         return fd.use {
-            if (engine.loadFrom(it.fd)) AudioNative.whisper(engine) else Engines.NoAsr(
+            if (engine.loadFrom(it.fd)) remember(engine) else Engines.NoAsr(
                 (engine.lastError ?: "модель слов не открылась") + " (${file.name}, ${file.length()} Б)",
             )
         }
@@ -134,7 +145,7 @@ object WhisperOnPhone {
             vadModelPath = folder?.let { vadModel(app, it) },
             vadParams = folder?.let { vadParams(app, it) },
         )
-        return if (engine.load()) AudioNative.whisper(engine) else Engines.NoAsr(
+        return if (engine.load()) remember(engine) else Engines.NoAsr(
             engine.lastError ?: "скачанная модель слов не открылась — стереть и скачать заново",
         )
     }

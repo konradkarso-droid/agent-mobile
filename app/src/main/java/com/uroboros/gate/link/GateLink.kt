@@ -4,7 +4,7 @@ import android.content.Context
 import com.uroboros.audio.Heard
 import com.uroboros.audio.android.LrclibHttp
 import com.uroboros.audio.android.OpusMediaCodec
-import com.uroboros.audio.android.WhisperOnPhone
+import com.uroboros.audio.android.SpeechOnPhone
 import com.uroboros.gate.GateBotApi
 import com.uroboros.project.ProjectInquiry
 import com.uroboros.gate.GateClock
@@ -425,7 +425,7 @@ object GateLink {
      * тем же порядком, что документ без подписи (ARCHITECTURE.md §5: тихих
      * потерь не бывает). У голосового строка несёт и вердикт слуха, и при
      * «речь» — слова записи: декод — платформенный шов (audio.android.OpusMediaCodec),
-     * слова — движок из папки моделей (audio.android.WhisperOnPhone), черты —
+     * слова — выбранный распознаватель (audio.android.SpeechOnPhone), черты —
      * из прибора. Вид решает слух ДО слов: на музыке и тишине слов не
      * спрашивают (whisper сочиняет — живая проверка, docs/checklist).
      * Распознавание долго: опрос врат стоит, пока читаются слова, — врата
@@ -446,7 +446,7 @@ object GateLink {
             return
         }
         val measured = if (m.voice != null) {
-            Heard.voiceLine(bytes, OpusMediaCodec, WhisperOnPhone.asr(app))
+            Heard.voiceLine(bytes, OpusMediaCodec, SpeechOnPhone.asr(app))
         } else {
             // Музыка: теги — прибор; текст песни — LRCLIB по шву (п. 6
             // плана): слова трека — те же слова записи, что у голосового.

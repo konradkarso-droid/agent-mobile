@@ -1,0 +1,10 @@
+TinyASR
+Библиотека и загружаемые модели
+https://github.com/dkaraush/tinyasr/tree/39021c5372df3d311c9968583c60331e03ab097b
+https://huggingface.co/TelegramMessenger/TinyASR
+
+Исходный код библиотеки используется без изменений, GPL-3.0-or-later.
+Текст лицензии находится рядом в LICENSE.txt.
+Сборка библиотеки и связующий код приложения
+https://github.com/konradkarso-droid/agent-mobile/tree/main/app/src/main/cpp/tinyasr
+Модель en-ru-uk.tzf и Silero VAD загружаются отдельно.
