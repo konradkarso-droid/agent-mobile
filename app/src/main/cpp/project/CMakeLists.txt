@@ -9,3 +9,4 @@ add_library(uroboros_graph SHARED tree.c "${src}/core/lib/src/lib.c"
 target_include_directories(uroboros_graph PRIVATE "${src}/core/lib/include" "${src}/core/lib/src" "${src}/fwcd/src")
 target_compile_options(uroboros_graph PRIVATE -Os -fvisibility=hidden)
 target_link_options(uroboros_graph PRIVATE "-Wl,-z,max-page-size=16384")
+add_subdirectory(../tinyasr tinyasr)

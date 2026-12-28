@@ -142,6 +142,9 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
     val inputsDir = layout.buildDirectory.dir("generated/project/assets")
     doLast {
         ZipFile(apk.get().asFile).use { zip ->
+            for (file in listOf("lib/arm64-v8a/liburoboros_tinyasr.so", "assets/tinyasr/LICENSE.txt")) {
+                check((zip.getEntry(file)?.size ?: 0L) > 0L) { "В APK отсутствует или пуст $file" }
+            }
             for (name in listOf("project.graph.bin", "project.tokens.bin", "project.routes.bin")) {
                 val entry = checkNotNull(zip.getEntry("assets/$name")) { "В APK нет $name" }
                 val original = inputsDir.get().file(name).asFile.readBytes()

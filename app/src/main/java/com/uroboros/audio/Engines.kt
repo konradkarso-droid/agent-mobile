@@ -15,10 +15,8 @@ package com.uroboros.audio
  * ЧТО ЗДЕСЬ, ПО ПОРЯДКУ СЛОЯ:
  *  - [VadEngine] — участки речи; сейчас их даёт энергетический
  *    [VoicedParts] (Silero ONNX ~2 МБ — будущая реализация);
- *  - [AsrEngine] — PCM в текст; реализация — whisper_lib (JNI-модуль
- *    по образцу gguf_lib, см. whisper_lib/README.md), обёртка
- *    [WhisperAsr]; модели GGML ~57 МБ base Q5_1, скачиваются, в репо не
- *    лежат);
+ *  - [AsrEngine] — PCM в текст. На телефоне это Whisper или TinyASR.
+ *    Модели скачиваются отдельно.
  *  - [TrackResolver] — опознавание трека, ярусы в audio.Tracks;
  *  - [AudioPlayer] — «услышать»: проигратьPCM; платформенная реализация
  *    в desktop-слое (javax.sound.sampled), в Android-сборку не входит.
@@ -75,7 +73,7 @@ object Engines {
         }
     }
 
-    /** PCM (моно, 16 кГц) → текст. Реализация — whisper.cpp, см. KDoc объекта. */
+    /** PCM (моно, 16 кГц) → текст. Распознаватель выбирается на телефоне. */
     interface AsrEngine {
         fun transcribe(pcm: DoubleArray): AsrText
     }
@@ -149,6 +147,12 @@ object Engines {
     class NoTts(private val why: String) : TtsEngine {
         override fun speak(phrase: String, cancelled: () -> Boolean) = Spoken.silent(why)
         override val name = "нет"
+    }
+
+    /** У отказа есть хозяин. В ленте его нельзя принять за слова собеседника. */
+    fun refusal(r: AsrText): String {
+        val name = if (r.engine.startsWith("TinyASR")) "TinyASR" else "whisper"
+        return "слова не прочитаны — движок слов ($name) молчит: ${r.reason ?: "промолчал"}"
     }
 
     /** Строка «Подробно» про ASR — по образцу строк Meaning. */

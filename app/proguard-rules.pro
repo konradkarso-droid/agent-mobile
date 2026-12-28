@@ -32,3 +32,6 @@
 -keep class com.uroboros.audio.android.RuslanCallback {
     public java.lang.Integer invoke(float[]);
 }
+
+# JNI вызывает allowed и append по имени во время распознавания TinyASR.
+-keep class com.uroboros.audio.android.TinyNative { *; }
