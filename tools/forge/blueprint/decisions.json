@@ -1,0 +1,18 @@
+{
+  "selection": {
+    "features": ["cut", "present", "multiple"],
+    "cases": [
+      ["000","EXHAUSTED"], ["001","EXHAUSTED"],
+      ["010","UNIQUE"], ["011","AMBIGUOUS"],
+      ["100","BUDGET"], ["101","BUDGET"],
+      ["110","BUDGET"], ["111","BUDGET"]
+    ]
+  },
+  "effect": {
+    "features": ["before", "after"],
+    "cases": [
+      ["00","BOTH_PASS"], ["01","APPEARED"],
+      ["10","CLEARED"], ["11","BOTH_FAIL"]
+    ]
+  }
+}

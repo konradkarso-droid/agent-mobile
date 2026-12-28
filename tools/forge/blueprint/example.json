@@ -1,0 +1,9 @@
+{
+  "features": ["stock", "paid", "pickup"],
+  "cases": [
+    ["000", "WAIT_STOCK"], ["001", "WAIT_STOCK"],
+    ["010", "WAIT_STOCK"], ["011", "WAIT_STOCK"],
+    ["100", "WAIT_PAYMENT"], ["101", "WAIT_PAYMENT"],
+    ["110", "SHIP"], ["111", "RESERVE"]
+  ]
+}
