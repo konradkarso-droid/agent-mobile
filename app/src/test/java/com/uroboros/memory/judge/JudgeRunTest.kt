@@ -426,6 +426,119 @@ class JudgeRunTest {
         assertEquals(0, compare(none).common)
     }
 
+    @Test fun broadPairKeepsItsPlaceAndOnlyOwnerCanInspectAnExactRevision() = withDictionaries {
+        val records = listOf(
+            "Мне сейчас удобно.", "Мне сейчас неудобно.",
+            "Я купил две пары перчаток.", "Я приобрёл всего три перчатки.",
+            "Я не получил телеграмму.", "Я забрал это сообщение на почте.",
+            "Лекарство закончилось.", "Этого препарата осталось много.",
+        ).mapIndexed { i, text -> Sticker(id = 123456L + i, content = text) }
+        val selection = CourtSelection { TestVerbs.lemmas }
+        for ((a, b) in records.chunked(2)) {
+            assertNull(JudgeSieve.ring(a.content, b.content))
+            selection.outside(b, a)
+        }
+        val count = selection.measure(features, 0, { true }, { 0 })
+        assertEquals(1, count.questions)
+        assertEquals(0, count.filled)
+        assertEquals(1, count.displaced)
+        assertEquals(2, count.local)
+        assertEquals(listOf(123458L, 123460L), selection.preview.map { it.first })
+        val rows = records.associateBy { it.id }
+        for (pair in selection.preview) {
+            val a = rows.getValue(pair.first)
+            val b = rows.getValue(pair.second)
+            val text = checkNotNull(pair.check(rows, features, TestVerbs.lemmas, 10))
+            assertTrue(a.content in text && b.content in text && '?' in text)
+            assertFalse(a.content in count.summary() || a.id.toString() in count.summary())
+            assertNull(pair.check(rows - b.id, features, TestVerbs.lemmas, 10))
+            for (bad in listOf(b.copy(content = b.content + "!"), b.copy(reviewPending = true),
+                    b.copy(createdAt = b.createdAt + 1), b.copy(rejectedAt = 1), b.copy(basedOnId = 777),
+                    b.copy(source = SourceKind.AGENT_INFERRED.name), b.copy(expiryTime = 10L),
+                    b.copy(layer = "BLUE"), b.copy(speaker = "другой"), b.copy(tag = "иной"))) {
+                assertNull(pair.check(rows + (b.id to bad), features, TestVerbs.lemmas, 10))
+            }
+        }
+        assertNotNull(selection.measure(features, 0, { false }, { 0 }).stop)
+        assertTrue(selection.preview.isEmpty())
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun stateNeedsAFreeSeatAndAnOpenQuestionNotAnInventedVote() = withDictionaries {
+        val a = Sticker(id = 1, content = "Мне сейчас удобно.")
+        val b = Sticker(id = 2, content = "Мне сейчас неудобно.")
+        val rows = listOf(a, b).associateBy { it.id }
+        val sample = CourtSelection { TestVerbs.lemmas }.apply { outside(b, a) }
+        val count = sample.measure(features, 0, { true }, { 0 })
+        assertEquals(1, count.filled)
+        assertEquals(0, count.displaced)
+        assertEquals(0, count.shared + count.personal + count.other)
+        val question = sample.preview.single().check(rows, features, TestVerbs.lemmas, 0)
+        assertTrue("относятся к одному моменту?" in checkNotNull(question))
+        val omitted = CourtSelection { null }.apply { outside(a, b) }
+        assertEquals(0, omitted.measure(features, 0, { true }, { 0 }).questions)
+        val external = listOf(a, b).map { it.copy(place = "DIRECT", chat = "один", speaker = "автор",
+            addressRing = "TO_AGENT") }
+        val other = CourtSelection { TestVerbs.lemmas }.apply { outside(external[0], external[1]) }
+        assertEquals(1, other.measure(features, 0, { true }, { 0 }).questions)
+        assertTrue(other.preview.isEmpty())
+        val changed = CourtSelection { TestVerbs.lemmas }.apply { outside(a, b.copy(content = "Тебе неудобно.")) }
+        assertEquals(0, changed.measure(features, 0, { true }, { 0 }).questions)
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test fun ownerCheckIsReadOnlyAndStopsBeforeOpeningAlreadyJudgedPairs() = withDictionaries {
+        val a = Sticker(id = 1, content = "Мне сейчас удобно.")
+        val b = Sticker(id = 2, content = "Мне сейчас неудобно.")
+        val pair = checkNotNull(CourtPreview.capture(b, a))
+        var previous = 1
+        val calls = mutableListOf<String>()
+        val dao = proxy(JudgeVerdictDao::class.java) { method, args ->
+            calls += method.name
+            when (method.name) {
+                "shadowTexts" -> {
+                    assertEquals(listOf(1L, 2L), args[0])
+                    listOf(b, a)
+                }
+                "judged" -> {
+                    assertEquals(listOf(1L, 2L, "current"), args.take(3))
+                    previous
+                }
+                else -> error("Недопустимый вызов ${method.name}")
+            }
+        }
+        suspend fun inspect(ready: () -> Boolean) = CourtPreview.inspect(listOf(pair), dao, "current",
+            features, TestVerbs.lemmas, ready)
+        assertNull(inspect { false })
+        assertTrue(calls.isEmpty())
+        assertTrue(inspect { true }!!.isEmpty())
+        assertEquals(listOf("shadowTexts", "judged"), calls)
+        previous = 0
+        var checks = 0
+        assertNull(inspect { ++checks < 4 })
+        assertTrue("относятся к одному моменту?" in inspect { true }!!.single())
+        try {
+            inspect { throw java.util.concurrent.CancellationException() }
+            error("Отмена потеряна")
+        } catch (_: java.util.concurrent.CancellationException) { }
+    }
+
+    @Test fun noDisplacementOrDuplicateAtTwoSeatsInAnyOrder() {
+        for (mask in 0 until 256) {
+            val seats = CourtSeats()
+            val wide = mutableListOf<Int>()
+            val states = mutableListOf<Int>()
+            repeat(4) { i ->
+                if (mask and (1 shl (i * 2)) != 0) wide += i
+                if (mask and (2 shl (i * 2)) != 0) states += i
+                seats.offer(i, i in wide, i in states)
+            }
+            assertEquals((wide + states).distinct().take(2), seats.fill)
+            assertEquals((states + wide).distinct().take(2), seats.first)
+            assertEquals((wide.take(1) + states + wide).distinct().take(2), seats.reserve)
+        }
+    }
+
     @Test fun sampleCoversDifferentPartsOfTheQueueAndHonoursStops() {
         val sample = CourtSelection()
         val first = Sticker(id = 1, content = "Кот белый.")

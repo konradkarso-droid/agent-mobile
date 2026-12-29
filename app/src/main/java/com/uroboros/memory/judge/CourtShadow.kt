@@ -1,6 +1,7 @@
 package com.uroboros.memory.judge
 
 import com.uroboros.memory.ConfidenceLevel
+import com.uroboros.memory.HOT_LAYERS
 import com.uroboros.memory.SourceKind
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.judge.lab.ForgeReview
@@ -9,6 +10,7 @@ import com.uroboros.memory.judge.lab.StreamKey
 import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.Place
 import com.uroboros.memory.nav.SemanticFeatures
 import java.time.YearMonth
@@ -195,10 +197,13 @@ internal class CourtShadow(private val early: ((CourtSelection) -> CourtSelectio
  * без второго прохода по всем парам. Это не случайная выборка. Нельзя
  * переносить долю совпадений на всю память или считать их спорами.
  */
-internal class CourtSelection {
+internal class CourtSelection(private val words: () -> LemmaDictionary? = { LemmaHolder.loaded }) {
     // Объявленный предел сравнения со стендом. Не ограничивает выборку
     // и никогда не передаётся в рабочую очередь.
-    private companion object { const val PLACES = 2 }
+    private companion object { const val PLACES = CourtSeats.PLACES }
+
+    var preview: List<CourtPreview> = emptyList()
+        private set
 
     private val sample = ArrayList<Pair<Sticker, Sticker>>()
     private var total = 0L
@@ -220,6 +225,7 @@ internal class CourtSelection {
         val total: Long, val sampled: Int, val checked: Int, val excluded: Int,
         val shared: Int, val personal: Int, val other: Int, val millis: Long, val stop: String?,
         val unscored: Int, val common: Int, val budgetMs: Long,
+        val questions: Int, val filled: Int, val displaced: Int, val local: Int,
     ) {
         fun summary() = buildString {
             append("Вне очереди по словам · $total. Взято $sampled · сверено $checked · исключено $excluded.")
@@ -230,25 +236,14 @@ internal class CourtSelection {
                 val narrow = shared + personal
                 append("\nПри лимите $PLACES по порядку выборки · с учётом «я» ${minOf(narrow, PLACES)}" +
                     " · широкий ${minOf(narrow + other, PLACES)} · общих пар $common.")
-                append(" Дополнительных вызовов модели нет.")
+                append("\nСостояния «мне» · поводов спросить о времени $questions. " +
+                    "На свободных местах после широкого отбора · $filled. " +
+                    "Приоритет состояний вытеснил бы пар · $displaced.")
+                append("\nДля ручной сверки на экране · $local. Дополнительных вызовов модели нет.")
             }
             append("\nВремя отбора · $millis мс. Доступно в начале · $budgetMs мс.")
             if (sampled > checked + excluded) append(" Не разобрано · ${sampled - checked - excluded}.")
             if (stop != null) append(" $stop")
-        }
-    }
-
-    // На экране нет ключей канала. В Telegram обязательны и ветка чата,
-    // и автор. Одинаковое «я» в двух чужих цитатах не связывает записи.
-    private fun usable(s: Sticker): Boolean {
-        if (s.id <= 0 || s.source != SourceKind.USER_STATED.name || s.confidence != ConfidenceLevel.OBSERVED.name ||
-            s.basedOnId != null || s.reviewPending || s.rejectedAt != null || s.content.isBlank() ||
-            s.content.length > JudgeRun.MAX_RECORD_CHARS) return false
-        return when (s.place) {
-            null, Place.SCREEN.name -> s.speaker == null && s.chat == null && s.addressRing == null
-            Place.DIRECT.name, Place.GROUP.name -> !s.speaker.isNullOrBlank() && !s.chat.isNullOrBlank() &&
-                s.addressRing == AddressSorter.Ring.TO_AGENT.name
-            else -> false
         }
     }
 
@@ -257,6 +252,8 @@ internal class CourtSelection {
     fun measure(semantic: SemanticFeatures?, usedNs: Long, allowed: () -> Boolean,
                 clock: () -> Long = System::nanoTime): Count {
         val begin = clock()
+        preview = emptyList()
+        val seats = CourtSeats()
         var checked = 0
         var excluded = 0
         var shared = 0
@@ -267,10 +264,12 @@ internal class CourtSelection {
         val budget = (CourtShadow.BUDGET_NS - usedNs).coerceAtLeast(0L)
         fun result(reason: String? = null) = Count(total, sample.size, checked, excluded,
             shared, personal, other, (clock() - begin) / 1_000_000L, reason,
-            unscored, common, budget / 1_000_000L)
+            unscored, common, budget / 1_000_000L, seats.questions, seats.fill.size - seats.wide.size,
+            (seats.wide - seats.first).size, preview.size)
         if (sample.isEmpty()) return result("Нет пар для сравнения.")
         if (semantic == null) return result(if (allowed()) "Не загружены словарь или векторы." else "Остановлено защитой.")
         val topics = CourtTopics(semantic)
+        val states = words()?.let(::CourtStates)
         val cache = mutableMapOf<Long, CourtTopics.Phrase?>()
         fun phrase(row: Sticker): CourtTopics.Phrase? {
             if (row.id !in cache) cache[row.id] =
@@ -278,7 +277,8 @@ internal class CourtSelection {
             return cache[row.id]
         }
         try {
-            for ((a, b) in sample) {
+            for ((index, pair) in sample.withIndex()) {
+                val (a, b) = pair
                 if (!allowed()) return result("Остановлено защитой.")
                 if (clock() - begin >= budget) return result("Время наблюдения истекло.")
                 if (a.id == b.id || a.place != b.place || a.chat != b.chat || a.speaker != b.speaker) {
@@ -292,6 +292,7 @@ internal class CourtSelection {
                     continue
                 }
                 val theme = topics.compare(left, right, ring = null)
+                seats.offer(index, theme.extra, states?.match(a.content, b.content)?.person == "мне")
                 checked++
                 if (theme.similarity == null) unscored++
                 if (!theme.extra) continue
@@ -303,11 +304,89 @@ internal class CourtSelection {
                     if (theme.sameNoun) shared++ else personal++
                 } else other++
             }
+            // Только полностью завершённый замер. Не ищем замены среди
+            // остальных пар, если одно из двух мест занято чужим каналом.
+            if (seats.fill.isNotEmpty()) {
+                if (!allowed()) return result("Остановлено защитой.")
+                if (clock() - begin >= budget) return result("Время наблюдения истекло.")
+                preview = seats.fill.mapNotNull { i ->
+                    val (a, b) = sample[i]
+                    CourtPreview.capture(a, b)
+                }
+            }
             return result()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             return result("Ошибка при сравнении тем.")
         }
+    }
+}
+
+// На экране нет ключей канала. В Telegram обязательны и ветка чата,
+// и автор. Одинаковое «я» в двух чужих цитатах не связывает записи.
+private fun usable(s: Sticker): Boolean {
+    if (s.id <= 0 || s.source != SourceKind.USER_STATED.name || s.confidence != ConfidenceLevel.OBSERVED.name ||
+        s.basedOnId != null || s.reviewPending || s.rejectedAt != null || s.content.isBlank() ||
+        s.content.length > JudgeRun.MAX_RECORD_CHARS) return false
+    return when (s.place) {
+        null, Place.SCREEN.name -> s.speaker == null && s.chat == null && s.addressRing == null
+        Place.DIRECT.name, Place.GROUP.name -> !s.speaker.isNullOrBlank() && !s.chat.isNullOrBlank() &&
+            s.addressRing == AddressSorter.Ring.TO_AGENT.name
+        else -> false
+    }
+}
+
+/** Адреса только в памяти текущего процесса. Исходный текст не держим,
+ * при открытии проверяем и происхождение, и саму редакцию. */
+internal class CourtPreview private constructor(val first: Long, val second: Long, private val stamp: String) {
+    companion object {
+        private fun revision(s: Sticker) = CourtLearning.digest(s.id.toString(), s.createdAt.toString(),
+            s.content, s.tag, s.place.orEmpty())
+
+        /** Только чтение. Отзываем весь ответ при остановке даже после
+         * успешной сверки первой пары. Решённые дела второй раз не открываем. */
+        suspend fun inspect(pairs: List<CourtPreview>, dao: JudgeVerdictDao, fingerprint: String,
+                            features: SemanticFeatures, words: LemmaDictionary, ready: () -> Boolean): List<String>? {
+            if (pairs.size !in 1..CourtSeats.PLACES || !ready()) return null
+            val ids = pairs.flatMap { listOf(it.first, it.second) }.distinct()
+            val rows = dao.shadowTexts(ids, JudgeRun.MAX_RECORD_CHARS).associateBy { it.id }
+            val results = mutableListOf<String>()
+            for (pair in pairs) {
+                if (!ready()) return null
+                if (dao.judged(pair.first, pair.second, fingerprint) != 0) continue
+                if (!ready()) return null
+                pair.check(rows, features, words, System.currentTimeMillis())?.let(results::add)
+            }
+            return results.takeIf { ready() }
+        }
+
+        fun capture(a: Sticker, b: Sticker): CourtPreview? {
+            if (a.id == b.id || a.place != b.place || a.place != null && a.place != Place.SCREEN.name ||
+                !usable(a) || !usable(b)) return null
+            if (a.id > b.id) return capture(b, a)
+            return CourtPreview(a.id, b.id, CourtLearning.digest(revision(a), revision(b)))
+        }
+    }
+
+    /** Никаких вымышленных голосов при отсутствии решения судьи. */
+    fun check(rows: Map<Long, Sticker>, semantic: SemanticFeatures, words: LemmaDictionary, now: Long): String? {
+        val a = rows[first] ?: return null
+        val b = rows[second] ?: return null
+        if (capture(a, b)?.stamp != stamp) return null
+        if (listOf(a, b).any { it.layer !in HOT_LAYERS || (it.expiryTime ?: Long.MAX_VALUE) <= now ||
+                !ForeignSpeech.allOwn(it.content) }) return null
+        if (JudgeSieve.ring(a.content, b.content) != null) return null
+        val states = CourtStates(words)
+        val topics = CourtTopics(semantic)
+        fun candidate(x: Sticker, y: Sticker) = states.match(x.content, y.content)?.person == "мне" ||
+            topics.compare(topics.Phrase(x.content), topics.Phrase(y.content), null).extra
+        if (!candidate(a, b) || !candidate(b, a)) return null
+        val court = ShadowCourt(words)
+        val month = YearMonth.now()
+        val left = court.beforeTrial(a, b, month)
+        if (left != court.beforeTrial(b, a, month)) return null
+        val question = left ?: ForgeReview.Check.WHAT.question
+        return "№$first · ${a.content}\n№$second · ${b.content}\n$question"
     }
 }

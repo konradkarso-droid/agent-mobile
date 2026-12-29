@@ -2,12 +2,17 @@ package com.uroboros.memory.judge
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.style.ClickableSpan
 import android.view.View
+import android.view.WindowManager
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -39,6 +44,7 @@ class JudgeUi(
     private val launcher: JudgeLauncher,
     private val linkColor: Int,
     private val scope: CoroutineScope,
+    private val unlocked: () -> Boolean = { false },
     /**
      * Отвергнуть запись по номеру. Приходит снаружи, а не через [launcher]:
      * отвержение — решение о памяти, а не о судье, и судья о нём не знает.
@@ -113,9 +119,44 @@ class JudgeUi(
             } catch (_: Exception) {
                 "Не удалось прочитать данные проверки. Повторный суд не запускался."
             }
-            if (!activity.isFinishing && !activity.isDestroyed) {
-                AlertDialog.Builder(activity).setTitle("Кузница · без вызова модели")
-                    .setMessage(text).setPositiveButton("Закрыть", null).show()
+            val lifecycle = (activity as? LifecycleOwner)?.lifecycle ?: return@launch
+            fun visible() = !activity.isFinishing && !activity.isDestroyed && unlocked() &&
+                activity.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
+            if (!visible()) return@launch
+            val dialog = AlertDialog.Builder(activity).setTitle("Кузница · без вызова модели")
+                .setMessage(text).setPositiveButton("Закрыть", null)
+                .setNeutralButton("Проверить пары", null).create()
+            val window = dialog.window ?: return@launch
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            val leave = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) dialog.dismiss()
+            }
+            var preview: Job? = null
+            dialog.setOnDismissListener {
+                preview?.cancel()
+                lifecycle.removeObserver(leave)
+            }
+            lifecycle.addObserver(leave)
+            dialog.show()
+            // Тот же диалог. Подробности не попадают в журнал и исчезают
+            // при уходе с экрана. Ни отметки, ни отвержения записи здесь нет.
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { button ->
+                if (!visible()) {
+                    dialog.dismiss()
+                    return@setOnClickListener
+                }
+                button.isEnabled = false
+                preview = scope.launch {
+                    val result = try {
+                        launcher.preview(modelIdentity)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        "Пары не удалось проверить. Изменений нет."
+                    }
+                    if (visible() && dialog.isShowing) dialog.setMessage("$result\n\n$text")
+                    else dialog.dismiss()
+                }
             }
         }
     }
