@@ -47,11 +47,13 @@ class AnswerLadderTest {
         private val theirs: List<String> = emptyList(),
         private val speaker: String? = null,
         private val current: String? = null,
+        private val requested: String? = null,
         private val progress: com.uroboros.gate.DialogueProgress? = null,
     ) : AnswerLadder.Ribbon {
         var closed: Pair<String, String?>? = null
         var hidden: Pair<String, String>? = null
         override fun history() = turns
+        override fun requestedAnswer() = requested
         override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
         override fun ownSpeech() = own
         override fun theirWords() = theirs
@@ -109,6 +111,32 @@ class AnswerLadderTest {
         assertEquals("Зелёный.", pick(answers, "зелёный"))
         assertEquals("Синий.", pick(answers, "чёрный"))
         assertEquals("Привет.", pick("1. Привет.\n2. Синий.\n3. Зелёный.", "зелёный"))
+    }
+
+    @Test fun requestedCopyKeepsTheOtherGuardsAtEveryStep() {
+        val q = "Повтори, пожалуйста, свой последний ответ."
+        val response = "Первый вариант ответа про лес."
+        fun ribbon(answer: String, request: String): FakeRibbon {
+            val t = ConversationJournal.Turn("О чём речь?", answer, "О чём речь?", at = 100L)
+            return FakeRibbon(listOf(t), requested = EchoIntercept.screenTarget(t, request, 200L))
+        }
+        val clean = FakeEngine(Reply(response))
+        assertEquals(response, run(clean, ribbon(response, q), q).kept)
+        assertEquals(1, clean.calls.size)
+        val retry = FakeEngine(Reply("Привет порчаслово."), Reply(response))
+        assertEquals(response, run(retry, ribbon(response, q), q).kept)
+        assertEquals(2, retry.calls.size)
+        val three = FakeEngine(Reply("Привет порчаслово."), Reply("Привет повторяюек."),
+            Reply("1. $response\n2. Привет.\n3. Всё хорошо."))
+        assertEquals(response, run(three, ribbon(response, q), q).intercept!!.third!!.chosen)
+        assertEquals(3, three.calls.size)
+        val damaged = "Первый вариант ответа про лес порчаслово."
+        val guard = FakeEngine(Reply(damaged), Reply("Привет."))
+        assertTrue(run(guard, ribbon(damaged, q), q).intercept?.cause is AnswerLadder.Cause.Damage)
+        for (different in listOf("Не повторяй свой последний ответ.", "Объясни проще.", "Повтори поиск.")) {
+            val engine = FakeEngine(Reply(response), Reply("Привет."))
+            assertTrue(run(engine, ribbon(response, different), different).intercept?.cause is AnswerLadder.Cause.Repeat)
+        }
     }
 
     // --- Чужое «я» ---

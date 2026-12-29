@@ -1,6 +1,7 @@
 package com.uroboros.gate
 
 import com.uroboros.llm.ConversationJournal
+import com.uroboros.llm.EchoIntercept
 import com.uroboros.llm.Glance
 import com.uroboros.memory.nav.Episodes
 import com.uroboros.memory.nav.Prochnost
@@ -282,6 +283,24 @@ object ChatFeed {
             asked.clear()
         }
         return out
+    }
+
+    /** В личке нужна цепочка «тот же автор, Александр, тот же автор».
+     * Не восстанавливаем адресата из подписи, общего чата или нескольких строк. */
+    internal fun requestedAnswer(window: Window, author: String?, direct: Boolean): String? {
+        val lines = window.lines
+        if (!direct || author.isNullOrBlank() || lines.size < 3) return null
+        fun own(line: Line) = !line.isAgent && line.modelReads && line.addressed && line.sender == author
+        val current = lines.last()
+        if (!own(current) || !EchoIntercept.asksForLast(current.text)) return null
+        val reply = lines[lines.lastIndex - 1]
+        val previous = lines[lines.lastIndex - 2]
+        if (!reply.isAgent || !reply.modelReads || reply.text.isBlank() || !own(previous) ||
+            previous.text.isBlank() || lines.getOrNull(lines.lastIndex - 3)?.isAgent == false) return null
+        if (previous.at <= 0L || reply.at < previous.at || current.at < reply.at ||
+            current.at - reply.at > CONVERSATION_SILENCE_MS ||
+            reply.at - previous.at > CONVERSATION_SILENCE_MS) return null
+        return reply.text
     }
 
     /** Та же нумерация, что у without. Подпись и общий текст вопроса

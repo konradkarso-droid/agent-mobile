@@ -432,6 +432,7 @@ class ConversationTurns(
         val turnNumber = before.size + 1
 
         val startMs = System.currentTimeMillis()
+        val requested = EchoIntercept.screenTarget(before.lastOrNull(), question, startMs)
         val forecast = EchoForecast.screen.before(before, question, startMs)
         onStarted(startMs, engineReturn)
         var appended = false
@@ -446,6 +447,7 @@ class ConversationTurns(
         var progress = DialogueProgress.screen(question, startMs, history = journal::history)
         val ribbon = object : AnswerLadder.Ribbon {
             override fun history() = journal.history()
+            override fun requestedAnswer() = requested
             override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
             override fun messages(without: Set<Int>) = messages(without, emptySet())
             override fun ownSpeech() = EchoIntercept.ownSpeech(recall)

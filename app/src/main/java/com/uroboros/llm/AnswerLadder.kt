@@ -113,6 +113,9 @@ class AnswerLadder(
         /** Только сама реплика, без цитат ленты и прошлых ходов. */
         fun currentText(question: String): String = question
 
+        /** Только явно запрошенная копия предыдущего ответа в той же личной беседе. */
+        fun requestedAnswer(): String? = null
+
         /** Только между двумя уже годными вариантами. По умолчанию остаётся первый. */
         fun prefer(current: String, other: String): Boolean = false
 
@@ -472,7 +475,7 @@ class AnswerLadder(
                 // Петля до потолка проверяется раньше перехвата: такой ответ
                 // скрывается, а не переспрашивается (см. [loopAtCeiling]).
                 loop = if (finished) loopAtCeiling(answer.toString(), metrics?.tokensPredicted ?: tokensSeen, answerLimit) else null
-                cause = if (finished && loop == null) causeOf(english, answer.toString(), question, ribbon.history(), ribbon.ownSpeech(), misplaced) { request } else null
+                cause = if (finished && loop == null) causeOf(english, answer.toString(), question, ribbon, misplaced) { request } else null
                 val looped = loop
                 when {
                     looped != null -> hide(
@@ -524,12 +527,12 @@ class AnswerLadder(
         english: Boolean,
         answer: String,
         question: String,
-        history: List<ConversationJournal.Turn>,
-        ownSpeech: List<String>,
+        ribbon: Ribbon,
         misplaced: (String) -> String?,
         request: () -> Set<String>,
     ): Cause? {
-        EchoIntercept.decide(answer, question, history, ownSpeech)?.let { return Cause.Repeat(it.sentence, it.without, it.withoutRecall) }
+        EchoIntercept.decide(answer, question, ribbon.history(), ribbon.ownSpeech(), ribbon.requestedAnswer())
+            ?.let { return Cause.Repeat(it.sentence, it.without, it.withoutRecall) }
         misplaced(answer)?.let { return Cause.Appropriated(it) }
         EchoCheck.mirrorToIntercept(answer, question)?.let { return Cause.Mirror(it) }
         val found = problems(damage(), answer, request(), english)
@@ -737,7 +740,7 @@ class AnswerLadder(
             val done = pieces > 0 && !failed && end == GenerationEnd.COMPLETED
             val dmg = damage()
             if (done) {
-                repeats = EchoIntercept.decide(second.toString(), question, history, ownSpeech) != null
+                repeats = EchoIntercept.decide(second.toString(), question, history, ownSpeech, ribbon.requestedAnswer()) != null
                 mirrors = EchoCheck.mirrorToIntercept(second.toString(), question) != null
                 appropriates = misplaced(second.toString()) != null
                 found = problems(dmg, second.toString(), requestHere(), english)
@@ -888,7 +891,7 @@ class AnswerLadder(
                         // не ответ, а просьба, которую уже не исполнить.
                         v.contains("tool_call") || v.contains(Glance.TOOL_NAME) -> "вызов приборов"
                         v.endsWith(":") -> "вступление"
-                        EchoIntercept.decide(v, question, history, ownSpeech) != null -> "повтор"
+                        EchoIntercept.decide(v, question, history, ownSpeech, ribbon.requestedAnswer()) != null -> "повтор"
                         EchoCheck.mirrorToIntercept(v, question) != null -> "зеркало"
                         misplaced(v) != null -> "перепутаны «я» и «ты»"
                         else -> problems(dmg, v, request(), english).takeIf { it.isNotEmpty() }

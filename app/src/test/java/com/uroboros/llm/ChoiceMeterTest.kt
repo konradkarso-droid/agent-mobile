@@ -156,7 +156,50 @@ class DialogueProgressTest {
         val stats = meter.detail()
         check("напоминаний после повторной ошибки 1" in stats.lowercase())
         check("сохранённых условий 1" in stats && "не хватило места 1" in stats)
-        check("совпало 1, разошлось 1, неясно 0" in stats && "возвращено условий 1" in stats)
+        check("совпало 1, разошлось 1, неясно 0" in stats && "возвращено вопросов или условий 1" in stats)
         check("Онлайн" !in stats && revised !in stats)
+    }
+
+    @Test fun smallerRequestsKeepTheirQuestionButCannotCrossARevision() {
+        val goal = "Как собрать отчёт без сети?"
+        val detail = "Приведи пример."
+        val q = "Скажи проще."
+        val turns = listOf(turn(goal, echo), turn(detail, echo), turn("Перефразируй.", echo))
+        fun rescue(h: List<ConversationJournal.Turn>, drop: Set<Int> = setOf(0, 1, 2), ask: String = q) =
+            DialogueProgress.screen(ask, 200L, drop) { h }?.screenContent(ask, drop) { true }
+        val text = checkNotNull(rescue(turns))
+        check(goal in text && echo !in text && detail !in text && text.endsWith(q))
+        check(rescue(turns, setOf(1, 2)) == null)
+        check(rescue(turns, ask = "Какой город больше?") == null)
+        check(rescue(turns, ask = "Скажи проще, но уже с сетью.") == null)
+        check(rescue(turns + turn(detail, echo), setOf(0, 1, 2, 3)) == null)
+        check(rescue(turns.mapIndexed { i, t -> if (i == 1) t.copy(at = null) else t }) == null)
+        for (stop in listOf("Поправка, теперь нужна сеть.", "Он сказал «как запустить?»", "", "Читай https://a.ru?"))
+            check(rescue(listOf(turns.first(), turn(stop, echo), turns.last())) == null)
+        val en = "How do I build a report offline?"
+        check(en in checkNotNull(rescue(listOf(turn(en, echo)), setOf(0), "Explain it differently.")))
+        val request = checkNotNull(DialogueProgress.screen(q, 200L, setOf(0)) { turns })
+        check(request.screenContent(q, setOf(0)) { false } == q)
+        check(request.applied == ChoiceTrace.Support.TIGHT)
+    }
+
+    @Test fun sameDisplayNameDoesNotGrantAccessToAnEarlierAnswer() {
+        val ask = "Повтори свой ответ."
+        val original = "Как собрать отчёт без сети?"
+        val input = ChatFeed.Line(false, "Собеседник", original, true, 1, 100, "a", true)
+        val prev = ChatFeed.Line(true, "Агент", echo, true, 2, 101)
+        val current = input.copy(text = ask, id = 3, at = 102)
+        fun window(who: String, text: String = ask) =
+            ChatFeed.window(listOf(input.copy(sender = who), prev, current.copy(text = text)), 0)
+        check(ChatFeed.requestedAnswer(window("a"), "a", true) == echo)
+        check(ChatFeed.requestedAnswer(window("a"), "a", false) == null)
+        check(ChatFeed.requestedAnswer(window("b"), "a", true) == null)
+        check(ChatFeed.requestedAnswer(window("a"), "b", true) == null)
+        check(ChatFeed.requestedAnswer(window("a", "Объясни проще."), "a", true) == null)
+        fun restore(w: ChatFeed.Window, group: Boolean) =
+            DialogueProgress.chat(w, "a", group, ChatFeed.history(w), setOf(0))?.chatNote(null, setOf(0), 500)
+        check(original in checkNotNull(restore(window("a", "Объясни проще."), false)))
+        check(restore(window("a", "Объясни проще."), true) == null)
+        check(restore(window("b", "Объясни проще."), false) == null)
     }
 }

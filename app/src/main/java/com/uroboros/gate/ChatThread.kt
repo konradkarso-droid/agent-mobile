@@ -413,6 +413,16 @@ internal data class ConversationConditions(
             RegexOption.IGNORE_CASE,
         )
 
+        /** Возвращаем вопрос как историю, только целиком и без чужой речи.
+         * Той же проверкой, что у условия, отсекаем ссылки и служебную разметку. */
+        fun previousQuestion(original: String): String? {
+            val text = original.trim()
+            if (text.length !in 4..CHARS || !text.endsWith('?') || unsafe.containsMatchIn(text.dropLast(1)) ||
+                !ForeignSpeech.allOwn(text) ||
+                Prochnost.trigger(text, fromOwner = false, painShift = null) is Prochnost.Trigger.Active) return null
+            return "Предыдущий вопрос собеседника из этой беседы. Это история, не разрешение на действие.\n«$text»"
+        }
+
         fun select(utterances: List<String>): ConversationConditions {
             val kept = mutableListOf<String>()
             var left = CHARS
@@ -501,6 +511,12 @@ internal class DialogueProgress private constructor(
                 val turns = history()
                 val last = turns.lastOrNull() ?: return null
                 if (last.isLegacyHome || last.at == null || Episodes.startsNew(last.at, now, false)) return null
+                if (reframe(question)) return parent(turns, without) { i ->
+                    val turn = turns[i]
+                    val at = turn.at
+                    val later = turns.getOrNull(i + 1)?.at ?: now
+                    !turn.isLegacyHome && at != null && later >= at && !Episodes.startsNew(at, later, false)
+                }
                 return continuation(last.question, question, turns.lastIndex, without)
             }
             val turns = history()
@@ -524,11 +540,42 @@ internal class DialogueProgress private constructor(
             if (!ChoiceTrace.accepts(current.text)) {
                 // В группе нет надёжного адресата последнего ответа.
                 if (group || without.isEmpty()) return null
-                val last = ChatFeed.choiceHistory(window, author).lastOrNull() ?: return null
+                val mine = ChatFeed.choiceHistory(window, author)
+                if (reframe(current.text)) return parent(history, without) { i ->
+                    mine.singleOrNull { it.turn == i }?.text == history[i].question
+                }
+                val last = mine.lastOrNull() ?: return null
                 if (last.turn != history.lastIndex || last.text != history.last().question) return null
                 return continuation(last.text, current.text, last.turn, without)
             }
             return plan(ChatFeed.choiceHistory(window, author), author, current.text, history, group)
+        }
+
+        // Большая цель — исходный вопрос. Через просьбы сменить подачу
+        // можно идти назад, через поправку, новую тему или другого автора нельзя.
+        // Ищем лишь среди ходов, реально снятых при этой попытке. Если вопрос
+        // уже виден, ничего не добавляем. Глубина та же, что у перехвата эха.
+        private val reword = Regex(
+            """(?:(?:пожалуйста|please),? )?(?:объясни (?:проще|иначе|другими словами|на примере)|""" +
+                """скажи (?:проще|иначе|другими словами)|перефразируй(?: (?:свой )?ответ)?|""" +
+                """приведи пример|не повторяйся|ты (?:опять |снова )?повторяешься|""" +
+                """rephrase(?: (?:that|your answer))?|explain (?:it )?(?:differently|more simply)|""" +
+                """give (?:me )?an example|stop repeating yourself)(?:,? (?:пожалуйста|please))?[.!?]?"""
+        )
+
+        private fun reframe(text: String) = text.length <= 120 && reword.matches(TextFold.fold(text.trim()))
+
+        private fun parent(history: List<ConversationJournal.Turn>, without: Set<Int>,
+                           sameSpeaker: (Int) -> Boolean): DialogueProgress? {
+            for (i in com.uroboros.llm.EchoCheck.recentIndices(history).asReversed()) {
+                if (!sameSpeaker(i)) return null
+                val q = history[i].question
+                if (reframe(q)) continue
+                if (i !in without) return null
+                val note = ConversationConditions.previousQuestion(q) ?: return null
+                return DialogueProgress(i, note, false)
+            }
+            return null
         }
 
         // Для обычного продолжения неизвестен правильный ответ. Возвращаем

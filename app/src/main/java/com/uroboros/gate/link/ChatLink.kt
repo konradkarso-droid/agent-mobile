@@ -1281,6 +1281,7 @@ object ChatLink {
         // ход идёт без них, строка экрана говорит почему.
         val question = ChatFeed.question(window)
         val turnsOfWindow = ChatFeed.history(window)
+        val requestedCopy = ChatFeed.requestedAnswer(window, conditionAuthor, job.place == Place.DIRECT)
         var progress = DialogueProgress.chat(window, conditionAuthor, job.place == Place.GROUP, turnsOfWindow)
         val earlier = ChatThread.contextNote(related, conditions)
         val previousForCuriosity = turnsOfWindow.lastOrNull()?.agentContent
@@ -1337,6 +1338,7 @@ object ChatLink {
         var sentFirst = false
         val ribbon = object : AnswerLadder.Ribbon {
             override fun history() = turnsOfWindow
+            override fun requestedAnswer() = requestedCopy
             override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
             override fun theirWords() = ForeignSelf.theirWords(recall.message)
             override fun currentText(question: String) = readRaw.firstOrNull {
