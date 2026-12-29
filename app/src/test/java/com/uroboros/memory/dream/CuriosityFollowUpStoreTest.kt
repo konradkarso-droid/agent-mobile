@@ -2,6 +2,7 @@ package com.uroboros.memory.dream
 
 import android.content.SharedPreferences
 import com.uroboros.initiative.DeskInitiative
+import com.uroboros.initiative.StudyProbe
 import com.uroboros.memory.desk.Promises
 import org.junit.Assert.*
 import org.junit.Test
@@ -78,7 +79,28 @@ class CuriosityFollowUpStoreTest {
         assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
     }
 
-    @Test fun onlyOwnerRatingChangesPriorityForThatSkillAndItExpires() {
+    @Test fun evidenceChangesNextDecisionWithoutCastingAVoteForTheOwner() {
+        val topic = CuriosityFollowUp.Check.REPAIR
+        fun next(at: Long) = CuriosityFollowUp.interest("Кузница застряла на ремонте кода.", null,
+            emptyList()) { store().weight(it, at) }
+        assertNull(next(now))
+        store().measured(topic, StudyProbe.Outcome.MISMATCH, now)
+        assertEquals(topic, next(now + 1))
+        store().measured(topic, StudyProbe.Outcome.UNKNOWN, now + 2)
+        assertEquals(topic, next(now + 3))
+        assertEquals(0, store().weight(CuriosityFollowUp.Check.QUOTE, now + 3))
+        store().measured(topic, StudyProbe.Outcome.MATCH, now + 4)
+        assertNull(next(now + 5))
+        val card = DeskInitiative.Offer(DeskInitiative.Kind.TEST_CHANGE, "proof1", "Детали", check = topic)
+        assertTrue(store().claim(card, now + 6))
+        assertTrue(store().rate(card, false, now + 7))
+        store().measured(topic, StudyProbe.Outcome.MISMATCH, now + 8)
+        assertEquals(-1, store().weight(topic, now + 9))
+        assertEquals(0, store().weight(topic, now + 9 + Promises.TERM_MS))
+        assertTrue(saved.keys.all { it.length == 64 })
+    }
+
+    @Test fun ownerRatingChangesPriorityForThatSkillAndItExpires() {
         val topic = CuriosityFollowUp.Check.REPAIR
         val offer = DeskInitiative.Offer(DeskInitiative.Kind.TEST_CHANGE, "proof1", "Детали", check = topic)
         assertFalse(store().rate(offer, true, now))

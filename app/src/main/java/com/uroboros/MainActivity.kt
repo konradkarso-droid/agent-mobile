@@ -1014,12 +1014,41 @@ class MainActivity : AppCompatActivity() {
     private var deskReason = "Предложение · жду доску"
     // Связь со строкой экрана нужна только до следующей реплики в этой же ленте.
     private var promiseQuestion: Pair<ConversationJournal.DocumentReply, Promises.Promise>? = null
-    private var toolQuestion: Pair<ConversationJournal.DocumentReply, LocalTools.Choice.Ask>? = null
+    private var waitingTool: kotlinx.coroutines.Job? = null
 
-    private fun askTool(text: String, choice: LocalTools.Choice.Ask) {
-        journal.showDocumentReply(text, choice.question, null)
-        val row = journal.screenTurns.value.lastOrNull() as? ConversationJournal.DocumentReply ?: return
-        toolQuestion = row to choice
+    private fun diagnostics(choice: LocalTools.Choice, now: Long) = LocalTools.ordered(choice,
+        { curiosityFollowUps.preference(it, now) }, { curiosityFollowUps.missed(it, now) })
+
+    /** Для чтения двух доступных приборов не требуется отдельного решения человека. */
+    private fun inspectLocal(question: String, choice: LocalTools.Choice, generation: Int) {
+        fun current() = generation == deskGeneration && boardVisible && presenceLock.isUnlocked &&
+            !isToteRunning && !EmergencyStop.isActive() && MoveState.holdReason(this) == null &&
+            processObjects.documentDraft.value == null && !processObjects.forge.dialogue.active
+        waitingTool?.cancel()
+        waitingTool = lifecycleScope.launch {
+            val ordered = diagnostics(choice, System.currentTimeMillis())
+            for (tool in ordered) {
+                if (!current()) return@launch
+                if (!toolAllowed(tool)) {
+                    val power = watchdog.power.value
+                    val reason = watchdog.longRunBlockReason() ?: when {
+                        watchdog.zone.value != SafetyZone.COMFORT -> "телефон остывает"
+                        watchdog.zoneObservation().powerLastAtMs == null -> "жду показания питания"
+                        else -> "жду завершения текущей работы"
+                    }
+                    val state = if (power.temperatureKnown) " · ${power.temperatureCelsius} °C" else ""
+                    journal.showDocumentReply("", "Отложил проверку «${tool.title}», $reason$state. Сам продолжу на этом экране.", null)
+                    combine(watchdog.zone, watchdog.power, turns.busy, processObjects.forge.observation,
+                        journal.screenTurns) { _, _, _, _, _ -> !current() || toolAllowed(tool) }.first { it }
+                }
+                if (!current() || !toolAllowed(tool)) return@launch
+                binding.textProjectStudy.text = "Проверяю · ${tool.title}"
+                val answer = readTool(tool, ::current) ?: return@launch
+                if (!current()) return@launch
+                binding.textProjectStudy.text = answer.lineSequence().first()
+                journal.showDocumentReply(if (tool == ordered.first()) question else "", answer, null, lead = answer)
+            }
+        }
     }
 
     private fun toolAllowed(tool: LocalTools.Tool) = boardVisible && presenceLock.isUnlocked &&
@@ -1036,11 +1065,29 @@ class MainActivity : AppCompatActivity() {
                 val power = watchdog.power.value
                 if (power.percentKnown && power.temperatureKnown)
                     BodyLine.of(power, watchdog.zone.value) else null
-            } else processObjects.project.inspect(tool.symbol)
+            } else {
+                val live = when (tool) {
+                    LocalTools.Tool.FORGE -> {
+                        val status = processObjects.forge.observation.value
+                            .takeIf { it.phase != ForgeTask.Phase.IDLE }?.chatStatus()
+                        val board = withContext(Dispatchers.IO) {
+                            if (!localProjectSafe()) null else ForgeBoard.load(filesDir)
+                        }
+                        listOfNotNull(status, board?.status, board?.cards?.firstOrNull()?.line).joinToString("\n").ifBlank { null }
+                    }
+                    LocalTools.Tool.MIRROR -> mirrorLine
+                    LocalTools.Tool.INTEREST -> curiosity?.let { curiosityLine() }
+                    else -> null
+                }
+                if (!current() || !toolAllowed(tool)) return null
+                val path = processObjects.project.inspect(tool.symbol)
+                listOfNotNull(live, path?.let { "Граф сборки · $it" }).joinToString("\n").ifBlank { null }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             if (!current() || !toolAllowed(tool)) return null
+            runCatching { curiosityFollowUps.observed(tool, false, System.currentTimeMillis()) }
             return "Проверка недоступна. Не удалось прочитать данные."
         }
         if (!current() || !toolAllowed(tool)) return null
@@ -1048,7 +1095,7 @@ class MainActivity : AppCompatActivity() {
         return when {
             fact == null -> "Проверка «${tool.title}» не дала однозначных данных. Стоит проверить источник."
             tool == LocalTools.Tool.BODY -> "Я на связи. $fact\n${tool.next}"
-            else -> "Проверил граф сборки · ${tool.title}\n$fact\n${tool.next}"
+            else -> "Проверил · ${tool.title}\n$fact"
         }
     }
 
@@ -1058,13 +1105,8 @@ class MainActivity : AppCompatActivity() {
         if (curiosityAskMarker.awaiting() || !current()) return null
         val choice = LocalTools.initiative(text, previous, recent,
             { curiosityFollowUps.preference(it, now) }, { curiosityFollowUps.missed(it, now) }) ?: return null
-        if (choice is LocalTools.Choice.Ask) {
-            val offer = DeskInitiative.Offer(DeskInitiative.Kind.LOCAL, "choice/${choice.options}", choice.question)
-            if (current() && curiosityFollowUps.claim(offer, now)) askTool("", choice)
-            return null
-        }
-        val tool = (choice as LocalTools.Choice.Read).tool
-        if (curiosityFollowUps.alreadyShown(tool, now)) return null
+        val tool = diagnostics(choice, now).firstOrNull { !curiosityFollowUps.alreadyShown(it, now) }
+            ?: return null
         val detail = readTool(tool, ::current) ?: return null
         return DeskInitiative.Offer(DeskInitiative.Kind.LOCAL, "local/$tool", detail, tool = tool)
     }
@@ -1075,6 +1117,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearDeskOffer() {
         promiseQuestion = null
+        waitingTool?.cancel()
         deskGeneration++
         deskOffer = null
         binding.buttonDeskOffer.visibility = View.GONE
@@ -1110,10 +1153,6 @@ class MainActivity : AppCompatActivity() {
                 } ?: localIdea(reply.turn.question, previous, recent, generation, now)
             } else null
             if (generation != deskGeneration || deskOffer != null) return
-            if (toolQuestion != null) {
-                deskReason = "Предложение · жду выбора местной проверки"
-                return
-            }
             deskOffer = usual ?: idea?.takeIf { testOfferAllowed() }
             deskReason = if (deskOffer == null) "Предложение · нет нового повода" else "Предложение · жду допуска"
             renderDeskOffer()
@@ -1132,7 +1171,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderDeskOffer() {
         val offer = deskOffer ?: return
         val button = binding.buttonDeskOffer
-        if (!forgeBoardRead || !boardAllowed() || turns.busy.value || binding.buttonForgeOffer.visibility == View.VISIBLE) {
+        if (!forgeBoardRead || !boardAllowed() || turns.busy.value) {
             button.visibility = View.GONE
             deskReason = "Предложение · жду свободного экрана в зоне нормы"
             return
@@ -1155,6 +1194,15 @@ class MainActivity : AppCompatActivity() {
             promiseQuestion = row to promise
             deskReason = "Обещание · спросил в разговоре"
             if (feedShowsConversation()) backToConversation()
+            return
+        }
+        if (offer.check != null && offer.outcome != null) {
+            curiosityFollowUps.measured(offer.check, offer.outcome, System.currentTimeMillis())
+        }
+        if (offer.kind == DeskInitiative.Kind.RECALL || offer.kind == DeskInitiative.Kind.CLAIM) {
+            clearDeskOffer()
+            journal.showDocumentReply("", offer.detail, null)
+            deskReason = "Сверка показана в разговоре"
             return
         }
         if (offer.check != null || offer.tool != null) journal.showDocumentReply("", offer.detail, null)
@@ -5753,11 +5801,7 @@ class MainActivity : AppCompatActivity() {
         binding.buttonSend.isEnabled = (processObjects.forge.dialogue.active && phrase.isNotBlank()) ||
             documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
             ProjectInquiry.inline(phrase) != null || ChatTaskPlan.projectDiscussion(phrase) != null ||
-            LocalTools.request(phrase) != null ||
-            toolQuestion?.let { (row, ask) ->
-                row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount &&
-                    (LocalTools.declines(phrase) || LocalTools.resolve(phrase, ask.options) != null)
-            } == true ||
+            LocalTools.request(phrase) != null || LocalTools.withoutModel(phrase) != null ||
             processObjects.tasks.accepts(phrase) ||
             ownerSearch(phrase) != null ||
             (!SearchIntent.forbidsSearch(phrase) && (LinkFollow.plainTextUrl(phrase) != null || processObjects.search.repositoryFile("app", phrase) != null)) ||
@@ -6501,23 +6545,11 @@ class MainActivity : AppCompatActivity() {
 
             val userText = binding.editTextInput.text.toString()
             processObjects.forge.dialogue.dropWatch()
-            val pendingTool = toolQuestion?.takeIf { (row, _) ->
-                row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount
-            }?.second
             if (inquiryJob?.isActive == true) {
                 Toast.makeText(this, "Ещё идёт местная проверка", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            toolQuestion = null
-            if (pendingTool != null && LocalTools.declines(userText) &&
-                processObjects.documentDraft.value == null && !processObjects.forge.dialogue.active &&
-                presenceLock.isUnlocked && !turns.busy.value && journal.pendingWeb == null && !isToteRunning) {
-                clearDeskOffer()
-                binding.editTextInput.text.clear()
-                journal.showDocumentReply(userText, "Хорошо, проверку пропускаю.", null)
-                backToConversation()
-                return@setOnClickListener
-            }
+            waitingTool?.cancel()
             val askedPromise = promiseQuestion?.takeIf { (row, _) ->
                 row === journal.screenTurns.value.lastOrNull() && row.afterTurn == journal.turnCount
             }?.second
@@ -6654,31 +6686,17 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             if (plain && !dialogue.active && !isToteRunning) {
-                val choice = pendingTool?.let { LocalTools.resolve(userText, it.options) }
-                    ?: LocalTools.request(userText)
+                val choice = LocalTools.request(userText)
+                    ?: if (!llmEngine.isLoaded) LocalTools.withoutModel(userText) else null
                 if (choice != null) {
-                    if (inquiryJob?.isActive == true || !boardVisible || !presenceLock.isUnlocked ||
-                        EmergencyStop.isActive() || turns.busy.value ||
-                        (choice is LocalTools.Choice.Read && !toolAllowed(choice.tool))) {
-                        Toast.makeText(this, "Проверка отложена. Проверьте допуск, нагрузку и зону телефона.", Toast.LENGTH_LONG).show()
+                    if (!boardVisible || !presenceLock.isUnlocked || EmergencyStop.isActive() ||
+                        MoveState.holdReason(this) != null) {
+                        Toast.makeText(this, "Проверка запрещена до снятия блокировки.", Toast.LENGTH_LONG).show()
                         return@setOnClickListener
                     }
                     binding.editTextInput.text.clear()
                     backToConversation()
-                    val generation = deskGeneration
-                    when (choice) {
-                        is LocalTools.Choice.Ask -> askTool(userText, choice)
-                        is LocalTools.Choice.Read -> {
-                            binding.textProjectStudy.text = "Проверяю · ${choice.tool.title}"
-                            inquiryJob = lifecycleScope.launch {
-                                val answer = readTool(choice.tool) { generation == deskGeneration }
-                                if (generation != deskGeneration || !boardVisible || !presenceLock.isUnlocked) return@launch
-                                val line = answer ?: "Проверка остановлена. Условия изменились."
-                                binding.textProjectStudy.text = line.lineSequence().first()
-                                journal.showDocumentReply(userText, line, null, lead = answer)
-                            }
-                        }
-                    }
+                    inspectLocal(userText, choice, deskGeneration)
                     return@setOnClickListener
                 }
             }
@@ -8318,7 +8336,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        toolQuestion = null
+        waitingTool?.cancel()
         inquiryJob?.cancel()
         super.onStop()
         if (::processObjects.isInitialized) processObjects.forge.dialogue.clear()

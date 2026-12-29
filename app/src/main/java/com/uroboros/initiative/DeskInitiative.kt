@@ -26,6 +26,7 @@ internal object DeskInitiative {
         val query: String? = null, val promise: Promises.Promise? = null,
         val check: CuriosityFollowUp.Check? = null,
         val tool: LocalTools.Tool? = null,
+        val outcome: StudyProbe.Outcome? = null,
     )
 
     data class Reply(
@@ -88,8 +89,10 @@ internal object DeskInitiative {
     ): Offer? {
         val topic = CuriosityFollowUp.interest(text, previous, recent, weight) ?: return null
         val found = evidence(topic.owner, topic.helper) ?: return null
-        return Offer(Kind.TEST_CHANGE, found.identity, found.detail + topic.example +
-            " Это гипотеза. Код не менял, тест не запускал.", check = topic)
+        // Проверяем две разные роли на установленной версии. Содержимое чата не исполняется.
+        val measured = StudyProbe.pair(topic, found)
+        return Offer(Kind.TEST_CHANGE, "${found.identity}/${measured.outcome}", measured.report(),
+            check = topic, outcome = measured.outcome)
     }
 
     /** Отметка владельца об одном конкретном обещании. Общее согласие, пересказ,
@@ -232,18 +235,43 @@ internal object LocalTools {
         }?.let { Choice.Read(it) }
     }
 
+    private fun problem(line: String, after: String?): Pair<String,List<Tool>>? {
+        val s = own(line) ?: return null
+        if (!trouble.containsMatchIn(s) || !CuriosityFollowUp.mayAsk(line, after)) return null
+        val words = word.findAll(s).map { it.value }.toSet()
+        if (words.none { it in setOf("ты","агент","телефон","александр","твоя","твой","тебя") || it.startsWith("кузниц") }) return null
+        return s to topics(words)
+    }
+
+    /** Пока движок недоступен, явное сообщение о неполадке само служит поводом
+     * прочитать приборы. К действию вне устройства эта ветка не ведёт. */
+    fun withoutModel(text: String): Choice? {
+        val options = problem(text, null)?.second?.distinct().orEmpty()
+        return when (options.size) {
+            0 -> null
+            1 -> Choice.Read(options.single())
+            else -> Choice.Ask(options)
+        }
+    }
+
+    /** У равноправных локальных чтений нет побочного действия, требующего выбора владельца.
+     * Раньше спрашивали порядок даже между двумя датчиками. При равной ценности
+     * начинаем с показаний устройства. Оценки не добавляют новых предметов. */
+    fun ordered(choice: Choice, weight: (Tool) -> Int, missed: (Tool) -> Boolean): List<Tool> {
+        val options = when (choice) {
+            is Choice.Read -> listOf(choice.tool)
+            is Choice.Ask -> choice.options
+        }
+        return options.distinct().sortedWith(compareByDescending<Tool> {
+            weight(it).coerceIn(-1, 1) - if (missed(it)) 1 else 0
+        }.thenBy { it != Tool.BODY })
+    }
+
     /** Новизна — повод получить проверяемый факт. Неудачный замер снижает
      * приоритет, успешный лишь снимает этот штраф. Поощрение даёт владелец.
-     * Пороги объявленные. При равной опоре выбор остаётся за человеком. */
+     * Пороги объявленные. Равные варианты передаём в ordered. */
     fun initiative(text: String, previous: String?, recent: List<String>,
                    weight: (Tool) -> Int, missed: (Tool) -> Boolean): Choice? {
-        fun problem(line: String, after: String?): Pair<String,List<Tool>>? {
-            val s = own(line) ?: return null
-            if (!trouble.containsMatchIn(s) || !CuriosityFollowUp.mayAsk(line, after)) return null
-            val words = word.findAll(s).map { it.value }.toSet()
-            if (words.none { it in setOf("ты","агент","телефон","александр","твоя","твой","тебя") || it.startsWith("кузниц") }) return null
-            return s to topics(words)
-        }
         val (s, options) = problem(text, previous) ?: return null
         if (options.isEmpty()) return null
         val prior = recent.takeLast(4).flatMap { problem(it, null)?.second.orEmpty() }

@@ -133,6 +133,21 @@ internal class LocalProject(private val root: String, private val allowed: () ->
         return report
     }
 
+    /** Обзор остаётся доступен, если не читается необязательный граф APK.
+     * Отзыв доступа и смена редакции останавливают выдачу целиком. */
+    fun inspectFunction(target: Address, open: () -> InputStream): String {
+        val summary = describe(target)
+        val local = graph()
+        if (!TestAnalogy.eligible(resolve(local, target))) return summary.also { guard() }
+        val test = try {
+            compareTest(target, open)
+        } catch (_: java.io.IOException) {
+            "Не удалось прочитать граф агента для сравнения тестов."
+        }
+        guard()
+        return "$summary\n\n$test"
+    }
+
     fun describe(target: Address): String {
         val graph = graph()
         val node = resolve(graph, target)

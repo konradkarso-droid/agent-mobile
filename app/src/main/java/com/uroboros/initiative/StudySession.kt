@@ -204,6 +204,7 @@ internal class StudySession(private val app: Context) : InitiativeSource {
             var question: String? = null
             var hits = 0
             var testId: String? = null
+            var measured: Pair<CuriosityFollowUp.Check, StudyProbe.Outcome>? = null
             val report = when (step) {
                 LocalStudy.Step.MIRROR -> {
                     val rows = MemoryDatabase.getInstance(app).mirrorDao().settled(Mirror.CHECK_WINDOW, LocalStudy.VARIANTS)
@@ -238,7 +239,9 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                             waitFor()?.let { return it }
                             if (check == null) null else objects.project.testChange(check.owner, check.helper)?.let { proof ->
                                 waitFor()?.let { return it }
-                                withContext(Dispatchers.Default) { StudyProbe.pair(check, proof) }
+                                withContext(Dispatchers.Default) { StudyProbe.pair(check, proof) }.also {
+                                    measured = check to it.outcome
+                                }
                             }
                         }
                     } else null
@@ -288,6 +291,9 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                 if (notice != null) edit.putString(NOTICE, notice)
             }
             edit.apply()
+            measured?.let { (topic, result) ->
+                CuriosityFollowUpStore(app).measured(topic, result, System.currentTimeMillis())
+            }
             return status()
         } catch (e: CancellationException) {
             throw e
