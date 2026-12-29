@@ -118,3 +118,105 @@ object EchoIntercept {
         return if (open >= 0 && close > open) line.substring(open + 1, close) else line
     }
 }
+
+/**
+ * Теневая проверка в приложении. Гипотеза из опыта Кузницы: неудачная
+ * попытка и ошибка, оставшаяся в ленте, по-разному предсказывают следующий
+ * ход. Ничего не подставляет в запрос, не просит повторной генерации.
+ * Измеряем ровно эхо ленты, без записей памяти и проверки истинности.
+ */
+internal class EchoForecast {
+    enum class Past { CLEAR, KEPT, REPLACED, BOTH }
+    private class Count(var total: Long = 0, var first: Long = 0, var kept: Long = 0)
+    private val counts = Past.entries.associateWith { Count() }
+    private var forecasts = 0L
+    private var forecastNs = 0L
+    private var checkNs = 0L
+    private var failures = 0L
+
+    // Ни одна строка не переживает ход в приборе. Для трёх последних
+    // ответов нужны ещё три, с которыми их сравнивали. Пауза обрывает
+    // окно, недатированные старые ходы не смешиваем с измеряемыми.
+    fun before(history: List<ConversationJournal.Turn>, question: String, now: Long): Past? {
+        if (question.isBlank()) return null
+        val start = System.nanoTime()
+        return try {
+            val depth = EchoCheck.EARLIER_ANSWERS
+            var later = now
+            val window = ArrayList<ConversationJournal.Turn>(depth * 2)
+            for (i in history.indices.reversed()) {
+                val turn = history[i]
+                if (turn.isLegacyHome) continue
+                val at = turn.at ?: return null
+                if (com.uroboros.memory.nav.Episodes.startsNew(at, later, false)) break
+                window += turn
+                later = at
+                if (window.size == depth * 2) break
+            }
+            if (window.isEmpty()) return null
+            window.reverse()
+            var kept = false
+            var replaced = false
+            for (i in maxOf(1, window.size - depth) until window.size) {
+                val turn = window[i]
+                val prior = window.subList(0, i)
+                if (!kept && EchoIntercept.decide(turn.agentContent, turn.question, prior) != null) kept = true
+                val rejected = turn.rejected
+                if (!replaced && rejected != null && EchoIntercept.decide(rejected, turn.question, prior) != null)
+                    replaced = true
+            }
+            when {
+                kept && replaced -> Past.BOTH
+                kept -> Past.KEPT
+                replaced -> Past.REPLACED
+                else -> Past.CLEAR
+            }
+        } catch (_: Exception) {
+            synchronized(this) { failures++ }
+            null
+        } finally {
+            synchronized(this) {
+                forecasts++
+                forecastNs += System.nanoTime() - start
+            }
+        }
+    }
+
+    /** Только после закрытия хода. Оба ответа меряем по той же ленте,
+     * что видел первый проход, включая исходные номера после снятия. */
+    fun after(past: Past?, history: List<ConversationJournal.Turn>, question: String, first: String, kept: String) {
+        if (past == null) return
+        val start = System.nanoTime()
+        try {
+            val initial = EchoIntercept.decide(first, question, history) != null
+            val final = if (first == kept) initial else EchoIntercept.decide(kept, question, history) != null
+            synchronized(this) {
+                val count = counts.getValue(past)
+                count.total++
+                if (initial) count.first++
+                if (final) count.kept++
+            }
+        } catch (_: Exception) {
+            synchronized(this) { failures++ }
+        } finally {
+            synchronized(this) { checkNs += System.nanoTime() - start }
+        }
+    }
+
+    @Synchronized fun summary(): String {
+        fun row(past: Past, name: String): String {
+            val c = counts.getValue(past)
+            return "$name · ходов ${c.total}, повторов сначала ${c.first}, в итоге ${c.kept}"
+        }
+        return listOf(
+            "Прогноз эха в приложении за запуск · наблюдение",
+            row(Past.CLEAR, "Ранее без эха"),
+            row(Past.KEPT, "Повтор остался"),
+            row(Past.REPLACED, "Повтор заменён"),
+            row(Past.BOTH, "Оба случая"),
+            "Проб $forecasts · всего на прогноз ${forecastNs / 1_000_000} мс, на сверку ${checkNs / 1_000_000} мс · сбоев $failures"
+        ).joinToString("\n")
+    }
+
+    companion object { val screen = EchoForecast() }
+}

@@ -221,3 +221,41 @@ class EchoInterceptTest {
         assertEquals("Из бесед помню не всё — сон выбирает самое важное, и иногда снилось недёшево.", EchoIntercept.quoteOf(ownLine))
     }
 }
+
+class EchoForecastTest {
+    private val q = "Что случилось?"
+    private val a = "Сначала проверю исходную программу в отдельной копии."
+    private val b = "Садовник посадил на клумбе тюльпаны и розы."
+    private fun turn(answer: String, discarded: String? = null, at: Long? = 100L) =
+        ConversationJournal.Turn(q, answer, q, at = at, rejected = discarded)
+
+    @Test fun compareOnlyEarlierKeptAndRejectedReplies() {
+        val forecast = EchoForecast()
+        val clean = listOf(turn(a), turn(b))
+        val kept = listOf(turn(a), turn(a))
+        val fixed = listOf(turn(a), turn(b, a))
+        assertEquals(EchoForecast.Past.CLEAR, forecast.before(clean, q, 101))
+        assertEquals(EchoForecast.Past.KEPT, forecast.before(kept, q, 101))
+        assertEquals(EchoForecast.Past.REPLACED, forecast.before(fixed, q, 101))
+        assertEquals(EchoForecast.Past.BOTH, forecast.before(fixed + turn(b), q, 101))
+        assertEquals(EchoForecast.Past.CLEAR, forecast.before(kept.dropLast(1), q, 101))
+        assertNull(forecast.before(kept, q, 4_000_000))
+        assertNull(forecast.before(kept, "", 101))
+        assertNull(forecast.before(listOf(turn(a, at = null), turn(a)), q, 101))
+        assertNull(forecast.before(emptyList(), q, 101))
+        assertEquals(EchoForecast.Past.CLEAR, forecast.before(kept + turn(a, at = 4_000_000), q, 4_000_001))
+    }
+
+    @Test fun previousThreeAreComparedWithTheirOwnPriorThree() {
+        val forecast = EchoForecast()
+        val trail = listOf(turn(a), turn("Да."), turn("Нет."), turn(a), turn("Да."), turn("Нет."))
+        assertEquals(EchoForecast.Past.KEPT, forecast.before(trail, q, 101))
+        assertEquals(EchoForecast.Past.CLEAR, forecast.before(trail + turn("Хорошо."), q, 102))
+        val signal = forecast.before(trail, q, 103)
+        forecast.after(signal, trail, q, a, b)
+        forecast.after(null, trail, q, a, a)
+        val report = forecast.summary()
+        check("Повтор остался · ходов 1, повторов сначала 1, в итоге 0" in report)
+        check(a !in report && b !in report && q !in report)
+    }
+}

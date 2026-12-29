@@ -426,9 +426,11 @@ class ConversationTurns(
         }
 
         // Номер хода, перед которым может встать ожидающая стена: ход ещё не лёг.
-        val turnNumber = journal.history().size + 1
+        val before = journal.history()
+        val turnNumber = before.size + 1
 
         val startMs = System.currentTimeMillis()
+        val forecast = EchoForecast.screen.before(before, question, startMs)
         onStarted(startMs, engineReturn)
         var appended = false
         // Лента экрана для лестницы: запрос — из ленты разговора, ход ложится
@@ -491,6 +493,7 @@ class ConversationTurns(
         val accepted = ran.kept
         if (appended && !ran.hidden && !ran.glanced && ran.haltedBy == null && ran.failure == null &&
             ran.generationEnd == GenerationEnd.COMPLETED && accepted != null) {
+            EchoForecast.screen.after(forecast, before, question, ran.answer, accepted)
             val repeat = ran.intercept?.takeIf { it.replaced }?.cause as? AnswerLadder.Cause.Repeat
             ChoiceMeter.screen.record("screen", question, accepted, false, repeat?.without.orEmpty()) {
                 journal.history().dropLast(1).mapIndexed { i, t ->
