@@ -259,3 +259,45 @@ class EchoForecastTest {
         check(a !in report && b !in report && q !in report)
     }
 }
+
+class RequestedRepeatTest {
+    private val q = "Повтори свой ответ дословно."
+    private val text = "Сначала проверю исходную программу в отдельной копии."
+    private val last = ConversationJournal.Turn("Что делать?", text, "Что делать?", at = 100L)
+
+    @Test fun onlyTheWholeRequestedAnswerInTheSameConversation() {
+        for (request in listOf(q, "Повтори, пожалуйста, свой последний ответ!", "Можешь повторить ответ?",
+            "Повторите дословно.", "Please repeat your last answer.", "Could you repeat what you just said?")) {
+            val target = EchoIntercept.screenTarget(last, request, 200L)
+            assertEquals(text, target)
+            assertNull(EchoIntercept.decide(text, request, listOf(last), requested = target))
+            assertNotNull(EchoIntercept.decide("$text $text", request, listOf(last), requested = target))
+            assertNotNull(EchoIntercept.decide(text, request, listOf(last)))
+        }
+        for (request in listOf("Не повторяй ответ.", "Ты сказал «Повтори ответ»", "Повтори команду",
+            "Повтори свой ответ другими словами", "Повтори, какой фон я выбрал?", "Ещё раз",
+            "Repeat the search", "Don't repeat your answer", "Repeat your last answer and send it.")) {
+            assertNull(EchoIntercept.screenTarget(last, request, 200L))
+            assertNotNull(EchoIntercept.decide(text, request, listOf(last), requested = text))
+        }
+        assertNull(EchoIntercept.screenTarget(last, q, 4_000_000L))
+        assertNull(EchoIntercept.screenTarget(last.copy(at = null), q, 200L))
+        assertNull(EchoIntercept.screenTarget(last.copy(question = ""), q, 200L))
+        assertNull(EchoIntercept.screenTarget(last, q, 99L))
+        assertNotNull(EchoIntercept.decide(text, q, listOf(last, last.copy(agentContent = "Нет.")), requested = text))
+    }
+
+    @Test fun oneRequestedCopyIsNotTrainingEvidenceForTheNextMistake() {
+        val forecast = EchoForecast()
+        val previous = listOf(last)
+        val prediction = forecast.before(previous, q, 200L)
+        assertEquals(EchoForecast.Past.REQUEST, prediction)
+        forecast.after(prediction, previous, q, text, text)
+        val history = previous + last.copy(question = q, userContent = q, at = 200L)
+        assertEquals(EchoForecast.Past.CLEAR, forecast.before(history, "А дальше?", 300L))
+        check("по просьбе" in EchoCheck.meter(EchoCheck.ofLast(history)))
+        check("Просили повторить дословно · ходов 1, повторов сначала 1, в итоге 1" in forecast.summary())
+        check(text !in forecast.summary())
+        assertNotNull(EchoIntercept.decide(text, "А дальше?", history))
+    }
+}

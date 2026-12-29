@@ -2,6 +2,8 @@ package com.uroboros.llm
 
 import com.uroboros.memory.ProvenanceLabels
 import com.uroboros.memory.Sentences
+import com.uroboros.memory.nav.Episodes
+import com.uroboros.util.TextFold
 
 /**
  * Перехват повтора: готовый ответ агента повторяет его же прошлый ответ —
@@ -50,6 +52,32 @@ import com.uroboros.memory.Sentences
  */
 object EchoIntercept {
 
+    // Читаем всю просьбу. «Повтори поиск», цитата, отрицание и просьба о
+    // другой подаче не разрешают вернуть старый ответ. Не угадываем
+    // предмет по голому «ещё раз». Граница длины объявлена.
+    private val request = Regex(
+        """(?:(?:пожалуйста|please),? )?(?:""" +
+            """(?:повтори(?:те)?|можешь повторить|можете повторить)(?:,? пожалуйста,?)? """ +
+            """(?:дословно(?: (?:свой )?(?:(?:последний|предыдущий) )?ответ)?|""" +
+            """(?:свой |свой последний |свой предыдущий |последний |предыдущий )?ответ(?: дословно)?|что ты (?:только что )?сказал)|""" +
+            """(?:(?:can|could) you )?(?:please )?repeat (?:your (?:last |previous )?(?:answer|reply)|what you just said)(?: verbatim)?""" +
+            """)(?:,? (?:пожалуйста|please))?[.!?]?"""
+    )
+
+    internal fun asksForLast(question: String): Boolean =
+        question.length <= 120 && request.matches(TextFold.fold(question.trim()))
+
+    /** Пригодный образец — уже показанный ответ в текущей личной беседе.
+     * Это только образец для сравнения. Сам по себе в выдачу не попадает. */
+    internal fun screenTarget(last: ConversationJournal.Turn?, question: String, now: Long): String? {
+        if (last == null || last.at == null || last.question.isBlank() || last.agentContent.isBlank() ||
+            now < last.at || Episodes.startsNew(last.at, now, false) || !asksForLast(question)) return null
+        return last.agentContent
+    }
+
+    internal fun exact(answer: String, requested: String?): Boolean =
+        requested != null && answer.trim() == requested.trim()
+
     /**
      * Нужна вторая попытка. [sentence] — первое предложение ответа, найденное
      * повтором (для прибора на экране); [without] — номера ходов ленты, в
@@ -67,13 +95,17 @@ object EchoIntercept {
      * @param question реплика владельца этого хода (для меры, как у [EchoCheck.check]).
      * @param history ходы ленты ДО этого ответа, от старых к новым.
      * @param ownSpeech строки вспоминания этого хода со своей речью ([ownSpeech]).
+     * @param requested последний ответ, который этот собеседник явно попросил повторить.
+     * Лишь дословное совпадение снимает перехват. Прочие проверки лестницы остаются.
      */
     fun decide(
         answer: String,
         question: String,
         history: List<ConversationJournal.Turn>,
         ownSpeech: List<String> = emptyList(),
+        requested: String? = null,
     ): Retry? {
+        if (exact(answer, requested) && history.lastOrNull()?.agentContent == requested && asksForLast(question)) return null
         val recent = EchoCheck.recentIndices(history)
         val quoted = ownSpeech.map { it to quoteOf(it) }
         if (recent.isEmpty() && quoted.isEmpty()) return null
@@ -126,7 +158,7 @@ object EchoIntercept {
  * Измеряем ровно эхо ленты, без записей памяти и проверки истинности.
  */
 internal class EchoForecast {
-    enum class Past { CLEAR, KEPT, REPLACED, BOTH }
+    enum class Past { CLEAR, KEPT, REPLACED, BOTH, REQUEST }
     private class Count(var total: Long = 0, var first: Long = 0, var kept: Long = 0)
     private val counts = Past.entries.associateWith { Count() }
     private var forecasts = 0L
@@ -141,6 +173,7 @@ internal class EchoForecast {
         if (question.isBlank()) return null
         val start = System.nanoTime()
         return try {
+            if (EchoIntercept.screenTarget(history.lastOrNull(), question, now) != null) return Past.REQUEST
             val depth = EchoCheck.EARLIER_ANSWERS
             var later = now
             val window = ArrayList<ConversationJournal.Turn>(depth * 2)
@@ -148,7 +181,7 @@ internal class EchoForecast {
                 val turn = history[i]
                 if (turn.isLegacyHome) continue
                 val at = turn.at ?: return null
-                if (com.uroboros.memory.nav.Episodes.startsNew(at, later, false)) break
+                if (Episodes.startsNew(at, later, false)) break
                 window += turn
                 later = at
                 if (window.size == depth * 2) break
@@ -160,9 +193,11 @@ internal class EchoForecast {
             for (i in maxOf(1, window.size - depth) until window.size) {
                 val turn = window[i]
                 val prior = window.subList(0, i)
-                if (!kept && EchoIntercept.decide(turn.agentContent, turn.question, prior) != null) kept = true
+                val target = EchoIntercept.screenTarget(prior.last(), turn.question, turn.at ?: return null)
+                if (!kept && EchoIntercept.decide(turn.agentContent, turn.question, prior, requested = target) != null)
+                    kept = true
                 val rejected = turn.rejected
-                if (!replaced && rejected != null && EchoIntercept.decide(rejected, turn.question, prior) != null)
+                if (!replaced && rejected != null && EchoIntercept.decide(rejected, turn.question, prior, requested = target) != null)
                     replaced = true
             }
             when {
@@ -188,8 +223,11 @@ internal class EchoForecast {
         if (past == null) return
         val start = System.nanoTime()
         try {
-            val initial = EchoIntercept.decide(first, question, history) != null
-            val final = if (first == kept) initial else EchoIntercept.decide(kept, question, history) != null
+            fun hit(text: String): Boolean = if (past == Past.REQUEST)
+                EchoIntercept.exact(text, history.lastOrNull()?.agentContent)
+            else EchoIntercept.decide(text, question, history) != null
+            val initial = hit(first)
+            val final = if (first == kept) initial else hit(kept)
             synchronized(this) {
                 val count = counts.getValue(past)
                 count.total++
@@ -214,6 +252,7 @@ internal class EchoForecast {
             row(Past.KEPT, "Повтор остался"),
             row(Past.REPLACED, "Повтор заменён"),
             row(Past.BOTH, "Оба случая"),
+            row(Past.REQUEST, "Просили повторить дословно"),
             "Проб $forecasts · всего на прогноз ${forecastNs / 1_000_000} мс, на сверку ${checkNs / 1_000_000} мс · сбоев $failures"
         ).joinToString("\n")
     }

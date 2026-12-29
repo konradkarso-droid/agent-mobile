@@ -1166,7 +1166,7 @@ internal class ChoiceMeter {
             "Напоминаний после повторной ошибки $reminded, сохранённых условий $retained, " +
             "не хватило места $tight. После подсказки совпало $recovered, разошлось $stillWrong, " +
             "неясно ${reminded + retained - recovered - stillWrong}. " +
-            "В обычных продолжениях возвращено условий $context."
+            "В продолжениях возвращено вопросов или условий $context."
     }
 
     companion object {

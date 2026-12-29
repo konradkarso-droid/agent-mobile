@@ -139,6 +139,7 @@ object EchoCheck {
         val loop: String? = null,
         /** Номер [loop] среди предложений ответа, с единицы; null — петли нет. */
         val loopAt: Int? = null,
+        val requested: Boolean = false,
     ) {
         // Петля сюда не входит: [any] — про эхо чужого или прошлого, а петля
         // — про сам ответ, и счёт у неё свой.
@@ -159,7 +160,10 @@ object EchoCheck {
         val index = turns.indexOfLast { !it.isLegacyHome }
         val last = turns.getOrNull(index) ?: return null
         val earlier = recentIndices(turns, index).map { turns[it].agentContent }
-        return check(last.rejected ?: last.agentContent, last.question, earlier, serviceBlocks(last))
+        val answer = last.rejected ?: last.agentContent
+        val result = check(answer, last.question, earlier, serviceBlocks(last))
+        val requested = EchoIntercept.screenTarget(turns.getOrNull(index - 1), last.question, last.at ?: return result)
+        return if (EchoIntercept.exact(answer, requested)) result.copy(requested = true) else result
     }
 
     /**
@@ -420,7 +424,8 @@ object EchoCheck {
      */
     fun meter(result: Result?): String {
         if (result == null) return "Эхо: ответа ещё нет"
-        return "Эхо: повтор себя — ${say(result.selfRepeat)} · зеркало — ${say(result.mirror)}" +
+        val repeat = if (result.requested) "дословно по просьбе" else say(result.selfRepeat)
+        return "Эхо: повтор себя — $repeat · зеркало — ${say(result.mirror)}" +
             " · ответ служебной строке — ${sayService(result.serviceReply, result.serviceBlock)}" +
             " · петля в ответе — ${sayLoop(result.loop, result.loopAt)}"
     }
