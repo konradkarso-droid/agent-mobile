@@ -93,15 +93,20 @@ internal class WebRefreshSchedule(private val app: Context) {
         return SearchReply("$line\nПоследний фоновый запуск $date. ${prefs.getString(LAST_RESULT, "").orEmpty()}")
     }
 
+    fun studied() = prefs.getLong(STUDY_CYCLE, 0L)
+
     @Synchronized
-    fun record(grant: StandingConsent, result: String) {
+    fun record(grant: StandingConsent, result: String, studiedCycle: Long? = null) {
         // Устаревшая работа после отзыва согласия не меняет состояние новой.
         if (consent()?.id != grant.id) return
-        prefs.edit().putLong(LAST_AT, System.currentTimeMillis()).putString(LAST_RESULT, result).apply()
+        val edit = prefs.edit().putLong(LAST_AT, System.currentTimeMillis()).putString(LAST_RESULT, result)
+        if (studiedCycle != null) edit.putLong(STUDY_CYCLE, studiedCycle)
+        edit.apply()
     }
 
     private companion object {
         const val GRANTED_AT = "granted_at"
+        const val STUDY_CYCLE = "study_cycle"
         const val LAST_AT = "last_at"
         const val LAST_RESULT = "last_result"
     }

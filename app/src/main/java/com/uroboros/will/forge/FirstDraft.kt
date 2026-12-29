@@ -22,6 +22,18 @@ internal object FirstDraft {
 
     data class Preset(val shown: String, val held: String, val code: String, val text: ExampleSearch.Program? = null)
 
+    /** Одинаковое усиление автоматических примеров до сборки и в исследовании.
+     * Контроль зарезервирован, исходник ответа не участвует. */
+    fun strongerExamples(goal: String, sample: Preset): String {
+        var rows = sample.shown
+        for (extra in TestStrength.extend(goal, rows)) {
+            val expanded = "$rows, ${extra.input} → ${extra.expected}"
+            if (!ForgeRepair.validTask("$goal\nПримеры: $expanded\nКонтроль: ${sample.held}")) break
+            rows = expanded
+        }
+        return rows
+    }
+
     private val framing = setOf("мне", "такую", "такая", "хочу", "нужна", "напиши", "создай", "сделай",
         "функция", "функцию", "которая", "чтобы", "в", "на", "по", "у", "из", "для",
         "кузница", "кузнице", "пожалуйста", "бы", "я", "хотел", "хотела", "хотелось", "простую", "простая")

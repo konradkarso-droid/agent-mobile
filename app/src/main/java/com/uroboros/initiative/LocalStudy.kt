@@ -1,5 +1,17 @@
 package com.uroboros.initiative
 
+import com.uroboros.memory.dream.CuriosityFollowUp
+import com.uroboros.memory.nav.Coordinates
+import com.uroboros.memory.nav.PersonKey
+import com.uroboros.memory.nav.ForeignSpeech
+import com.uroboros.project.ProjectStudy
+import com.uroboros.search.SearchIntent
+import com.uroboros.will.forge.FirstDraft
+import com.uroboros.will.forge.IntExamples
+import com.uroboros.will.forge.TestStrength
+import com.uroboros.will.forge.ForgeRepair
+import com.uroboros.will.forge.ForgeIntake
+import com.uroboros.will.forge.TaskExamples
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.dream.Gaps
 import com.uroboros.memory.dream.Mirror
@@ -159,4 +171,126 @@ internal object LocalStudy {
         val readable = "${uri.scheme}://${uri.rawAuthority}$path"
         return if (java.net.URI(readable).toASCIIString() == url) readable else url
     }
+}
+
+/** Объявленный предел — один новый цикл за сутки и не более одного
+ * повторного чтения по сводке обновления. Пауза не порождает работу. */
+internal object StudyLoop {
+    fun renew(start: Long, now: Long, ownerAt: Long?, auto: Boolean, failed: Boolean): Boolean =
+        auto && !failed && start > 0 && now - start >= LocalStudy.TERM &&
+            ownerAt != null && ownerAt > start && ownerAt <= now
+
+    // Выбор адресов остаётся у веб-индекса. Для фонового ранжирования
+    // разрешён только словарь публичных тем, без имён, чисел и цитат.
+    private val categories = listOf("android", "kotlin", "python", "windows", "linux", "java",
+        "telegram", "sqlite", "github", "gradle", "rust", "javascript", "falcon", "gguf")
+    fun priorities(topic: LocalStudy.Topic?, matches: Int): List<String> {
+        if (topic == null || matches >= 2) return emptyList()
+        return publicTerms(topic.terms)
+    }
+
+    fun publicTerms(terms: Collection<String>): List<String> {
+        val words = terms.map { it.lowercase() }.toSet()
+        return categories.filter { it in words }.take(2)
+    }
+
+    /** Ищем дополнительный материал только один раз для того же вопроса.
+     * Готовое расписание относится к конкретному согласию владельца. */
+    fun mayFocus(start: Long, now: Long, approved: Long, schedule: Long, finished: Long,
+                 auto: Boolean, failed: Boolean) =
+        auto && !failed && start > 0 && now - start in 0 until 3 * LocalStudy.TERM &&
+            approved > 0 && approved == schedule && finished != start
+
+    fun finding(hits: Int, previous: Int) = when {
+        hits > previous && hits in 1..2 -> "По открытому вопросу появились выдержки из сохранённых страниц ($hits). " +
+            "Они в исследованиях. Совпадение по теме ещё не подтверждает ответ."
+        else -> null
+    }
+}
+
+/** Объявленный предел — одна контрольная пара в приложении или одно
+ * выражение из последнего хода. Не загружаем классы и не исполняем текст. */
+internal object StudyProbe {
+    enum class Outcome(val label: String) {
+        MATCH("проверенные случаи совпали"),
+        MISMATCH("найдено расхождение"),
+        UNKNOWN("не смог проверить")
+    }
+
+    data class Result(val identity: String, val outcome: Outcome, val detail: String) {
+        fun report() = "Кузница · ${outcome.label}. $detail"
+        fun notice() = "В исследовании Кузница провела локальную проверку. Итог — ${outcome.label}. " +
+            "Вывод касается только проверенных примеров. Код не менялся."
+    }
+
+    /** Проверяется код уже установленной версии, на синтетических данных.
+     * Граф нужен как свидетельство конкретной связи, до вызова функций. */
+    fun pair(topic: CuriosityFollowUp.Check, evidence: ProjectStudy.TestChange): Result {
+        val text = "Я пишу код."
+        val (left, right) = when (topic) {
+            CuriosityFollowUp.Check.REPAIR -> {
+                val draft = "fun plus(x: Int) = x + 1"
+                (ForgeRepair.rejection("fun plus(x: Int) = x + 2", draft) == null) to
+                    (ForgeRepair.rejection(draft, draft) != null)
+            }
+            CuriosityFollowUp.Check.SPEAKER -> {
+                fun own(who: PersonKey) = Coordinates.aboutOf(text, who).let { !it.unclear && it.persons == setOf(who) }
+                own(PersonKey.OWNER) to own(PersonKey.AGENT)
+            }
+            CuriosityFollowUp.Check.QUOTE -> {
+                val own = ForeignSpeech.ofRecord(text).singleOrNull()
+                val quote = ForeignSpeech.ofRecord("Клод: $text").singleOrNull()
+                (own?.kind == ForeignSpeech.Kind.OWN) to
+                    (quote?.kind == ForeignSpeech.Kind.DIRECT && quote.speaker == "Клод")
+            }
+        }
+        fun flag(ok: Boolean) = if (ok) "совпало" else "расхождение"
+        return Result(evidence.identity, if (left && right) Outcome.MATCH else Outcome.MISMATCH,
+            evidence.detail + topic.example + " Проверил ${topic.owner}.${topic.helper} на двух учебных входах. " +
+                "Первый — ${flag(left)}, второй — ${flag(right)}. Тест проекта не изменял.")
+    }
+
+    // Границы фрагмента должны быть однозначны. Никакого извлечения
+    // примеров из ответа. Заданный владельцем контроль мог быть виден модели.
+    // Свою проверку строим только при полном отсутствии ручной разметки.
+    fun expression(turn: Gaps.Turn): Result? {
+        val task = turn.question
+        if (task.length !in 1..4096 || turn.answer.length !in 1..2048 ||
+            SearchIntent.hasLink(task) ||
+            refusal.containsMatchIn(task)) return null
+        val raw = turn.answer.trim()
+        val code = if (raw.startsWith("```")) {
+            val lines = raw.lines()
+            if (lines.size < 3 || lines.first().lowercase() !in setOf("```kotlin", "```kt", "```") ||
+                lines.last() != "```") return null
+            lines.drop(1).dropLast(1).joinToString("\n").trim()
+        } else raw
+        if (!code.startsWith("fun ") && !code.startsWith("public fun ")) return null
+        val manual = TaskExamples.marked(task)
+        val trial = if (manual) task else {
+            if (!ForgeRepair.validTask(task)) return null
+            val preset = FirstDraft.preset(task) ?: return null
+            "$task\nПримеры: ${FirstDraft.strongerExamples(task, preset)}\nКонтроль: ${preset.held}"
+                .takeIf(ForgeRepair::validTask) ?: return null
+        }
+        val spec = TaskExamples.parse(trial) ?: return null
+        if (spec.count == 0 || spec.controlCount == 0) return null
+        val identity = ForgeIntake.checklistRef("${trial.length}/$trial$code")
+        if (spec is IntExamples.Spec && TestStrength.conflict(spec.goal, spec.examples + spec.controls) != null)
+            return Result(identity, Outcome.UNKNOWN, "Описание и примеры расходятся. Сначала нужно уточнить условие.")
+        val shown = spec.check(code, hidden = false)
+        val control = spec.check(code, hidden = true)
+        val outcome = when {
+            listOfNotNull(shown, control).any { it.matched != it.total } -> Outcome.MISMATCH
+            shown == null || control == null -> Outcome.UNKNOWN
+            else -> Outcome.MATCH
+        }
+        fun count(row: TaskExamples.Result?) = if (row == null) "нет оценки" else "${row.matched}/${row.total}"
+        val origin = if (manual) "Контроль был в задаче." else
+            "Сам составил примеры по своему разбору задачи. Мог неверно понять условие."
+        return Result(identity, outcome, "Последний ответ, выражение ${spec.type}. Примеры — ${count(shown)}, " +
+            "контроль — ${count(control)}. $origin Проверил вычисление без сборки и запуска файла.")
+    }
+
+    private val refusal = Regex("""(?iu)\b(не\s+(проверя|запуска|изуча|исследу|дела)\p{L}*|без\s+провер\p{L}*|стоп|отмена)\b""")
 }

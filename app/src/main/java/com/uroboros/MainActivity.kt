@@ -940,7 +940,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderStudy() {
         val status = study.status()
-        val waiting = if (study.active()) " · ${AgentService.studyLine.value}" else ""
+        val waiting = if (study.enabled()) " · ${AgentService.studyLine.value}" else ""
         binding.buttonStudy.text = "Исследования · $status$waiting"
     }
 
@@ -957,29 +957,57 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showStudyDialog(previous: String) {
-        val running = study.active()
-        val plan = (if (previous.isEmpty()) "Что проверю за один цикл" else "Следующий цикл · только с твоего разрешения") +
-            "\nПроверю до 128 прогнозов Зеркала. Выберу один вопрос из последних 96 ходов и просмотрю до шести сохранённых страниц. " +
-            "Для одной связи из трёх последних ночей сверю до 192 записей приложения.\n" +
-            "Сохраню итоги, вопрос и выдержки. Для сна — только номера записей и ночи.\n" +
-            "Разрешение на один цикл действует сутки. Работаю в свободное время в зоне нормы. Без сети, Telegram и вызова Falcon."
+        val running = study.enabled()
+        val plan = "В свободное время в зоне нормы сверю до 128 прогнозов Зеркала. Выберу открытый вопрос из последних " +
+            "96 ходов и просмотрю до шести сохранённых страниц. Для одной связи из трёх последних ночей сверю до 192 записей. " +
+            "Сохраню итоги, вопрос и выдержки. Для сна останутся только номера записей и ночи."
+        val auto = "В авторежиме проверю и свой последний ответ на примерах из задачи или составлю их сам по знакомому правилу. " +
+            "При повторной жалобе могу вместо этого проверить пару учебных входов " +
+            "на встроенном коде. Без запуска файлов и правки программы. Новый цикл — не чаще раза в сутки после нового " +
+            "разговора в приложении, до отключения. О находке могу сам рассказать в приложении и, если включено «Первым», " +
+            "в личке владельца. Отзыв не меняет отдельное расписание веб-обновлений."
         val dialog = AlertDialog.Builder(this).setTitle("Исследования · ${study.status()}")
-            .setMessage(listOf(previous, if (running) "" else plan).filter { it.isNotBlank() }.joinToString("\n\n"))
+            .setMessage(listOf(previous, if (!running) plan else "", if (study.repeating() || !running) auto else "")
+                .filter { it.isNotBlank() }.joinToString("\n\n"))
             .setNegativeButton("Закрыть", null)
-        if (!running) dialog.setPositiveButton(if (previous.isEmpty()) "Разрешить" else "Заменить новым циклом") { _, _ ->
-            if (presenceLock.isUnlocked && boardVisible && !study.active() && !EmergencyStop.isActive() &&
-                MoveState.holdReason(this) == null && watchdog.zone.value != SafetyZone.CRITICAL) {
-                study.grant()
-                renderStudy()
-            } else Toast.makeText(this, "Сейчас нельзя начать исследование", Toast.LENGTH_SHORT).show()
+        if (!running) dialog.setPositiveButton("Выбрать режим") { _, _ ->
+            if (presenceLock.isUnlocked && boardVisible && !study.enabled()) chooseStudyMode()
         }
-        if (running || previous.isNotEmpty()) dialog.setNeutralButton("Отозвать и очистить") { _, _ ->
-            if (presenceLock.isUnlocked && boardVisible) {
-                study.clear()
-                renderStudy()
+        if (running || previous.isNotEmpty() || study.repeating()) {
+            dialog.setNeutralButton("Отозвать и очистить") { _, _ ->
+                if (presenceLock.isUnlocked && boardVisible) {
+                    study.clear()
+                    renderStudy()
+                }
             }
         }
         dialog.show()
+    }
+
+    private fun chooseStudyMode() {
+        val options = mutableListOf("Один цикл без сети · срок сутки", "Автоматически без сети")
+        val hint = if (study.indexAvailable()) {
+            options.add("Автоматически с плановым индексом")
+            "С индексом смогу выбрать до двух технических тем для следующего планового обновления " +
+                "и повторно проверить вопрос. Выбор страниц может выдать интерес к теме. Текст вопроса сайтам не передаётся."
+        } else "Для приоритета тем в индексе сначала отдельно разрешите плановые обновления в чате приложения (/search_auto_on)."
+        AlertDialog.Builder(this).setTitle("Выберите режим").setItems(options.toTypedArray()) { _, which ->
+            val message = when (which) {
+                0 -> "Один цикл. Без автопроверки кода и сообщений."
+                1 -> "Циклы с проверкой кода до отключения. Исследования используют только сохранённые страницы." +
+                    if (options.size == 2) " $hint" else ""
+                else -> "Циклы с проверкой кода до отключения. $hint"
+            }
+            AlertDialog.Builder(this).setTitle(options[which])
+                .setMessage("$message\nНовый цикл заменит прежний отчёт.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Разрешить") { _, _ ->
+                    if (presenceLock.isUnlocked && boardVisible && !study.enabled() && !EmergencyStop.isActive() &&
+                        MoveState.holdReason(this) == null && watchdog.zone.value != SafetyZone.CRITICAL &&
+                        study.grant(repeat = which > 0, withIndex = which == 2)) renderStudy()
+                    else Toast.makeText(this, "Сейчас нельзя начать исследование", Toast.LENGTH_SHORT).show()
+                }.show()
+        }.setNegativeButton("Отмена", null).show()
     }
 
     private var deskReason = "Предложение · жду доску"

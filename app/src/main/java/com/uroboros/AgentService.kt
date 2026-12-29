@@ -279,6 +279,7 @@ class AgentService : Service() {
         FirstOfSources(
             listOf(
                 SelfGapSource(turns, SelfGapReader(applicationContext, turns.store)),
+                study,
                 TellSource(applicationContext),
                 NightSource(applicationContext, turns),
                 CuriositySource(applicationContext),
@@ -392,7 +393,7 @@ class AgentService : Service() {
             }
             // Без собственного таймера и пробуждения. После обычных работ тела.
             try {
-                if (study.active()) {
+                if (study.enabled()) {
                     _studyLine.value = study.tick(ProcessObjects.get(applicationContext)) {
                         !working && job?.isActive != true && !nightLock.isLocked
                     }
