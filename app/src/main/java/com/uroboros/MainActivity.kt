@@ -92,7 +92,9 @@ import com.uroboros.memory.DolmenCircle
 import com.uroboros.initiative.StudySession
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.project.ProjectPanel
-import com.uroboros.project.ProbePanel
+import com.uroboros.project.ProbeClient
+import com.uroboros.will.forge.ProbePlan
+import com.uroboros.memory.ActionProvenance
 import com.uroboros.project.ProjectGraph
 import com.uroboros.project.ProjectInquiry
 import com.uroboros.will.forge.ForgeOrder
@@ -3416,7 +3418,9 @@ class MainActivity : AppCompatActivity() {
     /** Только явное «Начать заново». Автоматический переход сохраняет поручения. */
     private fun closeConversation() {
         processObjects.forge.dialogue.clear()
+        waitingInquiry?.cancel()
         inquiryJob?.cancel()
+        waitingProbe?.cancel()
         journal.clear()
         processObjects.lastSentDocument = null
         expandedTurns.clear()
@@ -5783,16 +5787,55 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var projectPanel: ProjectPanel? = null
-    private var probePanel: ProbePanel? = null
+    private var waitingInquiry: kotlinx.coroutines.Job? = null
+    private var waitingProbe: kotlinx.coroutines.Job? = null
 
     private fun localProjectSafe() = !EmergencyStop.isActive() && MoveState.holdReason(applicationContext) == null &&
         watchdog.zone.value == SafetyZone.COMFORT && watchdog.zoneObservation().powerLastAtMs != null &&
         watchdog.longRunBlockReason() == null && !turns.busy.value &&
         processObjects.forge.observation.value.phase != ForgeTask.Phase.RUNNING
 
+    private fun projectWaitReason(): String {
+        val power = watchdog.power.value
+        return when {
+            watchdog.zoneObservation().powerLastAtMs == null -> "нет показаний питания"
+            !power.charging && power.percentKnown && power.percent < DeviceSafetyWatchdog.START_RUN_MIN_PERCENT ->
+                "заряд ${power.percent}% без зарядки"
+            watchdog.zone.value != SafetyZone.COMFORT -> if (power.temperatureKnown)
+                "телефон остывает (${power.temperatureCelsius} °C)" else "телефон остывает"
+            else -> "устройство занято"
+        }
+    }
+
+    /** Буфер действует только до ухода с экрана. Исходник в расписание Android не пишем. */
+    private fun checkExpression(plan: ProbePlan, origin: ActionProvenance) {
+        if (!boardVisible || !presenceLock.isUnlocked || EmergencyStop.isActive() ||
+            MoveState.holdReason(applicationContext) != null || isToteRunning) return
+        val version = journal.turnCount
+        val row = journal.screenTurns.value.lastOrNull()
+        fun current() = boardVisible && presenceLock.isUnlocked && !EmergencyStop.isActive() &&
+            MoveState.holdReason(applicationContext) == null && !isToteRunning &&
+            version == journal.turnCount && journal.screenTurns.value.lastOrNull() === row
+        waitingProbe?.cancel()
+        waitingProbe = lifecycleScope.launch {
+            if (!current()) return@launch
+            if (!localProjectSafe()) {
+                val reason = projectWaitReason()
+                Toast.makeText(this@MainActivity, "Отложил сверку, $reason. Продолжу сам, пока этот ход открыт.", Toast.LENGTH_LONG).show()
+                combine(watchdog.zone, watchdog.power, turns.busy, processObjects.forge.observation) { _, _, _, _ ->
+                    !current() || localProjectSafe()
+                }.first { it }
+            }
+            if (!current() || !localProjectSafe()) return@launch
+            val result = ProbeClient.check(applicationContext, plan, origin) { current() && localProjectSafe() }
+            if (current()) {
+                journal.showDocumentReply("", "Кузница · $result", null)
+                binding.textResults.text = renderJournal()
+            }
+        }
+    }
+
     private fun closeLocalProject() {
-        probePanel?.close()
-        probePanel = null
         projectPanel?.close()
         projectPanel = null
     }
@@ -5817,20 +5860,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun chooseLocalProject() {
         if (!canOpenProject()) return
-        AlertDialog.Builder(this).setTitle("Проект Kotlin или функция Kotlin / Python")
-            .setMessage("Для разовой проверки выражения нажмите «Функция». Для обзора проекта выберите папку. Прочитаю до 128 файлов .kt в UTF-8, до 256 КиБ каждый и 2 МиБ всего. Пропущу скрытые пути, build, out, target и node_modules. " +
+        AlertDialog.Builder(this).setTitle("Второй проект Kotlin")
+            .setMessage("Выберите локальную папку с исходниками. Прочитаю до 128 файлов .kt в UTF-8, до 256 КиБ каждый и 2 МиБ всего. Пропущу скрытые пути, build, out, target и node_modules. " +
                 "Покажу возможные вызовы. Без запуска кода, записи файлов и передачи в чат. При закрытии окна или уходе в фон снимок удаляется.")
-            .setNeutralButton("Функция") { _, _ ->
-                if (!canOpenProject()) return@setNeutralButton
-                closeLocalProject()
-                val draft = processObjects.documentDraft.value
-                val source = if (draft == null) binding.editTextInput.text.toString().takeIf {
-                    it.trimStart().let { code -> code.startsWith("fun ") || code.startsWith("public fun ") || code.startsWith("def ") }
-                } else draft.text.takeIf { draft.format == "kt" || draft.format == "py" }
-                probePanel = ProbePanel(this, lifecycleScope) {
-                    boardVisible && presenceLock.isUnlocked && !isToteRunning && localProjectSafe()
-                }.also { it.open(source) }
-            }
             .setPositiveButton("Выбрать папку") { _, _ ->
                 if (canOpenProject()) {
                     presenceLock.beginExternalPicker()
@@ -6547,24 +6579,42 @@ class MainActivity : AppCompatActivity() {
             }
             // Только текущий вопрос и его источник. Ни прошлый документ,
             // ни проект самого агента в снимок не входят.
-            val inquiry = if (draft != null) ProjectInquiry.attachment(userText, draft.name, draft.text)
+            val inquiry = if (draft != null) ProjectInquiry.attachment(
+                if (userText.isBlank() && draft.format in setOf("kt", "py")) "Разбери код" else userText,
+                draft.name, draft.text
+            )
                 else ProjectInquiry.inline(userText)?.takeUnless {
-                    !it.isPython && ProjectGraph.snippet(userText) != null && ProjectInquiry.targets(it.header).isNullOrEmpty()
-                }
+                    !it.isPython && ProjectGraph.snippet(userText) != null &&
+                        ProjectInquiry.targets(it.header).isNullOrEmpty() && it.probe() == null
+                } ?: ProjectInquiry.pasted(userText)
             if (inquiry == null && (draft?.format == "kt" || draft?.format == "py")) {
                 Toast.makeText(this, "Задайте вопрос о коде или уберите вложение", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             if (inquiry != null) {
-                if (!presenceLock.isUnlocked || isToteRunning || !localProjectSafe() || inquiryJob?.isActive == true) {
-                    Toast.makeText(this, "Разбор приостановлен. Проверьте допуск, температуру и текущую работу.", Toast.LENGTH_LONG).show()
+                if (!presenceLock.isUnlocked || isToteRunning || EmergencyStop.isActive() ||
+                    MoveState.holdReason(applicationContext) != null || inquiryJob?.isActive == true) {
+                    Toast.makeText(this, "Сейчас разбор запрещён или уже выполняется задача.", Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
                 processObjects.forge.dialogue.clear()
                 binding.editTextInput.text.clear()
                 if (draft != null) processObjects.documentDraft.compareAndSet(draft, null)
-                inquiryJob = lifecycleScope.launch {
+                waitingInquiry?.cancel()
+                waitingInquiry = lifecycleScope.launch {
+                    fun valid() = presenceLock.isUnlocked && boardVisible && !isToteRunning &&
+                        !EmergencyStop.isActive() && MoveState.holdReason(applicationContext) == null
+                    if (!localProjectSafe() && valid()) {
+                        val why = projectWaitReason()
+                        journal.showDocumentReply(inquiry.header, "Разбор отложен, $why. Сам продолжу на открытом экране.", draft?.name)
+                        backToConversation()
+                        combine(watchdog.zone, watchdog.power, turns.busy, processObjects.forge.observation) { _, _, _, _ ->
+                            !valid() || localProjectSafe()
+                        }.first { it }
+                    }
+                    if (!valid() || !localProjectSafe() || inquiryJob?.isActive == true) return@launch
                     val active = coroutineContext[kotlinx.coroutines.Job]!!
+                    inquiryJob = active
                     val result = withContext(Dispatchers.Default) {
                         inquiry.answer { active.isActive && localProjectSafe() }
                     }
@@ -6572,6 +6622,7 @@ class MainActivity : AppCompatActivity() {
                         journal.showDocumentReply(inquiry.header, result, draft?.name,
                             lead = ProjectInquiry.lead(result))
                         backToConversation()
+                        inquiry.probe()?.let { checkExpression(it, ActionProvenance.CODE) }
                     } else Toast.makeText(this@MainActivity, "Разбор остановлен", Toast.LENGTH_SHORT).show()
                 }
                 return@setOnClickListener
@@ -8084,6 +8135,12 @@ class MainActivity : AppCompatActivity() {
                     val closed = journal.history().lastOrNull()
                     val plain = closed != null && closed !== previousTurn && closed.question == userText &&
                         document == null && !closed.agentContent.trimEnd().endsWith('?')
+                    if (plain && closed != null && generationEnd == GenerationEnd.COMPLETED &&
+                        ran.kept == closed.agentContent) {
+                        ProbePlan.answer(userText, closed.agentContent)?.let {
+                            checkExpression(it, ActionProvenance.MODEL_OUTPUT)
+                        }
+                    }
                     val reflection = if (!plain || closed == null) null else DeskInitiative.Reply(
                         Gaps.Turn(closed.question, closed.agentContent, -1), gapsFound?.getOrNull(),
                         !SearchIntent.forbidsSearch(userText), claimFound?.getOrNull()?.firstOrNull(),
@@ -8319,7 +8376,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         toolQuestion = null
+        waitingInquiry?.cancel()
         inquiryJob?.cancel()
+        waitingProbe?.cancel()
         super.onStop()
         if (::processObjects.isInitialized) processObjects.forge.dialogue.clear()
         MemoryWatch.screenShown = false

@@ -1,5 +1,7 @@
 package com.uroboros.project
 
+import com.uroboros.will.forge.ProbePlan
+
 /**
  * Один вопрос и одна редакция переданных исходников. Снимок живёт только до ответа.
  * Нет доступа к графу самого агента, последнему документу или запуску кода.
@@ -9,7 +11,21 @@ internal class ProjectInquiry private constructor(
 ) {
     val isPython get() = files.keys.singleOrNull()?.endsWith(".py") == true
 
+    fun probe(): ProbePlan? {
+        val body = files.values.singleOrNull() ?: return null
+        return ProbePlan.automatic(header, body)?.takeIf { it.source.startsWith("def") == isPython }
+    }
+
     companion object {
+        // Явная отправка через поле приложения. У Telegram свой допуск по заголовку.
+        fun pasted(text: String): ProjectInquiry? {
+            val raw = text.trim()
+            if ("```" in raw && (!raw.startsWith("```") || !raw.endsWith("```"))) return null
+            val code = ProbePlan.answer("", raw)?.source ?: return null
+            val name = if (code.startsWith("def")) "Message.py" else "Message.kt"
+            return ProjectInquiry("Функция из сообщения", emptyList(), mapOf(name to code))
+        }
+
         // Только сформированный отчёт. Отказ разбора остаётся видимым.
         fun lead(report: String): String? = when {
             !report.startsWith("Kotlin · снимок ") && !report.startsWith("Python · снимок ") -> null

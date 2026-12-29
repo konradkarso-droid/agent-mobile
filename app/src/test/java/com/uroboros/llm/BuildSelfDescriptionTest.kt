@@ -335,11 +335,11 @@ class BuildSelfDescriptionTest {
         assertTrue("Python" in BuildSelfDescription.appForgeHint("Как работает песочница?")!!)
     }
 
-    @Test fun sandboxHelpOnlyDescribesAManualCheckInTheApp() {
+    @Test fun sandboxHelpDescribesAutomaticChecks() {
         val question = "Как работает песочница?"
         val hint = BuildSelfDescription.appForgeHint(question)!!
         assertTrue("До 12 входов" in hint && "Без компиляции" in hint)
-        assertTrue("Функция" in hint && "Запуск из чата недоступен" in hint)
+        assertTrue("сам сверяю" in hint && "Подробно" !in hint)
         assertNull(BuildSelfDescription.appForgeHint("Погода на завтра"))
         assertFalse("До 12 входов" in BuildSelfDescription.forgeHint(question, BuildSelfDescription.ForgePlace.GROUP)!!)
     }

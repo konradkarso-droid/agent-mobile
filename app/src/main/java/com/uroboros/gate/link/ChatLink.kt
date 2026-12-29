@@ -95,6 +95,8 @@ import com.uroboros.search.DeferredSearchTelegram
 import com.uroboros.search.LinkOrigin
 import com.uroboros.search.SearchCommand
 import com.uroboros.project.ProjectInquiry
+import com.uroboros.project.ProbeClient
+import com.uroboros.will.forge.ProbePlan
 import com.uroboros.search.GitHubTarget
 import com.uroboros.search.LinkAdmission
 import com.uroboros.search.SearchIntent
@@ -1035,6 +1037,20 @@ object ChatLink {
         }
     }
 
+    /** Только в рамках уже допущенного ответа. Никакого отдельного исходящего сообщения. */
+    private suspend fun checkedText(
+        app: Context, text: String, plan: ProbePlan?, origin: ActionProvenance, allowed: () -> Boolean,
+    ): String {
+        if (plan == null) return text
+        val objects = ProcessObjects.get(app)
+        fun ready() = allowed() && !nightRunning() && watchdogRefusal(app) == null &&
+            objects.watchdog.zone.value == com.uroboros.safety.SafetyZone.COMFORT &&
+            objects.forge.observation.value.phase != com.uroboros.will.tasks.ForgeTask.Phase.RUNNING
+        val result = ProbeClient.check(app, plan, origin, ::ready)
+        val combined = "$text\n\nКузница · $result"
+        return if (combined.length <= 4000) combined else text
+    }
+
     private suspend fun answer(app: Context, job: Job, upTo: List<ChatLine>): String {
         val objects = ProcessObjects.get(app)
         job.project?.let { post ->
@@ -1052,7 +1068,10 @@ object ChatLink {
                 if (report.sourceUrls.isEmpty()) linkFailed.incrementAndGet() else linkOpened.incrementAndGet()
                 report.forTelegram()
             } else {
-                val report = post.inquiry?.answer(::allowed) ?: return "разбор остановлен"
+                val inquiry = post.inquiry ?: return "разбор остановлен"
+                val summary = inquiry.answer(::allowed) ?: return "разбор остановлен"
+                val origin = if (job.place == Place.GROUP) ActionProvenance.GROUP_MESSAGE else ActionProvenance.CODE
+                val report = checkedText(app, summary, inquiry.probe(), origin, ::allowed)
                 GateBotApi.resultText(report, resultPreview(report, ProjectInquiry.lead(report)))
             }
             if (!allowed()) return "ответ о проекте отменён"
@@ -1105,7 +1124,19 @@ object ChatLink {
             count[1]++
             return "промолчал сам ${clock(System.currentTimeMillis())} — $why · промолчал ${count[1]} из ${count[0] + count[1]} за запуск службы"
         }
-        send(app, job, text, ActionProvenance.MODEL_OUTPUT, generated.records, generated.dreamNote)?.let { return "ответ не ушёл — $it" }
+        val task = upTo.lastOrNull { it.id == job.lineId }?.text
+        val plan = if (task != null && !job.senderIsBot && job.documentKey == null)
+            ProbePlan.answer(task, text) else null
+        val reply = if (plan == null) text else {
+            val grant = ChatPrefs.consent(app)?.id ?: return "разрешение на ответ отозвано"
+            val bot = GateLink.activeBotId() ?: return "бот недоступен"
+            fun current() = ChatPrefs.consent(app)?.id == grant && GateLink.activeBotId() == bot &&
+                !EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null
+            val result = checkedText(app, text, plan, ActionProvenance.MODEL_OUTPUT, ::current)
+            if (!current()) return "доступ изменился"
+            result
+        }
+        send(app, job, reply, ActionProvenance.MODEL_OUTPUT, generated.records, generated.dreamNote)?.let { return "ответ не ушёл — $it" }
         generated.promiseFollowUp?.let { promise ->
             runCatching { CuriosityFollowUpStore(app).note(job.tallyKey, promise) }
         }

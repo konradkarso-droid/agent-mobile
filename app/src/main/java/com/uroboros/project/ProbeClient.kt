@@ -31,13 +31,13 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
-/** Только разовая кнопка владельца. Содержимое функции и входы в журнал не передаются. */
+/** Один вызов на подходящую функцию. Содержимое функции и входы в журнал не передаются. */
 internal object ProbeClient {
     private val lock = Mutex()
     private const val STOPPED = "Проверка остановлена. Проверьте допуск и температуру."
     private const val UNAVAILABLE = "Изоляция не подтверждена. Проверка не засчитана."
 
-    suspend fun check(context: Context, plan: ProbePlan, allowed: () -> Boolean): String =
+    suspend fun check(context: Context, plan: ProbePlan, origin: ActionProvenance, allowed: () -> Boolean): String =
         withContext(Dispatchers.Main.immediate) {
             if (!lock.tryLock()) return@withContext "Уже идёт проверка."
             try {
@@ -45,7 +45,7 @@ internal object ProbeClient {
                 if (!allowed()) return@withContext STOPPED
                 val verdict = GatedAction.evaluate(app, ActionRequest(
                     type = ActionType.EXTERNAL_PROCESS, requestedBy = "ProbeClient.check",
-                    provenance = ActionProvenance.USER, crossesDeviceBoundary = false, isReversible = true
+                    provenance = origin, crossesDeviceBoundary = false, isReversible = true
                 ))
                 if (verdict.result != GateResult.ALLOW) return@withContext verdict.reason
                 if (!allowed()) return@withContext STOPPED
@@ -110,7 +110,7 @@ internal object ProbeClient {
         try {
             if (!app.bindIsolatedService(intent, Context.BIND_AUTO_CREATE, instance, app.mainExecutor, connection))
                 return UNAVAILABLE
-            // Объявленный шаг проверки допуска только пока открыто окно.
+            // Объявленный шаг проверки допуска только до завершения одного запроса.
             while (current()) delay(100)
             if (SystemClock.elapsedRealtime() >= deadline) return "Время проверки истекло. Результат не засчитан."
             if (!allowed() || !pending.isCompleted) return STOPPED
