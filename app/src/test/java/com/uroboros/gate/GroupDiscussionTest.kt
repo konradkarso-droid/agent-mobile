@@ -22,8 +22,17 @@ class GroupDiscussionTest {
         assertNotNull(GroupDiscussion.reason(a, b, now, now - 10, 0))
         for (sent in listOf(-1L, 83L)) assertNotNull(GroupDiscussion.reason(a, b, now, 0, sent))
         for (bad in listOf(b.copy(route = group.copy(thread = 10)), b.copy(sender = a.sender),
-            b.copy(grant = 999998), b.copy(asks = false), b.copy(topic = GroupDiscussion.Topic.HEAT)))
+            b.copy(grant = 999998), b.copy(topic = GroupDiscussion.Topic.HEAT)))
             assertNotNull(GroupDiscussion.reason(a, bad, now, 0, 0))
+    }
+
+    @Test fun canAskFirstWithoutBeingAskedButDoesNotReopenResolvedIssues() {
+        val a = requireNotNull(read(first))
+        val b = requireNotNull(read(second.copy(text = "У меня сборка тоже падает.")))
+        assertNull(GroupDiscussion.reason(a, b, now, 0, 0))
+        for (text in listOf("Ошибок сборки больше нет", "Сборка без ошибок.", "Сборка не падает",
+            "Телефон не греется", "Как красиво выглядит Кузница.", "Поиск мне не нужен."))
+            assertNull(text, read(second.copy(text = text)))
     }
 
     @Test fun onlyOriginalPublicMessagesNewerThanGrant() {

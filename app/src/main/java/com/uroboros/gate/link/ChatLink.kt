@@ -348,7 +348,7 @@ object ChatLink {
         }
         val prev = discussion[route]?.lastOrNull()
         discussion[route] = listOfNotNull(prev?.takeIf { it.grant == signal.grant }, signal)
-        groupNote = "проверяю, остался ли общий вопрос"
+        groupNote = "проверяю, осталась ли общая проблема"
     }
 
     // Короткое наблюдение на обычном пробуждении службы. Не грузит модель,

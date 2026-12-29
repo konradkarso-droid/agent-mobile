@@ -155,26 +155,29 @@ internal object GroupDiscussion {
             "По памяти предлагаю сначала проверить, сохранилась ли запись. Она видна при прямом просмотре?")
     }
 
-    private val issue = Regex("""\b(почему|как|сбой|ошиб\p{L}*|проблем\p{L}*|завис\p{L}*|слом\p{L}*|не|перегре\p{L}*|греется)\b""")
+    // Без обращения или вопросительного знака нужна явная незакрытая трудность.
+    private val issue = Regex("""\b(сбо[йяи]|ошиб\p{L}*|проблем\p{L}*|завис\p{L}*|слом\p{L}*|перегре\p{L}*|греется|падает|вылета\p{L}*|пропал\p{L}*|не (работа|запуска|собира|открыва|наход|вид|сохран|загружа|помн|отвеча)\p{L}*)\b""")
+    private val resolved = Regex("""\b(без (ошиб\p{L}*|проблем|сбо\p{L}*)|нет (ошиб\p{L}*|проблем|сбо\p{L}*)|(ошиб\p{L}*|проблем\p{L}*|сбо\p{L}*) (больше )?нет|не (греется|перегре\p{L}*|завис\p{L}*|падает|вылета\p{L}*)|все (нормально|работает|хорошо))\b""")
     private val veto = Regex("""[«»"<>]|https?://|@|\b(отмена|хватит|стоп|решен\p{L}*|решил\p{L}*|почини\p{L}*|заработал\p{L}*|исправил\p{L}*|закрыт\p{L}*|молчи|без бота|не (надо|пиши|вмешивайся|отвечай|спрашивай|нужно|требуется))\b""")
     data class Signal(val topic: Topic, val sender: Long, val at: Long, val row: Long, val grant: Long,
-                      val route: GroupRoute, val asks: Boolean)
+                      val route: GroupRoute)
 
     fun signal(route: GroupRoute, m: GateBotApi.Message, row: Long, grant: Long, now: Long): Signal? {
         if (grant <= 0 || !route.original(m) || row <= 0 || m.entities.isNotEmpty() ||
             (m.replyToMessageId != null && !m.replyToTopicRoot)) return null
         val at = m.dateSec * 1000L
         if (at <= grant || now - at !in 0..FRESH) return null
-        val text = m.text.orEmpty().lowercase().replace('ё','е')
-        if (text.length !in 5..600 || veto.containsMatchIn(text) || !issue.containsMatchIn(text)) return null
+        val text = m.text.orEmpty().trim().lowercase().replace('ё','е')
+        if (text.length !in 5..600 || veto.containsMatchIn(text) || resolved.containsMatchIn(text)) return null
+        if (!issue.containsMatchIn(text) && !(text.endsWith('?') && text.startsWith("почему "))) return null
         val topic = Topic.entries.singleOrNull { it.signal.containsMatchIn(text) } ?: return null
-        return Signal(topic, requireNotNull(m.fromId), at, row, grant, route, text.endsWith('?'))
+        return Signal(topic, requireNotNull(m.fromId), at, row, grant, route)
     }
 
     fun reason(a: Signal, b: Signal, now: Long, last: Long, waiting: Long): String? = when {
         a.grant != b.grant || a.route != b.route || !b.route.valid || a.at <= a.grant ||
             a.row >= b.row || a.at > b.at -> "изменилась ветка или разрешение"
-        a.topic != b.topic || !b.asks || a.sender == b.sender -> "жду общий вопрос двух собеседников"
+        a.topic != b.topic || a.sender == b.sender -> "жду обсуждения одной проблемы двумя людьми"
         waiting < 0 -> "доставка неизвестна, повтор запрещён"
         waiting > 0 -> "жду ответа на мой вопрос"
         last > 0 && now - last < REST -> "пауза после вопроса"
