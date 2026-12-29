@@ -4,6 +4,8 @@ import android.content.Context
 import com.uroboros.gate.GateBotApi
 import com.uroboros.gate.GateTelegram
 import com.uroboros.gate.OwnerFirst
+import com.uroboros.gate.GroupDiscussion
+import com.uroboros.gate.GroupRoute
 import com.uroboros.memory.ActionType
 import com.uroboros.memory.StandingConsent
 import com.uroboros.memory.nav.PersonKey
@@ -75,6 +77,7 @@ object ChatPrefs {
 
     @Synchronized
     fun revokeConsent(context: Context) {
+        forgetGroups(context)
         prefs(context).edit().withoutFirst().remove(CONSENT_AT).remove(CONSENT_UNTIL).apply()
     }
 
@@ -136,12 +139,14 @@ object ChatPrefs {
 
     @Synchronized
     fun setOwner(context: Context, key: PersonKey, name: String) {
+        forgetGroups(context)
         require(key.id.startsWith("tg:user:")) { "не ключ аккаунта телеграма" }
         prefs(context).edit().withoutFirst().putString(OWNER_KEY, key.id).putString(OWNER_NAME, name).apply()
     }
 
     @Synchronized
     fun clearOwner(context: Context) {
+        forgetGroups(context)
         prefs(context).edit().withoutFirst().remove(OWNER_KEY).remove(OWNER_NAME).apply()
     }
 
@@ -182,6 +187,79 @@ object ChatPrefs {
         if (route != first(context)) null else StandingConsent.restored(
             ActionType.SEND_MESSAGE, route.component, GRANTED_BY, route.grantedAt,
             StandingConsent.NO_TERM, System.currentTimeMillis())
+
+    // Отдельное разрешение каждой ветке. Выключение личных сообщений его не меняет.
+    private const val GROUP_PREFIX = "discussion/"
+    private fun groupKey(r: GroupRoute) = GROUP_PREFIX + r.key
+    fun forgetGroups(app: Context) {
+        val p = prefs(app)
+        val edit = p.edit()
+        p.all.keys.filter { it.startsWith(GROUP_PREFIX) }.forEach { edit.remove(it) }
+        edit.apply()
+    }
+
+    internal fun selected(app: Context): List<GroupRoute> =
+        prefs(app).all.keys.filter { it.startsWith(GROUP_PREFIX) }.mapNotNull { name ->
+            val ids = name.removePrefix(GROUP_PREFIX).split('/')
+            if (ids.size != 3) return@mapNotNull null
+            val thread = ids[2].toLongOrNull() ?: return@mapNotNull null
+            GroupRoute(ids[0].toLongOrNull() ?: return@mapNotNull null,
+                ids[1].toLongOrNull() ?: return@mapNotNull null, thread.takeIf { it != 0L }).takeIf { it.valid }
+        }
+
+    @Synchronized
+    internal fun setDiscussion(app: Context, r: GroupRoute, enabled: Boolean): Boolean {
+        val key = groupKey(r)
+        if (!enabled) {
+            prefs(app).edit().remove(key).apply()
+            return true
+        }
+        if (!r.valid || GateLink.activeBotId() != r.bot || consent(app) == null ||
+            prefs(app).contains(key)) return false
+        val now = System.currentTimeMillis()
+        val grant = StandingConsent.grantedByOwner(ActionType.SEND_MESSAGE, r.component, GRANTED_BY,
+            now, termMs = StandingConsent.NO_TERM)
+        val edit = prefs(app).edit().putLong(key, grant.grantedAt)
+        // После явного нового допуска рассматриваем только новое обсуждение.
+        // Не повторяем неизвестную доставку, суточную паузу сохраняем.
+        if (waitingFor(app, r) < 0) edit.remove("await/${r.key}")
+        edit.apply()
+        return true
+    }
+
+    internal fun discussion(app: Context, r: GroupRoute): StandingConsent? {
+        val at = prefs(app).getLong(groupKey(r), 0)
+        val now = System.currentTimeMillis()
+        if (!r.valid || r.bot != GateLink.activeBotId() || at !in 1..now ||
+            (consent(app)?.grantedAt ?: return null) > at) return null
+        return StandingConsent.restored(ActionType.SEND_MESSAGE, r.component, GRANTED_BY, at,
+            StandingConsent.NO_TERM, now)
+    }
+
+    internal fun lastQuestion(app: Context, r: GroupRoute) = prefs(app).getLong("asked/${r.key}", 0)
+    internal fun waitingFor(app: Context, r: GroupRoute) = prefs(app).getLong("await/${r.key}", 0)
+
+    // Номер -1 означает неизвестный исход. При обрыве не повторяем попытку.
+    @Synchronized
+    internal fun reserveQuestion(app: Context, a: GroupDiscussion.Signal, b: GroupDiscussion.Signal): Boolean {
+        val r = b.route
+        val now = System.currentTimeMillis()
+        if (discussion(app, r)?.grantedAt != b.grant ||
+            GroupDiscussion.reason(a, b, now, lastQuestion(app, r), waitingFor(app, r)) != null) return false
+        return prefs(app).edit().putLong("asked/${r.key}", now).putLong("await/${r.key}", -1L).commit()
+    }
+
+    @Synchronized
+    internal fun sentQuestion(app: Context, r: GroupRoute, message: Long) {
+        if (message > 0) prefs(app).edit().putLong("await/${r.key}", message).apply()
+    }
+
+    @Synchronized
+    internal fun acknowledge(app: Context, r: GroupRoute, m: GateBotApi.Message) {
+        val id = waitingFor(app, r)
+        if (id > 0 && r.original(m) && m.replyToFromId == r.bot && m.replyToMessageId == id &&
+            m.messageId > id) prefs(app).edit().remove("await/${r.key}").apply()
+    }
 
     fun hasFirst(context: Context) = prefs(context).contains(FIRST_AT)
 

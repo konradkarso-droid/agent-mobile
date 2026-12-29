@@ -117,7 +117,12 @@ class GateActivity : AppCompatActivity() {
             setOnClickListener { onClick() }
         }
         val top = LinearLayout(this).apply { gravity = Gravity.END }
-        top.addView(topButton("Первым") { firstDialog() })
+        top.addView(topButton("Первым") {
+            AlertDialog.Builder(this).setTitle("Писать первым")
+                .setItems(arrayOf("Владельцу в личку", "В группы по обсуждению")) { _, which ->
+                    if (which == 0) firstDialog() else groupDialog()
+                }.show()
+        })
         top.addView(topButton("Отвечать") { consentDialog() })
         top.addView(topButton("Ключи") { tokenDialog() })
         root.addView(top)
@@ -194,7 +199,7 @@ class GateActivity : AppCompatActivity() {
                 .setPositiveButton("Разрешить") { _, _ -> ChatPrefs.grantConsent(this); ChatLink.refresh(this) }
                 .setNegativeButton("Отмена", null)
         } else {
-            b.setMessage("Разрешено без срока. Снятие отключит и отправку первых сообщений владельцу.")
+            b.setMessage("Разрешено без срока. Снятие также отключит первые сообщения владельцу и вопросы группам.")
                 .setNeutralButton("Снять") { _, _ -> ChatPrefs.revokeConsent(this); ChatLink.refresh(this) }
                 .setNegativeButton("Отмена", null)
         }
@@ -239,6 +244,36 @@ class GateActivity : AppCompatActivity() {
             GateLink.note("Не включено — проверьте бота, «Мой тг» и «Отвечать».")
         }
         ChatLink.refresh(this)
+    }
+
+    private fun groupDialog() {
+        val choices = ChatLink.groupChoices(this)
+        val selected = ChatPrefs.selected(this)
+        val dialog = AlertDialog.Builder(this).setTitle("Вопросы по обсуждению")
+            .setNegativeButton("Закрыть", null)
+        if (choices.isEmpty()) dialog.setMessage("Дождитесь сообщения из нужной группы. Для выбора ветки откройте это меню снова.")
+        else dialog.setItems(choices.map { (route, label) ->
+            (if (route in selected) "✓ " else "○ ") + label
+        }.toTypedArray()) { _, index ->
+            val route = choices.keys.elementAt(index)
+            val enable = route !in selected
+            val note = if (enable) {
+                "Александр сможет первым задать короткий вопрос, если двое обсуждают одну проблему и беседа затихла на пять минут. Даже если его не спрашивали. " +
+                    "Только новые сообщения этой ветки, без имён, цитат и личной памяти. " +
+                    "Не чаще раза в сутки и только после ответа на прошлый вопрос. " +
+                    "Нужны «Отвечать» и видимость общего разговора для бота. До отключения."
+            } else "Больше не начинать обсуждение в этой ветке. Обычные ответы сохранятся."
+            AlertDialog.Builder(this).setTitle(if (enable) "Разрешить вопрос?" else "Отключить вопросы?")
+                .setMessage("${choices[route]}\n\n$note")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton(if (enable) "Разрешить" else "Отключить") { _, _ ->
+                    if (lock.isUnlocked && (!enable || !EmergencyStop.isActive()) &&
+                        ChatPrefs.setDiscussion(this, route, enable)) {
+                        ChatLink.refresh(this)
+                    } else GateLink.note("Проверьте замок, подключение бота и «Отвечать»")
+                }.show()
+        }
+        dialog.show()
     }
 
     private fun firstDialog() {
@@ -346,6 +381,7 @@ class GateActivity : AppCompatActivity() {
             return
         }
         lifecycleScope.launch {
+            ChatPrefs.forgetGroups(this@GateActivity)
             ChatPrefs.revokeFirst(this@GateActivity)
             ChatLink.refresh(this@GateActivity)
             val error = withContext(Dispatchers.IO) { runCatching { GateTokenStore.write(applicationContext, token) }.exceptionOrNull() }
@@ -409,6 +445,7 @@ class GateActivity : AppCompatActivity() {
 
     private fun clearToken() {
         lifecycleScope.launch {
+            ChatPrefs.forgetGroups(this@GateActivity)
             ChatPrefs.revokeFirst(this@GateActivity)
             ChatLink.refresh(this@GateActivity)
             withContext(Dispatchers.IO) { runCatching { GateTokenStore.clear(applicationContext) } }

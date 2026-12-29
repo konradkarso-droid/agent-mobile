@@ -120,3 +120,69 @@ internal data class OwnerFirst(val owner: Long, val bot: Long, val grantedAt: Lo
             if (sentTurn > 0 && sentTurn == turn && answer > sentTurn) maxOf(local ?: 0L, answer) else local
     }
 }
+
+/**
+ * Группе можно задать один проверяемый вопрос по общему затруднению.
+ * Из переписки остаются вид затруднения и координаты, без цитат и имён.
+ * Заданная тема не даёт разрешения на действие. Другие темы пока пропускаем.
+ */
+internal data class GroupRoute(val bot: Long, val chat: Long, val thread: Long?) {
+    val valid get() = bot > 0 && chat < 0 && (thread == null || thread > 0)
+    val key get() = "$bot/$chat/${thread ?: 0}"
+    val component get() = "ChatLink: вопрос по обсуждению $key"
+
+    fun original(m: GateBotApi.Message): Boolean =
+        valid && !m.privateChat && m.chatType in setOf("group", "supergroup") && m.chatId == chat &&
+            (if (m.topicMessage) m.threadId != null && m.threadId == thread else thread == null) &&
+            (m.fromId ?: 0) > 0 && m.fromId != bot && !m.fromIsBot && !m.forwarded && !m.edited &&
+            m.senderChatId == null && m.messageId > 0 && m.doc == null && !m.documentCaption &&
+            m.voice == null && m.audio == null && !m.text.isNullOrBlank()
+}
+
+internal object GroupDiscussion {
+    // Объявленные ограничения. Долгое молчание не повод поднимать старый вопрос.
+    const val QUIET = 5 * 60_000L
+    const val FRESH = 30 * 60_000L
+    const val REST = 24 * 60 * 60_000L
+    enum class Topic(val signal: Regex, val question: String) {
+        BUILD(Regex("""\b(сборк\p{L}*|компиля\p{L}*|кузниц\p{L}*)\b"""),
+            "По сборке предлагаю отделить ошибку компиляции от сбоя запуска. До какого шага удалось дойти?"),
+        HEAT(Regex("""\b(нагре\p{L}*|перегре\p{L}*|температур\p{L}*|греется)\b"""),
+            "По нагреву можно сравнить температуру до и после одной операции. На каком шаге она начинает расти?"),
+        SEARCH(Regex("""\b(поиск\p{L}*|индекс\p{L}*)\b"""),
+            "По поиску стоит разделить два случая. Нужной страницы нет в индексе или она есть, но не попадает в выдачу?"),
+        MEMORY(Regex("""\b(памят\p{L}*|вспом\p{L}*)\b"""),
+            "По памяти предлагаю сначала проверить, сохранилась ли запись. Она видна при прямом просмотре?")
+    }
+
+    // Без обращения или вопросительного знака нужна явная незакрытая трудность.
+    private val issue = Regex("""\b(сбо[йяи]|ошиб\p{L}*|проблем\p{L}*|завис\p{L}*|слом\p{L}*|перегре\p{L}*|греется|падает|вылета\p{L}*|пропал\p{L}*|не (работа|запуска|собира|открыва|наход|вид|сохран|загружа|помн|отвеча)\p{L}*)\b""")
+    private val resolved = Regex("""\b(без (ошиб\p{L}*|проблем|сбо\p{L}*)|нет (ошиб\p{L}*|проблем|сбо\p{L}*)|(ошиб\p{L}*|проблем\p{L}*|сбо\p{L}*) (больше )?нет|не (греется|перегре\p{L}*|завис\p{L}*|падает|вылета\p{L}*)|все (нормально|работает|хорошо))\b""")
+    private val veto = Regex("""[«»"<>]|https?://|@|\b(отмена|хватит|стоп|решен\p{L}*|решил\p{L}*|почини\p{L}*|заработал\p{L}*|исправил\p{L}*|закрыт\p{L}*|молчи|без бота|не (надо|пиши|вмешивайся|отвечай|спрашивай|нужно|требуется))\b""")
+    data class Signal(val topic: Topic, val sender: Long, val at: Long, val row: Long, val grant: Long,
+                      val route: GroupRoute)
+
+    fun signal(route: GroupRoute, m: GateBotApi.Message, row: Long, grant: Long, now: Long): Signal? {
+        if (grant <= 0 || !route.original(m) || row <= 0 || m.entities.isNotEmpty() ||
+            (m.replyToMessageId != null && !m.replyToTopicRoot)) return null
+        val at = m.dateSec * 1000L
+        if (at <= grant || now - at !in 0..FRESH) return null
+        val text = m.text.orEmpty().trim().lowercase().replace('ё','е')
+        if (text.length !in 5..600 || veto.containsMatchIn(text) || resolved.containsMatchIn(text)) return null
+        if (!issue.containsMatchIn(text) && !(text.endsWith('?') && text.startsWith("почему "))) return null
+        val topic = Topic.entries.singleOrNull { it.signal.containsMatchIn(text) } ?: return null
+        return Signal(topic, requireNotNull(m.fromId), at, row, grant, route)
+    }
+
+    fun reason(a: Signal, b: Signal, now: Long, last: Long, waiting: Long): String? = when {
+        a.grant != b.grant || a.route != b.route || !b.route.valid || a.at <= a.grant ||
+            a.row >= b.row || a.at > b.at -> "изменилась ветка или разрешение"
+        a.topic != b.topic || a.sender == b.sender -> "жду обсуждения одной проблемы двумя людьми"
+        waiting < 0 -> "доставка неизвестна, повтор запрещён"
+        waiting > 0 -> "жду ответа на мой вопрос"
+        last > 0 && now - last < REST -> "пауза после вопроса"
+        now - a.at > FRESH -> "обсуждение устарело"
+        now - b.at < QUIET -> "не перебиваю разговор"
+        else -> null
+    }
+}
