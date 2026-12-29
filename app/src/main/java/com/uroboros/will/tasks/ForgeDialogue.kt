@@ -255,14 +255,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         }
         if (sample != null) {
             val held = sample.held
-            var shown = sample.shown
-            if (!repair) {
-                for (extra in TestStrength.extend(text, shown)) {
-                    val expanded = "$shown, ${extra.input} → ${extra.expected}"
-                    if (!ForgeRepair.validTask("$text\nПримеры: $expanded\nКонтроль: $held")) break
-                    shown = expanded
-                }
-            }
+            val shown = if (repair) sample.shown else FirstDraft.strongerExamples(text, sample)
             val task = "$text\nПримеры: $shown\nКонтроль: $held"
             if (ForgeRepair.validTask(task) && TaskExamples.parse(task)?.controlCount == 1) {
                 clear()

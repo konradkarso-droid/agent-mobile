@@ -56,8 +56,30 @@ class StudyLoopTest {
         assertTrue(wrong.report().contains("0/1"))
         assertNotEquals(wrong.identity, result.identity)
         assertFalse(wrong.notice().contains("twice"))
-        val wrongShown = turn.copy(question = turn.question.replace("1 -> 2", "1 -> 3"))
-        assertEquals(StudyProbe.Outcome.MISMATCH, StudyProbe.expression(wrongShown)?.outcome)
+        val wrongShown = turn.copy(answer = "fun twice(n: Int) = n * 3 + 1")
+        val caught = requireNotNull(StudyProbe.expression(wrongShown))
+        assertEquals(StudyProbe.Outcome.MISMATCH, caught.outcome)
+        assertTrue(caught.report().contains("0/2"))
+        assertTrue(caught.report().contains("1/1"))
+        val conflict = turn.copy(question = turn.question.replace("1 -> 2", "1 -> 3"))
+        assertEquals(StudyProbe.Outcome.UNKNOWN, StudyProbe.expression(conflict)?.outcome)
+    }
+
+    @Test fun automaticExamplesUseOnlyTheTaskAndChallengeACopyOfTheEndpoints() {
+        val goal = "Напиши функцию, которая ограничивает число от 20 до 40 и прибавляет 1."
+        val correct = Gaps.Turn(goal, "fun f(n: Int) = n.coerceIn(20, 40) + 1", -1)
+        val result = requireNotNull(StudyProbe.expression(correct))
+        assertEquals(result.report(), StudyProbe.Outcome.MATCH, result.outcome)
+        assertTrue(result.report().contains("5/5"))
+        assertTrue(result.report().contains("Сам составил"))
+        val bad = correct.copy(answer = "fun f(n: Int) = (n / 100).coerceIn(0, 1) * 20 + 21")
+        val caught = requireNotNull(StudyProbe.expression(bad))
+        assertEquals(caught.report(), StudyProbe.Outcome.MISMATCH, caught.outcome)
+        assertTrue(caught.report().contains("4/5"))
+        val conflict = correct.copy(question = "$goal Пример: 0 -> 21. Контроль: 30 -> 21")
+        assertEquals(StudyProbe.Outcome.UNKNOWN, StudyProbe.expression(conflict)?.outcome)
+        assertNull(StudyProbe.expression(correct.copy(question = "$goal Пример: 0 -> 21")))
+        assertNull(StudyProbe.expression(correct.copy(question = "Сделай что-нибудь красивое.")))
     }
 
     @Test fun quotesStringsAndUnknownOperations() {

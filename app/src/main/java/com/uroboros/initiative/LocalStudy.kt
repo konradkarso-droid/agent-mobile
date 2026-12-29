@@ -6,6 +6,9 @@ import com.uroboros.memory.nav.PersonKey
 import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.project.ProjectStudy
 import com.uroboros.search.SearchIntent
+import com.uroboros.will.forge.FirstDraft
+import com.uroboros.will.forge.IntExamples
+import com.uroboros.will.forge.TestStrength
 import com.uroboros.will.forge.ForgeRepair
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.TaskExamples
@@ -248,14 +251,13 @@ internal object StudyProbe {
     }
 
     // Границы фрагмента должны быть однозначны. Никакого извлечения
-    // примеров из ответа. Контроль задаёт владелец, он мог быть виден модели.
+    // примеров из ответа. Заданный владельцем контроль мог быть виден модели.
+    // Свою проверку строим только при полном отсутствии ручной разметки.
     fun expression(turn: Gaps.Turn): Result? {
         val task = turn.question
         if (task.length !in 1..4096 || turn.answer.length !in 1..2048 ||
-            !TaskExamples.marked(task) || SearchIntent.forbidsSearch(task) || SearchIntent.hasLink(task) ||
+            SearchIntent.hasLink(task) ||
             refusal.containsMatchIn(task)) return null
-        val spec = TaskExamples.parse(task) ?: return null
-        if (spec.count == 0 || spec.controlCount == 0) return null
         val raw = turn.answer.trim()
         val code = if (raw.startsWith("```")) {
             val lines = raw.lines()
@@ -264,7 +266,18 @@ internal object StudyProbe {
             lines.drop(1).dropLast(1).joinToString("\n").trim()
         } else raw
         if (!code.startsWith("fun ") && !code.startsWith("public fun ")) return null
-        val identity = ForgeIntake.checklistRef("${task.length}/$task$code")
+        val manual = TaskExamples.marked(task)
+        val trial = if (manual) task else {
+            if (!ForgeRepair.validTask(task)) return null
+            val preset = FirstDraft.preset(task) ?: return null
+            "$task\nПримеры: ${FirstDraft.strongerExamples(task, preset)}\nКонтроль: ${preset.held}"
+                .takeIf(ForgeRepair::validTask) ?: return null
+        }
+        val spec = TaskExamples.parse(trial) ?: return null
+        if (spec.count == 0 || spec.controlCount == 0) return null
+        val identity = ForgeIntake.checklistRef("${trial.length}/$trial$code")
+        if (spec is IntExamples.Spec && TestStrength.conflict(spec.goal, spec.examples + spec.controls) != null)
+            return Result(identity, Outcome.UNKNOWN, "Описание и примеры расходятся. Сначала нужно уточнить условие.")
         val shown = spec.check(code, hidden = false)
         val control = spec.check(code, hidden = true)
         val outcome = when {
@@ -273,8 +286,10 @@ internal object StudyProbe {
             else -> Outcome.MATCH
         }
         fun count(row: TaskExamples.Result?) = if (row == null) "нет оценки" else "${row.matched}/${row.total}"
+        val origin = if (manual) "Контроль был в задаче." else
+            "Сам составил примеры по своему разбору задачи. Мог неверно понять условие."
         return Result(identity, outcome, "Последний ответ, выражение ${spec.type}. Примеры — ${count(shown)}, " +
-            "контроль — ${count(control)}. Контроль был в задаче. Проверил вычисление без сборки и запуска файла.")
+            "контроль — ${count(control)}. $origin Проверил вычисление без сборки и запуска файла.")
     }
 
     private val refusal = Regex("""(?iu)\b(не\s+(проверя|запуска|изуча|исследу|дела)\p{L}*|без\s+провер\p{L}*|стоп|отмена)\b""")

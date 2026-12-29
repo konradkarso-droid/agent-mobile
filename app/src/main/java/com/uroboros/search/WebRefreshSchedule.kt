@@ -93,9 +93,9 @@ internal class WebRefreshSchedule(private val app: Context) {
         return SearchReply("$line\nПоследний фоновый запуск $date. ${prefs.getString(LAST_RESULT, "").orEmpty()}")
     }
 
-    @Synchronized
     fun studied() = prefs.getLong(STUDY_CYCLE, 0L)
 
+    @Synchronized
     fun record(grant: StandingConsent, result: String, studiedCycle: Long? = null) {
         // Устаревшая работа после отзыва согласия не меняет состояние новой.
         if (consent()?.id != grant.id) return
