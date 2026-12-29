@@ -1,5 +1,6 @@
 package com.uroboros.gate
 
+import com.uroboros.project.ProjectInquiry
 import java.net.URLDecoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +28,22 @@ class GateBotApiTest {
         assertTrue(allowed(question))
         assertNull(question.doc)
         assertFalse(question.text!!.contains("//"))
+    }
+
+    @Test fun pythonUsesTheHeaderAndTheSameAttachmentRules() {
+        val raw = "Разбери скрипт\nprint('@Alex_bot')"
+        val body = group.copy(text = raw, doc = null, entities = listOf(GateBotApi.Entity("mention", raw.indexOf('@'), 9)))
+        val inquiry = ProjectInquiry.inline(raw)!!
+        assertFalse(allowed(GateBotApi.questionHeader(body, inquiry.header)))
+        val py = file.copy(name = "calc.PY")
+        val caption = "Кто вызывает read?"
+        assertEquals("py", ProjectInquiry.sourceExtension(py.name))
+        assertTrue(allowed(direct.copy(doc = py, text = caption)))
+        assertFalse(allowed(direct.copy(doc = py, text = caption), 8))
+        val reply = group.copy(doc = py, text = caption, replyToFromId = me.id, replyToMessageId = 3)
+        assertTrue(allowed(reply))
+        assertFalse(allowed(reply.copy(forwarded = true)))
+        assertNull(ProjectInquiry.attachment("", py.name!!, "def read(): pass"))
     }
 
     @Test fun onlyOwnerCanSendPrivateAttachmentsIncludingSmallPackets() {

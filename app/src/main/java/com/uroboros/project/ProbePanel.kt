@@ -38,7 +38,7 @@ internal class ProbePanel(
                 }
             })
         }
-        val code = field("fun twice(x: Int) = x * 2")
+        val code = field("fun twice(x: Int) = x * 2\nили def twice(x): return x * 2")
         val shown = field("0 → 0, 3 → 6")
         val held = field("-7 → -14")
         if (draft != null && draft.length <= ProbePlan.SOURCE_LIMIT) code.setText(draft)
@@ -47,9 +47,10 @@ internal class ProbePanel(
             val pad = (18 * resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
             fun label(text: String) = addView(TextView(activity).apply { this.text = text })
-            label("Разовая проверка выражения Int в отдельном процессе. Без сети, модели и запуска файла. " +
+            label("Разовая проверка целочисленного выражения в отдельном процессе. Без сети, модели и запуска файла. " +
                 "В журнале останется решение о допуске без кода и чисел.")
-            label("Одна функция Kotlin до ${ProbePlan.SOURCE_LIMIT} знаков")
+            label("Одна функция Kotlin или Python до ${ProbePlan.SOURCE_LIMIT} знаков")
+            label("Python · один аргумент и return. Доступны +, −, *, //, %, abs, min и max. Входы и ответы в пределах Int.")
             addView(code)
             label("Примеры. Введите вход и ожидаемый ответ через → или ->")
             addView(shown)

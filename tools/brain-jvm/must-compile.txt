@@ -281,6 +281,7 @@ project/ProjectGraph.kt
 project/ProjectInquiry.kt
 project/ProjectReader.kt
 project/ProjectStudy.kt
+project/PythonSource.kt
 project/RepairStudy.kt
 project/TestAnalogy.kt
 safety/BodyLine.kt
@@ -357,6 +358,7 @@ will/forge/LinkedChange.kt
 will/forge/ProbeOrder.kt
 will/forge/ProbePlan.kt
 will/forge/PrototypeBook.kt
+will/forge/PythonExpression.kt
 will/forge/RepairBoards.kt
 will/forge/RepairMirror.kt
 will/forge/ShortlistStudy.kt
