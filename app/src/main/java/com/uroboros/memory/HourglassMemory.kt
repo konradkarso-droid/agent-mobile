@@ -1767,7 +1767,13 @@ class HourglassMemory(
     ): Sticker? {
         val key = mark(candidate.content)
         if (key.isEmpty()) return null
-        return pool.firstOrNull { it.id != candidate.id && mark(it.content) == key }
+        // В Telegram подпись может совпасть у разных людей. Слова из другого
+        // чата или другой ветки тоже нельзя заменить недоступным здесь двойником.
+        // У записей с экрана оба поля пусты, их прежняя мерка сохраняется.
+        return pool.firstOrNull {
+            it.id != candidate.id && it.speaker == candidate.speaker && it.chat == candidate.chat &&
+                mark(it.content) == key
+        }
     }
 
     /**

@@ -10,6 +10,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TgWordsTest {
+    @Test fun serviceJoinDoesNotSpeakAndSameNameDoesNotGrantOwnership() {
+        val join = mapOf("message_id" to 3L, "date" to 1000L,
+            "chat" to mapOf("type" to "supergroup", "id" to -11L),
+            "from" to mapOf("id" to 43L, "first_name" to "Денис"),
+            "new_chat_members" to listOf(mapOf("id" to 43L, "first_name" to "Денис")))
+        val service = GateBotApi.updates(listOf(mapOf("update_id" to 1L, "message" to join))).single()
+        assertTrue(notWords(service.message!!).contains("не текст"))
+        fun inGroup(id: Long) = words(msg(chatType = "supergroup", chatId = -11L, from = id))
+        val one = inGroup(42)
+        val two = inGroup(43)
+        assertEquals(one.signature, two.signature)
+        fun allowed(sender: String) = com.uroboros.search.SearchCommand.isOriginalOwner(
+            one.message.sender.id, sender, bot = false, forwarded = false, edited = false,
+            senderChat = false, quoted = false)
+        assertTrue(allowed(one.message.sender.id))
+        assertTrue(!allowed(two.message.sender.id))
+    }
+
 
     private val me = GateBotApi.Me(id = 900, username = "aleksandr_bot")
 

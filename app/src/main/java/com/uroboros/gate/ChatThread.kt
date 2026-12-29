@@ -181,7 +181,7 @@ object ChatThread {
         val n = lines.count { !it.isAgent && it.modelReads && it.sender == current.sender && current.at - it.at in 0..INSIST_WINDOW_MS }
         if (n < INSIST_MIN) return null
         // Род по подписи не узнать, поэтому без глагола прошедшего времени.
-        return "От «${current.signature}» мне за ${INSIST_WINDOW_MS / 60_000} минут $n ${messages(n)}."
+        return "От «${current.displayed}» мне за ${INSIST_WINDOW_MS / 60_000} минут $n ${messages(n)}."
     }
 
     /** Голова словами модели, от первого лица. [clock] — время строки «ЧЧ:ММ». */
@@ -289,9 +289,14 @@ object ChatThread {
 
     private fun voices(lines: List<ChatFeed.Line>): Voices {
         val counts = LinkedHashMap<String, Int>()
-        for (l in lines) counts[l.signature] = (counts[l.signature] ?: 0) + 1
+        val names = mutableMapOf<String, String>()
+        for (l in lines) {
+            val key = l.sender.ifBlank { l.signature }
+            counts[key] = (counts[key] ?: 0) + 1
+            names[key] = l.displayed
+        }
         // При равном счёте — кто заговорил раньше: порядок вставки сохраняется сортировкой.
-        val sorted = counts.entries.sortedByDescending { it.value }.map { it.key }
+        val sorted = counts.entries.sortedByDescending { it.value }.map { names.getValue(it.key) }
         return Voices(sorted.take(VOICES), (sorted.size - VOICES).coerceAtLeast(0))
     }
 

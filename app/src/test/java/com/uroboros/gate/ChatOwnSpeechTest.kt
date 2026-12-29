@@ -10,6 +10,15 @@ import org.junit.Test
 import java.time.ZoneId
 
 class ChatOwnSpeechTest {
+    @Test fun groupRecollectionKeepsRecipientButNoAccountNumber() {
+        val speakers = GroupSpeakers(owner)
+        val groupLines = lines.filter { it.chat == group }.map { if (it.isAgent) it else it.copy(signature = "Иван") }
+        val viewer = ChatOwnSpeech.Viewer(ChatRecall.Scope.GROUP, group, owner)
+        val speech = ChatOwnSpeech.turns(groupLines, viewer, owner, emptyList(), speakers)
+        assertTrue(speech.any { "(участник 1)" in it.where.orEmpty() })
+        assertTrue(speech.none { "tg:" in it.where.orEmpty() || "владелец" in it.where.orEmpty() })
+    }
+
 
     private val owner = "tg:user:1"
     private val petya = "tg:user:2"
