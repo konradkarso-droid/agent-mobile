@@ -101,6 +101,7 @@ object OwnCorrection {
 internal object ChoiceTrace {
     data class Line(val author: String, val text: String, val turn: Int)
     enum class Match { CURRENT, PREVIOUS, DIFFERENT, OPEN }
+    enum class Support { PLAIN, REMIND, RETAIN, CONTEXT, TIGHT }
     data class Result(val match: Match, val basis: Int? = null)
     private data class Value(val field: String, val word: String)
     private val open = Result(Match.OPEN)
@@ -122,7 +123,7 @@ internal object ChoiceTrace {
         "материал" to listOf("дуб", "бук", "ясень").associateWith { it },
         "формат" to listOf("текст", "список", "таблица").associateWith { it },
     )
-    private val ask = Regex("""(?:скажи, |а )?какой (фон|цвет|режим|материал|формат) (я выбрал[а]?|мы оставили|я просил[а]?|я заказал[а]?)(?: в итоге)?\?""")
+    private val ask = Regex("""(?:скажи, |а |повтори, )?какой (фон|цвет|режим|материал|формат) (я выбрал[а]?|мы оставили|я просил[а]?|я заказал[а]?|теперь указать в задании)(?: в итоге)?\?(?: одно слово\.)?""")
     private val change = Regex("""^(?:(?:я )?передумал[а]?|поправка|меняю решение)[,:] +""")
     private val want = Regex("""^(?:теперь )?(?:(?:я |мне )?(?:хочу|выбираю|нужен|выбрал[а]?)|давай сделаем|выберем|вернем|оставляем|пусть) +""")
     private val instead = Regex("""вместо ([а-я]+) (фона|цвета) хочу ([а-я]+)""")
@@ -148,16 +149,42 @@ internal object ChoiceTrace {
      * обращений и 360 знаков объявлены для дешёвой проверки на телефоне. */
     fun check(history: List<Line>, author: String, question: String, answer: String, group: Boolean): Result? {
         if (!accepts(question)) return null
-        val q = checkNotNull(ask.matchEntire(fold(question)))
-        val field = q.groupValues[1]
-        if (author.isBlank() || (group && q.groupValues[2].startsWith("мы ")) || answer.length > 120) return open
-        val said = reply.replaceFirst(fold(answer).removeSuffix("."), "")
-        val value = fields.getValue(field)[said] ?: pair(said)?.takeIf { it.field == field }?.word ?: return open
+        val selection = selection(history, author, question, group) ?: return open
+        return selection.compare(answer)
+    }
+
+    /** Решение автора доступно до генерации. Ответы агента годятся только
+     * для проверки и никогда не могут изменить сам выбор. */
+    internal class Selection(val field: String, private val choices: List<Pair<Int, String>>) {
+        val basis = choices.last().first
+        fun compare(answer: String): Result {
+            if (answer.length > 120) return open
+            val said = reply.replaceFirst(fold(answer).removeSuffix("."), "")
+            val value = fields.getValue(field)[said] ?: pair(said)?.takeIf { it.field == field }?.word ?: return open
+            val match = when {
+                value == choices.last().second -> Match.CURRENT
+                choices.any { it.second == value } -> Match.PREVIOUS
+                else -> Match.DIFFERENT
+            }
+            return Result(match, basis)
+        }
+    }
+
+    internal fun fieldOf(question: String, group: Boolean): String? {
+        if (question.length > 120) return null
+        val q = ask.matchEntire(fold(question)) ?: return null
+        if (group && !q.groupValues[2].startsWith("я ")) return null
+        return q.groupValues[1]
+    }
+
+    internal fun selection(history: List<Line>, author: String, question: String, group: Boolean): Selection? {
+        val field = fieldOf(question, group) ?: return null
+        if (author.isBlank()) return null
         val mine = history.asReversed().asSequence().filter { it.author == author }.take(16).toList().asReversed()
-        if (mine.any { it.turn < 0 } || mine.zipWithNext().any { (a, b) -> a.turn > b.turn }) return open
+        if (mine.any { it.turn < 0 } || mine.zipWithNext().any { (a, b) -> a.turn > b.turn }) return null
         val choices = mutableListOf<Pair<Int, String>>()
         for (line in mine) {
-            if (line.text.length > 360 || !ForeignSpeech.allOwn(line.text)) return open
+            if (line.text.length > 360 || !ForeignSpeech.allOwn(line.text)) return null
             val text = fold(line.text)
             if (text.startsWith("а можно ") && text.endsWith('?') &&
                 pair(text.removePrefix("а можно ").dropLast(1)) != null) continue
@@ -169,19 +196,13 @@ internal object ChoiceTrace {
                 val swap = instead.matchEntire(part)?.groupValues
                 val choice = if (swap != null) {
                     if (swap[2].dropLast(1) != field || choices.isEmpty() ||
-                        choices.last().second != colours[swap[1]]) return open
-                    Value(field, colours[swap[3]] ?: return open)
-                } else pair(want.replaceFirst(part, "")) ?: return open
-                if (!seen.add(choice.field)) return open
+                        choices.last().second != colours[swap[1]]) return null
+                    Value(field, colours[swap[3]] ?: return null)
+                } else pair(want.replaceFirst(part, "")) ?: return null
+                if (!seen.add(choice.field)) return null
                 if (choice.field == field) choices += line.turn to choice.word
             }
         }
-        val last = choices.lastOrNull() ?: return open
-        val match = when {
-            value == last.second -> Match.CURRENT
-            choices.any { it.second == value } -> Match.PREVIOUS
-            else -> Match.DIFFERENT
-        }
-        return Result(match, last.first)
+        return if (choices.isEmpty()) null else Selection(field, choices)
     }
 }

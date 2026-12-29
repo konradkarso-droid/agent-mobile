@@ -47,10 +47,12 @@ class AnswerLadderTest {
         private val theirs: List<String> = emptyList(),
         private val speaker: String? = null,
         private val current: String? = null,
+        private val progress: com.uroboros.gate.DialogueProgress? = null,
     ) : AnswerLadder.Ribbon {
         var closed: Pair<String, String?>? = null
         var hidden: Pair<String, String>? = null
         override fun history() = turns
+        override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
         override fun ownSpeech() = own
         override fun theirWords() = theirs
         override fun speakerText(question: String) = speaker ?: question
@@ -89,6 +91,25 @@ class AnswerLadderTest {
     ) = runBlocking { ladder(engine, damage).run(ribbon, question, { desk }, halt, deskFirst = deskFirst, deskGate = deskGate) }
 
     private val call = "<tool_call>\n{\"name\": \"look_at_instruments\", \"arguments\": {}}\n</tool_call>"
+
+    @Test fun thirdChoosesConfirmedOnlyAmongCleanCandidates() {
+        val ask = "Какой фон я выбрала?"
+        val history = listOf("Нужен синий фон.", "Пусть фон будет зелёным.").map {
+            ConversationJournal.Turn(it, "Хорошо.", it, at = 100L)
+        }
+        val plan = checkNotNull(com.uroboros.gate.DialogueProgress.screen(ask, 200L) { history })
+        fun pick(variants: String, allowed: String): String? {
+            val engine = FakeEngine(Reply("Привет повторяюек."), Reply("Привет порчаслово."), Reply(variants))
+            val res = run(engine, FakeRibbon(history, progress = plan), ask,
+                damage = WordDamage.fromWords(("привет синий " + allowed).split(" ")))
+            assertEquals(3, engine.calls.size)
+            return res.intercept!!.third!!.chosen
+        }
+        val answers = "1. Синий.\n2. Зелёный.\n3. Привет."
+        assertEquals("Зелёный.", pick(answers, "зелёный"))
+        assertEquals("Синий.", pick(answers, "чёрный"))
+        assertEquals("Привет.", pick("1. Привет.\n2. Синий.\n3. Зелёный.", "зелёный"))
+    }
 
     // --- Чужое «я» ---
     @Test fun addressAndFunctionSignatureAreNotTheSpeakersLanguage() {

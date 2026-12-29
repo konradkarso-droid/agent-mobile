@@ -1,5 +1,10 @@
 package com.uroboros.gate
 
+import com.uroboros.llm.ConversationJournal
+import com.uroboros.memory.nav.ChoiceTrace
+import com.uroboros.memory.nav.ChoiceTrace.Support
+import com.uroboros.memory.nav.Episodes
+import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.Prochnost
 import com.uroboros.memory.nav.WindowMap
@@ -244,17 +249,13 @@ object ChatThread {
                          current: ChatFeed.Line, conditions: ConversationConditions,
                          dictionary: LemmaDictionary?): List<String> {
         if (!current.addressed || !current.modelReads || current.isAgent || current.sender.isBlank()) return emptyList()
-        fun topics(text: String): Set<String> {
-            val words = TextFold.fold(text).split(NOT_LETTER).filter { it.length >= 4 && it !in commonWords }
-            return words.take(64).flatMap { word -> listOf(word) + dictionary?.lemmas(word).orEmpty() }.toSet()
-        }
-        val wanted = topics(current.text.take(1200))
+        val wanted = topics(current.text.take(1200), dictionary)
         if (wanted.isEmpty()) return emptyList()
         val ranked = sameEpisode(before.takeLast(HEAD_READ), startAt, installedAt)
             .asReversed().asSequence().filter {
                 !it.isAgent && it.addressed && it.modelReads && it.sender == current.sender &&
                     it.text.length in 4..340 && it.text !in conditions.lines && it.text != current.text
-            }.map { it.text }.distinct().map { line -> line to topics(line).count { it in wanted } }
+            }.map { it.text }.distinct().map { line -> line to topics(line, dictionary).count { it in wanted } }
             .filter { it.second > 0 }.toList()
         // Последняя относящаяся к теме фраза нужна даже при более сильном
         // совпадении в старой версии. При равенстве сохраняем свежую.
@@ -262,6 +263,11 @@ object ChatThread {
         val other = ranked.drop(1).filter { it.first.length + latest.first.length <= 480 }
             .maxByOrNull { it.second }
         return listOfNotNull(other?.first, latest.first)
+    }
+
+    internal fun topics(text: String, dictionary: LemmaDictionary?): Set<String> {
+        val words = TextFold.fold(text).split(NOT_LETTER).filter { it.length >= 4 && it !in commonWords }
+        return words.take(64).flatMap { word -> listOf(word) + dictionary?.lemmas(word).orEmpty() }.toSet()
     }
 
     private val commonWords = setOf("когда", "какой", "какая", "какие", "надо", "нужно", "почему",
@@ -427,6 +433,147 @@ internal data class ConversationConditions(
                 left -= text.length
             }
             return ConversationConditions(kept.reversed(), skipped)
+        }
+    }
+}
+
+/**
+ * Две подачи одной беседы. Обычно оставляем окно как есть. Если в нём
+ * дважды восстановили прежний выбор вместо последнего, до выдачи сверяем
+ * основание с репликой автора. При перехвате повтора проверяем отдельно,
+ * не исчезнет ли вместе с ответом последнее условие человека.
+ *
+ * Опыт — завершённые ходы самой ленты. Новый выбор, снятый ход и смена
+ * беседы меняют расчёт автоматически. Третий промах подряд не даёт
+ * повторять ту же подсказку. По сходству темы такой вывод не делаем.
+ */
+internal class DialogueProgress private constructor(
+    private val basis: Int,
+    private val note: String,
+    private val repeated: Boolean,
+    private val selection: ChoiceTrace.Selection? = null,
+) {
+    // Только внутри одного запроса. Решение заново проверяется для следующей попытки.
+    var applied: Support = Support.PLAIN
+        private set
+
+    // Меняем только однозначно неверный ответ на явно подтверждённый.
+    // Молчание или незнакомая формулировка не считаются ошибкой.
+    fun prefer(current: String, other: String): Boolean {
+        val known = selection ?: return false
+        return when (known.compare(current).match) {
+            ChoiceTrace.Match.PREVIOUS, ChoiceTrace.Match.DIFFERENT ->
+                known.compare(other).match == ChoiceTrace.Match.CURRENT
+            else -> false
+        }
+    }
+
+    private fun hint(without: Set<Int>, fits: (String) -> Boolean): String? {
+        val action = when {
+            basis in without -> if (selection == null) Support.CONTEXT else Support.RETAIN
+            repeated -> Support.REMIND
+            else -> return null
+        }
+        applied = if (fits(note)) action else Support.TIGHT
+        return note.takeIf { applied == action }
+    }
+
+    /** История в голосе собеседника. Полный текст и запас для ответа
+     * проверяются тем же допуском, что исходный вопрос. */
+    fun screenContent(content: String, without: Set<Int>, fits: (String) -> Boolean): String {
+        if (!repeated && basis !in without) return content
+        val prefix = ConversationJournal.ANSWER_WITHOUT_SUPPORT + "\n\n"
+        val combined = if (content.startsWith(prefix)) prefix + note + "\n\n" + content.removePrefix(prefix)
+            else note + "\n\n" + content
+        return if (hint(without) { fits(combined) } != null) combined else content
+    }
+
+    fun chatNote(earlier: String?, without: Set<Int>, chars: Long): String? {
+        val extra = hint(without) { chars + it.length + 2 <= ChatFeed.BUDGET_CHARS } ?: return earlier
+        return if (earlier == null) extra else "$earlier\n\n$extra"
+    }
+
+    companion object {
+        fun screen(question: String, now: Long, without: Set<Int> = emptySet(),
+                   history: () -> List<ConversationJournal.Turn>): DialogueProgress? {
+            if (!ChoiceTrace.accepts(question)) {
+                if (without.isEmpty()) return null
+                val turns = history()
+                val last = turns.lastOrNull() ?: return null
+                if (last.isLegacyHome || last.at == null || Episodes.startsNew(last.at, now, false)) return null
+                return continuation(last.question, question, turns.lastIndex, without)
+            }
+            val turns = history()
+            return plan(screenLines(turns, now), "screen", question, turns, false)
+        }
+
+        fun screenLines(turns: List<ConversationJournal.Turn>, now: Long): List<ChoiceTrace.Line> {
+            val indices = turns.indices.reversed().asSequence().filterNot { turns[it].isLegacyHome }
+                .take(16).toList().asReversed()
+            val episodes = Episodes.number(indices.map { Episodes.Point(turns[it].at) } + Episodes.Point(now))
+            return indices.mapIndexedNotNull { pos, i ->
+                if (episodes[pos] == episodes.last()) ChoiceTrace.Line("screen", turns[i].question, i) else null
+            }
+        }
+
+        fun chat(window: ChatFeed.Window, author: String?, group: Boolean,
+                 history: List<ConversationJournal.Turn>, without: Set<Int> = emptySet()): DialogueProgress? {
+            val current = window.lines.lastOrNull() ?: return null
+            if (author == null || !current.modelReads || window.lines.getOrNull(window.lines.lastIndex - 1)?.isAgent != true)
+                return null
+            if (!ChoiceTrace.accepts(current.text)) {
+                // В группе нет надёжного адресата последнего ответа.
+                if (group || without.isEmpty()) return null
+                val last = ChatFeed.choiceHistory(window, author).lastOrNull() ?: return null
+                if (last.turn != history.lastIndex || last.text != history.last().question) return null
+                return continuation(last.text, current.text, last.turn, without)
+            }
+            return plan(ChatFeed.choiceHistory(window, author), author, current.text, history, group)
+        }
+
+        // Для обычного продолжения неизвестен правильный ответ. Возвращаем
+        // только ближайшее условие, которое исчезнет именно на этой попытке.
+        // Смена темы, новое условие и прежний вопрос не дают такого права.
+        private val follow = Regex("""(?:а )?(?:как именно|как это сделать|что дальше|почему|и дальше|как тогда|how|why|what next|how exactly)\??""")
+        private fun continuation(previous: String, question: String, index: Int, without: Set<Int>): DialogueProgress? {
+            if (index !in without || previous.length !in 4..360 || question.length !in 2..360 ||
+                '?' in previous || !ForeignSpeech.allOwn(previous) || !ForeignSpeech.allOwn(question)) return null
+            val quoted = ConversationConditions.select(listOf(previous))
+            if (quoted.lines.size != 1 || ConversationConditions.select(listOf(question)) != ConversationConditions()) return null
+            val next = TextFold.fold(question.trim())
+            if (!follow.matches(next)) {
+                if (!next.endsWith('?')) return null
+                val subject = ChatThread.topics(previous, null)
+                if (ChatThread.topics(next, null).none { it.length >= 5 && it in subject }) return null
+            }
+            return DialogueProgress(index, quoted.note() ?: return null, false)
+        }
+
+        private fun plan(lines: List<ChoiceTrace.Line>, author: String, question: String,
+                         history: List<ConversationJournal.Turn>, group: Boolean): DialogueProgress? {
+            val selection = ChoiceTrace.selection(lines, author, question, group) ?: return null
+            val index = selection.basis
+            val basis = lines.singleOrNull { it.turn == index } ?: return null
+            // Если в ходе несколько собеседников, ответ нельзя приписать одному из них.
+            if (history.getOrNull(index)?.question != basis.text) return null
+            // Позднее условие, в том числе о другом поле той же реплики, нельзя
+            // переставлять местами с исходной фразой. Оставляем обычный запрос.
+            if (lines.any { it.turn > index && !ChoiceTrace.accepts(it.text) }) return null
+            // Опорная фраза уже полностью разобрана закрытой грамматикой
+            // ChoiceTrace, в том числе «Пусть фон будет зелёным».
+            val note = ConversationConditions(listOf(basis.text.trim())).note() ?: return null
+            // Из сохранённых сообщений группы неизвестно, кому отвечал агент.
+            // Здесь можно вернуть удалённое условие, но нельзя учиться на чужом ответе.
+            val misses = if (group) 0 else history.indices.reversed().asSequence()
+                .takeWhile { it > index }.filterNot { history[it].isLegacyHome }.take(3)
+                .takeWhile { i ->
+                    val turn = history[i]
+                    lines.singleOrNull { it.turn == i }?.text == turn.question &&
+                        ChoiceTrace.fieldOf(turn.question, false) == selection.field &&
+                        selection.compare(turn.agentContent).match == ChoiceTrace.Match.PREVIOUS
+                }.count()
+            // Два прежних ответа — граница опыта tools/dialogue-stand.
+            return DialogueProgress(index, note, misses == 2, selection)
         }
     }
 }
