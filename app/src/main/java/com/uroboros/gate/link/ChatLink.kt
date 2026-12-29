@@ -664,7 +664,7 @@ object ChatLink {
                 val reply = when (command) {
                     is SearchCommand.Find, SearchCommand.Refresh -> search.fromTelegram(
                         command,
-                        bot.id.toString() + ":" + m.chatId + ":" + m.messageId,
+                        DeferredSearchTelegram(bot.id, m.chatId, m.messageId, consent.id),
                         stillOwner = { ownerAllowed() && ChatPrefs.consent(app)?.id == consent.id },
                         onAccepted = { accepted.complete(Unit) },
                     )
@@ -681,7 +681,7 @@ object ChatLink {
                     val sent = sendReply(
                         app, m.chatId, message.text, m.messageId, null, ActionProvenance.CODE,
                         disablePreview = true, quoteStart = message.quoteStart,
-                        stillAllowed = { ownerAllowed() && ChatPrefs.consent(app) != null },
+                        stillAllowed = { ownerAllowed() && ChatPrefs.consent(app)?.id == consent.id },
                     )
                     sent.failure?.let { GateLink.note("Веб-поиск: ответ не отправлен — $it") }
                     val replyId = sent.messageId

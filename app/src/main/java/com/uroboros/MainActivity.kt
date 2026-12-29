@@ -206,6 +206,7 @@ import com.uroboros.will.forge.ForgeRun
 import com.uroboros.search.LinkOrigin
 import com.uroboros.search.MAX_QUERY_LENGTH
 import com.uroboros.search.SearchCommand
+import com.uroboros.search.DeferredSearchScheduler
 import com.uroboros.search.SearchIntent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1099,6 +1100,10 @@ class MainActivity : AppCompatActivity() {
             val usual = DeskInitiative.choose(reply, snapshot.promises, snapshot.curiosity, now) {
                 curiosityFollowUps.offered(CuriosityFollowUp.SCREEN, it)
             }
+            if (usual?.kind == DeskInitiative.Kind.GAP && usual.query != null) {
+                investigateGap(usual, generation)
+                return
+            }
             // Только после завершённого хода владельца. Другие поводы и
             // ожидающий ответа вопрос не вытесняем новой проверкой кода.
             val idea = if (usual == null && reply?.before != null && reply.searchAllowed &&
@@ -1122,6 +1127,42 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             deskLine = "Доска: не прочиталось — ${e.javaClass.simpleName}"
             deskReason = "Предложение · доска недоступна"
+        }
+    }
+
+    /** Поиск привязан к уже заданному вопросу. Переписка, догадка и найденная цитата не уходят в запрос. */
+    private suspend fun investigateGap(offer: DeskInitiative.Offer, generation: Int) {
+        val question = offer.query ?: return
+        fun current() = generation == deskGeneration && boardVisible && presenceLock.isUnlocked &&
+            !processObjects.search.cancelled() && !isToteRunning && journal.pendingWeb == null &&
+            processObjects.documentDraft.value == null && !processObjects.forge.dialogue.active
+        if (!current() || SearchIntent.forbidsSearch(question) || SearchIntent.hasLink(question)) return
+        val public = SearchIntent.afterGap(question)
+        val local = if (processObjects.search.powerReason() == null)
+            processObjects.search.localGapEvidence(question) else null
+        if (!current()) return
+        if (local == null && public == null && processObjects.search.powerReason() != null) {
+            val reason = processObjects.search.powerReason() ?: return
+            journal.showDocumentReply("", "Отложил местную сверку, $reason. Продолжу в этом разговоре.", null)
+            lifecycleScope.launch {
+                combine(watchdog.zone, watchdog.power, turns.busy) { _, _, busy ->
+                    !current() || !busy && processObjects.search.powerReason() == null
+                }.first { it }
+                if (current()) investigateGap(offer, generation)
+            }
+            return
+        }
+        if (!curiosityFollowUps.claim(offer)) return
+        if (local != null || public == null) {
+            journal.showDocumentReply("", local ?: "Проверил сохранённые страницы. Надёжного ответа пока нет.", null)
+            return
+        }
+        val feed = journal
+        val row = feed.beginWebTurn("Сверяю · $public", "Проверяю источники…", public) ?: return
+        lifecycleScope.launch {
+            processObjects.search.fromApp(SearchCommand.Find(public)) { reply ->
+                feed.finishWebTurn(row, reply.chatText, reply.sourceUrls, lead = reply.screenLead)
+            }
         }
     }
 
@@ -1201,21 +1242,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 dialog.setPositiveButton("Полезно") { _, _ -> rate(true) }
                     .setNeutralButton("Не подходит") { _, _ -> rate(false) }
-            }
-            val query = offer.query
-            if (query != null) dialog.setPositiveButton("Сверить без сети") { _, _ ->
-                lifecycleScope.launch lookup@{
-                    if (!current() || SearchIntent.forbidsSearch(query)) return@lookup
-                    val text = try {
-                        processObjects.search.localGapEvidence(query) ?: "В доступном индексе выдержки не нашлось."
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        "Не удалось прочитать локальный индекс."
-                    }
-                    if (current()) AlertDialog.Builder(this@MainActivity).setTitle("Местные материалы")
-                        .setMessage(text).setPositiveButton("Закрыть", null).show()
-                }
             }
             dialog.show()
         }
@@ -6090,6 +6116,21 @@ class MainActivity : AppCompatActivity() {
             binding.scrollResults.post { binding.scrollResults.fullScroll(View.FOCUS_DOWN) }
         }
         renderTurnNavVisibility()
+
+        lifecycleScope.launch {
+            val inbox = DeferredSearchScheduler(applicationContext)
+            combine(presenceLock.unlocked, turns.busy, DeferredSearchScheduler.arrivals) { open, busy, _ ->
+                open && !busy
+            }.collect { ready ->
+                if (!ready) return@collect
+                val replies = withContext(Dispatchers.IO) { runCatching { inbox.pendingApp() }.getOrDefault(emptyList()) }
+                for (request in replies) {
+                    if (!boardVisible || !presenceLock.isUnlocked || turns.busy.value || processObjects.search.cancelled()) break
+                    journal.showDocumentReply("Вернулся к поиску · ${request.query}", request.reply ?: continue, null)
+                    withContext(Dispatchers.IO) { inbox.remove(request.id) }
+                }
+            }
+        }
 
         lifecycleScope.launch {
             var previousWeb = journal.screenTurns.value.filterIsInstance<ConversationJournal.Web>()
