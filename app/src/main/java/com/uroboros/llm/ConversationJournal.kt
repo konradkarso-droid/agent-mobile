@@ -120,7 +120,13 @@ class ConversationJournal {
         val dreamNote: String? = null,
         val recall: String? = null,
         val rejected: String? = null,
-    )
+    ) {
+        /** Одна и та же граница разговора для запроса, перехвата и прибора эха.
+         * Цитата владельца и другие поводы заговорить первыми остаются в ленте. */
+        internal val isLegacyHome: Boolean
+            get() = question.isEmpty() && userContent.startsWith("Пользователь молчит больше часа. $OLD_HOME_START") &&
+                userContent.endsWith(OLD_HOME_END) && '\n' !in userContent
+    }
 
     /**
      * Одна запись памяти, участвовавшая в ходе, — для показа человеку.
@@ -493,7 +499,7 @@ class ConversationJournal {
         previousConditions: String? = null,
     ): String {
         val blocks = ArrayList<String>(8)
-        if (turns.lastOrNull { !legacyNotice(it) }?.records?.isEmpty() == true) blocks += ANSWER_WITHOUT_SUPPORT
+        if (turns.lastOrNull { !it.isLegacyHome }?.records?.isEmpty() == true) blocks += ANSWER_WITHOUT_SUPPORT
         // Заявки прошлого ответа без опоры в памяти (dream.SelfClaim.note) — рядом
         // с пометкой о записях: обе о прошлом ответе. Строка от первого лица,
         // поэтому под меткой системы. Сверку делает память, сюда — готовая строка,
@@ -668,13 +674,9 @@ class ConversationJournal {
      * старый служебный ход о доме либо блок перед настоящим вопросом. Цитаты
      * в вопросе, вложения и остальные поводы заговорить первыми не трогаем.
      */
-    private fun legacyNotice(turn: Turn): Boolean =
-        turn.question.isEmpty() && turn.userContent.startsWith("Пользователь молчит больше часа. $OLD_HOME_START") &&
-            turn.userContent.endsWith(OLD_HOME_END) && '\n' !in turn.userContent
-
     private fun replayContent(turn: Turn): String? {
         val content = turn.userContent
-        if (legacyNotice(turn)) return null
+        if (turn.isLegacyHome) return null
         if (turn.question.isEmpty() || OLD_HOME_START !in content) return content
         if (!content.endsWith("\n\n" + turn.question)) return content
         val blocks = content.dropLast(turn.question.length + 2).split("\n\n")

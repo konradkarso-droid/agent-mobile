@@ -896,6 +896,41 @@ class ConversationJournalHiddenTest {
         assertEquals(listOf(clean, "Ответ", "Ещё"), journal.messagesFor("Ещё").map { it.second })
         assertEquals(content, journal.history().single().userContent)
     }
+    @Test fun echoUsesDialogueIndicesEvenWithOldReportsInTheMiddle() {
+        val prompt = "Пользователь молчит больше часа. $oldHome"
+        val report = ConversationJournal.Turn(prompt, "Сторож прервал работу телефона.", "")
+        val copy = "Лодка подошла к дальнему берегу."
+        val turns = listOf(
+            report,
+            ConversationJournal.Turn("Что видно?", copy, "Что видно?"),
+            ConversationJournal.Turn("Сколько?", "Пятнадцать.", "Сколько?"),
+            report,
+            ConversationJournal.Turn("Где?", "Во дворе.", "Где?"),
+            report,
+        )
+        val journal = ConversationJournal()
+        assertTrue(journal.restore(turns))
+        assertNull(EchoIntercept.decide(report.agentContent, "И ещё?", turns))
+        val retry = requireNotNull(EchoIntercept.decide(copy, "И ещё?", turns))
+        assertEquals(setOf(1), retry.without)
+        assertEquals(listOf("Сколько?", "Пятнадцать.", "Где?", "Во дворе.", "И ещё?"),
+            journal.messagesFor("И ещё?", without = retry.without).map { it.second })
+        val repeated = ConversationJournal.Turn("И ещё?", copy, "И ещё?")
+        assertEquals(copy, EchoCheck.ofLast(turns + repeated + report)?.selfRepeat)
+        assertNull(EchoCheck.ofLast(listOf(report)))
+        assertNull(EchoIntercept.decide(copy, "Позже?", turns + repeated.copy(agentContent = "Позже.")))
+        assertEquals(turns, journal.history())
+    }
+
+    @Test fun echoKeepsAQuotationAndAnAgentInitiative() {
+        val prompt = "Пользователь молчит больше часа. $oldHome"
+        val quoted = ConversationJournal.Turn(prompt, "Разберу твой пример.", prompt)
+        val initiative = ConversationJournal.Turn("Спроси про поездку.", "Какие города тебе понравились?", "")
+        val history = listOf(quoted, initiative)
+        for ((index, turn) in history.withIndex())
+            assertEquals(setOf(index), EchoIntercept.decide(turn.agentContent, "Опять?", history)?.without)
+    }
+
     @Test fun oldNoticeAloneLeavesNoUnsupportedAnswerNote() {
         val journal = ConversationJournal()
         val prompt = "Пользователь молчит больше часа. $oldHome"

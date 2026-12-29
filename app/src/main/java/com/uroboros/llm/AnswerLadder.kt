@@ -834,7 +834,7 @@ class AnswerLadder(
         val sources = if (without.isNotEmpty()) {
             without.sorted().map { history[it].agentContent }
         } else {
-            history.takeLast(EchoCheck.EARLIER_ANSWERS).map { it.agentContent }
+            EchoCheck.recentIndices(history).map { history[it].agentContent }
         } + withoutRecall.map { EchoIntercept.quoteOf(it) } +
             (if (cause is Cause.Mirror) listOf(question) else emptyList()) +
             (if (cause is Cause.Appropriated) theirs else emptyList())
