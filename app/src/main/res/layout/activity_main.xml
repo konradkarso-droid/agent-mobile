@@ -302,7 +302,7 @@
                     android:id="@+id/buttonLocalProject"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="Открыть проект или проверить функцию Kotlin"
+                    android:text="Открыть проект или проверить функцию"
                     android:textAllCaps="false"/>
 
                 <TextView

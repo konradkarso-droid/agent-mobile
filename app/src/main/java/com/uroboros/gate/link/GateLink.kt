@@ -358,24 +358,24 @@ object GateLink {
         // Код берём только с вопросом в подписи. Никакого подбора по
         // последнему документу чата и никаких записей в его хранилище.
         val header = m.text.orEmpty()
-        val kotlin = name?.endsWith(".kt", true) == true
-        val inspect = (kotlin || name?.endsWith(".txt", true) == true) && ProjectInquiry.targets(header) != null
+        val codeFile = ProjectInquiry.sourceExtension(name) != null
+        val inspect = (codeFile || name?.endsWith(".txt", true) == true) && ProjectInquiry.targets(header) != null
         if (name == null || (!inspect && ChatDocuments.format(name) == null)) {
-            note("Вложение не скачано — для чата поддерживаются TXT и DOCX, для вопроса о коде также KT")
+            note("Вложение не скачано — для чата поддерживаются TXT и DOCX, для вопроса о коде также KT и PY")
             return
         }
         val grant = if (inspect) ChatPrefs.consent(app)?.id ?: return else null
         if (inspect && (m.forwarded || m.messageId <= 0 || activeBotId() != s.me.id)) return
         val documentKey = ChatDocuments.scope(s.me.id, m.chatId, m.threadId.takeIf { m.topicMessage })
         try {
-            val limit = if (kotlin) ProjectInquiry.MAX_BYTES else DocumentText.MAX_BYTES
+            val limit = if (codeFile) ProjectInquiry.MAX_BYTES else DocumentText.MAX_BYTES
             require((doc.size ?: 0) <= limit) { "Файл слишком велик" }
             val contents = fetch(s, doc.fileId, limit)
             require(com.uroboros.gate.GateWire.formOf(contents) == null) { "Форма Врат не является документом чата" }
             check(!EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null) { "Работа с файлами остановлена" }
             if (grant != null) {
                 if (activeBotId() != s.me.id || ChatPrefs.consent(app)?.id != grant) return
-                val code = if (kotlin) contents.decodeToString(throwOnInvalidSequence = true)
+                val code = if (codeFile) contents.decodeToString(throwOnInvalidSequence = true)
                     else ChatDocuments.read(name, contents).text
                 val inquiry = ProjectInquiry.attachment(header, name, code)
                 if (inquiry != null) {
@@ -383,6 +383,7 @@ object GateLink {
                     return
                 }
             }
+            if (codeFile) return
             ChatDocumentStore.attach(app, documentKey, name, contents, "tg:user:${m.fromId}", m.messageId)
         } catch (c: kotlinx.coroutines.CancellationException) {
             throw c

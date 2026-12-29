@@ -49,7 +49,9 @@ internal class ProbePlan private constructor(
         /** Только внутри изолированного исполнителя. Отказ любой строки отменяет всю оценку. */
         fun compute(source: String, inputs: IntArray): IntArray? {
             if (source.length !in 1..SOURCE_LIMIT || !valid(inputs)) return null
-            val operation = IntExamples.operation(source) ?: return null
+            val operation = if (source.startsWith("def")) PythonExpression.operation(source)
+                else IntExamples.operation(source)
+            if (operation == null) return null
             return IntArray(inputs.size) { operation(inputs[it]) ?: return null }
         }
     }

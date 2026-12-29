@@ -7,23 +7,28 @@ package com.uroboros.project
 internal class ProjectInquiry private constructor(
     val header: String, private val symbols: List<String>, private val files: Map<String, String>,
 ) {
+    val isPython get() = files.keys.singleOrNull()?.endsWith(".py") == true
+
     companion object {
         // Только сформированный отчёт. Отказ разбора остаётся видимым.
         fun lead(report: String): String? = when {
-            !report.startsWith("Kotlin · снимок ") -> null
+            !report.startsWith("Kotlin · снимок ") && !report.startsWith("Python · снимок ") -> null
             "Разбор неполный." in report -> "Разобрал часть кода. Некоторые связи могли потеряться. Код не запускал."
             "Выбор неоднозначен." in report -> "Нашёл несколько объявлений. Выбор неоднозначен. Код не запускал."
             "в просмотренном коде не найдено." in report -> "В просмотренных файлах нашёл не всё. Код не запускал."
-            else -> "Разобрал видимые связи Kotlin. Код не запускал."
+            else -> "Разобрал видимые связи ${report.substringBefore(' ')}. Код не запускал."
         }
 
         const val MAX_BYTES = 64 * 1024
         private val kotlin = Regex("""(?m)^[ \t]*(?:(?:private|public|internal|open|data|suspend|inline)[ \t]+){0,6}(?:package|import|class|object|fun|interface)\s+""")
         private val identifier = Regex("""[\p{L}_][\p{L}\d_]*(?:\.[\p{L}_][\p{L}\d_]*)*""")
-        private val plainName = Regex("""[\p{L}\d_-]{1,80}\.(?:kt|txt)""", RegexOption.IGNORE_CASE)
-        private val subject = Regex("""(?i)функци|метод|класс|(?:^|\s)код(?:а|е)?(?![\p{L}\d_])|kotlin|котлин|проект""")
-        private val inspect = Regex("""(?i)разбер[иеё]|проанализир|покаж|исследу|как устроен|что дела|какие""")
-        private val edit = Regex("""(?<![\p{L}\d_])(?:не|исправь|создай|запусти|запускай|скомпилируй|собери|измени|переделай|перепиши|добавь|удали|поменяй|реализуй)(?![\p{L}\d_])""")
+        private val plainName = Regex("""[\p{L}\d_-]{1,80}\.(?:kt|py|txt)""", RegexOption.IGNORE_CASE)
+        private val subject = Regex("""(?i)функци|метод|класс|(?:^|\s)код(?:а|е)?(?![\p{L}\d_])|kotlin|котлин|проект|скрипт|python|питон|исходник|\b(?:code|script|function|method)\b""")
+        private val inspect = Regex("""(?i)разбер[иеё]|проанализир|покаж|исследу|как устроен|что дела|какие|разбор|посмотри|проверь|объясни|\b(?:review|inspect|analyze|analyse|explain|show|what does)\b""")
+        private val edit = Regex("""(?<![\p{L}\d_])(?:не|исправь|создай|запусти|запускай|скомпилируй|собери|измени|переделай|перепиши|добавь|удали|поменяй|реализуй|not|never)(?![\p{L}\d_])""")
+
+        private val actionVerb = Regex("""\b(?:run|execute|compile|rewrite|fix|edit|delete)\b""")
+        private val symbolQuestion = Regex("""(?:вызывает|вызывают|вызывается|используется|делает|функци[яию]|метод|calls|who uses|where is)\s+`?([a-z_]\w{0,79}(?:\.[a-z_]\w{0,79}){0,3})(?![\p{L}\d_.])""", RegexOption.IGNORE_CASE)
 
         // Имена ищем в вопросе. Код, комментарии и строки не задают действий.
         fun targets(header: String): List<String>? {
@@ -31,13 +36,34 @@ internal class ProjectInquiry private constructor(
             // Границы кириллицы задаём явно, регистр исходных имён сохраняем.
             val words = header.lowercase()
             if (edit.containsMatchIn(words)) return null
-            val explicit = ProjectGraph.question(header.trimEnd('.'))?.filter { it in header }.orEmpty()
+            val simple = symbolQuestion.find(header.trimEnd('.'))?.groups?.get(1)
+            // Название функции run в вопросе о вызовах не означает просьбу о запуске.
+            val action = simple?.let { header.removeRange(it.range) } ?: header
+            if (actionVerb.containsMatchIn(action.lowercase())) return null
+            val explicit = ProjectGraph.question(header.trimEnd('.'))?.filter { it in header && !it.endsWith(".py", true) }.orEmpty()
             if (explicit.isNotEmpty()) return explicit
-            val simple = Regex("""(?:вызывает|вызывают|вызывается|используется|делает|функци[яию]|метод)\s+`?([a-z_]\w{0,79})(?![\p{L}\d_.])""", RegexOption.IGNORE_CASE)
-                .find(header)?.groupValues?.get(1)
-            if (simple != null) return listOf(simple)
+            if (simple != null && simple.value.lowercase() !in setOf("python", "kotlin", "code", "script"))
+                return listOf(simple.value)
             if (!subject.containsMatchIn(words) || !inspect.containsMatchIn(words)) return null
             return emptyList()
+        }
+
+        fun sourceExtension(name: String?) = name?.substringAfterLast('.', "")?.lowercase()
+            ?.takeIf { it == "kt" || it == "py" }
+
+        // Для текста без метки нужны признаки языка. Одного import недостаточно для Python.
+        private val python = Regex("""(?m)^[ \t]*(?:(?:async[ \t]+)?def[ \t]+[\p{L}_][\p{L}\d_]*[ \t]*\(|class[ \t]+[\p{L}_][\p{L}\d_]*(?:\([^\n)]*\))?[ \t]*:|from[ \t]+[.\w]+[ \t]+import[ \t]+|if[ \t]+__name__[ \t]*==|print[ \t]*\()""")
+        private val pythonHint = Regex("""(?i)\b(?:python3?|питон[ае]?|py)\b""")
+        private val kotlinFunction = Regex("""(?m)^[ \t]*(?:(?:private|public|internal|open|suspend|inline)[ \t]+){0,6}fun[ \t]+""")
+        private fun detect(source: String, header: String): String? {
+            val part = source.take(MAX_BYTES).removePrefix("\uFEFF")
+            return when {
+                kotlinFunction.containsMatchIn(part) -> "kt"
+                python.containsMatchIn(part) -> "py"
+                pythonHint.containsMatchIn(header) && ("import " in part || '(' in part || '=' in part) -> "py"
+                kotlin.containsMatchIn(part) -> "kt"
+                else -> null
+            }
         }
 
         fun inline(text: String): ProjectInquiry? {
@@ -45,22 +71,29 @@ internal class ProjectInquiry private constructor(
             if (end !in 1..512) return null
             val header = text.substring(0, end).trimEnd()
             val names = targets(header) ?: return null
-            val raw = text.substring(end + 1).trimEnd()
-            val source = if (raw.startsWith("```")) {
-                if (raw.substringBefore('\n').trim().lowercase() !in setOf("```", "```kt", "```kotlin") ||
-                    !raw.endsWith("```")) return null
-                raw.substringAfter('\n', "").removeSuffix("```")
+            val raw = text.substring(end + 1).trimEnd().trimStart('\r', '\n')
+            val fenced = raw.startsWith("```")
+            val source = if (fenced) {
+                if (!raw.endsWith("```") || '\n' !in raw) return null
+                raw.substringAfter('\n').removeSuffix("```")
             } else raw
-            if (!kotlin.containsMatchIn(source)) return null
-            return ProjectInquiry(header, names, mapOf("Message.kt" to source))
+            val ext = when (if (fenced) raw.substringBefore('\n').trim().lowercase() else "") {
+                "", "```" -> detect(source, header) ?: return null
+                "```kt", "```kotlin" -> "kt"
+                "```py", "```python", "```python3" -> "py"
+                else -> return null
+            }
+            return ProjectInquiry(header, names, mapOf("Message.$ext" to source))
         }
 
         fun attachment(header: String, name: String, text: String): ProjectInquiry? {
             val names = targets(header) ?: return null
-            val kt = name.endsWith(".kt", true)
-            if (!kt && !(name.endsWith(".txt", true) && kotlin.containsMatchIn(text))) return null
+            val ext = sourceExtension(name) ?: run {
+                if (!name.endsWith(".txt", true)) return null
+                detect(text, header) ?: return null
+            }
             val stem = name.takeIf(plainName::matches)?.substringBeforeLast('.') ?: "Source"
-            return ProjectInquiry(header, names, mapOf("$stem.kt" to text))
+            return ProjectInquiry(header, names, mapOf("$stem.$ext" to text))
         }
 
         // Область видимости ограничена уже прочитанными файлами одного коммита.
@@ -78,7 +111,11 @@ internal class ProjectInquiry private constructor(
     fun answer(allowed: () -> Boolean): String? {
         if (!allowed()) return null
         if (files.values.any { it.length > MAX_BYTES || it.toByteArray().size > MAX_BYTES || '\u0000' in it })
-            return "Для разбора нужен файл Kotlin до 64 КиБ. Код не запускал."
+            return "Для разбора нужен текст Kotlin или Python до 64 КиБ. Код не запускал.".takeIf { allowed() }
+        if (isPython) {
+            val (name, source) = files.entries.single()
+            return PythonSource.report(path(name), source, symbols, allowed)?.takeIf { allowed() }
+        }
         val graph = LocalProject("inquiry", allowed)
         return try {
             graph.index { files.map { (name, code) -> LocalProject.Source(name) { code.byteInputStream() } } }

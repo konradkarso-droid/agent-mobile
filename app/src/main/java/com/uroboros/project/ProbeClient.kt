@@ -74,7 +74,7 @@ internal object ProbeClient {
                     msg.sendingUid < 0 || msg.sendingUid == Process.myUid() -> UNAVAILABLE
                     Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(msg.sendingUid) -> UNAVAILABLE
                     msg.what == ProbeService.UNSUPPORTED ->
-                        "Выражение не поддерживается или не определено на одном из входов. Оценки нет."
+                        "Проверьте форму выражения, деление на ноль и диапазон чисел. Оценки нет."
                     msg.what != ProbeService.RESULT -> UNAVAILABLE
                     else -> msg.data.getIntArray(ProbeService.VALUES)?.let(plan::report) ?: UNAVAILABLE
                 }

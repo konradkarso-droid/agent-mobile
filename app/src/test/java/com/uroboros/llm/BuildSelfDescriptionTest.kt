@@ -325,6 +325,16 @@ class BuildSelfDescriptionTest {
         assertEquals(BuildSelfDescription.compose(BibleSoftWall.TEXT, emptyList()), BuildSelfDescription.compose(BibleSoftWall.TEXT, emptyList(), passport = BuildSelfDescription.PassportWall()))
     }
 
+    @Test fun pythonInChatsDoesNotGrantAccess() {
+        for (place in BuildSelfDescription.ForgePlace.values()) {
+            val answer = BuildSelfDescription.chatForgeHint("А файл .py можно?", place)!!
+            if (place == BuildSelfDescription.ForgePlace.DIRECT) {
+                assertTrue("недоступен разбор" in answer && ".py" !in answer)
+            } else assertTrue(".py" in answer && "без запуска" in answer)
+        }
+        assertTrue("Python" in BuildSelfDescription.appForgeHint("Как работает песочница?")!!)
+    }
+
     @Test fun sandboxHelpOnlyDescribesAManualCheckInTheApp() {
         val question = "Как работает песочница?"
         val hint = BuildSelfDescription.appForgeHint(question)!!

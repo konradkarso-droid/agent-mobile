@@ -558,7 +558,7 @@ object ChatLink {
             ChatLine(
                 chat = w.chat.id, thread = w.thread, messageId = w.messageId, sender = w.message.sender.id,
                 name = w.name, signature = w.signature, isBot = w.senderIsBot, isAgent = false,
-                text = if (post == null) w.message.text else "Вопрос о проекте Kotlin",
+                text = if (post == null) w.message.text else "Вопрос о коде",
                 ring = route.ring.name, reason = if (post == null) route.reason else PROJECT_REASON,
                 replyTo = w.message.replyTo?.id, at = w.atMs, place = w.place.name,
                 taskBot = acceptedTarget?.botId, taskOwner = acceptedTarget?.ownerId,
@@ -1277,7 +1277,7 @@ object ChatLink {
             owner?.key == job.sender -> BuildSelfDescription.ForgePlace.OWNER
             else -> BuildSelfDescription.ForgePlace.DIRECT
         }
-        val forgeHint = BuildSelfDescription.forgeHint(question, forgePlace,
+        val forgeHint = BuildSelfDescription.chatForgeHint(question, forgePlace,
             groupLinks = job.place == Place.GROUP && ChatPrefs.groupLinks(app) != null)
         val tailBlock = listOfNotNull(cross.first, tail?.let(ChatThread::tailText), insist, promisedText, claimNote,
             curiosityLine, forgeHint).joinToString("\n")

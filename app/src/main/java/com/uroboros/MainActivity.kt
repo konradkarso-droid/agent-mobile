@@ -5640,11 +5640,11 @@ class MainActivity : AppCompatActivity() {
                     check(!EmergencyStop.isActive() && MoveState.holdReason(this@MainActivity) == null) { "Работа с файлами остановлена" }
                     val name = requireNotNull(DocumentFile.fromSingleUri(this@MainActivity, uri)?.name) { "Имя файла недоступно" }
                     // Через «+» код открывается отдельно. Для ремонта нужно ещё одно подтверждение.
-                    val kotlin = name.endsWith(".kt", ignoreCase = true)
-                    if (kotlin && !asking) return@withContext null
+                    val code = ProjectInquiry.sourceExtension(name)
+                    if (code == "kt" && !asking) return@withContext null
                     val bytes = requireNotNull(contentResolver.openInputStream(uri)) { "Файл недоступен" }
-                        .use { DocumentText.bounded(it, if (kotlin) ProjectInquiry.MAX_BYTES else DocumentText.MAX_BYTES) }
-                    if (kotlin) ChatDocuments.Attachment(name, "kt", bytes.decodeToString(throwOnInvalidSequence = true))
+                        .use { DocumentText.bounded(it, if (code != null) ProjectInquiry.MAX_BYTES else DocumentText.MAX_BYTES) }
+                    if (code != null) ChatDocuments.Attachment(name, code, bytes.decodeToString(throwOnInvalidSequence = true))
                     else ChatDocuments.read(name, bytes)
                 }
                 if (document == null) confirmForge("", ForgeAdmission.FILE_ORDER, uri)
@@ -5817,7 +5817,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun chooseLocalProject() {
         if (!canOpenProject()) return
-        AlertDialog.Builder(this).setTitle("Проект или функция Kotlin")
+        AlertDialog.Builder(this).setTitle("Проект Kotlin или функция Kotlin / Python")
             .setMessage("Для разовой проверки выражения нажмите «Функция». Для обзора проекта выберите папку. Прочитаю до 128 файлов .kt в UTF-8, до 256 КиБ каждый и 2 МиБ всего. Пропущу скрытые пути, build, out, target и node_modules. " +
                 "Покажу возможные вызовы. Без запуска кода, записи файлов и передачи в чат. При закрытии окна или уходе в фон снимок удаляется.")
             .setNeutralButton("Функция") { _, _ ->
@@ -5825,8 +5825,8 @@ class MainActivity : AppCompatActivity() {
                 closeLocalProject()
                 val draft = processObjects.documentDraft.value
                 val source = if (draft == null) binding.editTextInput.text.toString().takeIf {
-                    it.trimStart().let { code -> code.startsWith("fun ") || code.startsWith("public fun ") }
-                } else draft.text.takeIf { draft.format == "kt" }
+                    it.trimStart().let { code -> code.startsWith("fun ") || code.startsWith("public fun ") || code.startsWith("def ") }
+                } else draft.text.takeIf { draft.format == "kt" || draft.format == "py" }
                 probePanel = ProbePanel(this, lifecycleScope) {
                     boardVisible && presenceLock.isUnlocked && !isToteRunning && localProjectSafe()
                 }.also { it.open(source) }
@@ -6549,9 +6549,9 @@ class MainActivity : AppCompatActivity() {
             // ни проект самого агента в снимок не входят.
             val inquiry = if (draft != null) ProjectInquiry.attachment(userText, draft.name, draft.text)
                 else ProjectInquiry.inline(userText)?.takeUnless {
-                    ProjectGraph.snippet(userText) != null && ProjectInquiry.targets(it.header).isNullOrEmpty()
+                    !it.isPython && ProjectGraph.snippet(userText) != null && ProjectInquiry.targets(it.header).isNullOrEmpty()
                 }
-            if (inquiry == null && draft?.format == "kt") {
+            if (inquiry == null && (draft?.format == "kt" || draft?.format == "py")) {
                 Toast.makeText(this, "Задайте вопрос о коде или уберите вложение", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
