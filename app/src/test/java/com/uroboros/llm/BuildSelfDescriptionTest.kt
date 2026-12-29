@@ -37,6 +37,40 @@ class BuildSelfDescriptionTest {
     }
 
 
+    @Test fun forgeFactsBelongToThisBuildAndNeverReplaceThePassport() {
+        val fact = BuildSelfDescription.FORGE_LINE
+        val passport = BuildSelfDescription.PassportWall(listOf("Меня зовут Тест."), hasName = true)
+        val wall = BuildSelfDescription.compose(BibleSoftWall.TEXT, BuildSelfDescription.lines(0),
+            learned = listOf("Опыты"), passport = passport)
+        assertTrue("по примерам" in fact && "исправить копию" in fact)
+        assertEquals(1, wall.lines().count { it == fact })
+        assertTrue(wall.indexOf(passport.lines.single()) < wall.indexOf(fact))
+        assertTrue(wall.indexOf(fact) < wall.indexOf("Опыты"))
+        assertFalse(BuildSelfDescription.NAME_LATER_LINE in wall)
+        assertFalse("Исследованиях" in wall)
+    }
+
+    @Test fun forgeScopeTravelsOnlyWithTheRelevantQuestion() {
+        val app = BuildSelfDescription.ForgePlace.APP
+        val group = BuildSelfDescription.ForgePlace.GROUP
+        for (question in listOf("Что ты умеешь в Кузнице?", "What can Forge do?")) {
+            val text = BuildSelfDescription.forgeHint(question, app)!!
+            assertTrue("контроле" in text && "без запуска файла" in text && "подтверждения" in text)
+            assertFalse("Исследованиях" in BuildSelfDescription.forgeHint(question, group)!!)
+            assertFalse("Исследованиях" in BuildSelfDescription.forgeHint(question, BuildSelfDescription.ForgePlace.OWNER)!!)
+        }
+        assertTrue("без запуска" in BuildSelfDescription.forgeHint("Кто занимается компиляцией?", app)!!)
+        assertNull(BuildSelfDescription.forgeHint("Что с кодексом законов?", app))
+        assertNull(BuildSelfDescription.forgeHint("I forgot the date", app))
+    }
+
+    @Test fun telegramInitiativeDependsOnScope() {
+        val telegram = BuildSelfDescription.CANNOT_LINE_TELEGRAM
+        assertTrue("С разрешения" in telegram && "владельцу" in telegram && "теме группы" in telegram)
+        assertTrue("В других личках только отвечаю" in telegram)
+        assertFalse(telegram in BuildSelfDescription.lines(0))
+    }
+
     @Test
     fun searchAndDeferredActionsAreDescribedInBothChannels() {
         for (telegram in listOf(false, true)) {
