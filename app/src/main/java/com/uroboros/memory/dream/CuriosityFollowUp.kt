@@ -61,6 +61,24 @@ internal object CuriosityFollowUp {
         return topic.takeIf { score >= 1 }
     }
 
+    enum class PromiseMark { NEW, SEEN, UNRESOLVED }
+
+    data class PromiseChoice(val promise: Promises.Promise?, val changed: Boolean = false) {
+        val reason get() = when {
+            !changed -> null
+            promise == null -> "Сверка без итога, нет новой детали для вопроса"
+            else -> "После сверки нет итога, выбрано другое обещание по новой детали"
+        }
+    }
+
+    /** Личные сверки не меняют инициативу в чатах. */
+    fun screenPromise(
+        reply: String, previousAnswer: String?, promises: List<Promises.Promise>,
+        now: Long, semantic: SemanticFeatures? = SemanticFeatures.available(), mark: (Promises.Promise) -> PromiseMark,
+    ): PromiseChoice = choose(reply, previousAnswer, promises, now, semantic) {
+        if (it.to == null) mark(it) else PromiseMark.SEEN
+    }
+
     /**
      * Предмет должен совпасть с репликой и с тем, о чём просили в исходном ходе.
      * Близость слов позволяет предложить сверку. Фактическое исполнение из неё не следует.
@@ -68,36 +86,61 @@ internal object CuriosityFollowUp {
     fun promise(
         reply: String, previousAnswer: String?, promises: List<Promises.Promise>,
         now: Long, semantic: SemanticFeatures? = SemanticFeatures.available(), seen: (Promises.Promise) -> Boolean,
-    ): Promises.Promise? {
-        if (!mayAsk(reply, previousAnswer)) return null
+    ): Promises.Promise? = choose(reply, previousAnswer, promises, now, semantic) {
+        if (seen(it)) PromiseMark.SEEN else PromiseMark.NEW
+    }.promise
+
+    private fun choose(
+        reply: String, previousAnswer: String?, promises: List<Promises.Promise>,
+        now: Long, semantic: SemanticFeatures?, mark: (Promises.Promise) -> PromiseMark,
+    ): PromiseChoice {
+        if (!mayAsk(reply, previousAnswer)) return PromiseChoice(null)
         val topic = RiskTrigger.significantStems(reply)
-        if (topic.size < 2) return null
+        if (topic.size < 2) return PromiseChoice(null)
         val replyWords by lazy { semantic?.words(topicWords(reply)).orEmpty() }
-        return promises.firstOrNull { promise ->
-            val asked = promise.asked ?: return@firstOrNull false
-            val age = now - promise.at
-            if (age !in MIN_AGE_MS..Promises.TERM_MS || promise.together) return@firstOrNull false
-            val shared = RiskTrigger.significantStems(promise.sentence).intersect(RiskTrigger.significantStems(asked))
-            if (seen(promise)) return@firstOrNull false
-            if (topic.count { it in shared } >= 2) return@firstOrNull true
-            if (semantic == null) return@firstOrNull false
+        fun similar(asked: String, promise: Promises.Promise): Boolean {
+            if (semantic == null) return false
             val original = semantic.words(topicWords(asked))
             val promised = semantic.words(topicWords(promise.sentence))
             // Две разные опоры темы. Один расплывчатый синоним недостаточен.
             val usedPromise = mutableSetOf<String>()
             val usedReply = mutableSetOf<String>()
-            original.count { anchor ->
+            return original.count { anchor ->
                 val before = promised.firstOrNull {
                     it.lemma !in usedPromise && semantic.score(anchor, it) >= TOPIC_SIMILARITY
                 } ?: return@count false
-                val now = replyWords.firstOrNull {
+                val current = replyWords.firstOrNull {
                     it.lemma !in usedReply && semantic.score(anchor, it) >= TOPIC_SIMILARITY
                 } ?: return@count false
                 usedPromise.add(before.lemma)
-                usedReply.add(now.lemma)
+                usedReply.add(current.lemma)
                 true
             } >= 2
         }
+
+        // Доска идёт от новых к старым. Если свежий вопрос по этой теме
+        // остался без ясного итога, старую запись поднимаем лишь по новой
+        // детали сразу в трёх текстах. Статус соседних обещаний не меняем.
+        var unresolved: Set<String>? = null
+        for (promise in promises) {
+            val asked = promise.asked?.takeIf { it.isNotBlank() } ?: continue
+            if (now - promise.at !in MIN_AGE_MS..Promises.TERM_MS || promise.together) continue
+            val state = mark(promise)
+            if (state == PromiseMark.SEEN) continue
+            val shared = RiskTrigger.significantStems(promise.sentence)
+                .intersect(RiskTrigger.significantStems(asked)).intersect(topic)
+            val earlier = unresolved
+            if (earlier != null) {
+                if (shared.size < 2) continue
+                if (state == PromiseMark.UNRESOLVED) unresolved = earlier + shared
+                else if (shared.any { it !in earlier }) return PromiseChoice(promise, changed = true)
+                continue
+            }
+            if (shared.size < 2 && !similar(asked, promise)) continue
+            if (state == PromiseMark.NEW) return PromiseChoice(promise)
+            unresolved = shared
+        }
+        return PromiseChoice(null, changed = unresolved != null)
     }
 
     private fun topicWords(text: String): List<String> = RiskTrigger.significantWords(text).values.flatten()
