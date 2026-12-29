@@ -15,10 +15,11 @@ class ChatLinkPrivacyTest {
     @Test
     fun `телеграм сказал — строка говорит, что видно`() {
         assertEquals(
-            "Приватность в группах: выключена — вижу все сообщения",
+            "Приватность в группах: выключена — вижу общий разговор",
             ChatLink.privacyLine(GateBotApi.Me(900, "bot", readsAllGroupMessages = true)),
         )
-        assertTrue(ChatLink.privacyLine(GateBotApi.Me(900, "bot", readsAllGroupMessages = false)).contains("включена"))
+        val scoped = ChatLink.privacyLine(GateBotApi.Me(900, "bot", readsAllGroupMessages = false))
+        assertTrue("включена" in scoped && "администратора" in scoped)
     }
 
     @Test

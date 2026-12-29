@@ -28,6 +28,8 @@ import com.uroboros.gate.ChatQuiet
 import com.uroboros.gate.ChatRecall
 import com.uroboros.gate.ChatAddress
 import com.uroboros.gate.ChatReply
+import com.uroboros.gate.GroupDiscussion
+import com.uroboros.gate.GroupRoute
 import com.uroboros.gate.OwnerFirst
 import com.uroboros.gate.ChatRevive
 import com.uroboros.gate.ChatThread
@@ -300,9 +302,9 @@ object ChatLink {
     /** Строка прибора приватности в группах; [me] null — канал телеграма ещё не открыт. */
     fun privacyLine(me: GateBotApi.Me?): String = when {
         me == null -> "Приватность в группах: не знаю — канал телеграма не открыт (почему — в строке «Телеграм:»)"
-        me.readsAllGroupMessages == true -> "Приватность в группах: выключена — вижу все сообщения"
+        me.readsAllGroupMessages == true -> "Приватность в группах: выключена — вижу общий разговор"
         me.readsAllGroupMessages == false ->
-            "Приватность в группах: включена — вижу только обращённое (выключить в @BotFather: /setprivacy)"
+            "Приватность в группах: включена · в группе с правами администратора вижу и общий разговор"
         else -> "Приватность в группах: телеграм не сказал"
     }
 
@@ -313,6 +315,104 @@ object ChatLink {
     @Volatile private var linkScope: CoroutineScope? = null
     private val searchReplies = Semaphore(2)
     private val searchQuotedEntities = setOf("blockquote", "expandable_blockquote", "pre", "code")
+    private val seenGroups = linkedMapOf<GroupRoute, String>()
+    private val discussion = ConcurrentHashMap<GroupRoute, List<GroupDiscussion.Signal>>()
+    @Volatile private var groupNote = "жду новое обсуждение"
+
+    internal fun groupChoices(app: Context): Map<GroupRoute, String> = synchronized(seenGroups) {
+        val bot = GateLink.activeBotId()
+        (ChatPrefs.selected(app) + seenGroups.keys.filter { it.bot == bot }).distinct().associateWith { r ->
+            listOfNotNull(seenGroups[r], "группа ${r.chat}", r.thread?.let { "ветка $it" }, "бот ${r.bot}")
+                .joinToString(" · ")
+        }
+    }
+
+    // getMe сообщает общий режим приватности. Администратор конкретной группы
+    // видит обсуждение и при включённом режиме. Основание — реально полученные строки.
+    private fun observedGroup(app: Context, m: GateBotApi.Message, bot: GateBotApi.Me, row: Long,
+                              general: Boolean) {
+        val route = GroupRoute(bot.id, m.chatId, m.threadId.takeIf { m.topicMessage })
+        if (!route.valid || m.topicMessage && route.thread == null || m.privateChat ||
+            m.chatType !in setOf("group","supergroup")) return
+        synchronized(seenGroups) {
+            seenGroups[route] = m.chatTitle.orEmpty().filterNot(Char::isISOControl).take(48)
+            if (seenGroups.size > 48) seenGroups.remove(seenGroups.keys.first())
+        }
+        val grant = ChatPrefs.discussion(app, route)
+        if (grant != null) ChatPrefs.acknowledge(app, route, m)
+        val signal = if (grant != null && general)
+            GroupDiscussion.signal(route, m, row, grant.grantedAt, System.currentTimeMillis()) else null
+        if (signal == null) {
+            discussion.remove(route)
+            return
+        }
+        val prev = discussion[route]?.lastOrNull()
+        discussion[route] = listOfNotNull(prev?.takeIf { it.grant == signal.grant }, signal)
+        groupNote = "проверяю, остался ли общий вопрос"
+    }
+
+    // Короткое наблюдение на обычном пробуждении службы. Не грузит модель,
+    // не берёт личные записи и не переносит слова между ветками.
+    internal suspend fun discuss(app: Context) {
+        if (discussion.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            for ((r, pair) in discussion.entries.sortedBy { it.value.last().at }) {
+                val b = pair.last()
+                val now = System.currentTimeMillis()
+                val grant = ChatPrefs.discussion(app, r)
+                if (grant == null || grant.grantedAt != b.grant || now - b.at > GroupDiscussion.FRESH) {
+                    discussion.remove(r, pair)
+                    continue
+                }
+                if (pair.size < 2) continue
+                val a = pair.first()
+                val why = GroupDiscussion.reason(a, b, now, ChatPrefs.lastQuestion(app, r), ChatPrefs.waitingFor(app, r))
+                if (why != null) {
+                    groupNote = why
+                    continue
+                }
+                val dao = ChatDatabase.getInstance(app).chatLineDao()
+                val chat = GateTelegram.chatKey(r.chat)
+                val key = TgWords.chatRefOf(chat, r.thread)
+                suspend fun current(): Boolean {
+                    if (dao.recent(chat.id, r.thread, 1).firstOrNull()?.id != b.row) return false
+                    return discussion[r] == pair && me?.id == r.bot &&
+                        ChatPrefs.discussion(app, r)?.grantedAt == b.grant &&
+                        System.currentTimeMillis() - a.at in 0..GroupDiscussion.FRESH &&
+                        !EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null &&
+                        watchdogRefusal(app) == null && !nightRunning() &&
+                        (waiting[key]?.get() ?: 0) == 0 &&
+                        System.currentTimeMillis() - (lastSent[r.chat] ?: 0L) >= SEND_GAP_MS
+                }
+                groupNote = sendLock.withLock {
+                    if (!current()) return@withLock "ветка изменилась или телефон занят"
+                    val verdict = GatedAction.evaluate(app, ActionRequest(
+                        type = ActionType.SEND_MESSAGE, requestedBy = r.component, confirmedBy = grant.id,
+                        provenance = ActionProvenance.CODE, crossesDeviceBoundary = true, isReversible = false,
+                    ), grant)
+                    if (verdict.result != GateResult.ALLOW) return@withLock verdict.reason
+                    if (!current() || !ChatPrefs.reserveQuestion(app, a, b) || !current())
+                        return@withLock "обстановка изменилась, отправка остановлена"
+                    discussion.remove(r, pair)
+                    val text = b.topic.question
+                    val sent = GateLink.sendText(r.chat, text, null, r.thread, disablePreview = true, botId = r.bot)
+                    val id = sent.messageId?.takeIf { it > 0 && sent.failure == null }
+                        ?: return@withLock "доставка неизвестна, повтор запрещён"
+                    val at = System.currentTimeMillis()
+                    lastSent[r.chat] = at
+                    ChatPrefs.sentQuestion(app, r, id)
+                    dao.insert(ChatLine(chat = chat.id, thread = r.thread, messageId = id,
+                        sender = GateTelegram.userKey(r.bot).id, name = "агент", signature = "",
+                        isBot = true, isAgent = true, text = text, ring = null, replyTo = null,
+                        at = at, place = Place.GROUP.name, reason = "вопрос по обсуждению"))
+                    "задал вопрос в ${r.chat} · жду прямого ответа"
+                }
+                break
+            }
+            refresh(app)
+        }
+    }
+
     private val sendLock = Mutex()
     @Volatile private var lastWebReply: SearchIntent.RecentReply? = null
 
@@ -396,6 +496,9 @@ object ChatLink {
         // нечем дополнить, с ним — текст вложения входит в ход (ниже).
         val document = documentScope?.let { ChatDocumentStore.latest(app, it) }
         val attached = document != null
+        // Даже после перезапуска без открытого экрана распознаём составное поручение.
+        if (attached || taskTarget != null && taskText.isNotBlank())
+            withContext(Dispatchers.IO) { LemmaHolder.load { app.assets.open(LemmaHolder.ASSET) } }
         if (attached) loadCuriosityLexicon(app)
         val replyToDocument = m.replyToMessageId?.takeIf { m.replyToDocument }
         val documentRequest = m.documentCaption || replyToDocument != null ||
@@ -463,6 +566,8 @@ object ChatLink {
                 taskDocumentKey = documentKey,
             )
         )
+        if (w.place == Place.GROUP) observedGroup(app, m, me, lineId,
+            post == null && route.ring == AddressSorter.Ring.GENERAL && !documentRequest && !taskWords)
         if (w.place == Place.DIRECT) direct.incrementAndGet() else group.incrementAndGet()
         lastAt = System.currentTimeMillis()
         val tallyKey = w.chatRef
@@ -1104,6 +1209,8 @@ object ChatLink {
             window.lines.last().sender == it && window.lines.last().addressed
         }
         val conditions = ChatThread.conditions(before, window.lines.first().at, conditionAuthor, installedAt)
+        val related = if (conditionAuthor == null) emptyList() else
+            ChatThread.related(before, window.lines.first().at, installedAt, window.lines.last(), conditions, dictionary)
         val previous = if (window.startsConversation) ChatThread.previous(before, dictionary, agentNames, installedAt) else null
         val tail = ChatThread.tail(upTo.map(::feedLine), dictionary, agentNames, installedAt)
         val moved = windowStarts.put(job.tallyKey, window.startId)?.let { it != window.startId }
@@ -1129,7 +1236,7 @@ object ChatLink {
         // Заявки прошлого ответа без опоры — последней строкой хвоста, ближе к реплике.
         val claimNote = claims.found?.let { SelfClaim.note(it) }
         threads[job.tallyKey] = ChatThread.meterLine(chatName, window, moved, head, tail, dictionary != null, hhmm, previous = previous) +
-            " · ${conditions.meter()} · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}"
+            " · по теме из истории: ${related.size} · ${conditions.meter()} · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}"
 
         // Подпись владельца — по окну: строка «где я» стоит первой и должна меняться только вместе с окном.
         val ownerSignature = owner?.let { o -> readRaw.lastOrNull { it.id >= window.startId && it.sender == o.key.id }?.signature }
@@ -1212,7 +1319,7 @@ object ChatLink {
                 .toList().takeLast(4).joinToString("\n") { it.text }
             override fun messages(without: Set<Int>) =
                 ChatFeed.messages(ChatFeed.without(window, without), place, headText, tailBlock, note, remembered,
-                    earlierConditions = conditions.note())
+                    earlierConditions = ChatThread.contextNote(related, conditions))
             override fun stableMessages(without: Set<Int>) =
                 if (without.isEmpty()) ChatFeed.stableMessages(messages(without), recall = remembered != null) else null
             override fun close(answer: String, rejected: String?) {
@@ -1911,6 +2018,11 @@ object ChatLink {
         // было» от «механизм молчит» — растущее число видно и без открытия поиска.
         out += "Источники из ссылок: ${CrawlSources.learned().size} сайтов (обход идёт и по ним)"
         out += privacyLine(me)
+        val groups = ChatPrefs.selected(app)
+        out += "Вопросы группам · " + when {
+            groups.isEmpty() -> "выключены"
+            else -> "веток ${groups.size} · $groupNote"
+        }
         // Перехват порчи в ответах чата (AnswerLadder) стоит на этом детекторе:
         // не загружен — порча не проверяется, и это видно здесь, а не молчит.
         out += WordDamageHolder.meterLine()

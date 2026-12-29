@@ -383,6 +383,13 @@ class AgentService : Service() {
                 Checked(InitiativeTally.Outcome.CHECK_FAILED)
             }
             tallyInitiative(checked)
+            try {
+                ChatLink.discuss(applicationContext)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _initiativeLine.value = "Проверка обсуждения прервана · ${failure.javaClass.simpleName}"
+            }
             // Без собственного таймера и пробуждения. После обычных работ тела.
             try {
                 if (study.active()) {
