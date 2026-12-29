@@ -5,6 +5,7 @@ import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.allMeaningfulWords
 import com.uroboros.memory.nav.Anchors
+import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.normalizeExact
 import com.uroboros.util.TextFold
@@ -108,11 +109,11 @@ object ChatRecall {
         question: String, pool: List<Sticker>, dictionary: LemmaDictionary?,
         lines: List<ChatFeed.Line>, ownerKey: String?, limit: Int,
     ): List<Sticker> {
-        val shown = HashSet<Pair<String?, String>>()
+        val shown = HashSet<Triple<String?, String?, String>>()
         for (line in lines) if (!line.isAgent && line.sender.isNotBlank()) {
-            shown += line.sender to normalizeExact(shownText(line, ownerKey))
+            shown += Triple(line.sender, line.replyTo, normalizeExact(shownText(line, ownerKey)))
         }
-        val unseen = pool.filterNot { (it.speaker to normalizeExact(it.content)) in shown }
+        val unseen = pool.filterNot { Triple(it.speaker, it.replyTo, normalizeExact(it.content)) in shown }
         return pick(question, unseen, dictionary, emptyList(), limit)
     }
 
@@ -138,6 +139,7 @@ object ChatRecall {
         val seen = shown.mapTo(HashSet()) { normalizeExact(it) }
         data class Scored(val record: Sticker, val anchorWeight: Int, val words: Int)
         return pool.asSequence()
+            .filterNot { it.addressRing == AddressSorter.Ring.DOUBTFUL.name }
             .filter { seen.isEmpty() || normalizeExact(it.content) !in seen }
             .filterNot {
                 RiskTrigger.isOnlyQuestions(it.content) || RiskTrigger.isOnlyRequests(it.content) ||
@@ -170,7 +172,8 @@ object ChatRecall {
         val topic = semantic.words(allMeaningfulWords(question)).filter { it.noun }
         if (topic.size < 2) return emptyList()
         return pool.asSequence().take(48).filterNot {
-            RiskTrigger.isOnlyQuestions(it.content) || RiskTrigger.isOnlyRequests(it.content) ||
+            it.addressRing == AddressSorter.Ring.DOUBTFUL.name ||
+                RiskTrigger.isOnlyQuestions(it.content) || RiskTrigger.isOnlyRequests(it.content) ||
                 RiskTrigger.isOnlySocial(it.content)
         }.filter { record ->
             val candidates = semantic.words(allMeaningfulWords(record.content)).filter { it.noun }.toMutableList()
@@ -228,7 +231,7 @@ object ChatRecall {
         }
         val time = if (past) ProvenanceLabels.pastEpisodeTime(record.createdAt, now, zone)
         else ProvenanceLabels.ageForModel(record.createdAt, now, zone)
-        if (speakers != null) return "В этом чате, $time (${speakers.role(record.speaker)}): «${record.content}»."
+        if (speakers != null) return "В этом чате, $time (${speakers.attribution(record.speaker, record.replyTo, record.confirmationMessageId != null)}): «${record.content}»."
         val text = if (ownerKey != null && ownerName != null && record.speaker == ownerKey) "$ownerName: ${record.content}" else record.content
         return "В этом чате, $time: «$text»."
     }

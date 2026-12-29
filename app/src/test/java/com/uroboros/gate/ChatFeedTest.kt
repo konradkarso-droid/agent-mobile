@@ -10,6 +10,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatFeedTest {
+    @Test fun twoIvansAndOneAnswerKeepTheirDestinations() {
+        val owner = "tg:user:71"
+        val peer = "tg:user:72"
+        val speakers = GroupSpeakers(owner, "tg:user:73")
+        val first = ChatFeed.Line(false, "Иван", "Александр, ты здесь?", true, 1, 100,
+            owner, true, replyTo = peer, confirmed = true)
+        val second = first.copy(id = 2, at = 101, sender = peer, replyTo = owner,
+            text = "Где Александр?", confirmed = false)
+        val sent = agent("Да, я здесь.", 3).copy(at = 102, replyTo = owner)
+        val last = second.copy(id = 4, at = 103, replyTo = "tg:user:73", text = "А чертёж?")
+        val view = speakers.window(ChatFeed.window(listOf(first, second, sent, last), 0))
+        val messages = ChatFeed.messages(view, "Группа", null, null, null).map { it.second }
+        assertTrue("владелец · ответ на реплику «участник 1» · обращение ко мне подтверждено" in messages.first())
+        assertTrue("участник 1 · ответ на реплику «владелец»" in messages.first())
+        assertTrue("Я ответил на реплику «владелец»" in messages.first())
+        assertEquals(sent.text, messages[1])
+        assertTrue("ответ на реплику «агент»" in messages.last())
+        assertFalse(messages.any { "tg:user" in it })
+        assertEquals(view.lines.sumOf(ChatFeed::cost), view.chars)
+    }
+
     @Test fun groupLabelsFollowKeysAcrossRenamesRetriesAndTasks() {
         val owner = "tg:user:1777"
         val speakers = GroupSpeakers(owner)

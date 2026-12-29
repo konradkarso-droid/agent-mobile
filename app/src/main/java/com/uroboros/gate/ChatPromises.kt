@@ -4,6 +4,7 @@ import com.uroboros.llm.ChatLine
 import com.uroboros.memory.desk.Desk
 import com.uroboros.memory.dream.SelfClaim
 import com.uroboros.memory.desk.Promises
+import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.OwnSpeech
 import com.uroboros.memory.nav.PersonKey
@@ -141,7 +142,7 @@ object ChatPromises {
                         pressured += f.pressureSkipped
                         claimed += f.claimSkipped
                         val base = address(chatLines, to, line, ownerKey, dictionary)
-                        val address = if (speakers == null || line.direct || to == ownerKey) base else {
+                        val address = if (speakers == null || line.direct || Coordinates.personOf(to, ownerKey) == PersonKey.OWNER) base else {
                             val label = " (${speakers.role(to)})"
                             base.copy(chatDative = base.chatDative + label, chatWithWhom = base.chatWithWhom + label)
                         }
@@ -205,7 +206,7 @@ object ChatPromises {
         val forms = name?.let { NameCases.of(it, dictionary) }
         val dative = forms?.of(NameCases.Case.DAT)
         val withWhom = forms?.of(NameCases.Case.INS)
-        if (to == ownerKey) {
+        if (Coordinates.personOf(to, ownerKey) == PersonKey.OWNER) {
             return Promises.To(
                 "вам", "с вами", where, answer.chat,
                 chatDative = listOfNotNull(OWNER_DAT, dative).joinToString(" "),

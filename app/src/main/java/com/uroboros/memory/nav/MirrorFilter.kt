@@ -114,13 +114,17 @@ object MirrorFilter {
     fun shown(record: Sticker, address: Address, retell: RetellTable? = null, ownerKey: String? = null): Shown? {
         val speaker = Coordinates.speakerOf(record, ownerKey) ?: return Shown(record.content, retold = false)
         if (foreign(speaker) && (address == Address.OWNER || address == Address.BOTH)) return null
+        // «Ты» в групповой реплике может относиться к другому человеку.
+        // В личном развороте «ты → я» такую фразу нельзя приписать агенту.
+        if (record.place == Place.GROUP.name && Coordinates.addresseeOf(record, ownerKey) != PersonKey.AGENT &&
+            PersonForm.of(record.content).aboutAddressee) return null
         if (speaker == PersonKey.OWNER && (address == Address.OWNER || address == Address.BOTH)) {
             return bounded(record.content)?.let { Shown(it, retold = false) }
         }
         if (speaker == PersonKey.AGENT && address == Address.OWNER && aboutAgentOnly(record.content)) return null
         if (isMixed(record.content)) return retold(record, address, retell)?.let { Shown(it, retold = true) }
         if (address != Address.AGENT || speaker == PersonKey.AGENT) return Shown(record.content, retold = false)
-        val about = Coordinates.aboutOf(record.content, speaker)
+        val about = Coordinates.aboutRecord(record, ownerKey)
         return if (speaker in about.persons) null else Shown(record.content, retold = false)
     }
 
@@ -155,6 +159,7 @@ object MirrorFilter {
     fun retold(record: Sticker, address: Address, retell: RetellTable?, ownerKey: String? = null): String? {
         if (retell == null || address == Address.AGENT) return null
         if (Coordinates.speakerOf(record, ownerKey) != PersonKey.OWNER) return null
+        if (record.place == Place.GROUP.name && Coordinates.addresseeOf(record, ownerKey) != PersonKey.AGENT) return null
         if (!isMixed(record.content)) return null
         return Retelling.retell(record.content, retell).text
     }

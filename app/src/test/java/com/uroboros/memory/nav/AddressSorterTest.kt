@@ -193,10 +193,10 @@ class AddressSorterTest {
     }
 
     @Test
-    fun `модели — всё, кроме общего`() {
+    fun `модели — к агенту и об агенте`() {
         assertTrue(AddressSorter.modelReads(Ring.TO_AGENT))
         assertTrue(AddressSorter.modelReads(Ring.ABOUT_AGENT))
-        assertTrue(AddressSorter.modelReads(Ring.DOUBTFUL))
+        assertFalse(AddressSorter.modelReads(Ring.DOUBTFUL))
         assertFalse(AddressSorter.modelReads(Ring.GENERAL))
     }
 
@@ -208,7 +208,7 @@ class AddressSorterTest {
         assertEquals(Answer.SILENT, AddressSorter.answer(Ring.GENERAL))
         assertEquals(Memory.TOLD_ME, AddressSorter.memory(Ring.TO_AGENT))
         assertEquals(Memory.TOLD_ABOUT_ME, AddressSorter.memory(Ring.ABOUT_AGENT))
-        assertEquals(Memory.DOUBTFUL, AddressSorter.memory(Ring.DOUBTFUL))
+        assertEquals(Memory.NONE, AddressSorter.memory(Ring.DOUBTFUL))
         assertEquals(Memory.NONE, AddressSorter.memory(Ring.GENERAL))
     }
 

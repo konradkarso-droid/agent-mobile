@@ -209,11 +209,15 @@ data class Sticker(
     // Кто сказал — по speaker читают портрет, имя собеседника и облака
     // (nav.Coordinates.speakerOf с ключом владельца).
     //
-    // ЧЕГО НЕ УМЕЕТ: отбор экрана, зеркало, поправка своих слов и сны этих
-    // полей не читают — видят запись как чужую речь по подписи в тексте. Запись, совпавшая с прежней
-    // дословно, остаётся прежней (двойник), и место нового повтора не пишется.
+    // replyTo — автор исходного сообщения Telegram, на которое ответили.
+    // Это не обязательно адресат «ты». Ключ самого бота приводится к AGENT.
+    // messageId и confirmationMessageId — номера исходного сообщения и уточнения его
+    // автора в пределах chat. В старых записях все три поля неизвестны.
     val speaker: String? = null,
     val place: String? = null,
     val chat: String? = null,
-    val addressRing: String? = null
+    val addressRing: String? = null,
+    val replyTo: String? = null,
+    val messageId: Long? = null,
+    val confirmationMessageId: Long? = null,
 )

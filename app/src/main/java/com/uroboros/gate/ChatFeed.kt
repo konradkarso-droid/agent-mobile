@@ -3,6 +3,8 @@ package com.uroboros.gate
 import com.uroboros.llm.ConversationJournal
 import com.uroboros.llm.EchoIntercept
 import com.uroboros.llm.Glance
+import com.uroboros.memory.nav.Coordinates
+import com.uroboros.memory.nav.PersonKey
 import com.uroboros.memory.nav.Episodes
 import com.uroboros.memory.nav.Prochnost
 
@@ -142,8 +144,15 @@ object ChatFeed {
         val addressed: Boolean = false,
         /** Только в представлении для модели. Подпись в базе и для сверки с памятью прежняя. */
         val groupRole: String? = null,
+        /** Автор сообщения, к которому привязан ответ. На права не влияет. */
+        val replyTo: String? = null,
+        val confirmed: Boolean = false,
     ) {
-        val displayed: String get() = if (groupRole == null) signature else "$signature ($groupRole)"
+        val displayed: String get() = when {
+            groupRole == null -> signature
+            isAgent -> ConversationJournal.toAgent(groupRole)
+            else -> "$signature ($groupRole)"
+        }
     }
 
     /** Цена строки в окне: буквы текста и подписи и два знака на «: » или перенос. Мера — в шапке, «ГДЕ ВСТАЁТ НАЧАЛО». */
@@ -254,6 +263,9 @@ object ChatFeed {
         }
         for ((i, line) in lines.withIndex()) {
             if (line.isAgent) {
+                // Адрес ставим со стороны контекста. Слова самого агента
+                // остаются дословными для повтора и сверки своей речи.
+                if (line.groupRole != null && pending.isNotEmpty()) pending += line.displayed
                 flush(last = false)
                 out += ConversationJournal.ROLE_ASSISTANT to line.text
             } else {
@@ -405,17 +417,30 @@ object ChatFeed {
  * Ключи остаются здесь. Совпадение имени не назначает роль, смена имени не меняет номер.
  * Только подписи для чтения. Права и видимость проверяются отдельно по исходным ключам.
  */
-class GroupSpeakers(private val ownerKey: String?) {
-    private val numbers = mutableMapOf<String, Int>()
+class GroupSpeakers(private val ownerKey: String?, private val agentKey: String? = null) {
+    private val numbers = mutableMapOf<PersonKey, Int>()
 
-    fun role(key: String?): String = when {
-        key.isNullOrBlank() -> "автор неизвестен"
-        key == ownerKey -> "владелец"
-        else -> "участник ${numbers.getOrPut(key) { numbers.size + 1 }}"
+    fun role(key: String?): String = when (val person = Coordinates.personOf(key, ownerKey, agentKey)) {
+        null -> "автор неизвестен"
+        PersonKey.OWNER -> "владелец"
+        PersonKey.AGENT -> "агент"
+        else -> "участник ${numbers.getOrPut(person) { numbers.size + 1 }}"
     }
 
-    fun label(line: ChatFeed.Line): ChatFeed.Line =
-        if (line.isAgent) line else line.copy(groupRole = role(line.sender))
+    fun attribution(sender: String?, replyTo: String?, confirmed: Boolean): String = buildString {
+        append(role(sender))
+        if (!replyTo.isNullOrBlank()) append(" · ответ на реплику «").append(role(replyTo)).append("»")
+        if (confirmed) append(" · обращение ко мне подтверждено")
+    }
+
+    fun label(line: ChatFeed.Line): ChatFeed.Line {
+        if (line.isAgent) {
+            val to = line.replyTo?.takeIf(String::isNotBlank) ?: return line
+            return line.copy(groupRole = "Я ответил на реплику «" + role(to) + "»")
+        }
+        val replyTo = Coordinates.personOf(line.replyTo, null, agentKey)?.id
+        return line.copy(groupRole = attribution(line.sender, replyTo, line.confirmed), replyTo = replyTo)
+    }
 
     // Сетка в базе считает исходные подписи. На последнем шаге учитываем цену пометок,
     // сохраняя текущую реплику целиком и не открывая окно с ответа без вопроса.

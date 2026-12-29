@@ -1769,10 +1769,12 @@ class HourglassMemory(
         if (key.isEmpty()) return null
         // В Telegram подпись может совпасть у разных людей. Слова из другого
         // чата или другой ветки тоже нельзя заменить недоступным здесь двойником.
-        // У записей с экрана оба поля пусты, их прежняя мерка сохраняется.
+        // Одно «ты» в ответах разным людям относится к разным разговорам.
+        // Номера сообщений в сравнение не входят, иначе повтор не обнаружится.
         return pool.firstOrNull {
             it.id != candidate.id && it.speaker == candidate.speaker && it.chat == candidate.chat &&
-                mark(it.content) == key
+                it.replyTo == candidate.replyTo && it.addressRing == candidate.addressRing &&
+                (it.confirmationMessageId != null) == (candidate.confirmationMessageId != null) && mark(it.content) == key
         }
     }
 

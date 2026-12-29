@@ -197,8 +197,8 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
         if (!ForeignSpeech.allOwn(a.content) || !ForeignSpeech.allOwn(b.content)) return Reading(Reason.SOURCE)
         val sa = speaker(a) ?: return Reading(Reason.SKIP)
         val sb = speaker(b) ?: return Reading(Reason.SKIP)
-        val pa = Coordinates.aboutOf(a.content, sa, if (a.chat == null) Coordinates.addresseeOf(sa) else null)
-        val pb = Coordinates.aboutOf(b.content, sb, if (b.chat == null) Coordinates.addresseeOf(sb) else null)
+        val pa = Coordinates.aboutRecord(a, ownerKey)
+        val pb = Coordinates.aboutRecord(b, ownerKey)
         val left = terms(a.content)
         val right = terms(b.content)
         val shared = (left intersect right).any { word ->

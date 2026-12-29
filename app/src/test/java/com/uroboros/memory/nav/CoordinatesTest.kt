@@ -1,6 +1,7 @@
 package com.uroboros.memory.nav
 
 import com.uroboros.memory.SourceKind
+import com.uroboros.memory.Sticker
 import com.uroboros.memory.nav.Coordinates.Address
 import com.uroboros.memory.nav.Coordinates.TimeSource
 import org.junit.Before
@@ -19,6 +20,33 @@ class CoordinatesTest {
     private val owner = SourceKind.USER_STATED.name
     private val agent = SourceKind.AGENT_INFERRED.name
     private val ocr = SourceKind.OCR_EXTRACTED.name
+
+    @Test fun groupNavigationKeepsAuthorReplyAndSubjectSeparate() {
+        val ivan = "tg:user:21"
+        val sameName = "tg:user:22"
+        val record = Sticker(content = "Александр говорил, что ты передал чертёж Марине.",
+            speaker = ivan, place = Place.GROUP.name, chat = "tg:chat:-1/3", addressRing = "ABOUT_AGENT",
+            replyTo = sameName, messageId = 7L, createdAt = 123L)
+        assertNull(Coordinates.speakerOf(record.copy(speaker = null), ivan))
+        val source = Clouds.fromRecord(record, ivan)
+        assertEquals(PersonKey.OWNER, source.speaker)
+        assertEquals(setOf(PersonKey(sameName)), source.about)
+        assertEquals(setOf(PersonKey.OWNER), Coordinates.aboutRecord(record, sameName).persons)
+        assertEquals(PersonKey(ivan), Coordinates.speakerOf(record, sameName))
+        assertNull(MirrorFilter.shown(record, Coordinates.Address.AGENT, ownerKey = ivan))
+        val uncertain = record.copy(addressRing = "TO_AGENT")
+        assertTrue(Coordinates.aboutRecord(uncertain, ivan).unclear)
+        val confirmed = uncertain.copy(confirmationMessageId = 9)
+        assertEquals(setOf(PersonKey.AGENT), Clouds.fromRecord(confirmed, ivan).about)
+        assertEquals(sameName, confirmed.replyTo)
+        assertEquals(setOf(PersonKey.AGENT), Clouds.fromRecord(uncertain.copy(replyTo = PersonKey.AGENT.id), ivan).about)
+        assertEquals(setOf(PersonKey.AGENT), Clouds.fromRecord(uncertain.copy(place = "DIRECT", replyTo = null), null).about)
+        for (ring in listOf("DOUBTFUL", "GENERAL", "ABOUT_AGENT", "TO_AGENT", null)) {
+            val old = record.copy(replyTo = null, messageId = null, addressRing = ring)
+            assertTrue(Coordinates.aboutRecord(old, ivan).unclear)
+            assertTrue(Clouds.fromRecord(old, ivan).about.isEmpty())
+        }
+    }
 
     // --- Кто сказал, кому, о ком ---
 

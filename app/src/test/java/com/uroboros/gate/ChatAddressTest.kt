@@ -1,6 +1,7 @@
 package com.uroboros.gate
 
 import com.uroboros.llm.ChatLine
+import com.uroboros.memory.Sticker
 import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.memory.nav.AddressSorter.Answer.ANSWER
 import com.uroboros.memory.nav.AddressSorter.Answer.ASK
@@ -28,7 +29,7 @@ class ChatAddressTest {
         ChatLine(id, "chat", 3L, id * 10, sender.id, "тест", "", false, sender == bot, text,
             ring?.name, why, recipient.id, id * 1000, Place.GROUP.name)
 
-    private val original = line(1, author, other, call.text, Ring.DOUBTFUL, null)
+    private val original = ChatAddress.pending(line(1, author, other, call.text, Ring.DOUBTFUL, null), call.text)
     private val ask = line(2, bot, author, ChatReply.ASK_TEXT, null, ChatAddress.askReason(10))
     private val prior = listOf(ask, original)
 
@@ -74,11 +75,90 @@ class ChatAddressTest {
             "«Нет, не тебе»", "Нет, я не ответил", "Астра, это тебе!"))
             assertEquals(message, Ring.TO_AGENT, route(reply.copy(text = message), prior).ring)
         assertEquals(Ring.TO_AGENT, route(reply, prior, id = 21).ring)
-        assertEquals(Ring.TO_AGENT, route(reply, prior, at = 1_000_000L).ring)
-        assertEquals(Ring.TO_AGENT, route(reply.copy(sender = peer), prior).ring)
+        assertEquals(Ring.GENERAL, route(reply, prior, at = 1_000_000L).ring)
+        assertEquals(Ring.GENERAL, route(reply.copy(sender = peer), prior).ring)
         assertEquals(Ring.TO_AGENT, route(reply, listOf(ask.copy(reason = null), original)).ring)
         assertEquals(Ring.TO_AGENT, route(reply, listOf(ask.copy(sender = peer.id), original)).ring)
         assertEquals(Ring.TO_AGENT, route(reply.copy(textMentions = listOf(bot)), prior).ring)
+    }
+
+    @Test fun confirmationKeepsSourceOnceAcrossRestart() = runBlocking {
+        val safe = ChatAddress.pending(original.copy(signature = "Иван", text = "см. https://example.org"), "см.")
+        val history = listOf(ask, safe)
+        for (text in listOf("Да", "Да, тебе!", "Это тебе.", "Yes")) {
+            val result = route(reply.copy(text = text), history)
+            assertTrue(ChatAddress.isConfirmation(result.reason))
+            val note = line(4, author, bot, text, result.ring, result.reason)
+            val heard = ChatAddress.confirmedSource(note, history.map { it.copy() })
+            assertEquals(safe, heard)
+            assertEquals(other.id, heard?.replyTo)
+            assertEquals(1000L, heard?.at)
+            assertEquals("см.", heard?.text)
+            assertEquals(Ring.GENERAL, route(reply.copy(text = text), listOf(note) + history).ring)
+            for (wrong in listOf(note.copy(sender = peer.id), note.copy(replyTo = peer.id),
+                note.copy(thread = null), note.copy(chat = "elsewhere"), note.copy(at = 1_000_000),
+                note.copy(text = "Да?"), note.copy(id = 1)))
+                assertNull(ChatAddress.confirmedSource(wrong, history))
+        }
+    }
+
+    @Test fun denialExpiryAndNamesakesCannotReleaseTheOriginal() = runBlocking {
+        val yes = reply.copy(text = "Да")
+        for (wrong in listOf(original.copy(sender = peer.id), original.copy(thread = null),
+            original.copy(chat = "другая группа"), original.copy(messageId = 11), original.copy(id = 3),
+            original.copy(ring = Ring.GENERAL.name), original.copy(reason = null),
+            original.copy(text = ""), original.copy(at = 0)))
+            assertFalse(ChatAddress.isConfirmation(route(yes, listOf(ask, wrong)).reason))
+        assertFalse(ChatAddress.isConfirmation(route(yes, corrected()).reason))
+        val rejection = decide("Нет, не тебе.", prior)
+        val no = line(3, author, bot, "Нет, не тебе.", rejection.ring, rejection.reason).copy(replyTo = null)
+        assertFalse(ChatAddress.isConfirmation(route(yes, listOf(no) + prior).reason))
+        assertFalse(ChatAddress.isConfirmation(route(yes, prior, at = ask.at + ChatReply.STALE_MS + 1).reason))
+        assertFalse(ChatAddress.isConfirmation(route(yes, prior, id = 21).reason))
+        assertEquals(Ring.GENERAL, route(yes.copy(sender = peer), prior).ring)
+        assertFalse(ChatAddress.isConfirmation(route(yes, listOf(ask.copy(reason = null), original)).reason))
+        assertFalse(ChatAddress.isConfirmation(route(yes, listOf(ask, original, original)).reason))
+        for (words in listOf("Да?", "Да, но не тебе", "«Да»", "Нет, не тебе.", "Не знаю"))
+            assertFalse(ChatAddress.isConfirmation(route(reply.copy(text = words), prior).reason))
+        val lost = List(ChatAddress.WINDOW) { original.copy(id = it + 30L, messageId = it + 60L) }
+        assertFalse(ChatAddress.isConfirmation(route(yes, lost + prior).reason))
+    }
+
+    @Test fun sameProbeAfterYesAndNo() = runBlocking {
+        val topics = listOf("проекта", "макета", "отчёта", "чертежа", "архива", "заказа", "билета", "объекта")
+        for ((i, topic) in topics.withIndex()) {
+            val word = "Atlas" + ('a' + i)
+            val text = "Александр, код $topic $word готов."
+            val initial = decide(text, emptyList(), other, 5)
+            assertEquals(Ring.DOUBTFUL, initial.ring)
+            assertEquals(AddressSorter.Memory.NONE, AddressSorter.memory(initial.ring))
+            assertFalse(AddressSorter.modelReads(initial.ring))
+            val source = ChatAddress.pending(original.copy(reason = initial.reason, text = text, signature = "Лена"), text)
+            val history = listOf(ask, source)
+            fun found(record: Sticker) = ChatRecall.pick("Что известно про $word?", listOf(record),
+                TestVerbs.lemmas, emptyList()).isNotEmpty()
+            val old = Sticker(content = requireNotNull(TgWords.memoryText(text, source.signature, false)),
+                speaker = source.sender, place = source.place, chat = "chat/3", addressRing = source.ring)
+            assertFalse(found(old))
+            for (yes in listOf(false, true)) {
+                val answer = if (yes) "Да, тебе" else "Нет, не тебе."
+                val result = decide(answer, history, bot, 20)
+                val note = line(4, author, bot, answer, result.ring, result.reason)
+                val selected = ChatAddress.confirmedSource(note, history)
+                if (yes) {
+                    assertEquals(source, selected)
+                    val record = old.copy(addressRing = result.ring.name, replyTo = source.replyTo,
+                        createdAt = source.at, messageId = source.messageId, confirmationMessageId = note.messageId)
+                    assertTrue(found(record))
+                    assertTrue(ChatRecall.visible(ChatRecall.Scope.GROUP, record, author.id, "chat/3"))
+                    assertFalse(ChatRecall.visible(ChatRecall.Scope.GROUP, record, author.id, "chat/4"))
+                } else {
+                    assertNull(selected)
+                    assertEquals(AddressSorter.Memory.NONE, AddressSorter.memory(result.ring))
+                    assertEquals(Ring.GENERAL, decide(text, listOf(note) + history, other, 5, at = 5000L).ring)
+                }
+            }
+        }
     }
 
     @Test fun correctionsCanBeInformalButMustStillBeUnambiguous() = runBlocking {
@@ -181,7 +261,13 @@ class ChatAddressTest {
         assertEquals(Ring.TO_AGENT, decide("Да", listOf(mine.copy(text = "Стало понятнее?"))).ring)
         assertEquals(Ring.DOUBTFUL, decide("Другое дело.", listOf(mine)).ring)
         assertEquals(Ring.GENERAL, decide("Нет, не тебе.", listOf(ask)).ring)
-        assertEquals(Ring.TO_AGENT, decide("Да, тебе.", listOf(ask)).ring)
+        assertEquals(Ring.GENERAL, decide("Да, тебе.", listOf(ask)).ring)
+        assertEquals(Ring.GENERAL, decide("Да", prior).ring)
+        val yes = decide("Да, тебе.", prior)
+        assertEquals(Ring.TO_AGENT, yes.ring)
+        val note = line(4, author, bot, "Да, тебе.", yes.ring, yes.reason).copy(replyTo = null)
+        assertEquals(original, ChatAddress.confirmedSource(note, prior))
+        assertNull(ChatAddress.confirmedSource(note, listOf(human) + prior))
         assertEquals(Ring.GENERAL, decide("А почему?", listOf(ask)).ring)
     }
 

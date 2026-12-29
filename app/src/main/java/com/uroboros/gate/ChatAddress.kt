@@ -24,7 +24,10 @@ import com.uroboros.util.TextFold
 internal object ChatAddress {
     // Пробные границы давности. Окно действует дополнительно к сроку.
     const val WINDOW = 64
+    private const val PENDING = "До уточнения только в ленте. "
     private const val ASK = "Уточнение адресата сообщения №"
+    private const val CONFIRMED = "Автор подтвердил обращение в ответе на переспрос №"
+    private const val CLOSED = "Автор снял переспрос №"
     private const val CORRECTION = "Автор уточнил адресата в ответе на переспрос №"
     private const val DAY = 24 * 60 * 60_000L
     private val other = Regex(
@@ -35,6 +38,10 @@ internal object ChatAddress {
     )
 
     fun askReason(messageId: Long): String? = if (messageId > 0) "$ASK$messageId" else null
+
+    private fun accepts(text: String): Boolean =
+        TextFold.fold(text.trim().trimEnd('.', '!', '…', ')').trimEnd()) in
+            setOf("да", "да, тебе", "да тебе", "тебе", "да, это тебе", "это тебе", "yes", "yes, to you")
 
     private fun rejects(text: String): Boolean {
         val phrase = text.trim().trimEnd('.', '!', '…', ')').trimEnd()
@@ -135,9 +142,15 @@ internal object ChatAddress {
         fun answer(why: String) = route.copy(ring = Ring.TO_AGENT, reason = why)
         if (mine && last.text == ChatReply.ASK_TEXT && last.reason?.startsWith(ASK) == true) {
             // Отказ без прямого ответа гасит переспрос, но не учит на будущее.
-            if (rejects(text)) return quiet("автор снял переспрос, без переноса на другие сообщения")
-            if (phrase in setOf("да", "да, тебе", "тебе", "да, это тебе") && '?' !in text)
-                return answer("автор подтвердил обращение")
+            if (rejects(text)) return quiet("$CLOSED${last.messageId}")
+            if (accepts(text)) {
+                // «Да» в общей ленте может относиться к другой теме. Без ответа
+                // Telegram принимаем только явное «тебе» сразу за переспросом.
+                if (phrase !in setOf("да", "yes") && last.messageId > 0 && w.messageId > 0 &&
+                    original(last, rows) != null)
+                    return answer("$CONFIRMED${last.messageId}")
+                return quiet("нет привязки ответа к переспросу")
+            }
             return if (route.ring == Ring.DOUBTFUL) quiet("не повторяю только что заданный переспрос") else route
         }
         if (route.ring == Ring.ABOUT_AGENT || text.isEmpty() || text.any { it in "«»\"@<>`" }) return route
@@ -189,7 +202,48 @@ internal object ChatAddress {
         return meaning.words(left).any { it.noun && meaning.matches(it, candidates, Meaning.NOUN_CLOSE) }
     }
 
-    /** Длинное окно нужно только при конфликте имени с каналом или при явном отказе. */
+    /** В старых строках мог остаться адрес ссылки, который в память не идёт.
+     * Помечаем только строки, прошедшие обычную очистку входа. */
+    fun pending(line: ChatLine, plain: String): ChatLine =
+        if (line.ring == Ring.DOUBTFUL.name)
+            line.copy(reason = PENDING + line.reason.orEmpty(), text = plain)
+        else line
+
+    fun isConfirmation(reason: String?): Boolean = reason?.startsWith(CONFIRMED) == true
+
+    /** Номер берётся только из служебной причины, которую записал код отправки.
+     * Порядок проверяется по строкам ленты. Время Telegram округлено до секунды. */
+    private fun original(ask: ChatLine, lines: List<ChatLine>): ChatLine? {
+        val id = ask.reason?.takeIf { it.startsWith(ASK) }?.removePrefix(ASK)?.toLongOrNull() ?: return null
+        if (id <= 0 || !ask.isAgent || ask.text != ChatReply.ASK_TEXT || ask.at <= 0) return null
+        return lines.singleOrNull { it.messageId == id }?.takeIf {
+            !it.isAgent && it.sender == ask.replyTo && it.ring == Ring.DOUBTFUL.name &&
+                it.reason?.startsWith(PENDING) == true && it.text.isNotBlank() &&
+                it.id < ask.id && it.at > 0 && ask.at - it.at in -999L..ChatReply.STALE_MS
+        }
+    }
+
+    /** Одна и та же цепочка для записи и для ответа после перезапуска.
+     * В ленте сохраняется само «да». Текст исходной реплики берём по связи
+     * на время хода, без второй копии и без повторного запуска поручений. */
+    fun confirmedSource(note: ChatLine, recent: List<ChatLine>): ChatLine? {
+        val askId = note.reason?.takeIf { it.startsWith(CONFIRMED) }
+            ?.removePrefix(CONFIRMED)?.toLongOrNull() ?: return null
+        if (askId <= 0 || note.place != Place.GROUP.name || note.isAgent ||
+            note.ring != Ring.TO_AGENT.name || !accepts(note.text)) return null
+        val rows = recent.take(WINDOW).filter {
+            it.chat == note.chat && it.thread == note.thread && it.place == note.place
+        }
+        val ask = rows.singleOrNull { it.messageId == askId } ?: return null
+        if (ask.replyTo != note.sender || ask.id >= note.id ||
+            note.at - ask.at !in -999L..ChatReply.STALE_MS) return null
+        if (note.replyTo != null) {
+            if (ask.sender != note.replyTo) return null
+        } else if (rows.firstOrNull() != ask || note.at - ask.at > FOLLOW_MS) return null
+        return original(ask, rows)
+    }
+
+    /** Длинное окно нужно только при конфликте имени с каналом или при уточнении. */
     suspend fun refine(
         w: TgWords.Words, self: AddressSorter.Self, repliedId: Long?, route: AddressSorter.Route,
         recent: suspend () -> List<ChatLine>,
@@ -198,11 +252,11 @@ internal object ChatAddress {
         val recipient = m.replyTo ?: return route
         if (m.place != Place.GROUP || m.sender == self.key ||
             m.mentions.isNotEmpty() || m.textMentions.isNotEmpty() || m.commands.isNotEmpty()) return route
-        val correction = route.channel == listOf(Sign.REPLY_TO_ME) && repliedId != null &&
-            repliedId > 0 && rejects(m.text)
+        val clarification = route.channel == listOf(Sign.REPLY_TO_ME) && repliedId != null &&
+            repliedId > 0 && (rejects(m.text) || accepts(m.text))
         val conflict = route.ring == Ring.DOUBTFUL && route.channel == listOf(Sign.REPLY_TO_OTHER) &&
             AddressSorter.Guess.NAME_ADDRESS in route.text
-        if (!correction && !conflict) return route
+        if (!clarification && !conflict) return route
         val address = if (conflict) AddressSorter.singleAddress(m.text, self.names) ?: return route else null
         // Имя проверяется только у получателя с ключом, указанным Telegram.
         val exactReply = repliedId != null && repliedId > 0 && recipient != m.sender
@@ -215,11 +269,22 @@ internal object ChatAddress {
             it.messageId == id && it.isAgent && it.sender == self.key.id && it.replyTo == m.sender.id &&
                 it.text == ChatReply.ASK_TEXT && it.reason?.startsWith(ASK) == true
         }
-        if (correction) {
-            val ask = question(requireNotNull(repliedId)) ?: return route
-            // Telegram округляет время до секунды, часы отправки хранят миллисекунды.
-            if (w.atMs - ask.at !in -999L..ChatReply.STALE_MS) return route
-            return route.copy(ring = Ring.GENERAL, reason = "$CORRECTION$repliedId")
+        if (clarification) {
+            fun quiet(why: String) = route.copy(ring = Ring.GENERAL, reason = why)
+            val ask = lines.singleOrNull { it.messageId == repliedId } ?: return route
+            if (!ask.isAgent || ask.sender != self.key.id || ask.text != ChatReply.ASK_TEXT ||
+                ask.reason?.startsWith(ASK) != true) return route
+            if (ask.replyTo != m.sender.id) return quiet("переспрос был другому участнику")
+            if (w.atMs - ask.at !in -999L..ChatReply.STALE_MS)
+                return quiet("срок переспроса истёк")
+            if (lines.any { it.id > ask.id && !it.isAgent && it.sender == m.sender.id &&
+                    (it.reason == "$CORRECTION$repliedId" || it.reason == "$CLOSED$repliedId" ||
+                        it.reason == "$CONFIRMED$repliedId") })
+                return quiet("этот переспрос уже закрыт")
+            if (rejects(m.text)) return quiet("$CORRECTION$repliedId")
+            if (w.messageId <= 0 || original(ask, lines) == null)
+                return quiet("нет исходной реплики в окне уточнения")
+            return route.copy(reason = "$CONFIRMED$repliedId")
         }
 
         val form = address ?: return route
