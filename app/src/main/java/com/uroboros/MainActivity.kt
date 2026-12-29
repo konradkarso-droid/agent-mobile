@@ -3418,8 +3418,8 @@ class MainActivity : AppCompatActivity() {
     /** Только явное «Начать заново». Автоматический переход сохраняет поручения. */
     private fun closeConversation() {
         processObjects.forge.dialogue.clear()
-        waitingInquiry?.cancel()
         inquiryJob?.cancel()
+        waitingInquiry?.cancel()
         waitingProbe?.cancel()
         journal.clear()
         processObjects.lastSentDocument = null
@@ -5755,6 +5755,7 @@ class MainActivity : AppCompatActivity() {
         if (llmEngine.isLoaded || turns.busy.value) return
         val phrase = binding.editTextInput.text.toString()
         binding.buttonSend.isEnabled = (processObjects.forge.dialogue.active && phrase.isNotBlank()) ||
+            ProjectInquiry.pasted(phrase) != null ||
             documentFor(phrase) != null || ForgeOrder.requested(phrase) != null || ProjectGraph.accepts(phrase) ||
             ProjectInquiry.inline(phrase) != null || ChatTaskPlan.projectDiscussion(phrase) != null ||
             LocalTools.request(phrase) != null ||
@@ -8376,8 +8377,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         toolQuestion = null
-        waitingInquiry?.cancel()
         inquiryJob?.cancel()
+        waitingInquiry?.cancel()
         waitingProbe?.cancel()
         super.onStop()
         if (::processObjects.isInitialized) processObjects.forge.dialogue.clear()
