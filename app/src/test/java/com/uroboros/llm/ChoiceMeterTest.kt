@@ -1,6 +1,7 @@
 package com.uroboros.llm
 
 import com.uroboros.gate.ChatFeed
+import com.uroboros.gate.DialogueProgress
 import com.uroboros.memory.nav.ChoiceTrace
 import com.uroboros.memory.nav.ChoiceTrace.Match
 import org.junit.Test
@@ -41,5 +42,121 @@ class ChoiceMeterTest {
         val text = meter.detail()
         check("иной ответ 1" in text && "неясно 1" in text && "Убран ход с выбором 1" in text && "Сбоев 1" in text)
         check(listOf("личный ключ", "чёрный", "Белый", q, "недоступно").none { it in text })
+    }
+}
+
+class DialogueProgressTest {
+    private val first = "Нужен режим онлайн."
+    private val revised = "Передумал, нужен режим офлайн."
+    private val ask = "Какой режим я выбрал в итоге? Одно слово."
+    private val again = "Повтори, какой режим я выбрал? Одно слово."
+    private val next = "Какой режим теперь указать в задании? Одно слово."
+    private val echo = "Сначала проверю исходную программу в отдельной копии."
+    private fun turn(q: String, a: String) = ConversationJournal.Turn(q, a, q, at = 100L)
+    private val start = listOf(turn(first, "Хорошо."), turn(revised, echo))
+    private val wrong = start + turn(ask, "Онлайн.") + turn(again, "Онлайн.")
+    private fun plan(history: List<ConversationJournal.Turn>, q: String = next) =
+        DialogueProgress.screen(q, 200L) { history }
+    private fun prompt(history: List<ConversationJournal.Turn>, q: String = next) =
+        plan(history, q)?.screenContent(q, emptySet()) { true } ?: q
+
+    @Test fun previousAnswersAreNotEvidenceOfTheChoice() {
+        check(revised in prompt(wrong))
+        check(first !in prompt(wrong))
+        check(prompt(start) == next)
+        check(prompt(wrong.dropLast(1)) == next)
+        check(prompt(wrong + turn(next, "Онлайн.")) == next)
+        check(prompt(wrong.dropLast(1) + turn(again, "Офлайн.")) == next)
+        check(prompt(wrong + turn("Меняю решение, нужен режим онлайн.", "Ок.")) == next)
+        check(prompt(wrong + turn("Режим отменяю.", "Понял.")) == next)
+        check(prompt(wrong.dropLast(1) + turn("Какой фон я выбрал?", "Онлайн.")) == next)
+        check(prompt(wrong + turn("А можно режим онлайн?", "Да.")) == next)
+        check(DialogueProgress.screen(ask, 4_000_000L) { wrong } == null)
+        check(DialogueProgress.screen("Привет!", 100L) { error("лишнее чтение") } == null)
+    }
+
+    @Test fun keepTheLatestChoiceWhenTheCopiedAnswerIsRemoved() {
+        val journal = ConversationJournal()
+        check(journal.restore(start))
+        val retry = checkNotNull(EchoIntercept.decide(echo, ask, start))
+        val p = checkNotNull(plan(start, ask))
+        val content = journal.composeUserContent(ask)
+        check(p.screenContent(content, emptySet()) { error("лишнее чтение") } == content)
+        val attempt = p.screenContent(content, retry.without) { true }
+        val prompt = journal.messagesFor(attempt, without = retry.without).joinToString(" ") { it.second }
+        check(prompt.indexOf(first) >= 0 && prompt.indexOf(revised) > prompt.indexOf(first))
+        check(echo !in prompt && prompt.endsWith(ask))
+        check(journal.history() == start)
+        check(p.applied == ChoiceTrace.Support.RETAIN)
+        check(p.screenContent(content, retry.without) { false } == content)
+        check(p.applied == ChoiceTrace.Support.TIGHT)
+        check(plan(start + turn("Нужен режим онлайн.", "Ок."), ask)!!
+            .screenContent(content, setOf(1)) { true } == content)
+    }
+
+    @Test fun groupCannotInheritSomeoneElsesMistakesOrCorrection() {
+        fun lines(turns: List<ConversationJournal.Turn>) = turns.flatMap {
+            listOf(ChatFeed.Line(false, "А", it.question, true, sender = "a", addressed = true),
+                ChatFeed.Line(true, "Агент", it.agentContent, true))
+        } + ChatFeed.Line(false, "А", ask, true, sender = "a", addressed = true)
+        fun checkChat(rows: List<ChatFeed.Line>, group: Boolean, drop: Set<Int> = emptySet(), chars: Long = 1000): String? {
+            val w = ChatFeed.window(rows, 0)
+            return DialogueProgress.chat(w, "a", group, ChatFeed.history(w))?.chatNote(null, drop, chars)
+        }
+        check(revised in checkNotNull(checkChat(lines(wrong), false)))
+        check(checkChat(lines(wrong), true) == null)
+        check(revised in checkNotNull(checkChat(lines(start), true, setOf(1))))
+        check(checkChat(lines(start).map { if (it.text == revised) it.copy(sender = "b") else it }, true, setOf(1)) == null)
+        check(checkChat(lines(wrong), false, chars = ChatFeed.BUDGET_CHARS.toLong()) == null)
+        check(checkChat(lines(wrong).map { if (it.text == again) it.copy(addressed = false) else it }, false) == null)
+        check(checkChat(lines(wrong).dropLast(1) + lines(wrong).last().copy(text = "Какой режим мы оставили?"), true, setOf(1)) == null)
+    }
+
+    @Test fun carryAnAdjacentConditionOnlyOnRelevantRetry() {
+        val original = "Собираем отчёт без сети."
+        val q = "А как это сделать?"
+        fun retry(previous: String = original, question: String = q, gap: Long = 120L) =
+            DialogueProgress.screen(question, gap, setOf(0)) { listOf(turn(previous, echo)) }
+        val plan = checkNotNull(retry())
+        check(plan.screenContent(q, emptySet()) { error("лишнее чтение") } == q)
+        val attempt = plan.screenContent(q, setOf(0)) { true }
+        check(original in attempt && echo !in attempt && attempt.endsWith(q))
+        check(plan.applied == ChoiceTrace.Support.CONTEXT)
+        check(!plan.prefer("Синий.", "Зелёный."))
+        check(retry(question = "Как устроен отчёт?") != null)
+        check(retry(question = "Какая завтра погода?") == null)
+        check(retry(question = "Теперь нужен другой отчёт.") == null)
+        check(retry(previous = "Он сказал «нужен отчёт».") == null)
+        check(retry(previous = "А можно без сети?") == null)
+        check(retry(gap = 4_000_000L) == null)
+        check(retry(previous = "Use only local storage.", question = "What next?") != null)
+        val lines = listOf(ChatFeed.Line(false, "А", original, true, sender = "a", addressed = true),
+            ChatFeed.Line(true, "Агент", echo, true),
+            ChatFeed.Line(false, "А", q, true, sender = "a", addressed = true))
+        val w = ChatFeed.window(lines, 0)
+        val h = ChatFeed.history(w)
+        check(DialogueProgress.chat(w, "a", false, h, setOf(0)) != null)
+        check(DialogueProgress.chat(w, "a", true, h, setOf(0)) == null)
+        check(DialogueProgress.chat(w, "b", false, h, setOf(0)) == null)
+        check(DialogueProgress.chat(w, "a", false, h) == null)
+    }
+
+    @Test fun countOnlyKeptAttemptsWithoutStoringTheWords() {
+        val meter = ChoiceMeter()
+        fun record(support: ChoiceTrace.Support, answer: String, removed: Boolean) {
+            meter.record("screen", next, answer, false, if (removed) setOf(1) else emptySet(), support) {
+                DialogueProgress.screenLines(wrong, 200L)
+            }
+        }
+        record(ChoiceTrace.Support.REMIND, "Офлайн.", false)
+        record(ChoiceTrace.Support.RETAIN, "Онлайн.", true)
+        record(ChoiceTrace.Support.RETAIN, "Онлайн.", false)
+        record(ChoiceTrace.Support.TIGHT, "Онлайн.", true)
+        record(ChoiceTrace.Support.CONTEXT, "Синий.", true)
+        val stats = meter.detail()
+        check("напоминаний после повторной ошибки 1" in stats.lowercase())
+        check("сохранённых условий 1" in stats && "не хватило места 1" in stats)
+        check("совпало 1, разошлось 1, неясно 0" in stats && "возвращено условий 1" in stats)
+        check("Онлайн" !in stats && revised !in stats)
     }
 }

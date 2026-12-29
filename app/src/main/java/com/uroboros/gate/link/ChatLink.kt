@@ -20,6 +20,8 @@ import com.uroboros.audio.Resample
 import com.uroboros.audio.Speech
 import com.uroboros.audio.android.OpusMediaCodecEncoder
 import com.uroboros.gate.ChatFeed
+import com.uroboros.gate.DialogueProgress
+import com.uroboros.memory.nav.ChoiceTrace
 import com.uroboros.gate.CrossChannel
 import com.uroboros.gate.ChatOwnSpeech
 import com.uroboros.gate.ChatPortrait
@@ -1279,6 +1281,8 @@ object ChatLink {
         // ход идёт без них, строка экрана говорит почему.
         val question = ChatFeed.question(window)
         val turnsOfWindow = ChatFeed.history(window)
+        var progress = DialogueProgress.chat(window, conditionAuthor, job.place == Place.GROUP, turnsOfWindow)
+        val earlier = ChatThread.contextNote(related, conditions)
         val previousForCuriosity = turnsOfWindow.lastOrNull()?.agentContent
         // Тема и обещания берутся из одного диалога. Сны и пробелы экрана сюда не передаются.
         val ownsDialog = job.place == Place.DIRECT && owner?.key == job.sender && !job.senderIsBot
@@ -1333,6 +1337,7 @@ object ChatLink {
         var sentFirst = false
         val ribbon = object : AnswerLadder.Ribbon {
             override fun history() = turnsOfWindow
+            override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
             override fun theirWords() = ForeignSelf.theirWords(recall.message)
             override fun currentText(question: String) = readRaw.firstOrNull {
                 it.id == job.lineId && !it.isAgent && it.sender == job.sender.id
@@ -1341,9 +1346,14 @@ object ChatLink {
                 .filter { it.id >= window.startId && !it.isAgent && it.sender == job.sender.id }
                 .filter { it.id == job.lineId || it.ring == AddressSorter.Ring.TO_AGENT.name }
                 .toList().takeLast(4).joinToString("\n") { it.text }
-            override fun messages(without: Set<Int>) =
-                ChatFeed.messages(ChatFeed.without(window, without), place, headText, tailBlock, note, remembered,
-                    earlierConditions = ChatThread.contextNote(related, conditions))
+            override fun messages(without: Set<Int>): List<Pair<String, String>> {
+                val visible = ChatFeed.without(window, without)
+                if (progress == null && without.isNotEmpty())
+                    progress = DialogueProgress.chat(window, conditionAuthor, job.place == Place.GROUP, turnsOfWindow, without)
+                val context = progress?.chatNote(earlier, without, visible.chars) ?: earlier
+                return ChatFeed.messages(visible, place, headText, tailBlock, note, remembered,
+                    earlierConditions = context)
+            }
             override fun stableMessages(without: Set<Int>) =
                 if (without.isEmpty()) ChatFeed.stableMessages(messages(without), recall = remembered != null) else null
             override fun close(answer: String, rejected: String?) {
@@ -1448,7 +1458,8 @@ object ChatLink {
         if (!ran.hidden && !ran.glanced && conditionAuthor != null && text == ran.kept) {
             val repeat = ran.intercept?.takeIf { it.replaced }?.cause as? AnswerLadder.Cause.Repeat
             com.uroboros.llm.ChoiceMeter.telegram.record(conditionAuthor, window.lines.last().text,
-                text, job.place == Place.GROUP, repeat?.without.orEmpty()) {
+                text, job.place == Place.GROUP, repeat?.without.orEmpty(),
+                progress?.applied ?: ChoiceTrace.Support.PLAIN) {
                 ChatFeed.choiceHistory(window, conditionAuthor)
             }
         }

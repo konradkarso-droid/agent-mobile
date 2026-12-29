@@ -1,6 +1,7 @@
 package dialogue
 
 import com.uroboros.gate.ChatFeed
+import com.uroboros.gate.DialogueProgress
 import com.uroboros.gate.ConversationConditions
 import com.uroboros.llm.ConversationJournal
 import com.uroboros.llm.EchoIntercept
@@ -22,6 +23,7 @@ internal data class Turn(val q: String, val a: String, val warning: String? = nu
 internal fun messages(
     channel: Channel, past: List<Turn>, q: String, skip: Set<Int> = emptySet(),
     carry: String? = null, warning: String? = null, dream: String? = null,
+    automatic: Boolean = false,
 ): Messages {
     if (channel == Channel.APP) {
         val journal = ConversationJournal()
@@ -30,7 +32,9 @@ internal fun messages(
             journal.appendTurn(user, t.a, t.q, emptyList())
         }
         val user = journal.composeUserContent(q, selfClaims = warning, previousConditions = carry)
-        return journal.messagesFor(user, currentDreamNote = dream, without = skip)
+        val plan = if (automatic) DialogueProgress.screen(q, 1L, skip, journal::history) else null
+        val attempt = plan?.screenContent(user, skip) { true } ?: user
+        return journal.messagesFor(attempt, currentDreamNote = dream, without = skip)
     }
     val lines = mutableListOf<ChatFeed.Line>()
     fun add(agent: Boolean, text: String) {
@@ -43,8 +47,11 @@ internal fun messages(
         add(true, t.a)
     }
     add(false, q)
-    return ChatFeed.messages(ChatFeed.without(ChatFeed.window(lines, 0), skip),
-        "Личная переписка", null, warning, null, recall = dream, earlierConditions = carry)
+    val window = ChatFeed.window(lines, 0)
+    val visible = ChatFeed.without(window, skip)
+    val plan = if (automatic) DialogueProgress.chat(window, "Собеседник", false, ChatFeed.history(window), skip) else null
+    return ChatFeed.messages(visible, "Личная переписка", null, warning, null, recall = dream,
+        earlierConditions = plan?.chatNote(carry, skip, visible.chars) ?: carry)
 }
 
 internal class Falcon(private val process: Process) {

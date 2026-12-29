@@ -2,6 +2,8 @@ package com.uroboros.llm
 
 import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
+import com.uroboros.gate.DialogueProgress
+import com.uroboros.memory.nav.ChoiceTrace
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -439,14 +441,22 @@ class ConversationTurns(
         // AnswerLadder.Ribbon.messages): ход, закрытый её ответом, хранит
         // вспоминание без них.
         var recallDropped = emptySet<String>()
+        var progress = DialogueProgress.screen(question, startMs, history = journal::history)
         val ribbon = object : AnswerLadder.Ribbon {
             override fun history() = journal.history()
+            override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
             override fun messages(without: Set<Int>) = messages(without, emptySet())
             override fun ownSpeech() = EchoIntercept.ownSpeech(recall)
             override fun theirWords() = ForeignSelf.theirWords(recall)
             override fun messages(without: Set<Int>, withoutRecall: Set<String>): List<Pair<String, String>> {
                 if (withoutRecall.isNotEmpty()) recallDropped = withoutRecall
-                return journal.messagesFor(content, selfNote, dreamNote, EchoIntercept.recallWithout(recall, withoutRecall), without = without)
+                val remembered = EchoIntercept.recallWithout(recall, withoutRecall)
+                if (progress == null && without.isNotEmpty())
+                    progress = DialogueProgress.screen(question, startMs, without, journal::history)
+                val attempt = progress?.screenContent(content, without) {
+                    gate(journal, it, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, remembered) == null
+                } ?: content
+                return journal.messagesFor(attempt, selfNote, dreamNote, remembered, without = without)
             }
             override fun stableMessages(without: Set<Int>) = if (without.isEmpty()) journal.stableMessageCount() else null
             override fun close(answer: String, rejected: String?) {
@@ -492,10 +502,9 @@ class ConversationTurns(
         if (appended && !ran.hidden && !ran.glanced && ran.haltedBy == null && ran.failure == null &&
             ran.generationEnd == GenerationEnd.COMPLETED && accepted != null) {
             val repeat = ran.intercept?.takeIf { it.replaced }?.cause as? AnswerLadder.Cause.Repeat
-            ChoiceMeter.screen.record("screen", question, accepted, false, repeat?.without.orEmpty()) {
-                journal.history().dropLast(1).mapIndexed { i, t ->
-                    com.uroboros.memory.nav.ChoiceTrace.Line("screen", t.question, i)
-                }
+            ChoiceMeter.screen.record("screen", question, accepted, false, repeat?.without.orEmpty(),
+                progress?.applied ?: ChoiceTrace.Support.PLAIN) {
+                DialogueProgress.screenLines(journal.history().dropLast(1), startMs)
             }
         }
         // Стена ставится в начале запроса разговора (LlmEngine.applyWall), то

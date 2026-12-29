@@ -113,6 +113,9 @@ class AnswerLadder(
         /** Только сама реплика, без цитат ленты и прошлых ходов. */
         fun currentText(question: String): String = question
 
+        /** Только между двумя уже годными вариантами. По умолчанию остаётся первый. */
+        fun prefer(current: String, other: String): Boolean = false
+
         /** Ход ложится ответом [answer]; [rejected] — отброшенный первый ответ или null. */
         fun close(answer: String, rejected: String?)
 
@@ -204,7 +207,7 @@ class AnswerLadder(
      * Третья ступень: три варианта в одном ответе с включённым DRY, отбор кодом.
      *
      * @property variants варианты по порядку и почему каждый отброшен; null у
-     *   причины — вариант годен (взят первый годный).
+     *   причины — вариант годен (первый годный, если [Ribbon.prefer] не различил их).
      * @property chosen взятый вариант; null — годного не нашлось (см. [hidden]).
      * @property hidden годного нет, выдача дошла до конца — ход отдан
      *   [Ribbon.hide]. false при [chosen] = null — выдача оборвана или сбилась,
@@ -780,7 +783,7 @@ class AnswerLadder(
 
     /**
      * Третья ступень: модель даёт три коротких варианта ответа в одном ответе, с
-     * включённым штрафом DRY, а код берёт первый годный. Закрывает ход сама — при
+     * включённым штрафом DRY, а код сравнивает годные. Закрывает ход сама — при
      * любом исходе, в том числе при отмене.
      *
      * ЗАПРОС — тот же, что у второй попытки (при повторе — без ходов-образцов, при
@@ -892,7 +895,8 @@ class AnswerLadder(
                             ?.let { "порча «${it.joinToString(", ")}»" }
                     }
                     variants += v to why
-                    if (why == null && chosen == null) chosen = v
+                    val current = chosen
+                    if (why == null && (current == null || ribbon.prefer(current, v))) chosen = v
                 }
             }
             val pick = chosen
