@@ -66,6 +66,12 @@ object EchoCheck {
     /** Со сколькими прошлыми ответами агента сверяется повтор себя. */
     const val EARLIER_ANSWERS = 3
 
+    /** Те же ходы, что у модели. Номера исходные, чтобы повторная попытка
+     * сняла именно скопированный ход даже после восстановления старой ленты. */
+    internal fun recentIndices(history: List<ConversationJournal.Turn>, before: Int = history.size): List<Int> =
+        (before - 1 downTo 0).asSequence().filterNot { history[it].isLegacyHome }
+            .take(EARLIER_ANSWERS).toList().asReversed()
+
     /**
      * Какую долю основ ответа должны нести повторённые или отражённые
      * предложения, чтобы ответ перехватывался второй попыткой
@@ -150,8 +156,9 @@ object EchoCheck {
      * @param turns ходы ленты от старых к новым.
      */
     fun ofLast(turns: List<ConversationJournal.Turn>): Result? {
-        val last = turns.lastOrNull() ?: return null
-        val earlier = turns.dropLast(1).takeLast(EARLIER_ANSWERS).map { it.agentContent }
+        val index = turns.indexOfLast { !it.isLegacyHome }
+        val last = turns.getOrNull(index) ?: return null
+        val earlier = recentIndices(turns, index).map { turns[it].agentContent }
         return check(last.rejected ?: last.agentContent, last.question, earlier, serviceBlocks(last))
     }
 

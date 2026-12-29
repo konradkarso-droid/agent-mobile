@@ -74,7 +74,7 @@ object EchoIntercept {
         history: List<ConversationJournal.Turn>,
         ownSpeech: List<String> = emptyList(),
     ): Retry? {
-        val recent = history.indices.toList().takeLast(EchoCheck.EARLIER_ANSWERS)
+        val recent = EchoCheck.recentIndices(history)
         val quoted = ownSpeech.map { it to quoteOf(it) }
         if (recent.isEmpty() && quoted.isEmpty()) return null
         val earlier = recent.map { history[it].agentContent } + quoted.map { it.second }

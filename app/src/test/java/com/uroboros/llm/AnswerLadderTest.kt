@@ -380,6 +380,17 @@ class AnswerLadderTest {
         assertNull(e.calls[1].dry)
     }
 
+    @Test fun thirdAttemptOnlyReceivesAnswersVisibleToTheModel() {
+        val prompt = "Пользователь молчит больше часа. Пока пользователь этого не видел, со мной было: " +
+            "замедление. Расскажи пользователю об этом одной-двумя фразами, от себя."
+        val report = ConversationJournal.Turn(prompt, "Сообщение о нагреве.", "")
+        val talk = ConversationJournal.Turn("Где?", "Возле озера.", "Где?")
+        val e = FakeEngine(Reply("Привет повторяюек."), Reply("Привет порчаслово."),
+            Reply("Первый вариант ответа про лес."))
+        run(e, FakeRibbon(listOf(talk, report, report, report)))
+        assertEquals(talk.agentContent, e.calls[2].dry)
+    }
+
     @Test
     fun `порча и во второй — три варианта, взят первый годный`() {
         val e = FakeEngine(
