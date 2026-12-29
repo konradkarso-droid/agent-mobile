@@ -81,6 +81,16 @@ class ChatAddressTest {
         assertEquals(Ring.TO_AGENT, route(reply.copy(textMentions = listOf(bot)), prior).ring)
     }
 
+    @Test fun correctionsCanBeInformalButMustStillBeUnambiguous() = runBlocking {
+        for (text in listOf("Нет)", "Не тебе ))", "Нет, я Ирине отвечал.", "Не, это я Павлу отвечала!")) {
+            val denial = reply.copy(text = text)
+            assertEquals(text, Ring.GENERAL, route(denial, prior).ring)
+            assertEquals(text, Ring.TO_AGENT, route(denial, prior, id = 21).ring)
+        }
+        for (text in listOf("Нет?)", "Нет, я Вам отвечала.", "Нет, я Ирине отвечал. А ты согласен?"))
+            assertEquals(text, Ring.TO_AGENT, route(reply.copy(text = text), prior).ring)
+    }
+
     private val alex = self.copy(names = listOf("Александр", "Саша"))
     private val human = line(1, other, author, "Сборка остановилась из-за ошибки.", Ring.GENERAL, null)
         .copy(name = "Александр Садовой")
@@ -136,6 +146,24 @@ class ChatAddressTest {
         assertEquals(Ring.DOUBTFUL, decide("Александр, привет! Саша, а ты?", listOf(human), other, 10).ring)
         assertEquals(Ring.TO_AGENT, decide(text, listOf(human), bot, 10).ring)
         assertEquals(Ring.TO_AGENT, decide(text, emptyList()).ring)
+    }
+
+    @Test fun declaredShortNameDoesNotOverrideAnExplicitReplyToANamesake() = runBlocking {
+        val selfWithForms = alex.copy(names = listOf("Александр", "Саш", "Саша"))
+        suspend fun test(text: String, to: PersonKey?, name: String?, mention: Boolean = false): Ring {
+            val m = Message(Place.GROUP, author, text, to, if (mention) listOf("test_bot") else emptyList())
+            val w = TgWords.Words(m, PersonKey("chat"), 3L, 40, "", "", false, 4000, null, name)
+            return ChatAddress.resolve(w, selfWithForms, to?.let { 10L }, true) { listOf(human) }.ring
+        }
+        for (text in listOf("Саш, привет!", "Саша, что дальше?", "Да, Саш.", "Я тут, Саш.")) {
+            assertEquals(text, Ring.GENERAL, test(text, other, "Александр"))
+            assertEquals(text, Ring.GENERAL, test(text, other, null))
+            assertEquals(text, Ring.DOUBTFUL, test(text, peer, "Иван"))
+            assertEquals(text, Ring.TO_AGENT, test(text, other, "Александр", mention = true))
+            assertEquals(text, Ring.TO_AGENT, test(text, bot, "Александр"))
+            assertEquals(text, Ring.TO_AGENT, test(text, null, null))
+        }
+        assertEquals(Ring.DOUBTFUL, test("Саша, ты тут? Саш, ответь!", other, "Александр"))
     }
 
     @Test fun closedExchangeAndShortFollowUpHaveOppositeOutcomes() = runBlocking {

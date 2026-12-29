@@ -28,16 +28,16 @@ internal object ChatAddress {
     private const val CORRECTION = "Автор уточнил адресата в ответе на переспрос №"
     private const val DAY = 24 * 60 * 60_000L
     private val other = Regex(
-        """(?:(?:не|нет)[, ]+)?(?:это )?(?:не тебе|не к тебе|я (?:не тебе|другому|другой) (?:ответил|ответила|писал|писала))"""
+        """(?:(?:не|нет)[, ]+)?(?:это )?(?:не тебе|не к тебе|я (?:не тебе|другому|другой) (?:ответила?|отвечала?|писала?))"""
     )
     private val named = Regex(
-        """(?:[Нн]е|[Нн]ет),\s+(?:это )?я [А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+)? (?:ответил|ответила|писал|писала)"""
+        """(?:[Нн]е|[Нн]ет),\s+(?:это )?я [А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+)? (?:ответила?|отвечала?|писала?)"""
     )
 
     fun askReason(messageId: Long): String? = if (messageId > 0) "$ASK$messageId" else null
 
     private fun rejects(text: String): Boolean {
-        val phrase = text.trim().trimEnd('.', '!', '…')
+        val phrase = text.trim().trimEnd('.', '!', '…', ')').trimEnd()
         val s = TextFold.fold(phrase)
         return s == "нет" || other.matches(s) ||
             (named.matches(phrase) && " тебе " !in s && " вам " !in s)
@@ -77,6 +77,14 @@ internal object ChatAddress {
     private val acknowledgement = Regex("""(?:да|нет|верно|точно|согласен|согласна|yes|no)""")
 
     private fun nameOf(name: String?) = name?.let { firstWord.find(it)?.groupValues?.get(1) }?.let(TextFold::fold)
+
+    /** Две формы, объявленные владельцем, конфликтуют лишь на уровне букв.
+     * Используем это только при ответе конкретному человеку с известным именем.
+     * Самому человеку никаких дополнительных имён не присваиваем. */
+    private fun matchesRecipient(form: String, name: String?, self: AddressSorter.Self): Boolean {
+        val first = nameOf(name) ?: return false
+        return first == form || self.names.any { TextFold.fold(it.trim()) == first }
+    }
 
     /** Только координаты текущей ветки. Порядок задаёт лента, не время телефона собеседника. */
     suspend fun resolve(
@@ -199,7 +207,7 @@ internal object ChatAddress {
         // Имя проверяется только у получателя с ключом, указанным Telegram.
         val exactReply = repliedId != null && repliedId > 0 && recipient != m.sender
         fun toPeer() = route.copy(ring = Ring.GENERAL, reason = "ответ участнику с тем же именем")
-        if (exactReply && address != null && nameOf(w.recipientName) == address) return toPeer()
+        if (exactReply && address != null && matchesRecipient(address, w.recipientName, self)) return toPeer()
         val lines = recent().take(WINDOW).filter {
             it.chat == w.chat.id && it.thread == w.thread && it.place == Place.GROUP.name
         }
@@ -218,7 +226,7 @@ internal object ChatAddress {
         if (exactReply && w.recipientName == null) {
             val peer = lines.singleOrNull { it.messageId == repliedId && it.sender == recipient.id &&
                 !it.isAgent && !it.isBot }
-            if (nameOf(peer?.name) == form) return toPeer()
+            if (matchesRecipient(form, peer?.name, self)) return toPeer()
         }
         for (note in lines) {
             if (note.isAgent || note.sender != m.sender.id || note.replyTo != self.key.id ||
