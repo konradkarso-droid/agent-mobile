@@ -58,11 +58,83 @@ class LocalStudyTest {
         val b = LocalStudy.Page("https://b.example/doc", "Колодка рубанка бывает металлической.")
         val pages = listOf(a, b.copy(url = "https://www.a.example/test"), a.copy(url = "https://c.example"),
             b.copy(url = "file:///test"), b.copy(body = "Колодка бывает разной."), b)
-        val hits = LocalStudy.matches(topic, pages)
-        assertEquals(listOf(a.url, b.url), hits.map { it.url })
+        val hits = LocalStudy.compare(topic, pages)
+        assertEquals(listOf(a.url, b.url), hits.matches.map { it.url })
         assertTrue("остаётся открытым" in LocalStudy.report(topic, hits))
-        assertEquals(1, LocalStudy.matches(topic, List(LocalStudy.PAGES) { a } + b).size)
-        assertTrue(LocalStudy.matches(topic, emptyList()).isEmpty())
+        assertEquals(1, LocalStudy.compare(topic, List(LocalStudy.PAGES) { a } + b).matches.size)
+        assertTrue(LocalStudy.compare(topic, emptyList()).matches.isEmpty())
+    }
+
+    @Test fun previousDeadEndChangesOrderOnlyAfterSeeingTheCopyAgain() {
+        val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
+        val a = LocalStudy.Page("https://a.example", "Колодка рубанка из дерева.")
+        val b = a.copy(url = "https://b.example", body = a.body.uppercase())
+        val c = LocalStudy.Page("https://c.example", "Колодка рубанка из металла.")
+        val alternative = c.copy(url = "https://www.a.example/another")
+        val failed = LocalStudy.compare(topic, listOf(a, b))
+        val key = requireNotNull(failed.blocked)
+        assertEquals(1, failed.matches.size)
+        assertTrue("копии" in LocalStudy.report(topic, failed))
+        assertFalse("рубанка" in key)
+        val pages = listOf(a, b, alternative, c)
+        fun paths(result: LocalStudy.Evidence) = result.matches.map { it.url }
+        val direct = listOf(a.url, c.url)
+        assertEquals(direct, paths(LocalStudy.compare(topic, pages)))
+        val learned = LocalStudy.compare(topic, pages, key)
+        assertTrue(learned.recalled)
+        assertEquals(listOf(alternative.url, b.url), paths(learned))
+        assertTrue("остаётся открытым" in LocalStudy.report(topic, learned))
+        assertEquals(direct, paths(LocalStudy.compare(topic.copy(question = "Другая тема?"), pages, key)))
+        assertEquals(direct, paths(LocalStudy.compare(topic, pages - b, key)))
+        assertEquals(direct, paths(LocalStudy.compare(topic, pages - alternative, key)))
+        assertTrue(LocalStudy.compare(topic, emptyList(), key).matches.isEmpty())
+        assertNull(LocalStudy.compare(topic, pages - b - c, key).blocked)
+    }
+
+    @Test fun replacementNeedsAllStemsAndMustStayInTheSameSample() {
+        val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
+        val a = LocalStudy.Page("https://a.example", "Колодка рубанка из дерева.")
+        val b = a.copy(url = "https://b.example")
+        val alternative = a.copy(body = "Колодка рубанка из металла.")
+        val key = requireNotNull(LocalStudy.compare(topic, listOf(a, b)).blocked)
+        val pages = listOf(a, b, alternative.copy(body = "Колодка из металла."),
+            alternative.copy(body = " ".repeat(LocalStudy.CHARS) + alternative.body),
+            alternative.copy(url = "file:///example"), alternative.copy(url = "https://user@a.example"))
+        for (prior in listOf(null, key)) {
+            assertEquals(1, LocalStudy.compare(topic, pages + alternative, prior).matches.size)
+            assertEquals(1, LocalStudy.compare(topic, listOf(a, alternative.copy(url = "https://www.a.example.")), prior).matches.size)
+            assertTrue(LocalStudy.compare(topic.copy(subject = emptySet()), pages, prior).matches.isEmpty())
+        }
+    }
+
+    /** Перебор всех троек страниц с двумя текстами. Эталон строится по
+     * исходным меткам сайтов и текстов, без парсера и порядка обхода агента. */
+    @Test fun pairsAgreeWithIndependentLabelsAcross250Samples() {
+        val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
+        val rows = listOf("", "A", "B", "AB", "BA")
+        val texts = mapOf('A' to "Колодка рубанка деревянная", 'B' to "Колодка рубанка металлическая")
+        var possible = 0
+        for (third in listOf("c", "a")) for (a in rows) for (b in rows) for (c in rows) {
+            val hosts = listOf("a", "b", third)
+            val labels = listOf(a, b, c)
+            val pair = labels.indices.any { i -> labels.indices.any { j ->
+                hosts[i] != hosts[j] && 'A' in labels[i] && 'B' in labels[j]
+            } }
+            if (pair) possible++
+            val pages = labels.mapIndexed { i, body ->
+                val host = if (i == 2 && third == "a") "www.a" else hosts[i]
+                LocalStudy.Page("https://$host.example/$i", body.map { texts.getValue(it) }.joinToString(". "))
+            }
+            val result = LocalStudy.compare(topic, pages)
+            val expected = if (pair) 2 else if (labels.all { it.isEmpty() }) 0 else 1
+            assertEquals("$hosts $labels", expected, result.matches.size)
+            if (pair) {
+                val sites = result.matches.map { hosts[it.url.last().digitToInt()] }
+                assertNotEquals(sites.first(), sites.last())
+                assertEquals(texts.values.toSet(), result.matches.map { it.quote }.toSet())
+            }
+        }
+        assertEquals(194, possible)
     }
 
     @Test fun ordinaryMissesAreSeparateFromUncheckableGuesses() {
@@ -91,7 +163,7 @@ class LocalStudyTest {
         val topic = LocalStudy.topic(listOf(lake), dictionary) { false }!!
         assertEquals(listOf("байкал"), topic.terms)
         assertNull(LocalStudy.topic(listOf(lake.copy(answer = "Не знаю точно.")), dictionary) { false })
-        assertTrue(LocalStudy.matches(topic, listOf(LocalStudy.Page("https://a.example", "Точно такие же условия."))).isEmpty())
+        assertTrue(LocalStudy.compare(topic, listOf(LocalStudy.Page("https://a.example", "Точно такие же условия."))).matches.isEmpty())
         val term = Gaps.Turn("Что такое Kotlin?", "Не знаю, что такое Kotlin.", 1)
         assertEquals(listOf("kotlin"), LocalStudy.topic(listOf(term)) { false }!!.terms)
     }
@@ -104,7 +176,7 @@ class LocalStudyTest {
             LocalStudy.Page(java.net.URI(url).toASCIIString(), "Колодка рубанка из дерева."),
             LocalStudy.Page(reserved, "Колодка рубанка из металла."),
         )
-        val report = LocalStudy.report(topic, LocalStudy.matches(topic, pages))
+        val report = LocalStudy.report(topic, LocalStudy.compare(topic, pages))
         assertTrue(url in report)
         assertTrue(reserved in report)
         assertTrue("колодка, рубанка" in report)
