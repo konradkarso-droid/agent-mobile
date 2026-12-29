@@ -136,8 +136,11 @@ class AddressSorterTest {
     }
 
     @Test
-    fun `без «ты» по ходу разговора — сомнительно`() {
-        assertEquals(Ring.DOUBTFUL, ring(group("Спасибо, понятно."), agentToDenis))
+    fun `короткая благодарность закрывает обмен, неясная фраза допускает переспрос`() {
+        assertEquals(Ring.GENERAL, ring(group("Спасибо, понятно."), agentToDenis))
+        assertEquals(Ring.GENERAL, ring(group("Спасибо тебе!"), agentToDenis))
+        assertEquals(Ring.DOUBTFUL, ring(group("Спасибо?"), agentToDenis))
+        assertEquals(Ring.DOUBTFUL, ring(group("Есть одна мысль."), agentToDenis))
     }
 
     @Test
@@ -217,7 +220,7 @@ class AddressSorterTest {
         assertEquals("Обращение (General): сообщений не было", t.meterLine("General", self.names))
         t += AddressSorter.sort(group("Астра, привет!"), self)
         t += AddressSorter.sort(group("Кто едет в Казань?"), self)
-        t += AddressSorter.sort(group("Спасибо."), self, agentToDenis)
+        t += AddressSorter.sort(group("Есть одна мысль."), self, agentToDenis)
         t = t.read().read().asked()
         assertEquals(
             "Обращение (General): к агенту 1 · про агента 0 · сомнительно 1 (переспросов 1) · общее 1 · прочитано моделью 2 из 3",

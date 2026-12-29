@@ -1,5 +1,6 @@
 package com.uroboros.memory.nav
 
+import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.Sentences
 import com.uroboros.util.TextFold
 
@@ -47,11 +48,11 @@ import com.uroboros.util.TextFold
  * говорит ([Tally.meterLine]).
  *
  * ЧЕГО НЕ УМЕЕТ:
- *  - кольцо — по форме, а не по смыслу. «Ты» в группе почти всегда сказано
+ *  - здесь учитывается форма реплики. «Ты» в группе почти всегда сказано
  *    кому-то другому, поэтому «ты» без признака разговора с агентом в общее и
  *    уходит; «по ходу разговора» значит только одно: сообщение прямо перед
  *    этим — агента этому человеку или этого человека агенту ([Prior]).
- *    Разговор через чужие сообщения посередине не виден;
+ *    В Telegram дополнительную сверку темы и участников делает ChatAddress;
  *  - имя агента, совпавшее с обычным словом («Астра» — и цветок), читается
  *    именем; имя целым словом, а не частью слова;
  *  - обращение без запятой узнаётся, только когда имя первое в предложении и
@@ -178,7 +179,8 @@ object AddressSorter {
      *     говорит «другому», текст — «мне»); имя не в обращении — об агенте;
      *     иначе общее;
      *  5. без признаков канала: имя в обращении — к агенту; имя не в обращении
-     *     — об агенте; по ходу разговора с агентом с «ты» или просьбой — к
+     *     — об агенте; короткий знак вежливости после ответа — общее;
+     *     по ходу разговора с агентом с «ты» или просьбой — к
      *     агенту, без них — сомнительно; «ты» или просьба сразу после сообщения
      *     агента другому — сомнительно; иначе общее.
      */
@@ -226,6 +228,9 @@ object AddressSorter {
         return when {
             nameAddress -> route(Ring.TO_AGENT, Guess.NAME_ADDRESS.label, channel)
             nameMention -> route(Ring.ABOUT_AGENT, Guess.NAME_MENTION.label, channel)
+            Guess.TALKING in guesses && prior?.sender == self.key &&
+                '?' !in m.text && SentenceKind.of(m.text).kind == SentenceKind.Kind.SOCIAL ->
+                route(Ring.GENERAL, "короткая вежливая реплика после моего ответа", channel)
             Guess.TALKING in guesses && second ->
                 route(Ring.TO_AGENT, "${Guess.TALKING.label}, ${Guess.SECOND_OR_REQUEST.label}", channel)
             Guess.TALKING in guesses -> route(Ring.DOUBTFUL, "${Guess.TALKING.label}, без «ты» и просьбы", channel)
