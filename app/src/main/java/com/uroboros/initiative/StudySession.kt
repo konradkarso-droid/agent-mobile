@@ -202,7 +202,8 @@ internal class StudySession(private val app: Context) : InitiativeSource {
             var notice: String? = null
             var tags = emptyList<String>()
             var question: String? = null
-            var hits = 0
+            var progress = StudyLoop.Progress()
+            var blocked: String? = null
             var testId: String? = null
             var measured: Pair<CuriosityFollowUp.Check, StudyProbe.Outcome>? = null
             val report = when (step) {
@@ -247,6 +248,8 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                     } else null
                     waitFor()?.let { return it }
                     val same = topic != null && topic.question == prefs.getString(QUESTION, null)
+                    val previousBest = if (same) prefs.getInt(HITS, 0) else 0
+                    var hits = 0
                     val evidence = when {
                         reviewing && !same -> "Вопрос изменился или закрыт. Прежнюю тему не продолжаю."
                         topic == null -> "Открытый вопрос · среди последних ${turns.size} ходов не нашёл вопроса с ясной темой для проверки. Поиск не запускался."
@@ -254,16 +257,19 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                             question = topic.question
                             val pages = withContext(Dispatchers.IO) { objects.search.studyPages(topic.terms) }
                             waitFor()?.let { return it }
-                            val matches = withContext(Dispatchers.Default) { LocalStudy.matches(topic, pages) }
-                            hits = matches.size
+                            val previous = if (same) prefs.getString(BLOCKED, null) else null
+                            val result = withContext(Dispatchers.Default) { LocalStudy.compare(topic, pages, previous) }
+                            hits = result.matches.size
+                            blocked = result.blocked
                             if (!reviewing && !same && prefs.getLong(INDEX, 0) > 0)
                                 tags = StudyLoop.priorities(topic, hits)
-                            LocalStudy.report(topic, matches)
+                            LocalStudy.report(topic, result)
                         }
                     }
+                    progress = StudyLoop.progress(hits, previousBest)
                     val newTest = review != null && review.identity != prefs.getString(CHECK, null)
                     if (repeating()) notice = if (newTest) review?.notice()
-                        else StudyLoop.finding(hits, if (same) prefs.getInt(HITS, 0) else 0)
+                        else progress.notice
                     if (newTest) testId = review?.identity
                     listOfNotNull(if (reviewing) "Повторная сверка после обновления индекса" else null,
                         evidence, review?.report(),
@@ -285,7 +291,8 @@ internal class StudySession(private val app: Context) : InitiativeSource {
             }
             val edit = prefs.edit().putString(key, report)
             if (step == LocalStudy.Step.GAP) {
-                edit.putStringSet(TAGS, tags.toSet()).putString(QUESTION, question).putInt(HITS, hits)
+                edit.putStringSet(TAGS, tags.toSet()).putString(QUESTION, question).putInt(HITS, progress.best)
+                if (repeating()) edit.putString(BLOCKED, blocked)
                 if (testId != null) edit.putString(CHECK, testId)
                 if (reviewing && question == null) edit.remove(NOTICE)
                 if (notice != null) edit.putString(NOTICE, notice)
@@ -313,6 +320,7 @@ internal class StudySession(private val app: Context) : InitiativeSource {
         const val TAGS = "categories"
         const val QUESTION = "question"
         const val HITS = "matches"
+        const val BLOCKED = "blockedExcerpt"
         const val REVIEW = "checkedAgain"
         const val NOTICE = "notice"
         const val CHECK = "lastCheck"

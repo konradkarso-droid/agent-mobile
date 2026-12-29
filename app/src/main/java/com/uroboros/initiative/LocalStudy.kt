@@ -125,39 +125,72 @@ internal object LocalStudy {
         return null
     }
 
-    /** Гипотеза узкая — на разных сайтах есть фрагменты со всеми основами
-     * предмета. Не доказывает верность утверждения или независимость сайтов. */
-    fun matches(topic: Topic, pages: List<Page>): List<Match> {
-        val result = mutableListOf<Match>()
-        val hosts = mutableSetOf<String>()
-        val quotes = mutableSetOf<String>()
-        for (page in pages.take(PAGES)) {
-            val uri = runCatching { java.net.URI(page.url) }.getOrNull() ?: continue
-            if (page.url.length > 480 || uri.scheme !in setOf("https", "http") || uri.userInfo != null) continue
-            val host = uri.host?.lowercase()?.removePrefix("www.") ?: continue
-            if (host in hosts) continue
-            val quote = page.body.take(CHARS).splitToSequence(Regex("[.!?\\n]+"))
-                .map { it.trim().replace(Regex("\\s+"), " ") }
-                .firstOrNull { it.length in 12..350 && it.lowercase() !in quotes &&
-                    RiskTrigger.significantStems(it).containsAll(topic.subject) } ?: continue
-            hosts.add(host)
-            quotes.add(quote.lowercase())
-            result.add(Match(page.url, quote))
-            if (result.size == 2) break
-        }
-        return result
+    data class Evidence(val matches: List<Match>, val blocked: String? = null, val recalled: Boolean = false)
+
+    private data class Source(val host: String, val quotes: Iterator<Match>)
+    private val spaces = Regex("\\s+")
+    private val endings = Regex("[.!?\\n]+")
+
+    private fun source(topic: Topic, page: Page): Source? {
+        if (page.url.length > 480) return null
+        val uri = runCatching { java.net.URI(page.url) }.getOrNull() ?: return null
+        if (uri.scheme !in setOf("https", "http") || uri.userInfo != null) return null
+        val host = uri.host?.lowercase()?.removePrefix("www.")?.removeSuffix(".") ?: return null
+        val quotes = page.body.take(CHARS).splitToSequence(endings)
+            .map { it.trim().replace(spaces, " ") }
+            .filter { it.length in 12..350 && RiskTrigger.significantStems(it).containsAll(topic.subject) }
+            .map { Match(page.url, it) }
+        return Source(host, quotes.iterator())
     }
 
-    fun report(topic: Topic, matches: List<Match>): String = buildString {
+    /** Проверяем узкую гипотезу о разных отрывках с разных сайтов. Если все другие
+     * сайты повторили первый отрывок, пара возможна только при замене на первом
+     * сайте. Продолжаем его с места остановки. Каждый отрывок читаем один раз.
+     * Прошлый тупик меняет лишь порядок проверки при новой встрече с копией. */
+    fun compare(topic: Topic, pages: List<Page>, previous: String? = null): Evidence {
+        if (topic.subject.isEmpty()) return Evidence(emptyList())
+        val sources = pages.take(PAGES).mapNotNull { source(topic, it) }
+        val origin = sources.firstOrNull { it.quotes.hasNext() } ?: return Evidence(emptyList())
+        val first = origin.quotes.next()
+        val text = first.quote.lowercase()
+        val key by lazy {
+            ForgeIntake.checklistRef("${topic.question.length}/${topic.question}/" +
+                "${topic.subject.sorted()}/${origin.host}/$text")
+        }
+        fun quotes(sameHost: Boolean) = sources.asSequence()
+            .filter { (it.host == origin.host) == sameHost }
+            .flatMap { it.quotes.asSequence() }
+
+        val replacement by lazy { quotes(true).firstOrNull { it.quote.lowercase() != text } }
+        var copy: Match? = null
+        for (other in quotes(false)) {
+            if (other.quote.lowercase() != text) return Evidence(listOf(first, other))
+            if (copy != null) continue
+            copy = other
+            if (previous != null && previous == key) {
+                replacement?.let { return Evidence(listOf(it, other), key, recalled = true) }
+            }
+        }
+        if (copy == null) return Evidence(listOf(first))
+        val pair = replacement?.let { listOf(it, copy) } ?: listOf(first)
+        return Evidence(pair, key, recalled = previous == key)
+    }
+
+    fun report(topic: Topic, evidence: Evidence): String = buildString {
         appendLine("Открытый вопрос · ${topic.question}")
         appendLine("Слова для поиска в сохранённых страницах · ${topic.terms.joinToString(", ")}")
-        append(when (matches.size) {
-            0 -> "Подходящих отрывков в выборке нет."
-            1 -> "Есть совпадение по словам на одном сайте."
-            else -> "На двух сайтах нашлись разные отрывки с этими словами."
+        if (evidence.blocked != null) {
+            appendLine(if (evidence.recalled) "Вновь встретил тот же текст. Сразу поискал замену на первом сайте."
+                else "На другом сайте текст повторился. Проверил, есть ли замена на первом сайте.")
+        }
+        append(when {
+            evidence.matches.isEmpty() -> "Подходящих отрывков в выборке нет."
+            evidence.matches.size == 2 -> "На двух сайтах нашлись разные отрывки с этими словами."
+            evidence.blocked != null -> "Нашёл один отрывок и его копии. Второго отрывка нет."
+            else -> "Есть совпадение по словам на одном сайте."
         })
         append(" Вопрос остаётся открытым.")
-        for (match in matches) {
+        for (match in evidence.matches) {
             append("\n\n«${match.quote}»\n${readableSource(match.url)}")
         }
     }
@@ -201,11 +234,14 @@ internal object StudyLoop {
         auto && !failed && start > 0 && now - start in 0 until 3 * LocalStudy.TERM &&
             approved > 0 && approved == schedule && finished != start
 
-    fun finding(hits: Int, previous: Int) = when {
+    /** Для одного вопроса пропажа страницы и её возвращение не дают нового
+     * результата. Прежний максимум не заменяет свежие отрывки в самом отчёте. */
+    data class Progress(val best: Int = 0, val notice: String? = null)
+    fun progress(hits: Int, previous: Int) = Progress(maxOf(hits, previous), when {
         hits > previous && hits in 1..2 -> "По открытому вопросу появились выдержки из сохранённых страниц ($hits). " +
             "Они в исследованиях. Совпадение по теме ещё не подтверждает ответ."
         else -> null
-    }
+    })
 }
 
 /** Объявленный предел — одна контрольная пара в приложении или одно

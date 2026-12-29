@@ -34,9 +34,16 @@ class StudyLoopTest {
         assertFalse(allow(failed = true))
         assertFalse(allow(at = 99L))
         assertFalse(allow(at = 100L + 3 * LocalStudy.TERM))
-        assertNull(StudyLoop.finding(1, 1))
-        assertNull(StudyLoop.finding(0, 1))
-        assertNotNull(StudyLoop.finding(2, 1))
+    }
+
+    @Test fun onlyAnImprovementForTheSameQuestionCanBeAnnounced() {
+        var previous = StudyLoop.Progress()
+        val notices = listOf(1, 0, 1, 2, 2, 1, 0, 2).map { hits ->
+            previous = StudyLoop.progress(hits, previous.best)
+            previous.notice != null
+        }
+        assertEquals(listOf(true, false, false, true, false, false, false, false), notices)
+        assertEquals(2, previous.best)
     }
 
     @Test fun installedCodeOnPairedSyntheticInputs() {
