@@ -53,6 +53,18 @@ class CuriosityFollowUpTest {
     }
 
     @Test
+    fun aSecondUnsettledQuestionAlsoRulesOutItsCopy() {
+        val blade = Promises.Promise("Проверю лезвие рубанка.", "Проверь лезвие рубанка.", promise.at - 1, false)
+        val copy = blade.copy(at = blade.at - 1)
+        val choice = CuriosityFollowUp.screenPromise("Колодка и лезвие рубанка люфтят.", null,
+            listOf(promise, blade, copy), now, semantic = null) {
+            if (it == copy) CuriosityFollowUp.PromiseMark.NEW else CuriosityFollowUp.PromiseMark.UNRESOLVED
+        }
+        assertTrue(choice.changed)
+        assertNull(choice.promise)
+    }
+
+    @Test
     fun usableButEmptySourcesCanPromptAnotherSearch() {
         assertNull(CuriosityFollowUp.afterSearch(false, 0, true))
         assertNull(CuriosityFollowUp.afterSearch(true, 1, true))

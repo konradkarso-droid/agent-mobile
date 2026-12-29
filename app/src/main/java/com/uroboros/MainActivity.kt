@@ -6630,7 +6630,10 @@ class MainActivity : AppCompatActivity() {
             clearDeskOffer()
             if (askedPromise != null && boardAllowed() && !turns.busy.value && processObjects.documentDraft.value == null) {
                 val answer = runCatching { curiosityFollowUps.resolve(askedPromise, userText) }
-                    .getOrElse { "Не удалось записать ответ об обещании." }
+                    .getOrElse {
+                        deskReason = "Не удалось записать ответ об обещании."
+                        if (DeskInitiative.resolution(userText) != null) deskReason else null
+                    }
                 if (answer != null) {
                     binding.editTextInput.text.clear()
                     journal.showDocumentReply(userText, answer, null)
@@ -7535,17 +7538,19 @@ class MainActivity : AppCompatActivity() {
                 val gapCandidate = if (selfGapLine != null) null
                 else (gapDecision as? CuriosityAsk.GapDecision.Ask)?.gap
                 val previousForCuriosity = journal.history().lastOrNull()?.agentContent
-                val promiseFollowUp = if (
-                    selfGapLine == null && requestedNote == null &&
+                // Контекст заданного вопроса занимает место новой подсказки.
+                // Иначе второе обещание помечалось показанным, не попав в запрос.
+                val promiseChoice = if (
+                    askedPromise == null && selfGapLine == null && requestedNote == null &&
                     prochnostNote == null && claimChecker != null &&
                     CuriosityFollowUp.mayAsk(userText, previousForCuriosity)
                 ) {
                     try {
                         val now = System.currentTimeMillis()
                         val found = Promises.find(deskTurns(now - Promises.TERM_MS), now, LemmaHolder.loaded)
-                        CuriosityFollowUp.promise(userText, previousForCuriosity,
+                        CuriosityFollowUp.screenPromise(userText, previousForCuriosity,
                             (found as? Promises.Found.Ok)?.promises.orEmpty(), now) {
-                            curiosityFollowUps.offered(CuriosityFollowUp.SCREEN, it)
+                            curiosityFollowUps.screenMark(it, now)
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -7553,6 +7558,7 @@ class MainActivity : AppCompatActivity() {
                         null
                     }
                 } else null
+                val promiseFollowUp = promiseChoice?.promise
                 val askedGap = gapCandidate.takeIf { promiseFollowUp == null }
                 val gapEvidence = askedGap?.takeUnless { it.aboutOwner || SearchIntent.forbidsSearch(userText) }
                     ?.let { processObjects.search.localGapEvidence(it.question) }
@@ -7560,7 +7566,7 @@ class MainActivity : AppCompatActivity() {
                     promiseFollowUp != null -> "Спросить: предложена сверка обещания по теме разговора"
                     selfGapLine != null -> "Спросить: в этой реплике предложено выбрать себе имя"
                     else -> CuriosityAsk.meter(gapDecision, tellDecision, askDecision)
-                }
+                } + (promiseChoice?.reason?.let { " · $it" } ?: "")
                 val toldTeller = if (askedGap != null || promiseFollowUp != null || selfGapLine != null) null
                 else (tellDecision as? CuriosityAsk.TellDecision.Tell)?.teller
                 // Рассказ в ходе один: мысль из сна раньше ночи (DreamTopic,

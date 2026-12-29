@@ -79,6 +79,56 @@ class CuriosityFollowUpStoreTest {
         assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
     }
 
+    @Test fun onlyAnUnsettledReplySwitchesToAnotherDetailOnTheSameTopic() {
+        val p = Promises.Promise("Проверю колодку рубанка.", "Проверь колодку рубанка.",
+            now - CuriosityFollowUp.MIN_AGE_MS, false)
+        val copy = p.copy(at = p.at - 1)
+        val other = Promises.Promise("Проверю лезвие рубанка.", "Проверь лезвие рубанка.", p.at - 2, false)
+        val board = listOf(p, copy, other)
+        val text = "Колодка и лезвие рубанка опять люфтят."
+        fun next(line: String = text, rows: List<Promises.Promise> = board) =
+            CuriosityFollowUp.screenPromise(line, null, rows, now + 10, semantic = null) {
+                store().screenMark(it, now + 10)
+            }
+        assertEquals(p, next().promise)
+        assertTrue(store().claim(DeskInitiative.choose(null, board, null, now)!!, now))
+        assertNull(store().resolve(p, " ", now + 1))
+        assertFalse(next().changed)
+        assertEquals(copy, next().promise)
+        assertNull(store().resolve(p, "Ты ещё не проверил", now + 2))
+        assertEquals(other, next().promise)
+        assertTrue(next().changed)
+        assertNotNull(next().reason)
+        assertTrue(board.none { store().closed(it) })
+        assertFalse(store().offered(CuriosityFollowUp.SCREEN, copy))
+        assertTrue(saved.keys.all { it.matches(Regex("[a-f0-9]{64}")) })
+        assertNull(next("Колодка рубанка опять люфтит.").promise)
+        assertNull(next("Колодка и лезвие рубанка люфтят?").promise)
+        assertNull(next(rows = listOf(p, other.copy(asked = p.asked))).promise)
+        assertNull(next(rows = listOf(p, other.copy(together = true))).promise)
+        assertNull(next(rows = listOf(p, other.copy(to = Promises.To("ему", "с ним", "чат", "42")))).promise)
+        val fresh = p.copy(at = p.at + 1)
+        assertEquals(fresh, next(rows = listOf(fresh) + board).promise)
+        assertEquals(copy, next(rows = listOf(p.copy(asked = "Другая просьба."), copy)).promise)
+        assertFalse(next(rows = listOf(p.copy(asked = "Другая просьба."), copy)).changed)
+        // На входе без новой реплики доска не перебирает старые записи.
+        assertNull(DeskInitiative.choose(null, board, null, now + 10) {
+            store().offered(CuriosityFollowUp.SCREEN, it)
+        })
+    }
+
+    @Test fun closedOrOnlySuggestedPromisesDoNotTeachTheFallback() {
+        val p = Promises.Promise("Проверю колодку рубанка.", "Проверь колодку рубанка.",
+            now - CuriosityFollowUp.MIN_AGE_MS, false)
+        val next = p.copy(at = p.at - 1)
+        store().note(CuriosityFollowUp.SCREEN, p, now)
+        assertEquals(CuriosityFollowUp.PromiseMark.SEEN, store().screenMark(p, now))
+        assertTrue(store().claim(DeskInitiative.choose(null, listOf(next), null, now)!!, now))
+        assertNotNull(store().resolve(next, "Ты уже проверил", now + 1))
+        assertEquals(CuriosityFollowUp.PromiseMark.SEEN, store().screenMark(next, now + 2))
+        assertFalse(store().closed(p))
+    }
+
     @Test fun evidenceChangesNextDecisionWithoutCastingAVoteForTheOwner() {
         val topic = CuriosityFollowUp.Check.REPAIR
         fun next(at: Long) = CuriosityFollowUp.interest("Кузница застряла на ремонте кода.", null,

@@ -21,12 +21,31 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
     private fun resolutionKey(kind: DeskInitiative.Resolution, promise: Promises.Promise) =
         key("screen/${kind.name}/${promise.asked}", promise)
 
+    private fun unresolvedKey(promise: Promises.Promise) = key("screen/open/${promise.asked}", promise)
+
+    fun screenMark(promise: Promises.Promise, now: Long): CuriosityFollowUp.PromiseMark = synchronized(lock) {
+        val shown = prefs.getLong(key(CuriosityFollowUp.SCREEN, promise), -1L)
+        when {
+            closed(promise) -> CuriosityFollowUp.PromiseMark.SEEN
+            shown < 0 -> CuriosityFollowUp.PromiseMark.NEW
+            shown in promise.at..now && prefs.getLong(unresolvedKey(promise), -1L) in shown..now ->
+                CuriosityFollowUp.PromiseMark.UNRESOLVED
+            else -> CuriosityFollowUp.PromiseMark.SEEN
+        }
+    }
+
     fun resolve(promise: Promises.Promise, reply: String, now: Long = System.currentTimeMillis()): String? =
         synchronized(lock) {
             if (promise.to != null || promise.together || promise.asked.isNullOrBlank() ||
                 now - promise.at !in 0..Promises.TERM_MS || closed(promise) ||
                 !prefs.contains(key(CuriosityFollowUp.SCREEN, promise))) return@synchronized null
-            val result = DeskInitiative.resolution(reply) ?: return@synchronized null
+            val result = DeskInitiative.resolution(reply)
+            if (result == null) {
+                // Сюда попадает реплика сразу после вопроса в ленте. Молчание,
+                // подсказка модели и показ сами по себе не дают такого наблюдения.
+                if (reply.isNotBlank()) write(unresolvedKey(promise), now)
+                return@synchronized null
+            }
             write(resolutionKey(result, promise), now)
             result.answer
         }
