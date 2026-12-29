@@ -52,7 +52,8 @@ class TgHttp(private val token: String) {
                 )
                 return GateBotApi.reply(String(bytes, Charsets.UTF_8), code)
             } catch (e: IOException) {
-                if (attempt >= SEND_RETRIES || !isTransientNetworkFailure(e)) throw e
+                // Первое сообщение уходит без привязки к реплике. При обрыве ответ мог потеряться уже после доставки.
+                if (replyTo == null || attempt >= SEND_RETRIES || !isTransientNetworkFailure(e)) throw e
                 Thread.sleep(SEND_RETRY_DELAY_MS[attempt - 1])
                 attempt++
             }

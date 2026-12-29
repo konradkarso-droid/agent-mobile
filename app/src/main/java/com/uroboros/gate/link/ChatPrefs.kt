@@ -1,6 +1,9 @@
 package com.uroboros.gate.link
 
 import android.content.Context
+import com.uroboros.gate.GateBotApi
+import com.uroboros.gate.GateTelegram
+import com.uroboros.gate.OwnerFirst
 import com.uroboros.memory.ActionType
 import com.uroboros.memory.StandingConsent
 import com.uroboros.memory.nav.PersonKey
@@ -8,7 +11,7 @@ import com.uroboros.memory.nav.PersonMerge
 import com.uroboros.search.LinkOrigin
 
 /**
- * Четыре решения владельца для слов в телеграме — в настройках приложения:
+ * Решения владельца для слов в телеграме — в настройках приложения:
  * согласие отвечать ([StandingConsent]), разрешение на ссылки в группах
  * ([groupLinks]), «это я» (его номер в телеграме) и имена агента для
  * сортировщика. Пишет их только экран врат за замком ([GateActivity]).
@@ -19,7 +22,7 @@ import com.uroboros.search.LinkOrigin
  * «это я» не теряет, чьи они.
  *
  * ЧЕГО НЕ УМЕЕТ: в выгрузку баз не попадает; очистка данных приложения
- * стирает все четыре решения вместе с остальным.
+ * стирает все решения вместе с остальным.
  */
 object ChatPrefs {
 
@@ -31,6 +34,12 @@ object ChatPrefs {
     private const val NAMES = "agent_names"
     private const val GROUP_LINKS_AT = "group_links_at"
     private const val GROUP_LINKS_UNTIL = "group_links_until"
+    private const val FIRST_AT = "first_at"
+    private const val FIRST_BOT = "first_bot"
+    private const val FIRST_OWNER = "first_owner"
+    private const val FIRST_SENT = "first_sent"
+    private const val FIRST_TURN = "first_turn"
+    private const val FIRST_REPLY = "first_reply"
     private const val VOICE_REPLIES = "voice_replies"
 
     private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -64,8 +73,9 @@ object ChatPrefs {
         return c
     }
 
+    @Synchronized
     fun revokeConsent(context: Context) {
-        prefs(context).edit().remove(CONSENT_AT).remove(CONSENT_UNTIL).apply()
+        prefs(context).edit().withoutFirst().remove(CONSENT_AT).remove(CONSENT_UNTIL).apply()
     }
 
     private const val GRANTED_BY = "владелец, кнопкой на экране врат за замком"
@@ -124,13 +134,85 @@ object ChatPrefs {
         return Owner(PersonMerge(PersonKey.OWNER, PersonKey(key)), p.getString(OWNER_NAME, null) ?: key)
     }
 
+    @Synchronized
     fun setOwner(context: Context, key: PersonKey, name: String) {
         require(key.id.startsWith("tg:user:")) { "не ключ аккаунта телеграма" }
-        prefs(context).edit().putString(OWNER_KEY, key.id).putString(OWNER_NAME, name).apply()
+        prefs(context).edit().withoutFirst().putString(OWNER_KEY, key.id).putString(OWNER_NAME, name).apply()
     }
 
+    @Synchronized
     fun clearOwner(context: Context) {
-        prefs(context).edit().remove(OWNER_KEY).remove(OWNER_NAME).apply()
+        prefs(context).edit().withoutFirst().remove(OWNER_KEY).remove(OWNER_NAME).apply()
+    }
+
+    // --- Полная копия нового сообщения из приложения только в личку владельца ---
+
+    private fun android.content.SharedPreferences.Editor.withoutFirst() =
+        remove(FIRST_AT).remove(FIRST_BOT).remove(FIRST_OWNER)
+            .remove(FIRST_SENT).remove(FIRST_TURN).remove(FIRST_REPLY)
+
+    @Synchronized
+    fun revokeFirst(context: Context) {
+        prefs(context).edit().withoutFirst().apply()
+    }
+
+    @Synchronized
+    internal fun grantFirst(context: Context, userId: Long, botId: Long): Boolean {
+        val route = OwnerFirst(userId, botId, System.currentTimeMillis())
+        if (!route.validFor(owner(context)?.key?.let(GateTelegram::userId), GateLink.activeBotId()) ||
+            consent(context) == null) return false
+        val grant = StandingConsent.grantedByOwner(ActionType.SEND_MESSAGE, route.component, GRANTED_BY,
+            route.grantedAt, termMs = StandingConsent.NO_TERM)
+        prefs(context).edit().withoutFirst().putLong(FIRST_AT, grant.grantedAt)
+            .putLong(FIRST_OWNER, userId).putLong(FIRST_BOT, botId).apply()
+        return true
+    }
+
+    @Synchronized
+    internal fun first(context: Context): OwnerFirst? {
+        val p = prefs(context)
+        val at = p.getLong(FIRST_AT, 0)
+        if (at <= 0 || at > System.currentTimeMillis() || consent(context) == null) return null
+        return OwnerFirst(p.getLong(FIRST_OWNER, 0), p.getLong(FIRST_BOT, 0), at).takeIf {
+            it.validFor(owner(context)?.key?.let(GateTelegram::userId), GateLink.activeBotId())
+        }
+    }
+
+    internal fun firstConsent(context: Context, route: OwnerFirst): StandingConsent? =
+        if (route != first(context)) null else StandingConsent.restored(
+            ActionType.SEND_MESSAGE, route.component, GRANTED_BY, route.grantedAt,
+            StandingConsent.NO_TERM, System.currentTimeMillis())
+
+    fun hasFirst(context: Context) = prefs(context).contains(FIRST_AT)
+
+    fun firstStatus(context: Context): String = when {
+        !hasFirst(context) -> "выключено"
+        first(context) == null -> "пауза, проверьте бота, «Мой тг» и «Отвечать»"
+        else -> "целиком в личку владельца"
+    }
+
+    @Synchronized
+    internal fun rememberFirst(context: Context, route: OwnerFirst, turn: Long, message: Long): Boolean {
+        if (route != first(context) || message <= 0) return false
+        return prefs(context).edit().putLong(FIRST_TURN, turn).putLong(FIRST_SENT, message)
+            .remove(FIRST_REPLY).commit()
+    }
+
+    @Synchronized
+    internal fun answerFirst(context: Context, m: GateBotApi.Message, bot: Long) {
+        if (!m.privateChat || m.replyToMessageId == null) return
+        val p = prefs(context)
+        val route = first(context) ?: return
+        if (!p.contains(FIRST_REPLY) && route.answeredBy(m, bot, p.getLong(FIRST_SENT, 0))) {
+            p.edit().putLong(FIRST_REPLY, System.currentTimeMillis()).apply()
+        }
+    }
+
+    /** Снимаем ожидание только для этой инициативы. Время речи в ленте приложения остаётся своим. */
+    @Synchronized
+    internal fun replyAt(context: Context, turn: Long?, local: Long?): Long? {
+        val p = prefs(context)
+        return OwnerFirst.replyAt(local, turn, p.getLong(FIRST_TURN, 0), p.getLong(FIRST_REPLY, 0))
     }
 
     // --- Имена агента ---
