@@ -375,4 +375,63 @@ class WebSearchTest {
         assertNull(SearchCommand.fromOwnerWords("Он попросил включить автообновление источников"))
     }
 
+
+    @Test
+    fun automaticRetryExplainsPowerAndPreservesOfflineHits() {
+        assertTrue(SearchRetry.powerReason(false, null, false, 30, true, null)!!.contains("питания"))
+        assertTrue(SearchRetry.powerReason(true, 19, false, 30, true, null)!!.contains("19%"))
+        assertTrue(SearchRetry.powerReason(true, 19, true, 30, false, 42.0)!!.contains("42.0"))
+        assertNull(SearchRetry.powerReason(true, 19, true, 30, true, 33.0))
+        assertNull(SearchRetry.powerReason(true, 30, false, 30, true, 32.0))
+        assertNull(SearchRetry.reason(SearchStatus.FOUND, "жарко", true))
+        assertNull(SearchRetry.reason(SearchStatus.DENIED, null, true))
+        assertNull(SearchRetry.reason(SearchStatus.EMPTY, null, false))
+        assertTrue(SearchRetry.reason(SearchStatus.INDEX_EMPTY, null, true)!!.contains("интернет"))
+        assertEquals("жарко", SearchRetry.reason(SearchStatus.STOPPED, "жарко", false))
+    }
+
+    @Test
+    fun onlyScheduledWorkResumesAfterCoolingWithoutDuplicatingAResult() = runBlocking {
+        var calls = 0
+        val store = Store()
+        val key = "deferred:one"
+        stopped.value = true
+        val first = engine(store) { error("во время перегрева провайдер не нужен") }
+        assertEquals(SearchStatus.STOPPED, first.search("тема", SearchChannel.APP, key).status)
+        stopped.value = false
+        val second = engine(store) { calls++; SearchPage(listOf(sample)) }
+        suspend fun resume(phrase: String, allowed: Boolean = true) = second.search(
+            phrase, SearchChannel.APP, key, stillAllowed = { allowed }, resume = true, retryInterrupted = true)
+        assertEquals(SearchStatus.STOPPED, resume("тема", false).status)
+        assertEquals(SearchStatus.STOPPED, resume("другая").status)
+        assertEquals(0, calls)
+        repeat(2) { assertEquals(SearchStatus.FOUND, resume("тема").status) }
+        assertEquals(1, calls)
+        assertEquals(1, store.rows.size)
+    }
+
+    @Test
+    fun afterAdmissionOnlyPublicOwnerQuestionsContinue() {
+        assertEquals("Чем отличаются Kotlin и Java", SearchIntent.afterGap("Чем отличаются Kotlin и Java?"))
+        listOf("Какой пароль у Telegram?", "Как работает мой бот в Telegram?", "Почему Android не работает?",
+            "Как устроен токен Telegram?", "Что делает Kotlin? Без поиска.", "Как устроен Python без сети?",
+            "Он спросил, как работает Android?", "Как устроен Android https://example.org?",
+            "Скачай Windows", "Какие у нас настройки Linux?", "Кто был в чате?").forEach {
+            assertNull(it, SearchIntent.afterGap(it))
+        }
+    }
+
+    @Test
+    fun publicFactsNeedNoCommandAndLocalConversationStaysLocal() {
+        listOf("Когда вышел Python 3.14?", "Поддерживает ли Android 15 Kotlin?",
+            "Что изменилось в версии Windows 11?", "When was Kotlin released?").forEach {
+            assertTrue(it, SearchCommand.fromOwnerWords(it) is SearchCommand.Find)
+        }
+        listOf("Поддерживает ли мой телефон Android?", "Поддерживает ли он Python?",
+            "Когда вышел Python без интернета?", "Когда я вышел из Telegram?",
+            "Он спросил, когда вышел Python?", "Поддерживает ли проект ключ token=123 в Kotlin?",
+            "Когда вышел из дома брат?", "Когда вышел Python? А где мой файл?").forEach {
+            assertNull(it, SearchCommand.fromOwnerWords(it))
+        }
+    }
 }

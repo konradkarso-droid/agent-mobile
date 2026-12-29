@@ -78,7 +78,12 @@ class PresenceLock(
     private val activity: Activity,
     private val onEmergencyStop: () -> Unit,
 ) {
+    internal val unlocked = kotlinx.coroutines.flow.MutableStateFlow(false)
     private var locked = true
+        set(value) {
+            field = value
+            unlocked.value = !value
+        }
     internal val isUnlocked: Boolean get() = !locked
 
     /**

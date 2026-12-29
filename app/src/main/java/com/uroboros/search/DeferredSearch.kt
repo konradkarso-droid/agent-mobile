@@ -19,6 +19,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import java.time.ZonedDateTime
 import org.json.JSONArray
@@ -72,13 +73,18 @@ internal class DeferredSearchScheduler(private val app: Context) {
     private val prefs = app.getSharedPreferences("deferred_web_search", Context.MODE_PRIVATE)
     private val scheduler = app.getSystemService(JobScheduler::class.java)
 
-    fun enqueue(request: DeferredSearch): Long? = synchronized(lock) {
+    fun enqueue(request: DeferredSearch, automatic: Boolean = false): Long? = synchronized(lock) {
         val service = scheduler ?: return null
-        val rows = read()
-        val existing = rows.firstOrNull { it.id == request.id }
+        val rows = read(strict = true)
+        val existing = rows.firstOrNull { it.id == request.id } ?: rows.firstOrNull {
+            automatic && request.channel == SearchChannel.APP && it.channel == SearchChannel.APP &&
+                it.telegram == null && it.reply == null && it.query == request.query && it.runAt <= request.runAt
+        }
+        if (existing != null && (existing.query != request.query || existing.telegram != request.telegram ||
+                existing.channel != request.channel)) return null
         val pending = service.allPendingJobs
         val job = pending.firstOrNull { it.service.className == DeferredSearchJobService::class.java.name &&
-            it.extras.getString(EXTRA_ID) == request.id }
+            it.extras.getString(EXTRA_ID) == (existing?.id ?: request.id) }
         if (existing != null && job != null) return existing.runAt
 
         val row = existing ?: request
@@ -105,15 +111,24 @@ internal class DeferredSearchScheduler(private val app: Context) {
     fun get(id: String): DeferredSearch? = synchronized(lock) { read().firstOrNull { it.id == id } }
 
     fun saveReply(id: String, reply: String): Boolean = synchronized(lock) {
-        write(read().map { if (it.id == id) it.copy(reply = reply) else it })
+        val rows = read(strict = true)
+        val current = rows.firstOrNull { it.id == id } ?: return false
+        if (!write(rows.map { if (it.id == id) it.copy(reply = reply) else it })) return false
+        if (current.channel == SearchChannel.APP) arrivals.value++
+        true
     }
 
-    fun remove(id: String): Boolean = synchronized(lock) { write(read().filterNot { it.id == id }) }
+    // После завершения JobService ответ хранится до показа владельцу, в том числе после перезапуска.
+    fun pendingApp(): List<DeferredSearch> = synchronized(lock) {
+        read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null && it.reply != null }
+    }
+
+    fun remove(id: String): Boolean = synchronized(lock) { write(read(strict = true).filterNot { it.id == id }) }
 
     /** Читаем под тем же замком, что и постановку, чтобы не поймать
      * полузаписанное поручение. Сбой Android не равен пустому расписанию. */
     fun appQueue(): DeferredProgress.Queue = synchronized(lock) {
-        val orders = read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null }
+        val orders = read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null && it.reply == null }
             .map { DeferredProgress.Order(it.id, it.runAt) }
         val jobs = if (orders.isEmpty()) emptySet() else runCatching {
             scheduler?.allPendingJobs?.filter { it.service.className == DeferredSearchJobService::class.java.name }
@@ -156,6 +171,7 @@ internal class DeferredSearchScheduler(private val app: Context) {
 
     companion object {
         const val EXTRA_ID = "id"
+        val arrivals = MutableStateFlow(0L)
         private const val ROWS = "rows"
         private const val FIRST_JOB_ID = 50_000
         private val lock = Any()
@@ -176,6 +192,7 @@ internal class DeferredSearchJobService : JobService() {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                retry = true
                 Log.w(TAG, "Отложенный поиск остановился: " + failure.javaClass.simpleName)
                 GateLink.note("Отложенный поиск: работа прервана, причина в журнале Android")
             } finally {
@@ -196,14 +213,20 @@ internal class DeferredSearchJobService : JobService() {
         val request = scheduler.get(id) ?: return false
         if (System.currentTimeMillis() < request.runAt) return true
         val search = ProcessObjects.get(app).search
-        if (request.channel == SearchChannel.APP) {
-            if (!search.runDeferred(request).historySaved) return true
+        val telegram = request.telegram
+        val inApp = request.channel == SearchChannel.APP
+        if (search.cancelled() || inApp != (telegram == null) ||
+            telegram != null && !ChatLink.deferredSearchAllowed(app, telegram)) {
+            GateLink.note("Отложенный поиск отменён из-за остановки или изменения доступа")
             return !scheduler.remove(id)
         }
-        val telegram = request.telegram
-        if (telegram == null || !ChatLink.deferredSearchAllowed(app, telegram) || !search.deferredSearchAllowed()) {
-            GateLink.note("Отложенный поиск отменён: владелец, разрешение или состояние устройства изменились")
-            return !scheduler.remove(id)
+        if (inApp && request.reply != null) return false
+        if (search.powerReason() != null) return true
+        if (telegram == null) {
+            val result = search.runDeferred(request)
+            if (search.cancelled()) return !scheduler.remove(id)
+            if (!result.historySaved || search.retryReason(result) != null) return true
+            return !scheduler.saveReply(id, result.chatText)
         }
         if (GateLink.activeBotId() != telegram.botId) return retryDelivery(scheduler, request)
 
@@ -211,13 +234,16 @@ internal class DeferredSearchJobService : JobService() {
             val result = search.runDeferred(request) {
                 ChatLink.deferredSearchAllowed(app, telegram) && GateLink.activeBotId() == telegram.botId
             }
-            if (!result.historySaved || !scheduler.saveReply(id, result.text)) return true
+            if (search.cancelled() || !ChatLink.deferredSearchAllowed(app, telegram)) return !scheduler.remove(id)
+            if (!result.historySaved || search.retryReason(result) != null) return true
+            if (!scheduler.saveReply(id, result.text)) return true
             result.text
         }
-        if (!ChatLink.deferredSearchAllowed(app, telegram) || !search.deferredSearchAllowed()) {
+        if (!ChatLink.deferredSearchAllowed(app, telegram) || search.cancelled()) {
             GateLink.note("Отложенный поиск: результат остался в истории, отправка запрещена")
             return !scheduler.remove(id)
         }
+        if (search.powerReason() != null) return true
         val sent = ChatLink.sendDeferredSearch(app, telegram, text, search::deferredSearchAllowed)
         return if (sent.failure == null) !scheduler.remove(id)
         else retryDelivery(scheduler, request, sent.failure)

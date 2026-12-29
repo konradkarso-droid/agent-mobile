@@ -132,6 +132,7 @@ internal data class SearchReply(
     val offersRefresh: Boolean = false,
     // Общая короткая реплика для ленты приложения и Telegram. Полный текст остаётся в результате.
     val screenLead: String? = null,
+    val status: SearchStatus? = null,
 )
 
 private fun resultReply(entry: SearchEntry): SearchReply {
@@ -159,6 +160,7 @@ private fun resultReply(entry: SearchEntry): SearchReply {
     val heading = "«${entry.query}» · ${entry.channel.label} · ${entry.status.label}"
     return SearchReply(
         text = listOf(heading, body).filter { it.isNotEmpty() }.joinToString("\n"),
+        status = entry.status,
         chatText = body.ifEmpty { entry.status.label },
         sourceUrls = hits.map { it.url },
         hits = hits,
@@ -214,6 +216,7 @@ internal class WebSearch(
         refresh: Boolean = false,
         resume: Boolean = false,
         notBefore: Long? = null,
+        retryInterrupted: Boolean = false,
         operation: (suspend () -> SearchPage)? = null,
     ): SearchReply {
         val phrase = query.trim()
@@ -223,15 +226,19 @@ internal class WebSearch(
             active.lock()
         } else if (!active.tryLock()) {
             val duplicate = snapshot().entries.any { it.channel == channel && it.requestId == requestId }
-            return SearchReply(if (duplicate) "" else SearchStatus.BUSY.label, duplicate)
+            return SearchReply(if (duplicate) "" else SearchStatus.BUSY.label, duplicate, status = SearchStatus.BUSY)
         }
         try {
-            val entry = SearchEntry(UUID.randomUUID().toString(), requestId, phrase, channel, now(), SearchStatus.SEARCHING,
+            var entry = SearchEntry(UUID.randomUUID().toString(), requestId, phrase, channel, now(), SearchStatus.SEARCHING,
                 refresh = refresh, notBefore = notBefore)
             val previous = snapshot()
             val existing = previous.entries.firstOrNull { it.channel == channel && it.requestId == requestId }
             if (existing != null) {
-                return if (resume) resultReply(existing) else SearchReply("", duplicate = true)
+                if (!SearchRetry.canRepeat(existing, phrase, resume, retryInterrupted)) {
+                    return if (resume) resultReply(existing) else SearchReply("", duplicate = true)
+                }
+                if (!stillAllowed() || blocked()) return resultReply(existing)
+                entry = entry.copy(id = existing.id)
             }
             if (!save(entry)) return SearchReply(SearchStatus.STORAGE_ERROR.label, historySaved = false)
             onAccepted()

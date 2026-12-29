@@ -105,3 +105,32 @@ internal object DeferredProgress {
         return latest?.let(::receipt)
     }
 }
+
+/** Пока мешают ресурсы, поручение остаётся за Android. Запрет владельца имеет приоритет. */
+internal object SearchRetry {
+    fun powerReason(
+        seen: Boolean, percent: Int?, charging: Boolean, floor: Int, comfort: Boolean, temperature: Double?,
+    ): String? {
+        if (!seen || percent == null && !charging) return "жду показаний питания"
+        val reasons = listOfNotNull(
+            if (!charging && percent != null && percent < floor) "заряд $percent%, без зарядки нужно от $floor%" else null,
+            if (comfort) null else "жду безопасной температуры" + (temperature?.let { " (батарея $it °C)" } ?: ""),
+        )
+        return reasons.joinToString(", ").ifEmpty { null }
+    }
+
+    /** Не теряем готовый ответ при потере сети. Без новых попыток при пустой выдаче в исправной сети. */
+    fun reason(status: SearchStatus?, power: String?, offline: Boolean): String? = when {
+        status == SearchStatus.BUSY -> "сейчас занят другим поиском"
+        status == SearchStatus.FOUND || status == SearchStatus.UPDATED -> null
+        power != null && status in listOf(null, SearchStatus.STOPPED, SearchStatus.DENIED) -> power
+        offline && status in listOf(SearchStatus.EMPTY, SearchStatus.INDEX_EMPTY, SearchStatus.CRAWL_FAILED,
+            SearchStatus.TIMED_OUT, SearchStatus.UNAVAILABLE, SearchStatus.INSUFFICIENT) -> "нет доступа к интернету"
+        else -> null
+    }
+
+    fun canRepeat(old: SearchEntry, query: String, resume: Boolean, retryInterrupted: Boolean) =
+        retryInterrupted && resume && !old.refresh && old.query == query && old.requestId.startsWith("deferred:") &&
+            old.status in setOf(SearchStatus.STOPPED, SearchStatus.CRAWL_FAILED, SearchStatus.UNAVAILABLE,
+                SearchStatus.TIMED_OUT, SearchStatus.INDEX_EMPTY, SearchStatus.EMPTY, SearchStatus.INSUFFICIENT)
+}

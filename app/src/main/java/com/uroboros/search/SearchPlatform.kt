@@ -115,7 +115,8 @@ internal class SearchPlatform(
         onReply: ((SearchReply) -> Unit)? = null,
     ): SearchReply = processScope.async(Dispatchers.IO) {
         val reply = when (command) {
-            is SearchCommand.Find, SearchCommand.Refresh -> perform(command, SearchChannel.APP)
+            is SearchCommand.Find -> findOrDefer(command)
+            SearchCommand.Refresh -> perform(command, SearchChannel.APP)
             is SearchCommand.AutoRefresh -> autoRefreshCommand(command, ownerPresent)
             SearchCommand.Last -> engine.snapshot().latestReply()
             SearchCommand.History -> {
@@ -130,11 +131,12 @@ internal class SearchPlatform(
 
     suspend fun fromTelegram(
         command: SearchCommand,
-        messageId: String,
+        target: DeferredSearchTelegram,
         stillOwner: () -> Boolean,
         onAccepted: () -> Unit,
     ): SearchReply = withContext(Dispatchers.IO) {
-        perform(command, SearchChannel.TELEGRAM, messageId, stillOwner, onAccepted)
+        if (command is SearchCommand.Find) findOrDefer(command, target, stillOwner, onAccepted)
+        else perform(command, SearchChannel.TELEGRAM, target.requestId.removePrefix("deferred:"), stillOwner, onAccepted)
     }
 
     suspend fun snapshot(): SearchView = withContext(Dispatchers.IO) { engine.snapshot() }
@@ -149,7 +151,47 @@ internal class SearchPlatform(
 
     suspend fun deferredProgress(): DeferredProgress.Reading? = withContext(Dispatchers.IO) { appHistory().second }
 
-    fun deferredSearchAllowed(): Boolean = !blocked() && MoveState.holdReason(app) == null
+    fun cancelled() = EmergencyStop.isActive() || MoveState.holdReason(app) != null
+
+    fun deferredSearchAllowed(): Boolean = !blocked() && !cancelled()
+
+    fun powerReason(): String? {
+        val power = watchdog.power.value
+        return SearchRetry.powerReason(watchdog.zoneObservation().powerLastAtMs != null,
+            power.percent.takeIf { power.percentKnown }, power.charging, DeviceSafetyWatchdog.START_RUN_MIN_PERCENT,
+            watchdog.zone.value == SafetyZone.COMFORT, power.temperatureCelsius.takeIf { power.temperatureKnown })
+    }
+
+    private fun offline() = runCatching {
+        val manager = app.getSystemService(ConnectivityManager::class.java) ?: return@runCatching false
+        manager.getNetworkCapabilities(manager.activeNetwork)
+            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) != true
+    }.getOrDefault(false)
+
+    fun retryReason(reply: SearchReply) = SearchRetry.reason(reply.status, powerReason(), offline())
+
+    private suspend fun findOrDefer(
+        command: SearchCommand.Find, target: DeferredSearchTelegram? = null,
+        allowed: () -> Boolean = { true }, accepted: () -> Unit = {},
+    ): SearchReply {
+        if (!validSearchPhrase(command.query.trim())) return SearchReply(SearchStatus.INVALID.label)
+        if (cancelled() || !allowed()) return SearchReply(SearchStatus.DENIED.label)
+        val channel = if (target == null) SearchChannel.APP else SearchChannel.TELEGRAM
+        val id = target?.requestId?.removePrefix("deferred:") ?: UUID.randomUUID().toString()
+        val reason = powerReason() ?: run {
+            // При пропаже связи сначала используем то, что уже есть в местном индексе.
+            val result = perform(command, channel, id, { !cancelled() && allowed() }, accepted)
+            if (result.duplicate) return result
+            retryReason(result) ?: return result
+        }
+        if (cancelled() || !allowed()) return SearchReply(SearchStatus.DENIED.label)
+        val request = DeferredSearch("deferred:$id", command.query.trim(), System.currentTimeMillis(), channel, target)
+        val scheduled = runCatching { DeferredSearchScheduler(app).enqueue(request, automatic = true) }.getOrNull()
+        if (scheduled == null) return SearchReply("Сейчас не могу искать, $reason. Android не сохранил напоминание.")
+        accepted()
+        return SearchReply("Сейчас не могу закончить поиск, $reason. Сохранил запрос. Сам продолжу, когда условия позволят, и отвечу здесь.")
+    }
+
 
     fun scheduleDeferred(
         command: SearchCommand.Deferred,
@@ -163,7 +205,7 @@ internal class SearchPlatform(
         }
         val runAt = DeferredSearchParser.runAt(command.time, now)
             ?: return SearchReply("Укажи время в будущем. Например, «через час» или «завтра в 19:00».")
-        if (!deferredSearchAllowed() || !stillAllowed()) return SearchReply(SearchStatus.DENIED.label)
+        if (cancelled() || !stillAllowed()) return SearchReply(SearchStatus.DENIED.label)
         val request = DeferredSearch(
             id = telegram?.requestId ?: "deferred:" + UUID.randomUUID(),
             query = query, runAt = runAt,
@@ -175,7 +217,7 @@ internal class SearchPlatform(
             null
         } ?: return SearchReply("Не удалось поставить поиск в расписание Android.")
         val time = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(scheduled))
-        val result = if (telegram == null) "Результат появится в истории поиска." else "Результат пришлю в этот чат."
+        val result = if (telegram == null) "Вернусь с результатом в чат приложения." else "Результат пришлю в этот чат."
         return SearchReply("Поиск «$query» запланирован. Android запустит его не раньше $time, когда будут сеть и заряд. $result")
     }
 
@@ -213,7 +255,7 @@ internal class SearchPlatform(
         perform(
             SearchCommand.Find(request.query), request.channel, request.id,
             notBefore = request.runAt.takeIf { request.channel == SearchChannel.APP },
-            stillOwner = { deferredSearchAllowed() && stillAllowed() }, resume = true,
+            stillOwner = { deferredSearchAllowed() && stillAllowed() }, resume = true, retryInterrupted = true,
         )
 
     /**
@@ -426,7 +468,7 @@ internal class SearchPlatform(
     private suspend fun perform(
         command: SearchCommand, channel: SearchChannel, requestId: String = UUID.randomUUID().toString(),
         stillOwner: () -> Boolean = { true }, onAccepted: () -> Unit = {}, resume: Boolean = false, evidenceOnly: Boolean = false,
-        notBefore: Long? = null,
+        notBefore: Long? = null, retryInterrupted: Boolean = false,
     ): SearchReply {
         val phrase = when (command) {
             is SearchCommand.Find -> command.query
@@ -435,7 +477,7 @@ internal class SearchPlatform(
         }
         return engine.search(
             phrase, channel, requestId, stillOwner, onAccepted, refresh = command == SearchCommand.Refresh,
-            resume = resume, notBefore = notBefore,
+            resume = resume, notBefore = notBefore, retryInterrupted = retryInterrupted,
         ) {
             val allowed = { stillOwner() && !blocked() }
             if (command == SearchCommand.Refresh) {

@@ -32,6 +32,9 @@ internal object SearchIntent {
         """^(?:(?:пожалуйста|уроборос|агент)[,!:\s]+|(?:а|и)\s+|(?:слушай|кстати|скажи|подскажи|расскажи|покажи)[,\s]+|(?:мне интересно|хочу узнать|можешь узнать)[, :]+){0,4}""",
         RegexOption.IGNORE_CASE,
     )
+    private val publicProduct = Regex(
+        """(?i)\b(?:android|windows|linux|python|kotlin|java|telegram|ubuntu|rust|swift|ios|macos|chrome|firefox|андроид|телеграм|питон)\b"""
+    )
     private val personal = Regex(
         """(?:^|[\s,])(?:у\s+(?:тебя|меня|нас|не[её]|него|них|вас)|в\s+(?:(?:твоей|моей|нашей|тво[её]м|мо[её]м|нашем)\s+)?(?:памяти|разговоре|чате|журнале|семье)|в\s+(?:наших|моих|твоих)\s+(?:записях|файлах)|с\s+тобой)(?=$|[\s,.:!?])""",
         RegexOption.IGNORE_CASE,
@@ -341,7 +344,33 @@ internal object SearchIntent {
         val currentLeader = form.has("кто") && form.has("возглавляет", "руководит")
         val currentVersion = form.has("какая", "какой", "какие") && form.matches(versions) &&
             (form.has("сейчас", "новейшая", "новейший") || form.matches(recent) || form.matches(freshness))
-        return phrase.takeIf { (currentLeader || currentVersion) && form.words.size >= 3 }
+        // Вопрос о публичном выпуске или совместимости сам даёт повод сверить источники.
+        // В сомнительных случаях оставляем реплику обычному диалогу.
+        val publication = form.has("когда", "when") &&
+            form.has("вышел", "вышла", "вышло", "выпустили", "released", "анонсировали") ||
+            form.has("что") && form.has("изменилось", "добавили") && form.has("версии", "релизе") ||
+            form.has("ли") && form.has("поддерживает", "поддерживается", "совместим", "совместима") ||
+            form.has("does", "is") && form.has("support", "compatible")
+        val publicFact = publication && publicTopic(form, phrase)
+        return phrase.takeIf { (currentLeader || currentVersion || publicFact) && form.words.size >= 3 }
+    }
+
+    private val privateTopic = Regex(
+        """(?iu)\b(?:мо[йяиеё]\p{L}*|наш\p{L}*|ваш\p{L}*|тво\p{L}*|парол\p{L}*|токен\p{L}*|ключ\p{L}*|адрес\p{L}*|номер\p{L}*|секрет\p{L}*|чат\p{L}*|token|key|password|secret|account|private|api[_-]?key)\b"""
+    )
+
+    private fun publicTopic(form: Form, phrase: String) = form.question &&
+        !form.has("я", "ты", "мы", "мне", "они", "он", "она", "это", "не", "если", "my", "our", "you",
+            "we", "it", "without", "offline", "don't", "not") &&
+        !privateTopic.containsMatchIn(phrase) && !personal.containsMatchIn(phrase) &&
+        phrase.none { it in "@#=/\\`" } && publicProduct.containsMatchIn(phrase)
+
+    /** Только исходный вопрос владельца. Текст модели или воспоминание не образуют поискового запроса. */
+    fun afterGap(question: String): String? {
+        val form = form(question) ?: return null
+        if (!publicTopic(form, question) || !form.has("как", "чем", "почему", "зачем", "что", "какие", "когда",
+                "какой", "какая", "what", "why", "how", "when")) return null
+        return question.trim().removeSuffix("?").takeIf { validSearchPhrase(it) }
     }
 
     private fun removeFrame(phrase: String, frame: Regex): String {
