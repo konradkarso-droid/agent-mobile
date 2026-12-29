@@ -92,6 +92,7 @@ import com.uroboros.memory.DolmenCircle
 import com.uroboros.initiative.StudySession
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.project.ProjectPanel
+import com.uroboros.project.ProbePanel
 import com.uroboros.project.ProjectGraph
 import com.uroboros.project.ProjectInquiry
 import com.uroboros.will.forge.ForgeOrder
@@ -5782,6 +5783,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var projectPanel: ProjectPanel? = null
+    private var probePanel: ProbePanel? = null
 
     private fun localProjectSafe() = !EmergencyStop.isActive() && MoveState.holdReason(applicationContext) == null &&
         watchdog.zone.value == SafetyZone.COMFORT && watchdog.zoneObservation().powerLastAtMs != null &&
@@ -5789,6 +5791,8 @@ class MainActivity : AppCompatActivity() {
         processObjects.forge.observation.value.phase != ForgeTask.Phase.RUNNING
 
     private fun closeLocalProject() {
+        probePanel?.close()
+        probePanel = null
         projectPanel?.close()
         projectPanel = null
     }
@@ -5813,9 +5817,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun chooseLocalProject() {
         if (!canOpenProject()) return
-        AlertDialog.Builder(this).setTitle("Второй проект Kotlin")
-            .setMessage("Выберите локальную папку с исходниками. Прочитаю до 128 файлов .kt в UTF-8, до 256 КиБ каждый и 2 МиБ всего. Пропущу скрытые пути, build, out, target и node_modules. " +
+        AlertDialog.Builder(this).setTitle("Проект или функция Kotlin")
+            .setMessage("Для разовой проверки выражения нажмите «Функция». Для обзора проекта выберите папку. Прочитаю до 128 файлов .kt в UTF-8, до 256 КиБ каждый и 2 МиБ всего. Пропущу скрытые пути, build, out, target и node_modules. " +
                 "Покажу возможные вызовы. Без запуска кода, записи файлов и передачи в чат. При закрытии окна или уходе в фон снимок удаляется.")
+            .setNeutralButton("Функция") { _, _ ->
+                if (!canOpenProject()) return@setNeutralButton
+                closeLocalProject()
+                val draft = processObjects.documentDraft.value
+                val source = if (draft == null) binding.editTextInput.text.toString().takeIf {
+                    it.trimStart().let { code -> code.startsWith("fun ") || code.startsWith("public fun ") }
+                } else draft.text.takeIf { draft.format == "kt" }
+                probePanel = ProbePanel(this, lifecycleScope) {
+                    boardVisible && presenceLock.isUnlocked && !isToteRunning && localProjectSafe()
+                }.also { it.open(source) }
+            }
             .setPositiveButton("Выбрать папку") { _, _ ->
                 if (canOpenProject()) {
                     presenceLock.beginExternalPicker()
@@ -7498,7 +7513,7 @@ class MainActivity : AppCompatActivity() {
                     userText, disputeText,
                     selfClaims = listOfNotNull(
                         claimFound?.getOrNull()?.let { SelfClaim.note(it) },
-                        BuildSelfDescription.forgeHint(userText, BuildSelfDescription.ForgePlace.APP),
+                        BuildSelfDescription.appForgeHint(userText),
                     ).joinToString("\n"),
                     crossChannel = crossChannel,
                     prochnost = prochnostNote,

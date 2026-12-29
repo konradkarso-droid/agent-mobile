@@ -355,6 +355,7 @@ will/forge/KotlinModule.kt
 will/forge/LessonBook.kt
 will/forge/LinkedChange.kt
 will/forge/ProbeOrder.kt
+will/forge/ProbePlan.kt
 will/forge/PrototypeBook.kt
 will/forge/RepairBoards.kt
 will/forge/RepairMirror.kt

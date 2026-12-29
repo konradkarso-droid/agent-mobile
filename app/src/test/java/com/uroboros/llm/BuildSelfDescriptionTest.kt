@@ -324,4 +324,13 @@ class BuildSelfDescriptionTest {
         assertTrue(wall.contains("Иван — мой создатель и хост."))
         assertEquals(BuildSelfDescription.compose(BibleSoftWall.TEXT, emptyList()), BuildSelfDescription.compose(BibleSoftWall.TEXT, emptyList(), passport = BuildSelfDescription.PassportWall()))
     }
+
+    @Test fun sandboxHelpOnlyDescribesAManualCheckInTheApp() {
+        val question = "Как работает песочница?"
+        val hint = BuildSelfDescription.appForgeHint(question)!!
+        assertTrue("До 12 входов" in hint && "Без компиляции" in hint)
+        assertTrue("Функция" in hint && "Запуск из чата недоступен" in hint)
+        assertNull(BuildSelfDescription.appForgeHint("Погода на завтра"))
+        assertFalse("До 12 входов" in BuildSelfDescription.forgeHint(question, BuildSelfDescription.ForgePlace.GROUP)!!)
+    }
 }

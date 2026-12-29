@@ -387,6 +387,19 @@ object BuildSelfDescription {
         if (scriptBanState == SCRIPT_BAN_ON) add(SCRIPT_BAN_LINE)
     }
 
+    /** Окно для владельца открывается на телефоне. Сообщение не запускает проверку. */
+    fun appForgeHint(question: String): String? {
+        val topic = question.take(1024)
+        if (topic.contains("песочниц", ignoreCase = true) ||
+            topic.contains("sandbox", ignoreCase = true) ||
+            topic.contains("изолированн", ignoreCase = true) && topic.contains("код", ignoreCase = true)) {
+            return "В приложении через «Подробно» → «Открыть проект или проверить функцию Kotlin» → «Функция» " +
+                "владелец может разово сверить выражение Int в отдельном процессе на своих примерах и контроле. " +
+                "До 12 входов. Без компиляции и запуска присланного файла. Запуск из чата недоступен."
+        }
+        return forgeHint(question, ForgePlace.APP)
+    }
+
     /**
      * Строка человеческой стены ([BibleSoftWall.TEXT]) об имени, которого ещё
      * нет. Пока в паспорте нет имени, она стоит; принято имя — уходит
