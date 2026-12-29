@@ -13,6 +13,7 @@ internal data class PageSection(val source: Int, val title: String, val body: St
 
 private const val BLOCK_CHARS = 4_200
 private const val OUTLINE_LIMIT = 24
+private const val FALLBACK_SECTIONS = 3
 private const val SAMPLE_LIMIT = OUTLINE_LIMIT * 2
 internal const val UNCONFIRMED_READING = "В прочитанных фрагментах не удалось подтвердить ответ."
 
@@ -219,30 +220,66 @@ internal class PageReader(
         }.sortedByDescending { it.second }.take(2).map { it.first }
     }
 
-    private suspend fun selectSections(query: String, sections: List<PageSection>, words: SearchWords): List<PageSection>? {
-        data class RankedSection(val index: Int, val coveredWords: Int, val bodyWords: Int)
-        val ranked = sections.mapIndexed { index, section ->
+    private data class OutlineRow(val index: Int, val title: String, val preview: String)
+
+    private suspend fun outline(query: String, sections: List<PageSection>, words: SearchWords): List<OutlineRow> {
+        data class RankedSection(val index: Int, val groups: IntArray, val bodyWords: Int)
+        val scores = sections.mapIndexed { index, section ->
             val title = words.matchingGroups(section.title)
             val body = words.matchingGroups(section.body)
-            RankedSection(index, (title + body).size, body.size)
-        }.sortedWith(compareByDescending<RankedSection> { it.coveredWords }
+            RankedSection(index, (title + body).toIntArray(), body.size)
+        }
+        val ranked = scores.sortedWith(compareByDescending<RankedSection> { it.groups.size }
             .thenByDescending { it.bodyWords }.thenBy { it.index }).map { it.index }
 
-        // Сначала по одному лучшему разделу от каждой страницы, затем остаток
-        // по общему рейтингу. Порядок внутри статьи и номера источников сохраняются.
         val leaders = ranked.distinctBy { sections[it].source }
-        val semantic = byMeaning(query, sections, words)
-        val candidates = (leaders + semantic + ranked).distinct().take(OUTLINE_LIMIT)
-        val mapped = candidates.sorted()
-        val outline = JSONArray()
-        for (index in mapped) {
+        val reserved = (leaders + byMeaning(query, sections, words)).distinct()
+        val order = (reserved + ranked).distinct()
+        fun show(index: Int): OutlineRow {
             val section = sections[index]
-            outline.put(JSONObject().put("id", index + 1).put("source", section.source)
-                .put("title", section.title.take(85)).put("preview", preview(section.body, words)))
+            return OutlineRow(index, section.title.take(85), preview(section.body, words))
+        }
+        val rows = order.take(OUTLINE_LIMIT).mapTo(mutableListOf(), ::show)
+        if (order.size <= OUTLINE_LIMIT) return rows
+
+        // Если первые места повторяют одни и те же слова, ищем в остатке именно
+        // пробелы обзора. Совпадение за обрезом заголовка или выдержки не помогает
+        // выбрать раздел. Покрытие слов ещё не доказывает, что в тексте есть ответ.
+        val covered = mutableSetOf<Int>()
+        fun record(row: OutlineRow): Boolean {
+            val visible = words.matchingGroups(row.title + "\n" + row.preview)
+            // Обрезанное слово не должно дать совпадение, которого в разделе нет.
+            return covered.addAll(visible.filter { it in scores[row.index].groups })
+        }
+        // Лидеры источников, смысловые кандидаты и запасной выбор сохраняются.
+        // Первый пример каждой видимой группы тоже остаётся на месте.
+        val fixed = maxOf(reserved.size, FALLBACK_SECTIONS)
+        val repeats = mutableListOf<Int>()
+        for ((slot, row) in rows.withIndex()) {
+            if (!record(row) && slot >= fixed) repeats += slot
+        }
+        for (position in OUTLINE_LIMIT until order.size) {
+            if (repeats.isEmpty()) break
+            val index = order[position]
+            if (scores[index].groups.all { it in covered }) continue
+            currentCoroutineContext().ensureActive()
+            val row = show(index)
+            if (record(row)) rows[repeats.removeAt(repeats.lastIndex)] = row
+        }
+        return rows
+    }
+
+    private suspend fun selectSections(query: String, sections: List<PageSection>, words: SearchWords): List<PageSection>? {
+        val candidates = outline(query, sections, words)
+        val mapped = candidates.sortedBy { it.index }
+        val outline = JSONArray()
+        for (row in mapped) {
+            outline.put(JSONObject().put("id", row.index + 1).put("source", sections[row.index].source)
+                .put("title", row.title).put("preview", row.preview))
         }
         val choice = infer(SELECT, request(query, "разделы", outline)) ?: return null
-        val numbers = parseSectionChoice(choice, mapped)
-        return withExceptions(numbers.ifEmpty { candidates.take(3).sorted() }, sections)
+        val numbers = parseSectionChoice(choice, mapped.map { it.index })
+        return withExceptions(numbers.ifEmpty { candidates.take(FALLBACK_SECTIONS).map { it.index }.sorted() }, sections)
     }
 
     private fun preview(body: String, words: SearchWords): String {
