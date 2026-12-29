@@ -1,14 +1,22 @@
 package com.uroboros.gate
 
 import com.uroboros.llm.ChatLine
+import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.memory.nav.AddressSorter.Ring
 import com.uroboros.memory.nav.AddressSorter.Sign
+import com.uroboros.memory.nav.LemmaDictionary
+import com.uroboros.memory.nav.LemmaHolder
+import com.uroboros.memory.nav.Meaning
+import com.uroboros.memory.nav.PersonKey
 import com.uroboros.memory.nav.Place
+import com.uroboros.memory.nav.SemanticFeatures
+import com.uroboros.memory.nav.WindowMap
 import com.uroboros.util.TextFold
 
 /**
- * Короткая память о поправке в одной ветке. Доказательство остаётся в самой
+ * Адресат в группе. Сначала проверяются ключи канала, затем обмен репликами.
+ * Доказательство поправки автора остаётся в самой
  * ленте — исходная реплика, наш служебный переспрос и прямой ответ её автора.
  * Если часть цепочки ушла из окна, возвращаемся к обычной сортировке.
  * Имя из пояснения не создаёт персону и не заменяет ключ из Telegram.
@@ -35,7 +43,145 @@ internal object ChatAddress {
             (named.matches(phrase) && " тебе " !in s && " вам " !in s)
     }
 
-    /** Историю читаем только при конфликте имени с каналом или при явном отказе. */
+    // Пробное окно для короткого продолжения. Дальше действуют только признаки самой реплики.
+    private const val TURNS = 4
+    private const val FOLLOW_MS = 3 * 60_000L
+    private val firstWord = Regex("""^\s*([\p{L}-]+)(?=\s|$|[,!.?…])""")
+    private val shortQuestion = Regex(
+        """(?:(?:а|и|ну|тогда) )?(?:(?:почему|зачем|как)(?: именно| так)?|откуда|что (?:дальше|потом|теперь)|""" +
+            """дальше|(?:можно )?подробнее|в смысле|это надолго|что это значит|сколько это (?:стоит|займет)|""" +
+            """как это (?:исправить|понять|проверить|сделать|объяснить)|why|how|what next|how so)"""
+    )
+    private val toGroup = Regex("""^(?:(?:а|ну) )?(?:кто[- ](?:нибудь|то)|кто из вас|ребята|друзья|коллеги|народ|всем|anyone|everyone|guys)\b""")
+    private val vocative = Regex("""^(?:[АаИи]\s+)?([\p{L}-]+)\s*[,!]""")
+    private val polite = Regex("""\b(?:спасибо|благодарю|thanks|thank you)\b""")
+    private val fillers = Regex("""\b(?:все|очень|большое|огромное|ребята|друзья)\b""")
+    private val word = Regex("""[\p{L}-]+""")
+
+    private fun closing(text: String): Boolean {
+        if ('?' in text || !polite.containsMatchIn(text)) return false
+        val rest = fillers.replace(text, " ").replace("thank you", "спасибо").replace("thanks", "спасибо")
+        return SentenceKind.of(rest).kind == SentenceKind.Kind.SOCIAL
+    }
+
+    /** Другого человека может звать и автор, которому мы только что ответили.
+     * Имя даёт повод уступить, но не присвоить кому-либо ключ или разрешения. */
+    private fun callsAnother(text: String, rows: List<ChatLine>, dictionary: LemmaDictionary?): Boolean {
+        if (toGroup.containsMatchIn(TextFold.fold(text))) return true
+        val lead = vocative.find(text)?.groupValues?.get(1) ?: return false
+        val name = TextFold.fold(lead)
+        return rows.any { !it.isAgent && nameOf(it.name) == name } ||
+            (lead.first().isUpperCase() && !dictionary?.nameForms(name).isNullOrEmpty())
+    }
+
+    private val acknowledgement = Regex("""(?:да|нет|верно|точно|согласен|согласна|yes|no)""")
+
+    private fun nameOf(name: String?) = name?.let { firstWord.find(it)?.groupValues?.get(1) }?.let(TextFold::fold)
+
+    /** Только координаты текущей ветки. Порядок задаёт лента, не время телефона собеседника. */
+    suspend fun resolve(
+        w: TgWords.Words, self: AddressSorter.Self, repliedId: Long?, conversation: Boolean,
+        dictionary: LemmaDictionary? = LemmaHolder.loaded, meaning: SemanticFeatures? = SemanticFeatures.available(),
+        recent: suspend (Int) -> List<ChatLine>,
+    ): AddressSorter.Route {
+        val m = w.message
+        if (m.place != Place.GROUP || m.sender == self.key) return AddressSorter.sort(m, self)
+        val explicit = m.replyTo != null || m.mentions.isNotEmpty() || m.textMentions.isNotEmpty() ||
+            m.commands.isNotEmpty()
+        if (explicit) {
+            val route = AddressSorter.sort(m, self)
+            // Упоминание учётной записи агента и ответ ему имеют приоритет.
+            val named = nameOf(w.namedPeer)
+            if (named != null && Sign.MENTION !in route.channel && Sign.REPLY_TO_ME !in route.channel &&
+                named == AddressSorter.singleAddress(m.text, self.names))
+                return route.copy(ring = Ring.GENERAL, reason = "имя в сообщении привязано к другому участнику")
+            return refine(w, self, repliedId, route) { recent(WINDOW) }
+        }
+
+        val rows = recent(TURNS).take(TURNS).takeWhile {
+            it.chat == w.chat.id && it.thread == w.thread && it.place == Place.GROUP.name &&
+                w.atMs > 0 && it.at > 0 && w.atMs - it.at in -999L..FOLLOW_MS
+        }
+        val last = rows.firstOrNull() ?: return AddressSorter.sort(m, self)
+        val prior = AddressSorter.Prior(PersonKey(last.sender),
+            Ring.entries.firstOrNull { it.name == last.ring }, last.replyTo?.let(::PersonKey))
+        val route = AddressSorter.sort(m, self, prior)
+        if (!conversation || w.senderIsBot) return route
+        return continueTalk(w, self, route, rows, dictionary, meaning)
+    }
+
+    /** Первая доска проверяет связь с предыдущим ответом, вторая ищет конкурирующую
+     * реплику. Перехват возможен только по словам и участникам этой ветки.
+     * Знак вопроса или совпадение темы сами по себе не назначают собеседника. */
+    private fun continueTalk(
+        w: TgWords.Words, self: AddressSorter.Self, route: AddressSorter.Route, rows: List<ChatLine>,
+        dictionary: LemmaDictionary?, meaning: SemanticFeatures?,
+    ): AddressSorter.Route {
+        val m = w.message
+        val last = rows.first()
+        val author = m.sender.id
+        val text = m.text.trim()
+        val phrase = TextFold.fold(text).trimEnd('!', '?', '.', '…').trim()
+        val mine = last.isAgent && last.sender == self.key.id && last.replyTo == author
+        fun quiet(why: String) = route.copy(ring = Ring.GENERAL, reason = why)
+        fun answer(why: String) = route.copy(ring = Ring.TO_AGENT, reason = why)
+        if (mine && last.text == ChatReply.ASK_TEXT && last.reason?.startsWith(ASK) == true) {
+            // Отказ без прямого ответа гасит переспрос, но не учит на будущее.
+            if (rejects(text)) return quiet("автор снял переспрос, без переноса на другие сообщения")
+            if (phrase in setOf("да", "да, тебе", "тебе", "да, это тебе") && '?' !in text)
+                return answer("автор подтвердил обращение")
+            return if (route.ring == Ring.DOUBTFUL) quiet("не повторяю только что заданный переспрос") else route
+        }
+        if (route.ring == Ring.ABOUT_AGENT || text.isEmpty() || text.any { it in "«»\"@<>`" }) return route
+        if (AddressSorter.Guess.NAME_ADDRESS in route.text) {
+            if (last.isAgent || last.isBot || last.sender == author || last.replyTo != author) return route
+            val form = AddressSorter.singleAddress(text, self.names) ?: return route
+            if (nameOf(last.name) != form) return route
+            val rest = word.replace(TextFold.fold(text)) { if (it.value == form) " " else it.value }
+            return if (closing(rest) || sameTopic(rest, last.text, dictionary, meaning, self.names))
+                quiet("продолжение ответа участника с тем же именем") else route
+        }
+        if (!mine && route.ring == Ring.GENERAL && !text.endsWith('?')) return route
+        if (callsAnother(text, rows, dictionary)) return quiet("обращение к другому человеку или ко всей группе")
+        if (mine && closing(TextFold.fold(text))) return quiet("благодарность после моего ответа")
+        if (mine && '?' !in text && acknowledgement.matches(phrase) && last.text.trimEnd().endsWith('?'))
+            return answer("короткий ответ на мой вопрос этому собеседнику")
+        if (route.ring == Ring.TO_AGENT) return route
+        val question = SentenceKind.of(text).isSureQuestion
+        if (mine && shortQuestion.matches(phrase) && (question || phrase.startsWith("а ")))
+            return answer("короткое продолжение моего ответа этому собеседнику")
+        // Пробный предел длины вопроса, для которого ищем продолжение по теме.
+        if (!question || text.length > 300) return route
+        // Через чужие реплики связь восстанавливается лишь при явном продолжении темы.
+        val index = rows.indexOfFirst { it.isAgent || it.sender == author || it.replyTo == author }
+        if (index < 0) return route
+        val anchor = rows[index]
+        if (!anchor.isAgent || anchor.sender != self.key.id || anchor.replyTo != author ||
+            anchor.text == ChatReply.ASK_TEXT) return route
+        if (index > 0 && !phrase.startsWith("а ") && !phrase.startsWith("тогда ")) return route
+        if (!sameTopic(text, anchor.text, dictionary, meaning, self.names)) return route
+        if (rows.take(index).any { sameTopic(text, it.text, dictionary, meaning, self.names) })
+            return quiet("вопрос подходит и к более свежей чужой реплике")
+        return answer("продолжение темы моего ответа тому же собеседнику")
+    }
+
+    // Пробные пределы цены. Словарь и векторы берём лишь из уже загруженных.
+    private fun sameTopic(
+        question: String, reply: String, dictionary: LemmaDictionary?, meaning: SemanticFeatures?, names: List<String>,
+    ): Boolean {
+        val skip = names.map(TextFold::fold).toSet() + SentenceKind.QUESTION_WORDS
+        fun terms(s: String) = WindowMap.topicWords(s.take(600), dictionary)
+            .mapNotNull { it.singleOrNull() }.filterNot { it in skip }.take(12)
+        val left = terms(question)
+        if (left.isEmpty()) return false
+        val right = terms(reply)
+        if (left.any { it in right }) return true
+        if (meaning == null || right.isEmpty()) return false
+        val candidates = meaning.words(right).filter { it.noun }
+        return meaning.words(left).any { it.noun && meaning.matches(it, candidates, Meaning.NOUN_CLOSE) }
+    }
+
+    /** Длинное окно нужно только при конфликте имени с каналом или при явном отказе. */
     suspend fun refine(
         w: TgWords.Words, self: AddressSorter.Self, repliedId: Long?, route: AddressSorter.Route,
         recent: suspend () -> List<ChatLine>,
@@ -49,6 +195,11 @@ internal object ChatAddress {
         val conflict = route.ring == Ring.DOUBTFUL && route.channel == listOf(Sign.REPLY_TO_OTHER) &&
             AddressSorter.Guess.NAME_ADDRESS in route.text
         if (!correction && !conflict) return route
+        val address = if (conflict) AddressSorter.singleAddress(m.text, self.names) ?: return route else null
+        // Имя проверяется только у получателя с ключом, указанным Telegram.
+        val exactReply = repliedId != null && repliedId > 0 && recipient != m.sender
+        fun toPeer() = route.copy(ring = Ring.GENERAL, reason = "ответ участнику с тем же именем")
+        if (exactReply && address != null && nameOf(w.recipientName) == address) return toPeer()
         val lines = recent().take(WINDOW).filter {
             it.chat == w.chat.id && it.thread == w.thread && it.place == Place.GROUP.name
         }
@@ -63,7 +214,12 @@ internal object ChatAddress {
             return route.copy(ring = Ring.GENERAL, reason = "$CORRECTION$repliedId")
         }
 
-        val form = AddressSorter.singleAddress(m.text, self.names) ?: return route
+        val form = address ?: return route
+        if (exactReply && w.recipientName == null) {
+            val peer = lines.singleOrNull { it.messageId == repliedId && it.sender == recipient.id &&
+                !it.isAgent && !it.isBot }
+            if (nameOf(peer?.name) == form) return toPeer()
+        }
         for (note in lines) {
             if (note.isAgent || note.sender != m.sender.id || note.replyTo != self.key.id ||
                 note.ring != Ring.GENERAL.name || w.atMs - note.at !in 0..DAY) continue

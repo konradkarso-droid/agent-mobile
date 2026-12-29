@@ -59,6 +59,8 @@ object TgWords {
         val senderIsBot: Boolean,
         val atMs: Long,
         val chatTitle: String?,
+        val recipientName: String? = null,
+        val namedPeer: String? = null,
     ) {
         val place: Place get() = message.place
 
@@ -118,13 +120,18 @@ object TgWords {
                 senderIsBot = m.fromIsBot,
                 atMs = m.dateSec * 1000,
                 chatTitle = m.chatTitle,
+                recipientName = m.replyToFirstName?.takeIf { reply != null && reply > 0 },
+                // Сущность Telegram связывает имя прямо в тексте с чужой учётной записью.
+                namedPeer = m.entities.singleOrNull { it.type == "text_mention" }
+                    ?.takeIf { it.userId != null && it.userId > 0 && it.userId != me.id }
+                    ?.let { slices(text, listOf(it), "text_mention").singleOrNull() },
             )
         )
     }
 
     /** Куски текста под сущностями вида [type]; смещения — в единицах UTF-16, как у строк Kotlin. */
     private fun slices(text: String, entities: List<GateBotApi.Entity>, type: String): List<String> =
-        entities.filter { it.type == type && it.offset >= 0 && it.length > 0 && it.offset + it.length <= text.length }
+        entities.filter { it.type == type && it.offset >= 0 && it.length > 0 && it.offset <= text.length - it.length }
             .map { text.substring(it.offset, it.offset + it.length) }
 
     private val NAME_WORD = Regex("""\p{L}[\p{L}\-]{1,30}""")

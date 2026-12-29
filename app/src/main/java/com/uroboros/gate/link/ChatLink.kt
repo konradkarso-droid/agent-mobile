@@ -543,11 +543,10 @@ object ChatLink {
             refresh(app)
             return
         }
-        val prior = dao.recent(w.chat.id, w.thread, 1).firstOrNull()?.let(::priorOf)
-        val identity = self(app, me)
-        val initial = AddressSorter.sort(w.message, identity, prior)
-        val route = ChatAddress.refine(w, identity, m.replyToMessageId, initial) {
-            dao.recent(w.chat.id, w.thread, ChatAddress.WINDOW)
+        val conversation = post == null && !taskWords && !documentRequest && m.doc == null &&
+            m.entities.none { it.type in searchQuotedEntities } && LinkFollow.telegramUrl(m) == null
+        val route = ChatAddress.resolve(w, self(app, me), m.replyToMessageId, conversation) { limit ->
+            dao.recent(w.chat.id, w.thread, limit)
         }
         if (post != null && AddressSorter.answer(route.ring) != AddressSorter.Answer.ANSWER) return
         val acceptedTarget = taskTarget.takeIf { taskWords }
@@ -842,12 +841,6 @@ object ChatLink {
         key = GateTelegram.userKey(me.id),
         usernames = setOfNotNull(me.username),
         names = ChatPrefs.names(app),
-    )
-
-    private fun priorOf(line: ChatLine) = AddressSorter.Prior(
-        sender = PersonKey(line.sender),
-        ring = line.ring?.let { r -> AddressSorter.Ring.entries.firstOrNull { it.name == r } },
-        replyTo = line.replyTo?.let(::PersonKey),
     )
 
     private fun placeWord(p: Place) = if (p == Place.DIRECT) "личка" else "группа"

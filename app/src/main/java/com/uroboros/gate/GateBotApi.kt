@@ -143,6 +143,8 @@ object GateBotApi {
         val forwarded: Boolean = false,
         val replyToDocument: Boolean = false,
         val documentCaption: Boolean = false,
+        // Только для сопоставления с обращением в этой конкретной реплике.
+        val replyToFirstName: String? = null,
     ) {
         fun toTg(file: ByteArray?) = TgMessage(chatId, privateChat, fromId, senderChatId, edited, dateSec, file)
     }
@@ -169,6 +171,7 @@ object GateBotApi {
         val voice = TgJson.obj(m["voice"])?.let { v -> TgJson.str(v["file_id"])?.let { Doc(it, TgJson.long(v["file_size"])) } }
         val audio = TgJson.obj(m["audio"])?.let { a -> TgJson.str(a["file_id"])?.let { Doc(it, TgJson.long(a["file_size"])) } }
         val reply = TgJson.obj(m["reply_to_message"])
+        val recipient = reply?.let { TgJson.obj(it["from"]) }
         return Message(
             chatId = chatId,
             privateChat = TgJson.str(chat["type"]) == "private",
@@ -193,7 +196,10 @@ object GateBotApi {
             // гейт по вложению (gate.link.GateLink).
             text = TgJson.str(m["text"]) ?: (doc ?: voice ?: audio)?.let { TgJson.str(m["caption"]) },
             entities = TgJson.list(m["entities"] ?: m["caption_entities"]).orEmpty().mapNotNull { e -> entity(TgJson.obj(e)) },
-            replyToFromId = reply?.let { TgJson.obj(it["from"]) }?.let { TgJson.long(it["id"]) },
+            replyToFromId = recipient?.let { TgJson.long(it["id"]) },
+            replyToFirstName = recipient?.takeIf {
+                reply["sender_chat"] == null && TgJson.bool(it["is_bot"]) == false
+            }?.let { TgJson.str(it["first_name"]) },
             replyToMessageId = reply?.let { TgJson.long(it["message_id"]) },
             replyToTopicRoot = reply?.containsKey("forum_topic_created") == true,
             replyToDocument = reply?.get("document") != null,
