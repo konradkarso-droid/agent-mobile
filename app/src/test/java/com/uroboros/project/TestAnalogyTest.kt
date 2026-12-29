@@ -32,6 +32,24 @@ class TestAnalogyTest {
         return p
     }
 
+    @Test fun oneInspectionIncludesTestAndRespectsRevocationAndCache() {
+        val project = local()
+        val target = project.find("strip").single()
+        val summary = project.describe(target)
+        val read = project.inspectFunction(target) { open() }
+        assertTrue(read.startsWith(summary))
+        assertTrue(read.contains("assertEquals"))
+        assertEquals(read, project.inspectFunction(target) { error("Повторное открытие") })
+        val missing = local()
+        assertTrue(missing.inspectFunction(missing.find("strip").single()) {
+            throw java.io.IOException()
+        }.contains("Не удалось"))
+        project.revoke()
+        assertThrows(IllegalStateException::class.java) {
+            project.inspectFunction(target) { error("Доступ отозван") }
+        }
+    }
+
     @Test fun forecastIsFixedBeforeCheckingTarget() {
         val answers = listOf("assertEquals", "assertNotEquals", null).map {
             val p = local(assertion = it)

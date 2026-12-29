@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.uroboros.memory.desk.Promises
 import com.uroboros.initiative.DeskInitiative
 import com.uroboros.initiative.LocalTools
+import com.uroboros.initiative.StudyProbe
 import java.security.MessageDigest
 
 /** Раздельные отметки показа и ответа владельца. В настройках только отпечатки и время. */
@@ -63,8 +64,18 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
             true
         }
 
-    fun weight(topic: CuriosityFollowUp.Check, now: Long = System.currentTimeMillis()): Int =
-        priority("test-change/$topic", now)
+    /** Наблюдение не подменяет оценку. Сбой на контрольной паре делает тему срочной
+     * до успешного повтора. Отсутствие результата не опровергает прежнее наблюдение. */
+    fun measured(topic: CuriosityFollowUp.Check, outcome: StudyProbe.Outcome, now: Long) {
+        if (outcome == StudyProbe.Outcome.UNKNOWN) return
+        val mismatch = outcome == StudyProbe.Outcome.MISMATCH
+        synchronized(lock) { write(digest("mismatch/$topic/$mismatch"), now) }
+    }
+
+    fun weight(topic: CuriosityFollowUp.Check, now: Long = System.currentTimeMillis()): Int {
+        val personal = priority("test-change/$topic", now)
+        return if (personal != 0) personal else priority("mismatch/$topic", now).coerceAtLeast(0)
+    }
 
     fun preference(tool: LocalTools.Tool, now: Long) = priority("local/$tool", now)
 

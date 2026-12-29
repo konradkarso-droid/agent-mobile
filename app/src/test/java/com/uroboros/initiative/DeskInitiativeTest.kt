@@ -106,6 +106,8 @@ class DeskInitiativeTest {
         assertEquals(Kind.TEST_CHANGE, next.kind)
         assertEquals(CuriosityFollowUp.Check.REPAIR, next.check)
         assertTrue("ForgeRepair.rejection" in next.detail)
+        assertNotNull(next.outcome)
+        assertTrue("на двух учебных входах" in next.detail)
         assertFalse(again in next.detail)
         assertNull(next.query)
         assertNull(next.promise)
@@ -145,6 +147,23 @@ class LocalToolsTest {
             assertNull(text, LocalTools.request(text))
             assertNull(text, choose(text, forge))
         }
+    }
+
+    @Test fun aReportedFailureDoesNotDependOnModelToolCalls() {
+        assertEquals(LocalTools.Choice.Read(forge), LocalTools.withoutModel("Кузница зависла."))
+        assertEquals(LocalTools.Choice.Read(body), LocalTools.withoutModel("Телефон перегревается."))
+        for (text in listOf("Он сказал «Кузница зависла».", "Кузница зависла, не проверяй.",
+            "Установи программу.", "Кузница работает.", "Скачай проект, Кузница зависла.")) {
+            assertNull(text, LocalTools.withoutModel(text))
+        }
+    }
+
+    @Test fun tiedLocalReadsHaveAnAutomaticOrder() {
+        val options = LocalTools.Choice.Ask(listOf(forge, body, forge))
+        assertEquals(listOf(body, forge), LocalTools.ordered(options, { 0 }, { false }))
+        assertEquals(listOf(forge, body), LocalTools.ordered(options, { if (it == forge) 1 else 0 }, { false }))
+        assertEquals(listOf(forge, body), LocalTools.ordered(options, { 0 }, { it == body }))
+        assertEquals(listOf(body), LocalTools.ordered(LocalTools.Choice.Read(body), { -1 }, { true }))
     }
 
     @Test fun cautiousTieAndUsefulFeedback() {
