@@ -30,6 +30,8 @@ internal class ChatTasks(
     private val inferProse: suspend (String, String) -> String? = infer,
     private val modelId: () -> String? = { null },
     private val deliverResult: suspend (DeferredSearchTelegram, String, () -> Boolean) -> Boolean = deliver,
+    private val waitReason: () -> String? = { null },
+    private val mayNotify: (DeferredSearchTelegram) -> Boolean = { safeToWork(it) },
 ) {
     @Synchronized fun hasAppFile() = completedAppFile() != null
 
@@ -53,6 +55,9 @@ internal class ChatTasks(
         fun write(key: String, value: String)
     }
     private val active = mutableSetOf<String>()
+    // Сигнал восстановления мог прийти, пока предыдущий обработчик ещё сообщает о паузе.
+    // Сохраняем один сигнал, без опроса и без самоповтора при неизменных условиях.
+    private val wake = mutableSetOf<String>()
     data class Display(
         val id: String, val question: String, val answer: String, val trajectory: String, val finished: Boolean = false,
         val updateOnly: Boolean = false,
@@ -235,7 +240,9 @@ internal class ChatTasks(
                 if (appStatus.value == null) publishApp(row, restored = true)
             }
             if (row.getString("state") in listOf("work", "ready") ||
-                (row.optString("state") == "paused" && row.optBoolean("retry"))) start(key)
+                (row.optString("state") == "paused" && row.optBoolean("retry"))) {
+                if (key in active) wake.add(key) else start(key)
+            }
         }
     }
 
@@ -252,7 +259,11 @@ internal class ChatTasks(
 
     private fun pause(key: String, row: JSONObject, why: String, retry: Boolean) {
         TaskTrajectory.interrupt(row)
-        save(key, row.put("state", "paused").put("why", why).put("retry", retry))
+        val message = if (retry) {
+            val cause = waitReason() ?: if (!modelReady()) "модель ещё не загружена" else why
+            "Сейчас не могу продолжить — $cause. Сохранил место, сам вернусь при восстановлении условий."
+        } else why
+        save(key, row.put("state", "paused").put("why", message).put("retry", retry))
     }
 
     @Synchronized private fun start(key: String) {
@@ -263,6 +274,14 @@ internal class ChatTasks(
         scope.launch(Dispatchers.IO) {
             try {
                 execute(key, id, version)
+                // Ресурс мог закончиться между двумя контрольными точками.
+                synchronized(this@ChatTasks) {
+                    val latest = read(key)
+                    if (latest?.optString("state") == "work" && latest.optString("id") == id &&
+                        latest.optInt("version") == version && !safeToWork(target(latest))) {
+                        pause(key, latest, "жду допуска к выполнению", true)
+                    }
+                }
                 notifyPaused(key, id, version)
             }
             catch (e: CancellationException) { throw e }
@@ -275,27 +294,37 @@ internal class ChatTasks(
             } finally { synchronized(this@ChatTasks) {
                 active.remove(key)
                 val latest = read(key)
-                if (latest?.optString("state") == "work" && (latest.optInt("version") != version || latest.optString("id") != id)) start(key)
+                val resume = wake.remove(key) && latest?.optString("state") == "paused" && latest.optBoolean("retry")
+                val changed = latest?.optString("state") == "work" &&
+                    (latest.optInt("version") != version || latest.optString("id") != id)
+                if (changed || resume) start(key)
             } }
         }
     }
 
-    /** После обрыва отправки уведомления человек может запросить состояние. Автоповтора доставки нет. */
+    /** Одно уведомление об ожидании на пункт и редакцию. Показания питания не
+     * входят в ключ, поэтому каждое изменение процента не порождает новое сообщение. */
     private suspend fun notifyPaused(key: String, id: String, version: Int) {
         val row = read(key) ?: return
         val recipient = target(row) ?: return
-        if (row.optString("state") != "paused" || row.optString("id") != id || row.optInt("version") != version ||
-            row.optBoolean("retry") || !safeToWork(recipient)) return
-        val notice = status(row) + "\n" + TaskTrajectory.compact(row)
+        val retry = row.optBoolean("retry")
+        fun allowed() = if (retry) mayNotify(recipient) else safeToWork(recipient)
+        if (row.optString("state") != "paused" || row.optString("id") != id ||
+            row.optInt("version") != version || !allowed()) return
+        val notice = when {
+            !retry -> status(row) + "\n" + TaskTrajectory.compact(row)
+            recipient.chatId != recipient.ownerId -> "Сохранил место в задаче. Сам продолжу, когда устройство будет готово."
+            else -> status(row)
+        }
+        val stamp = if (retry) "wait/$id/$version/${row.getJSONArray("results").length()}" else notice
+        fun current(latest: JSONObject) = latest.optString("id") == id && latest.optInt("version") == version &&
+            latest.optString("state") == "paused" && latest.optBoolean("retry") == retry && target(latest) == recipient
         synchronized(this) {
             val latest = read(key) ?: return
-            if (latest.optString("id") != id || latest.optInt("version") != version ||
-                latest.optString("state") != "paused" || latest.optString("notice") == notice) return
-            save(key, latest.put("notice", notice))
+            if (!current(latest) || latest.optString("notice") == stamp) return
+            save(key, latest.put("notice", stamp))
         }
-        deliver(recipient, notice) {
-            safeToWork(recipient) && read(key)?.let { it.optString("id") == id && it.optInt("version") == version } == true
-        }
+        deliver(recipient, notice) { allowed() && read(key)?.let(::current) == true }
     }
 
     private suspend fun execute(key: String, id: String, version: Int) {
@@ -341,7 +370,7 @@ internal class ChatTasks(
         val needsModel = !document && row.optJSONArray("plan")?.length() != row.getJSONArray("results").length()
         if (!safe() || (needsModel && !modelReady())) {
             if (row.getString("state") !in setOf("ready", "paused")) synchronized(this) {
-                if (current()) pause(key, row, "Жду разрешения, готовности телефона и модели.", true)
+                if (current()) pause(key, row, "жду допуска к выполнению", true)
             }
             return
         }

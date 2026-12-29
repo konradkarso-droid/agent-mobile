@@ -66,6 +66,62 @@ class ChatTasksTest {
         assertEquals(paused.answer, (journal.screenTurns.value.single() as ConversationJournal.Web).answer)
     }
 
+    @Test fun temporaryPauseExplainsItselfOnceAndContinuesWithoutPrompt() = runBlocking {
+        val tg = DeferredSearchTelegram(7, 8, 12, "grant")
+        val notices = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val restored = java.util.concurrent.atomic.AtomicBoolean(false)
+        val worker = ChatTasks(this, guard, store, { restored.get() }, { true },
+            { _, _ -> "Выбор" }, { _, _ -> null },
+            { _, text, allowed ->
+                if (allowed()) notices.add(text)
+                true
+            }, { "1" }, { _, _ -> plan }, waitReason = { "заряд 18%" }, mayNotify = { true })
+        worker.submit(request, "", tg)
+        until { notices.isNotEmpty() }
+        assertTrue(notices.single().contains("18%"))
+        assertTrue(notices.single().contains("сам вернусь"))
+        repeat(3) { worker.recover(); delay(10) }
+        assertEquals(1, notices.size)
+        restored.set(true)
+        until { worker.recover(); notices.any { it.startsWith("План") } }
+        assertEquals(1, notices.count { it.contains("18%") })
+    }
+
+    @Test fun powerReturnsDuringNotificationAndOnlyOneWakeIsNeeded() = runBlocking {
+        val tg = DeferredSearchTelegram(7, 8, 12, "grant")
+        val entered = CompletableDeferred<Unit>()
+        val leave = CompletableDeferred<Unit>()
+        val resumed = CompletableDeferred<Unit>()
+        val ready = java.util.concurrent.atomic.AtomicBoolean(false)
+        val worker = ChatTasks(this, guard, store, { ready.get() }, { true },
+            { _, _ -> null }, { _, _ -> null },
+            { _, text, _ ->
+                if (text.startsWith("Пауза")) { entered.complete(Unit); leave.await() }
+                true
+            }, { null }, { _, _ -> resumed.complete(Unit); null },
+            waitReason = { "заряд 18%" }, mayNotify = { true })
+        worker.submit(request, "", tg)
+        try {
+            withTimeout(5000) { entered.await() }
+            ready.set(true)
+            worker.recover()
+        } finally { leave.complete(Unit) }
+        withTimeout(5000) { resumed.await() }
+        Unit
+    }
+
+    @Test fun blockedNotificationDoesNotLeakOrRunTheModel() = runBlocking {
+        val tg = DeferredSearchTelegram(7, 8, 12, "grant")
+        val worker = ChatTasks(this, guard, store, { false }, { false },
+            { _, _ -> error("память") }, { _, _ -> error("сеть") },
+            { _, _, _ -> error("отправка") }, { error("суд") }, { _, _ -> error("модель") },
+            waitReason = { "жду охлаждения" }, mayNotify = { false })
+        worker.submit(request, "", tg)
+        until { state("tg:7:8") == "paused" }
+        assertTrue(JSONObject(store.read("tg:7:8")!!).getBoolean("retry"))
+        assertFalse(JSONObject(store.read("tg:7:8")!!).has("notice"))
+    }
+
     @Test fun automaticRetryIsStillVisibleWhileWaitingForTheModel() = runBlocking {
         val row = JSONObject().put("id", "active").put("request", request).put("state", "paused")
             .put("why", "Жду модель").put("retry", true).put("results", JSONArray())

@@ -60,7 +60,12 @@ internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope,
         attachment = { key -> ChatDocumentStore.latest(app, key) }, sendFile = { target, name, bytes, safe ->
             val sent = ChatLink.sendTaskFile(app, target, name, bytes, safe)
             sent.failure == null && sent.messageId != null
-        }, inferProse = inferProse, modelId = modelId, deliverResult = { recipient, text, safe ->
+        }, inferProse = inferProse, modelId = modelId,
+        waitReason = search::powerReason,
+        // Короткое объяснение в уже разрешённом чате не запускает модель.
+        // В критической зоне, при стопе, переезде и отзыве доступ закрыт и для него.
+        mayNotify = { target -> search.deferredSearchAllowed() && ChatLink.deferredSearchAllowed(app, target) },
+        deliverResult = { recipient, text, safe ->
             val sent = ChatLink.sendTaskReply(app, recipient, text, finished = true, allowed = safe)
             sent.failure == null && sent.messageId != null
         })
