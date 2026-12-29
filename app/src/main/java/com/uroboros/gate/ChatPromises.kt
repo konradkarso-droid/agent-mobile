@@ -120,6 +120,7 @@ object ChatPromises {
         ownerKey: String?,
         selfLines: List<String>,
         claims: SelfClaim.Checker?,
+        speakers: GroupSpeakers? = null,
     ): Promises.Found {
         if (dictionary == null) return Promises.Found.Silent(Promises.NO_DICTIONARY)
         val out = ArrayList<Promises.Promise>()
@@ -139,7 +140,11 @@ object ChatPromises {
                         undated += f.undated
                         pressured += f.pressureSkipped
                         claimed += f.claimSkipped
-                        val address = address(chatLines, to, line, ownerKey, dictionary)
+                        val base = address(chatLines, to, line, ownerKey, dictionary)
+                        val address = if (speakers == null || line.direct || to == ownerKey) base else {
+                            val label = " (${speakers.role(to)})"
+                            base.copy(chatDative = base.chatDative + label, chatWithWhom = base.chatWithWhom + label)
+                        }
                         f.promises.mapTo(out) { it.copy(to = address) }
                     }
                 }

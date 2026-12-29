@@ -10,6 +10,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatPromisesTest {
+    @Test fun namesakesPromiseKeepsReplyTargetDespiteOwnerInterjection() {
+        val g = "tg:chat:-100"
+        val lines = listOf(
+            peer(petya, "Петя", "Не забудь про поезд в пятницу", chat = g, direct = false),
+            peer(anya, "Петя", "А мне про погоду", chat = g, direct = false),
+            agent("Хорошо, я напомню тебе утром.", petya, chat = g, direct = false))
+        val speakers = GroupSpeakers(anya)
+        speakers.role("tg:user:500")
+        val found = ChatPromises.find(lines, now, dict, anya, selfLines, null, speakers) as Promises.Found.Ok
+        val shown = ChatPromises.chatText(found.promises) { "вчера" }!!
+        assertTrue("Пете (участник 2)" in shown)
+        assertTrue("владельцу" !in shown)
+        assertEquals("Пете", found.promises.single().to!!.dative)
+    }
+
 
     private val dict = TestVerbs.lemmas
     private val day = 24L * 60 * 60 * 1000

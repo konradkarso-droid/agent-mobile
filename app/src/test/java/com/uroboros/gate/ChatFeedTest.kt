@@ -10,6 +10,47 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatFeedTest {
+    @Test fun groupLabelsFollowKeysAcrossRenamesRetriesAndTasks() {
+        val owner = "tg:user:1777"
+        val speakers = GroupSpeakers(owner)
+        val other = ChatFeed.Line(false, "Денис", "Первый", true, 1, 100, "tg:user:2888", true)
+        val same = other.copy(id = 3, at = 102, text = "Второй", sender = owner)
+        val third = same.copy(id = 4, text = "Третий", sender = "tg:user:3999")
+        val changed = other.copy(id = 5, at = 103, signature = "Дэн", text = "Новый")
+        val raw = ChatFeed.window(listOf(other, agent("Да", 2).copy(at = 101), same, third, changed), 0)
+        val view = speakers.window(raw)
+        val place = ChatFeed.placeLine(false, "Чат", "Денис")
+        val text = ChatFeed.messages(view, place, null, null, null).joinToString { it.second }
+        assertFalse(text.contains("«Денис» — мой владелец"))
+        assertTrue("Денис (владелец): Второй" in text)
+        assertTrue("Денис (участник 1): Первый" in text)
+        assertTrue("Денис (участник 2): Третий" in text)
+        assertTrue("Дэн (участник 1): Новый" in text)
+        assertFalse(text.contains("tg:") || text.contains("2888"))
+        assertEquals("участник 1", ChatFeed.without(view, setOf(0)).lines.last().groupRole)
+        assertEquals(ChatRecall.shownTexts(raw.lines, owner), ChatRecall.shownTexts(view.lines, owner))
+        assertTrue("Денис (участник 2)" in TaskConversation.telegram(view.lines, other.sender, null, null))
+        assertEquals("Денис (участник 1)", GroupSpeakers(owner).label(other).displayed)
+        assertEquals("Денис (участник 1)", GroupSpeakers(null).label(same).displayed)
+        assertEquals("автор неизвестен", GroupSpeakers("").role(""))
+        val tail = ChatThread.tail(listOf(other, same, changed).map {
+            speakers.label(it.copy(modelReads = false))
+        } + speakers.label(third.copy(at = 104)), null)!!
+        assertEquals(listOf("Дэн (участник 1)", "Денис (владелец)"), tail.voices.names)
+    }
+
+    @Test fun groupLabelsConsumeWindowBudgetWithoutOrphanAnswer() {
+        val first = ChatFeed.Line(false, "Денис", "Раз", true, 1, 1, "a")
+        val last = first.copy(id = 3, text = "Два", sender = "b", at = 3)
+        val raw = ChatFeed.window(listOf(first, agent("Да", 2).copy(at = 2), last), 0)
+        val speakers = GroupSpeakers("a")
+        val view = speakers.window(raw, raw.chars.toInt())
+        assertEquals(listOf(3L), view.lines.map { it.id })
+        assertEquals(ChatFeed.cost(view.lines.single()), view.chars)
+        assertEquals(last.text, speakers.window(raw, 1).lines.single().text)
+        assertEquals(raw.grid, view.grid)
+    }
+
 
     private fun peer(text: String, sig: String = "Денис", reads: Boolean = true, id: Long = 0) = ChatFeed.Line(false, sig, text, reads, id)
     private fun agent(text: String, id: Long = 0) = ChatFeed.Line(true, "", text, true, id)

@@ -10,6 +10,28 @@ import org.junit.Test
 import java.time.ZoneId
 
 class ChatRecallTest {
+    @Test fun sameWordsByAnotherGroupMemberAreStillEvidence() {
+        val text = "Тесто разворачивает билет до моря."
+        val lines = listOf(ChatFeed.Line(false, "Praxis", text, true, sender = praxis))
+        val one = record(1, "Praxis: $text", praxis, group)
+        val two = one.copy(id = 2L, speaker = "tg:user:21")
+        val picked = ChatRecall.pickInGroup("Что с билетом и морем?", listOf(one, two), dictionary, lines, owner, 2)
+        assertEquals(listOf(two), picked)
+    }
+
+    @Test fun sameNameInGroupMemoryUsesRecordedSpeakerAndKeepsPrivateRecordsOut() {
+        val speakers = GroupSpeakers(owner)
+        val mine = record(1, "Моя кружка", owner, group)
+        val other = record(2, "Денис: Моя кружка", praxis, group)
+        fun show(r: Sticker) = ChatRecall.narrowLine(r, ChatRecall.Scope.GROUP, now, true, owner, "Денис", utc, speakers)
+        assertTrue("(владелец)" in show(mine))
+        assertTrue("(участник 1)" in show(other))
+        assertFalse("(владелец)" in show(other))
+        assertTrue("(автор неизвестен)" in show(other.copy(speaker = null)))
+        assertFalse(ChatRecall.visible(ChatRecall.Scope.GROUP, mine.copy(chat = owner), praxis, group))
+        assertFalse(ChatRecall.visible(ChatRecall.Scope.PERSON, mine, praxis, praxis))
+    }
+
     private val praxis = "tg:user:8745908024"
     private val owner = "tg:user:412244782"
     private val group = "tg:chat:-100500"

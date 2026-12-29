@@ -139,13 +139,17 @@ object ChatFeed {
         val sender: String = "",
         /** Обращение человека к агенту. Простого допуска строки в окно недостаточно. */
         val addressed: Boolean = false,
-    )
+        /** Только в представлении для модели. Подпись в базе и для сверки с памятью прежняя. */
+        val groupRole: String? = null,
+    ) {
+        val displayed: String get() = if (groupRole == null) signature else "$signature ($groupRole)"
+    }
 
     /** Цена строки в окне: буквы текста и подписи и два знака на «: » или перенос. Мера — в шапке, «ГДЕ ВСТАЁТ НАЧАЛО». */
     fun cost(text: String, signature: String): Long =
         text.codePointCount(0, text.length).toLong() + signature.codePointCount(0, signature.length) + 2
 
-    fun cost(line: Line): Long = cost(line.text, line.signature)
+    fun cost(line: Line): Long = cost(line.text, line.displayed)
 
     /**
      * Окно модели: [lines] — строки окна по порядку; [grid] — точка сетки, от
@@ -252,7 +256,7 @@ object ChatFeed {
                 flush(last = false)
                 out += ConversationJournal.ROLE_ASSISTANT to line.text
             } else {
-                pending += "${line.signature}: ${line.text}"
+                pending += "${line.displayed}: ${line.text}"
                 if (i == lines.lastIndex) flush(last = true)
             }
         }
@@ -366,12 +370,44 @@ object ChatFeed {
 
     /**
      * Строка «где я» — первым блоком окна. [chatTitle] — название группы;
-     * [ownerSignature] — подпись владельца, если он отмечен и пишет в этом окне.
+     * [ownerSignature] — подпись владельца в его личке. В группе роль стоит
+     * у каждой реплики отдельно, общая пометка имени смешала бы тёзок.
      */
     fun placeLine(direct: Boolean, chatTitle: String?, ownerSignature: String?): String {
         val where = if (direct) "Это телеграм, личка. Собеседник подписан своим именем из телеграма."
         else "Это телеграм, группа${chatTitle?.let { " «$it»" } ?: ""}. Каждая реплика подписана именем автора; не всё в группе сказано мне."
+        if (!direct) return "$where Различай людей по пометкам в скобках, даже если имена совпали. Номера местные."
         return if (ownerSignature == null) where else "$where «$ownerSignature» — мой владелец, отмечен на экране телефона."
+    }
+}
+
+/**
+ * На один ответ в одной ветке, включая повторные попытки, нить и воспоминания.
+ * Ключи остаются здесь. Совпадение имени не назначает роль, смена имени не меняет номер.
+ * Только подписи для чтения. Права и видимость проверяются отдельно по исходным ключам.
+ */
+class GroupSpeakers(private val ownerKey: String?) {
+    private val numbers = mutableMapOf<String, Int>()
+
+    fun role(key: String?): String = when {
+        key.isNullOrBlank() -> "автор неизвестен"
+        key == ownerKey -> "владелец"
+        else -> "участник ${numbers.getOrPut(key) { numbers.size + 1 }}"
+    }
+
+    fun label(line: ChatFeed.Line): ChatFeed.Line =
+        if (line.isAgent) line else line.copy(groupRole = role(line.sender))
+
+    // Сетка в базе считает исходные подписи. На последнем шаге учитываем цену пометок,
+    // сохраняя текущую реплику целиком и не открывая окно с ответа без вопроса.
+    fun window(raw: ChatFeed.Window, budget: Int = ChatFeed.BUDGET_CHARS): ChatFeed.Window {
+        val lines = raw.lines.map(::label)
+        var chars = lines.sumOf(ChatFeed::cost)
+        var first = 0
+        while (first < lines.lastIndex && (chars > budget || lines[first].isAgent)) {
+            chars -= ChatFeed.cost(lines[first++])
+        }
+        return raw.copy(lines = lines.drop(first), chars = chars)
     }
 }
 
@@ -457,7 +493,7 @@ internal object TaskConversation {
         val rows = read.dropLast(1).mapIndexedNotNull { i, line ->
             if (episodes[i] != episodes.last()) return@mapIndexedNotNull null
             val words = line.text.takeIf { known && !line.isAgent && line.addressed && line.sender == author }
-            val name = if (line.isAgent) "агент" else line.signature
+            val name = if (line.isAgent) "агент" else line.displayed
             Row("$name: ${line.text}", words)
         }
         return pack(rows, 5, listOfNotNull(promises))

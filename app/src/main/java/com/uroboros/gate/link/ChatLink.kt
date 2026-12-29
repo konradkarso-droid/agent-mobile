@@ -20,6 +20,7 @@ import com.uroboros.audio.Resample
 import com.uroboros.audio.Speech
 import com.uroboros.audio.android.OpusMediaCodecEncoder
 import com.uroboros.gate.ChatFeed
+import com.uroboros.gate.GroupSpeakers
 import com.uroboros.gate.DialogueProgress
 import com.uroboros.memory.nav.ChoiceTrace
 import com.uroboros.gate.CrossChannel
@@ -1079,9 +1080,12 @@ object ChatLink {
             if (GateLink.activeBotId() != target.botId || !deferredSearchAllowed(app, target)) return "поручение остановлено: разрешение изменилось"
             val docTask = ChatDocuments.requested(job.taskText.orEmpty(), job.documentKey?.endsWith(":empty") == false)
             if (!docTask) ensureModel(app, objects)
-            val promises = if (docTask) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, job.sender.id,
-                objects.llmEngine, runCatching { SelfClaimReader.checker(app) }.getOrNull())
-            val history = TaskConversation.telegram(upTo.map(::feedLine),
+            val ownerKey = ChatPrefs.owner(app)?.key?.id
+            val speakers = if (job.place == Place.GROUP) GroupSpeakers(ownerKey) else null
+            val context = upTo.map { feedLine(it, speakers) }
+            val promises = if (docTask) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, ownerKey,
+                objects.llmEngine, runCatching { SelfClaimReader.checker(app) }.getOrNull(), speakers)
+            val history = TaskConversation.telegram(context,
                 conditionAuthor(job), installedAt(app),
                 promises?.let { ChatPromises.chatText(it, ::day) })
             val status = objects.tasks.submit(job.taskText ?: upTo.last().text, history, target, job.lineId, job.documentKey)
@@ -1181,6 +1185,11 @@ object ChatLink {
         it.isNotBlank() && !job.senderIsBot && (job.place == Place.DIRECT || job.place == Place.GROUP)
     }
 
+    private fun feedLine(l: ChatLine, speakers: GroupSpeakers?): ChatFeed.Line {
+        val line = feedLine(l)
+        return speakers?.label(line) ?: line
+    }
+
     private fun feedLine(l: ChatLine) = ChatFeed.Line(
         isAgent = l.isAgent,
         signature = l.signature,
@@ -1200,11 +1209,12 @@ object ChatLink {
     }
 
     private suspend fun promisesFor(app: Context, job: Job, now: Long, dictionary: LemmaDictionary?,
-                                    owner: String?, engine: LlmEngine, checker: SelfClaim.Checker?) = runCatching {
+                                    owner: String?, engine: LlmEngine, checker: SelfClaim.Checker?,
+                                    speakers: GroupSpeakers?) = runCatching {
         val lines = ChatDatabase.getInstance(app).chatLineDao().readSinceIn(
             job.chat, job.thread, now - Promises.TERM_MS, readRings,
         ).map(ChatPromises::lineOf)
-        ChatPromises.ofChat(ChatPromises.find(lines, now, dictionary, owner, ChatFeed.selfLines(engine.wallFor()), checker), job.tallyKey)
+        ChatPromises.ofChat(ChatPromises.find(lines, now, dictionary, owner, ChatFeed.selfLines(engine.wallFor()), checker, speakers), job.tallyKey)
     }.getOrNull()
 
     private suspend fun generate(app: Context, job: Job, upTo: List<ChatLine>): Generated {
@@ -1224,11 +1234,14 @@ object ChatLink {
         val offset = dao.readCostBefore(job.chat, job.thread, readRaw.first().id, readRings)
         // Разговор — окно не заходит за его начало (ChatFeed, «РАЗГОВОР»).
         val installedAt = installedAt(app)
-        val window = ChatFeed.window(readRaw.map(::feedLine), offset, installedAt = installedAt)
+        val raw = ChatFeed.window(readRaw.map(::feedLine), offset, installedAt = installedAt)
+        val speakers = if (job.place == Place.GROUP) GroupSpeakers(owner?.key?.id) else null
+        val window = speakers?.window(raw) ?: raw
+        val recent = upTo.map { feedLine(it, speakers) }
 
         // Голова нити — из строк перед началом окна, хвост — из последних строк всех колец.
         val before = dao.readBefore(job.chat, job.thread, window.startId, readRings, ChatThread.HEAD_READ)
-            .asReversed().map(::feedLine)
+            .asReversed().map { feedLine(it, speakers) }
         val agentNames = ChatPrefs.names(app)
         val head = ChatThread.head(before, window.lines.first().at, dictionary, agentNames, installedAt)
         val conditionAuthor = conditionAuthor(job)?.takeIf {
@@ -1238,7 +1251,7 @@ object ChatLink {
         val related = if (conditionAuthor == null) emptyList() else
             ChatThread.related(before, window.lines.first().at, installedAt, window.lines.last(), conditions, dictionary)
         val previous = if (window.startsConversation) ChatThread.previous(before, dictionary, agentNames, installedAt) else null
-        val tail = ChatThread.tail(upTo.map(::feedLine), dictionary, agentNames, installedAt)
+        val tail = ChatThread.tail(recent, dictionary, agentNames, installedAt)
         val moved = windowStarts.put(job.tallyKey, window.startId)?.let { it != window.startId }
 
         // Сверка заявок о себе с памятью (dream.SelfClaim) — для прошлого ответа в
@@ -1252,11 +1265,11 @@ object ChatLink {
 
         // Конец нити — ещё что я обещал в этом чате. Тела здесь нет: о нём
         // агент узнаёт, глянув на приборы (GlanceDesk).
-        val promised = promisesFor(app, job, now, dictionary, owner?.key?.id, engine, claimChecker)
+        val promised = promisesFor(app, job, now, dictionary, owner?.key?.id, engine, claimChecker, speakers)
         val promisedText = promised?.let { ChatPromises.chatText(it, ::day) }
         val watchdog = ProcessObjects.get(app).watchdog
         val body = BodyLine.of(watchdog.power.value, watchdog.zone.value)
-        val insist = ChatThread.insistence(upTo.map(::feedLine))
+        val insist = ChatThread.insistence(recent)
         // Где ещё я говорил с прошлой реплики здесь — только личке владельца (CrossChannel).
         val cross = crossFor(app, job, owner, upTo.last().at, dictionary, agentNames, installedAt)
         // Заявки прошлого ответа без опоры — последней строкой хвоста, ближе к реплике.
@@ -1264,8 +1277,9 @@ object ChatLink {
         threads[job.tallyKey] = ChatThread.meterLine(chatName, window, moved, head, tail, dictionary != null, hhmm, previous = previous) +
             " · по теме из истории: ${related.size} · ${conditions.meter()} · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}"
 
-        // Подпись владельца — по окну: строка «где я» стоит первой и должна меняться только вместе с окном.
-        val ownerSignature = owner?.let { o -> readRaw.lastOrNull { it.id >= window.startId && it.sender == o.key.id }?.signature }
+        // В группе нет общей подсказки вида «Имя — владелец». Роль у каждой строки своя.
+        val ownerSignature = if (job.place == Place.DIRECT && owner?.key == job.sender)
+            window.lines.last().signature else null
         val place = ChatFeed.placeLine(job.place == Place.DIRECT, job.chatTitle, ownerSignature)
         val selfLines = ChatFeed.selfLines(engine.wallFor())
         val note = ChatFeed.prochnostNote(upTo.last().text, upTo.filter { it.isAgent }.map { it.text }, selfLines)
@@ -1309,7 +1323,7 @@ object ChatLink {
             groupLinks = job.place == Place.GROUP && ChatPrefs.groupLinks(app) != null)
         val tailBlock = listOfNotNull(cross.first, tail?.let(ChatThread::tailText), insist, promisedText, claimNote,
             curiosityLine, forgeHint).joinToString("\n")
-        val recall = recallFor(app, job, window, question, owner, dictionary, chatName, now, claimChecker)
+        val recall = recallFor(app, job, window, question, owner, dictionary, chatName, now, claimChecker, speakers)
         // Описание ночи — первым в том же сообщении агента, что записи хода, как
         // на экране строка о ночи стоит перед записями (ConversationJournal.messagesFor).
         val night = nightFor(
@@ -1493,6 +1507,7 @@ object ChatLink {
         asked: Boolean,
         owner: ChatPrefs.Owner?,
         claims: SelfClaim.Checker?,
+        speakers: GroupSpeakers?,
     ): OwnFound {
         if (!asked) return OwnFound(emptyList(), 0, false) { ChatOwnSpeech.meter(false, null, 0, 0, 0, 0) }
         return try {
@@ -1502,7 +1517,7 @@ object ChatLink {
             val viewer = ChatOwnSpeech.Viewer(
                 scope, job.tallyKey, job.sender.id, window.lines.filter { it.isAgent }.map { it.text }.toSet(),
             )
-            val inChats = ChatOwnSpeech.turns(lines, viewer, owner?.key?.id, ChatFeed.selfLines(objects.llmEngine.wallFor()))
+            val inChats = ChatOwnSpeech.turns(lines, viewer, owner?.key?.id, ChatFeed.selfLines(objects.llmEngine.wallFor()), speakers)
             val onScreen = if (scope != ChatRecall.Scope.OWNER) emptyList() else {
                 val store = objects.turns.store
                 val archive = store.readArchive().orEmpty().map { row ->
@@ -1702,17 +1717,18 @@ object ChatLink {
         chatName: String,
         now: Long,
         claims: SelfClaim.Checker?,
+        speakers: GroupSpeakers?,
     ): Recall = try {
         val scope = ChatRecall.scope(job.place == Place.DIRECT, owner?.key == job.sender)
         val conversationStart = window.opened?.at ?: window.lines.first().at
-        val shown = ChatRecall.shownTexts(window.lines, owner?.key?.id)
+        val shown = if (scope == ChatRecall.Scope.GROUP) emptyList() else ChatRecall.shownTexts(window.lines, owner?.key?.id)
         val earlier = earlierWords(window)
         val address = addressOf(window, question, now)
         // Своя речь — на вопрос к агенту или просьбу вспомнить (gate.ChatOwnSpeech).
         val recallPlan = RecallRequest.plan(question, earlier.map { it.text }, dictionary, address)
         val own = ownSpeechFor(
             app, job, window, scope, RecallRequest.topicText(question, recallPlan),
-            address == Coordinates.Address.AGENT || recallPlan != null, owner, claims,
+            address == Coordinates.Address.AGENT || recallPlan != null, owner, claims, speakers,
         )
         fun ownLines(seated: Int) = own.said.take(seated).map {
             ProvenanceLabels.ownSpeechForModel(it.sentence, it.at, now, where = it.where)
@@ -1750,9 +1766,12 @@ object ChatLink {
                 if (scope == ChatRecall.Scope.PERSON) dao.saidBy(job.sender.id, ChatRecall.POOL) else dao.saidIn(job.tallyKey, ChatRecall.POOL)
             }.filter { ChatRecall.visible(scope, it, job.sender.id, job.tallyKey) && it.content !in portrait.records }
             val mine = ownLines(ChatOwnSpeech.NARROW_SEATS)
-            val picked = ChatRecall.pick(question, pool, dictionary, shown, ChatRecall.NARROW_SEATS - mine.size)
+            val seats = ChatRecall.NARROW_SEATS - mine.size
+            val picked = if (scope == ChatRecall.Scope.GROUP)
+                ChatRecall.pickInGroup(question, pool, dictionary, window.lines, owner?.key?.id, seats)
+            else ChatRecall.pick(question, pool, dictionary, shown, seats)
             val lines = picked.map {
-                ChatRecall.narrowLine(it, scope, now, it.createdAt < conversationStart, owner?.key?.id, owner?.name)
+                ChatRecall.narrowLine(it, scope, now, it.createdAt < conversationStart, owner?.key?.id, owner?.name, speakers = speakers)
             }
             Recall(
                 ChatPortrait.message(portrait, lines + mine),

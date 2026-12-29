@@ -96,13 +96,17 @@ object ChatOwnSpeech {
         viewer: Viewer,
         ownerKey: String?,
         selfLines: List<String>,
+        speakers: GroupSpeakers? = null,
     ): List<OwnSpeech.Turn> {
         val out = ArrayList<OwnSpeech.Turn>()
         for ((_, chatLines) in lines.groupBy { it.chat }) {
             for ((answer, turn) in ChatPromises.turnsOf(chatLines, selfLines)) {
                 if (!visible(viewer, answer)) continue
                 if (answer.chat == viewer.chat && answer.text in viewer.shown) continue
-                out += turn.copy(where = where(viewer, answer, chatLines, ownerKey))
+                val place = where(viewer, answer, chatLines, ownerKey)
+                val whom = if (viewer.scope == ChatRecall.Scope.GROUP && answer.replyTo != null && speakers != null)
+                    " собеседнику (${speakers.role(answer.replyTo)})" else ""
+                out += turn.copy(where = place + whom)
             }
         }
         return out.sortedBy { it.at ?: 0L }

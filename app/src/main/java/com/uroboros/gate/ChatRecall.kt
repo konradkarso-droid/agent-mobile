@@ -97,10 +97,24 @@ object ChatRecall {
      * дважды, в ленте и воспоминанием.
      */
     fun shownTexts(lines: List<ChatFeed.Line>, ownerKey: String?): List<String> =
-        lines.filter { !it.isAgent }.map { line ->
-            if (ownerKey != null && line.sender == ownerKey) line.text
-            else TgWords.memoryText(line.text, line.signature, owner = false) ?: line.text
+        lines.filter { !it.isAgent }.map { shownText(it, ownerKey) }
+
+    private fun shownText(line: ChatFeed.Line, ownerKey: String?): String =
+        if (ownerKey != null && line.sender == ownerKey) line.text
+        else TgWords.memoryText(line.text, line.signature, owner = false) ?: line.text
+
+    /** Пул уже ограничен одной веткой. Фраза тёзки не заменяет слова другого автора. */
+    internal fun pickInGroup(
+        question: String, pool: List<Sticker>, dictionary: LemmaDictionary?,
+        lines: List<ChatFeed.Line>, ownerKey: String?, limit: Int,
+    ): List<Sticker> {
+        val shown = HashSet<Pair<String?, String>>()
+        for (line in lines) if (!line.isAgent && line.sender.isNotBlank()) {
+            shown += line.sender to normalizeExact(shownText(line, ownerKey))
         }
+        val unseen = pool.filterNot { (it.speaker to normalizeExact(it.content)) in shown }
+        return pick(question, unseen, dictionary, emptyList(), limit)
+    }
 
     /**
      * Узкий отбор: записи из [pool] (уже только дозволенные чату) к вопросу
@@ -124,7 +138,7 @@ object ChatRecall {
         val seen = shown.mapTo(HashSet()) { normalizeExact(it) }
         data class Scored(val record: Sticker, val anchorWeight: Int, val words: Int)
         return pool.asSequence()
-            .filter { normalizeExact(it.content) !in seen }
+            .filter { seen.isEmpty() || normalizeExact(it.content) !in seen }
             .filterNot {
                 RiskTrigger.isOnlyQuestions(it.content) || RiskTrigger.isOnlyRequests(it.content) ||
                     RiskTrigger.isOnlySocial(it.content)
@@ -196,6 +210,7 @@ object ChatRecall {
         ownerKey: String?,
         ownerName: String?,
         zone: ZoneId = ZoneId.systemDefault(),
+        speakers: GroupSpeakers? = null,
     ): String {
         if (scope != Scope.GROUP) {
             // В личке модель отвечает собеседнику: «ты» этого разговора — сам
@@ -213,6 +228,7 @@ object ChatRecall {
         }
         val time = if (past) ProvenanceLabels.pastEpisodeTime(record.createdAt, now, zone)
         else ProvenanceLabels.ageForModel(record.createdAt, now, zone)
+        if (speakers != null) return "В этом чате, $time (${speakers.role(record.speaker)}): «${record.content}»."
         val text = if (ownerKey != null && ownerName != null && record.speaker == ownerKey) "$ownerName: ${record.content}" else record.content
         return "В этом чате, $time: «$text»."
     }
