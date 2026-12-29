@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PythonSourceTest {
+    @Test fun bareExpressionNeedsNoModelOrSeparateInstruction() {
+        val raw = "def half(x): return x // 2"
+        val fence = "```python\n$raw\n```"
+        assertNotNull(ProjectInquiry.pasted(raw)?.probe())
+        assertNotNull(ProjectInquiry.pasted(fence)?.probe())
+        assertNotNull(ProjectInquiry.pasted("fun half(x: Int) = x / 2")?.probe())
+        assertNull(ProjectInquiry.pasted("Не проверяй\n$fence"))
+        assertNull(ProjectInquiry.pasted("$fence\nне запускай"))
+        assertNull(ProjectInquiry.pasted("Обычный вопрос без кода"))
+    }
+
     private val source = """
         class Box:
             def value(self): return abs(-3)

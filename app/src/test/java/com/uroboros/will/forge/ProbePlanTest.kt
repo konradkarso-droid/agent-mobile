@@ -59,4 +59,30 @@ class ProbePlanTest {
             assertNull(ProbePlan.compute(unsupported, inputs))
         }
     }
+
+    @Test fun noSpecialRequestAndNoInventedExpectation() {
+        val plan = ProbePlan.automatic("Что делает функция?", "def half(x): return x // 2")!!
+        val result = plan.report(ProbePlan.compute(plan.source, plan.inputs)!!)
+        assertTrue(result, "-3 → -2" in result && "правильность не установлена" in result)
+        assertFalse("совпало" in result)
+    }
+
+    @Test fun testComesFromTaskBeforeLookingAtOutput() {
+        val task = "Напиши функцию, которая удваивает число"
+        val a = ProbePlan.answer(task, "Готово\n```python\ndef twice(x): return x * 2\n```")!!
+        val b = ProbePlan.answer(task, "def twice(x): return x + x + 1")!!
+        assertArrayEquals(a.inputs, b.inputs)
+        assertTrue("Сам вывел" in a.report(ProbePlan.compute(a.source, a.inputs)!!))
+        assertTrue("расхождение" in b.report(ProbePlan.compute(b.source, b.inputs)!!))
+        val explicit = ProbePlan.answer("Задача. Примеры: 2 → 3. Контроль: 4 → 5", code)!!
+        assertTrue("из задания" in explicit.report(intArrayOf(3, 5)))
+    }
+
+    @Test fun nothingFromRefusalSecondSourceOrMalformedControl() {
+        for (task in listOf("Не проверяй", "Без запуска", "стоп", "Задача. Пример: 1 -> 2. Контроль: 1 -> 2"))
+            assertNull(task, ProbePlan.answer(task, code))
+        for (answer in listOf("```py\n$code\n```", "```kt\n$code\n```\n```kt\n$code\n```",
+            "просто текст", "```python\ndef f(x): return x", "$code\n$code", "def f(x):\n    print(x)"))
+            assertNull(answer, ProbePlan.answer("Помоги", answer))
+    }
 }
