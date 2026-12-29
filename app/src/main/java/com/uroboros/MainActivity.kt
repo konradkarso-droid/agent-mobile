@@ -3844,7 +3844,8 @@ class MainActivity : AppCompatActivity() {
         val composedLine = composedContentLine()
         // Эхо считается по ленте при каждой отрисовке, как строка ленты, —
         // второго места, где оно может разойтись с лентой, нет (см. EchoCheck).
-        val echoLine = EchoCheck.meter(EchoCheck.ofLast(journal.history()))
+        val echoLine = EchoCheck.meter(EchoCheck.ofLast(journal.history())) +
+            "\n" + com.uroboros.llm.EchoForecast.screen.summary()
         // Касания — рядом с кругом: круг говорит, откуда записи, касания — кому
         // из них засчитан интерес владельца. Строка лежит у посредника, а не
         // полем экрана, и потому переживает пересоздание экрана (см.
