@@ -27,7 +27,8 @@ class WebRefreshJobService : JobService() {
                 withContext(Dispatchers.IO) {
                     val app = applicationContext
                     if (WebRefreshSchedule(app).consent() != null) {
-                        ProcessObjects.get(app).search.refreshScheduled(network)
+                        val study = com.uroboros.initiative.StudySession(app)
+                        ProcessObjects.get(app).search.refreshScheduled(network, study::focus)
                     }
                 }
             } catch (cancelled: CancellationException) {

@@ -397,11 +397,13 @@ internal class SearchPlatform(
         }
     }
 
-    suspend fun refreshScheduled(network: Network) {
+    suspend fun refreshScheduled(network: Network, studyFocus: (Long) -> Pair<Long, List<String>>? = { null }) {
         val grant = autoRefresh.consent() ?: return
+        val focus = studyFocus(grant.grantedAt)
         val connectivity = app.getSystemService(ConnectivityManager::class.java)
         val allowed = {
             autoRefresh.consent()?.id == grant.id && !blocked() &&
+                (focus == null || studyFocus(grant.grantedAt) == focus) &&
                 watchdog.zone.value < SafetyZone.FATIGUE && MoveState.holdReason(app) == null &&
                 connectivity?.getNetworkCapabilities(network)
                     ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
@@ -412,13 +414,13 @@ internal class SearchPlatform(
                     detail = "Условия фонового обхода сейчас не выполнены.")
             }
             guardedRefresh(scheduledRefreshRequest(), allowed, grant) {
-                WebCrawler(index, CrawlTransport(network)::fetch).refresh(emptyList(), allowed, forceSeeds = false)
+                WebCrawler(index, CrawlTransport(network)::fetch).refresh(focus?.second.orEmpty(), allowed, forceSeeds = false)
             }
         }
         val message = if (result.status == SearchStatus.BUSY) {
             "Фоновая проверка уступила текущему поиску."
         } else result.detail ?: (result.status ?: SearchStatus.UNAVAILABLE).label
-        autoRefresh.record(grant, message)
+        autoRefresh.record(grant, message, focus?.first?.takeIf { result.status == SearchStatus.UPDATED && allowed() })
     }
 
     private suspend fun perform(
