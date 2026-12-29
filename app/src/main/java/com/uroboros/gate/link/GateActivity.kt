@@ -18,6 +18,8 @@ import com.uroboros.AgentService
 import com.uroboros.ProcessObjects
 import com.uroboros.access.PresenceLock
 import com.uroboros.gate.GateBotApi
+import com.uroboros.gate.GateTelegram
+import com.uroboros.memory.nav.PersonKey
 import com.uroboros.gate.store.GateTokenStore
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.move.MoveCode
@@ -35,7 +37,7 @@ import kotlinx.coroutines.withContext
  * весь бот, — и отсюда агент пишет другим агентам.
  *
  * РАСКЛАДКА ДЛЯ ЛЕВШИ: главные действия («Послать», «Познакомиться») внизу
- * слева; «Ключи», «Отвечать», «Мой тг», «Имена» — вверху справа: это решения
+ * слева; «Ключи», «Отвечать», «Первым», «Мой тг», «Имена» — вверху справа: это решения
  * владельца о канале ([ChatPrefs]), их нельзя нажать случайно. Там же
  * «Принять агента» и «Переехать» — переезд на другой телефон ([com.uroboros.move.Move]).
  *
@@ -115,6 +117,7 @@ class GateActivity : AppCompatActivity() {
             setOnClickListener { onClick() }
         }
         val top = LinearLayout(this).apply { gravity = Gravity.END }
+        top.addView(topButton("Первым") { firstDialog() })
         top.addView(topButton("Отвечать") { consentDialog() })
         top.addView(topButton("Ключи") { tokenDialog() })
         root.addView(top)
@@ -191,7 +194,7 @@ class GateActivity : AppCompatActivity() {
                 .setPositiveButton("Разрешить") { _, _ -> ChatPrefs.grantConsent(this); ChatLink.refresh(this) }
                 .setNegativeButton("Отмена", null)
         } else {
-            b.setMessage("Разрешено без срока. Снять — здесь или аварийным стопом.")
+            b.setMessage("Разрешено без срока. Снятие отключит и отправку первых сообщений владельцу.")
                 .setNeutralButton("Снять") { _, _ -> ChatPrefs.revokeConsent(this); ChatLink.refresh(this) }
                 .setNegativeButton("Отмена", null)
         }
@@ -226,6 +229,42 @@ class GateActivity : AppCompatActivity() {
         b.show()
     }
 
+    private fun firstInfo(bot: Long) =
+        "Когда агент сам заговорит в приложении, бот №$bot пришлёт полный текст в эту личку. " +
+            "В тексте могут быть сведения из памяти. Только новые сообщения, до отключения. " +
+            "Чтобы агент учёл ваш ответ, в Telegram нажмите «Ответить» на этом сообщении."
+
+    private fun enableFirst(owner: Long, bot: Long) {
+        if (!ChatPrefs.grantFirst(this, owner, bot)) {
+            GateLink.note("Не включено — проверьте бота, «Мой тг» и «Отвечать».")
+        }
+        ChatLink.refresh(this)
+    }
+
+    private fun firstDialog() {
+        val owner = ChatPrefs.owner(this)
+        val user = owner?.key?.let(GateTelegram::userId)
+        val bot = GateLink.activeBotId()
+        val dialog = AlertDialog.Builder(this).setTitle("Писать первым в Telegram")
+            .setNegativeButton("Закрыть", null)
+        when {
+            owner == null || user == null -> dialog.setMessage("Сначала отметьте свой аккаунт в «Мой тг».")
+            bot == null -> dialog.setMessage("Дождитесь подключения бота.")
+            ChatPrefs.consent(this) == null -> dialog.setMessage("Сначала разрешите ответы кнопкой «Отвечать».")
+            else -> {
+                dialog.setMessage("${owner.name} ($user)\n\n" + firstInfo(bot))
+                if (ChatPrefs.first(this) == null) dialog.setPositiveButton("Включить") { _, _ ->
+                    enableFirst(user, bot)
+                }
+            }
+        }
+        if (ChatPrefs.hasFirst(this)) dialog.setNeutralButton("Отключить") { _, _ ->
+            ChatPrefs.revokeFirst(this)
+            ChatLink.refresh(this)
+        }
+        dialog.show()
+    }
+
     /** «Это я»: выбрать свой аккаунт среди тех, кто писал боту в личку. */
     private fun ownerDialog() {
         lifecycleScope.launch {
@@ -242,18 +281,25 @@ class GateActivity : AppCompatActivity() {
             } else {
                 b.setItems(peers.map { "${it.name} (${it.sender})" }.toTypedArray()) { _, i ->
                     val p = peers[i]
-                    AlertDialog.Builder(this@GateActivity)
-                        .setTitle("Это я?")
-                        .setMessage(
-                            "${p.name} (${p.sender}) — ваш аккаунт. Сказанное с него ляжет в вашу память без подписи. " +
-                                "Права по-прежнему даёт только этот экран."
-                        )
-                        .setPositiveButton("Это я") { _, _ ->
-                            ChatPrefs.setOwner(this@GateActivity, com.uroboros.memory.nav.PersonKey(p.sender), p.name)
-                            ChatLink.refresh(this@GateActivity)
-                        }
+                    val key = PersonKey(p.sender)
+                    val user = GateTelegram.userId(key)
+                    val bot = GateLink.activeBotId()?.takeIf { ChatPrefs.consent(this@GateActivity) != null }
+                    fun mark() {
+                        ChatPrefs.setOwner(this@GateActivity, key, p.name)
+                        ChatLink.refresh(this@GateActivity)
+                    }
+                    val info = "${p.name} (${p.sender}) — ваш аккаунт. Сказанное с него ляжет в вашу память без подписи."
+                    val dialog = AlertDialog.Builder(this@GateActivity).setTitle("Это я?")
                         .setNegativeButton("Отмена", null)
-                        .show()
+                    if (bot != null && user != null) {
+                        dialog.setMessage(info + "\n\n" + firstInfo(bot))
+                            .setPositiveButton("Это я, присылать") { _, _ -> mark(); enableFirst(user, bot) }
+                            .setNeutralButton("Только отметить") { _, _ -> mark() }
+                    } else {
+                        dialog.setMessage(info + " Для первых сообщений подключите бота и разрешите ответы.")
+                            .setPositiveButton("Это я") { _, _ -> mark() }
+                    }
+                    dialog.show()
                 }
             }
             if (held != null) b.setNeutralButton("Снять отметку") { _, _ -> ChatPrefs.clearOwner(this@GateActivity); ChatLink.refresh(this@GateActivity) }
@@ -300,6 +346,8 @@ class GateActivity : AppCompatActivity() {
             return
         }
         lifecycleScope.launch {
+            ChatPrefs.revokeFirst(this@GateActivity)
+            ChatLink.refresh(this@GateActivity)
             val error = withContext(Dispatchers.IO) { runCatching { GateTokenStore.write(applicationContext, token) }.exceptionOrNull() }
             statusView.append(if (error == null) "\nТокен сохранён." else "\nТокен не сохранён: ${error.javaClass.simpleName}")
             // Строки о телеграме в стене (llm.BuildSelfDescription) — по ключу бота.
@@ -361,6 +409,8 @@ class GateActivity : AppCompatActivity() {
 
     private fun clearToken() {
         lifecycleScope.launch {
+            ChatPrefs.revokeFirst(this@GateActivity)
+            ChatLink.refresh(this@GateActivity)
             withContext(Dispatchers.IO) { runCatching { GateTokenStore.clear(applicationContext) } }
             statusView.append("\nТокен стёрт.")
             ProcessObjects.get(applicationContext).llmEngine.refreshBuildLines()

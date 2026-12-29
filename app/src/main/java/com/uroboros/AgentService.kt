@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.uroboros.gate.ChatQuiet
+import com.uroboros.gate.link.ChatLink
 import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.gate.link.GateLink
 import com.uroboros.initiative.CuriositySource
@@ -433,12 +434,17 @@ class AgentService : Service() {
         val refusal: InitiativeDecision.Refusal? = InitiativeDecision.check(inputs)
     }
 
+    private suspend fun initiativeTimes(): ConversationTimes.Snapshot {
+        val times = conversationTimes.read()
+        return times.copy(ownerReplyAt = ChatPrefs.replyAt(applicationContext, times.initiative?.at, times.ownerReplyAt))
+    }
+
     private suspend fun initiativeCheck(): InitiativeCheck {
         val objects = ProcessObjects.get(applicationContext)
         val engine = objects.llmEngine
         val watchdog = objects.watchdog
         val turns = objects.turns
-        val times = runCatching { conversationTimes.read() }
+        val times = runCatching { initiativeTimes() }
         val snapshot = times.getOrNull()
         val inputs = InitiativeDecision.Inputs(
             running = working || job?.isActive == true || nightLock.isLocked,
@@ -534,6 +540,7 @@ class AgentService : Service() {
      */
     private suspend fun speak(say: InitiativeSource.Offer.Say, objects: ProcessObjects.Held): Boolean {
         _initiativeLine.value = "Первым: пишу — ${say.what}"
+        val telegram = runCatching { ChatPrefs.first(applicationContext) }.getOrNull()
         var sentAt: Long? = null
         var sentFailure: String? = null
         acquireTurnWakeLock()
@@ -585,7 +592,19 @@ class AgentService : Service() {
         // не уходит: обрывок, присланный на телефон, читался бы как целое.
         val delivery = if (ran.failure == null && ran.generationEnd == GenerationEnd.COMPLETED) {
             // Уходит то, что легло в ленту, а не первая попытка (Outcome.Ran.kept).
-            deliver(ran.kept ?: ran.answer, ActionProvenance.MODEL_OUTPUT)
+            val text = ran.kept ?: ran.answer
+            val local = deliver(text, ActionProvenance.MODEL_OUTPUT)
+            val remote = if (telegram == null) null else try {
+                ChatLink.sendFirst(applicationContext, telegram, at, text) {
+                    val times = initiativeTimes()
+                    times.initiative?.at == at && InitiativeDecision.awaiting(at, times.ownerReplyAt)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                "не удалось подтвердить отправку (${error.javaClass.simpleName})"
+            }
+            listOfNotNull(local, remote?.let { "Telegram — $it" }).takeIf { it.isNotEmpty() }?.joinToString(" · ")
         } else {
             "уведомления нет: ${objects.llmEngine.getGenerationEndReport()} Сообщение в ленте"
         }
@@ -594,7 +613,7 @@ class AgentService : Service() {
             sentFailure?.let { "отметка «спрошен» не записана — $it" },
             appendFailure?.let { "подхват ответа не настроен — $it" },
         ).takeIf { it.isNotEmpty() }?.let { at to it.joinToString(" · ") }
-        showInitiative(null, runCatching { conversationTimes.read() }.getOrNull())
+        showInitiative(null, runCatching { initiativeTimes() }.getOrNull())
         return true
     }
 

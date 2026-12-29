@@ -89,3 +89,34 @@ object ChatReply {
         return n
     }
 }
+
+/**
+ * Адрес первого сообщения задаётся в приложении до генерации. После ожидания
+ * в очереди требуется та же пара и та же выдача разрешения. У группы, текущей
+ * ветки и автора последней реплики нет права менять этот адрес.
+ */
+internal data class OwnerFirst(val owner: Long, val bot: Long, val grantedAt: Long) {
+    val component get() = "ChatLink: первым владельцу $owner через бота $bot"
+
+    fun validFor(userId: Long?, botId: Long?): Boolean =
+        grantedAt > 0 && owner > 0 && bot > 0 && owner != bot && owner == userId && bot == botId
+
+    fun refusal(current: OwnerFirst?, turn: Long, text: String): String? = when {
+        current != this || !validFor(owner, bot) -> "изменился адресат, бот или разрешение"
+        turn <= grantedAt -> "ход начался до разрешения"
+        text.isBlank() -> "нет текста"
+        text.length > GateBotApi.TEXT_LIMIT -> "целиком не помещается в одно сообщение"
+        else -> null
+    }
+
+    /** Только явный ответ на свою копию. Слова и права из одного чата в другой не переносятся. */
+    fun answeredBy(m: GateBotApi.Message, botId: Long, sent: Long): Boolean =
+        validFor(m.fromId, botId) && m.privateChat && m.chatType == "private" && m.chatId == owner &&
+            !m.fromIsBot && !m.forwarded && !m.edited && m.senderChatId == null && !m.text.isNullOrBlank() &&
+            sent > 0 && m.replyToMessageId == sent && m.replyToFromId == bot && m.messageId > sent
+
+    companion object {
+        fun replyAt(local: Long?, turn: Long?, sentTurn: Long, answer: Long): Long? =
+            if (sentTurn > 0 && sentTurn == turn && answer > sentTurn) maxOf(local ?: 0L, answer) else local
+    }
+}

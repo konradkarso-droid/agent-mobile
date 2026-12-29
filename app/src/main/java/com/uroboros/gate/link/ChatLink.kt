@@ -28,6 +28,7 @@ import com.uroboros.gate.ChatQuiet
 import com.uroboros.gate.ChatRecall
 import com.uroboros.gate.ChatAddress
 import com.uroboros.gate.ChatReply
+import com.uroboros.gate.OwnerFirst
 import com.uroboros.gate.ChatRevive
 import com.uroboros.gate.ChatThread
 import com.uroboros.gate.TaskConversation
@@ -469,6 +470,7 @@ object ChatLink {
         tallies.compute(tallyKey) { _, old -> chatName to ((old?.second ?: AddressSorter.Tally()) + route) }
 
         val owner = ChatPrefs.owner(app)?.key == w.message.sender
+        if (owner && w.place == Place.DIRECT && post == null) ChatPrefs.answerFirst(app, m, me.id)
         val memo = if (post == null) remember(app, w, route, owner, LinkFollow.withoutLinks(m)) else "исходники в память не идут"
         GateLink.note("Слова (${w.name}, ${placeWord(w.place)}): ${ringWord(route.ring)} — ${route.reason}; $memo")
 
@@ -1810,6 +1812,46 @@ object ChatLink {
         }
     }
 
+    /** Один уже сохранённый ход. Обычное разрешение отвечать не покрывает этот запрос. */
+    internal suspend fun sendFirst(
+        app: Context, route: OwnerFirst, turn: Long, text: String, pending: suspend () -> Boolean,
+    ): String = withContext(Dispatchers.IO) {
+        route.refusal(ChatPrefs.first(app), turn, text)?.let { return@withContext "не отправил — $it" }
+        val sent = sendLock.withLock {
+            val grant = ChatPrefs.firstConsent(app, route)
+                ?: return@withContext "разрешение снято"
+            val verdict = GatedAction.evaluate(app, ActionRequest(
+                type = ActionType.SEND_MESSAGE, requestedBy = route.component, confirmedBy = grant.id,
+                provenance = ActionProvenance.MODEL_OUTPUT, crossesDeviceBoundary = true, isReversible = false,
+            ), grant)
+            if (verdict.result != GateResult.ALLOW) return@withContext "ворота — ${verdict.reason}"
+            val since = System.currentTimeMillis() - (lastSent[route.owner] ?: 0L)
+            if (since < SEND_GAP_MS) delay(SEND_GAP_MS - since)
+            if (!pending()) return@withContext "ход уже сменился или получен ответ"
+            if (EmergencyStop.isActive() || com.uroboros.move.MoveState.holdReason(app) != null ||
+                watchdogRefusal(app) != null || ChatPrefs.first(app) != route)
+                return@withContext "отправка остановлена или разрешение изменилось"
+            GateLink.sendText(route.owner, text, null, null, disablePreview = true, botId = route.bot)
+                .also { if (it.failure == null) lastSent[route.owner] = System.currentTimeMillis() }
+        }
+        // После обрыва неизвестно, принял ли сервер сообщение. Повторять нельзя.
+        val id = sent.messageId?.takeIf { it > 0 } ?: return@withContext "отправка не подтверждена, без повтора"
+        try {
+            val tracked = ChatPrefs.rememberFirst(app, route, turn, id)
+            ChatDatabase.getInstance(app).chatLineDao().insert(ChatLine(
+                chat = GateTelegram.chatKey(route.owner).id, thread = null, messageId = id,
+                sender = GateTelegram.userKey(route.bot).id, name = "агент", signature = "",
+                isBot = true, isAgent = true, text = text, ring = null, reason = "написал первым",
+                replyTo = null, at = System.currentTimeMillis(), place = Place.DIRECT.name,
+            ))
+            if (tracked) "отправил в личку владельца" else "отправил, ответ отслеживать не удалось"
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            "отправил, ошибка записи в ленту телеграма"
+        }
+    }
+
     private suspend fun sendReply(
         app: Context, chatId: Long, text: String, messageId: Long, thread: Long?,
         provenance: ActionProvenance, disablePreview: Boolean = false, stillAllowed: () -> Boolean = { true },
@@ -1858,6 +1900,7 @@ object ChatLink {
             ?: "Отвечать в телеграме: не разрешено (кнопка «Отвечать» вверху справа)"
         out += ChatPrefs.owner(app)?.let { "Владелец в телеграме: ${it.name} (${it.key.id})" }
             ?: "Владелец в телеграме: не отмечен (кнопка «Мой тг» вверху справа)"
+        out += "Писать первым в телеграме — ${ChatPrefs.firstStatus(app)} (кнопка «Первым»)"
         val names = ChatPrefs.names(app)
         out += if (names.isEmpty()) "Имена агента: не объявлены — в группах по имени не сортирую (кнопка «Имена»)"
         else "Имена агента: ${names.joinToString(", ")}"
