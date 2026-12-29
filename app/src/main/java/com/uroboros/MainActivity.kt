@@ -5631,7 +5631,7 @@ class MainActivity : AppCompatActivity() {
 
     private var computerTxtRunning = false
 
-    private fun showComputerTxt(draft: ChatDocuments.Attachment) {
+    private fun showComputerTxt(draft: ChatDocuments.Attachment, receiptOnly: Boolean) {
         if (computerTxtRunning) {
             Toast.makeText(this, "Компьютер уже обрабатывает TXT", Toast.LENGTH_SHORT).show()
             return
@@ -5648,16 +5648,19 @@ class MainActivity : AppCompatActivity() {
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
         AlertDialog.Builder(this)
-            .setTitle("Отправить TXT на компьютер")
-            .setMessage("На стенд уйдёт текст файла «${draft.name}». Проверьте отпечаток по терминалу компьютера.")
+            .setTitle(if (receiptOnly) "Забрать сводку" else "Отправить TXT на компьютер")
+            .setMessage((if (receiptOnly) "Запрошу результат для «${draft.name}» по номеру, без отправки текста. "
+                else "На стенд уйдёт текст файла «${draft.name}». ") +
+                "Нужна общая локальная сеть. Сверьте отпечаток с терминалом компьютера.")
             .setView(fields)
             .setNegativeButton("Отмена", null)
-            .setPositiveButton("Сделать сводку") { _, _ ->
+            .setPositiveButton(if (receiptOnly) "Забрать" else "Сделать сводку") { _, _ ->
                 val rawAddress = address.text.toString()
                 val rawPin = pin.text.toString()
                 val rawToken = token.text.toString()
                 computerTxtRunning = true
-                Toast.makeText(this, "Отправляю TXT на компьютер", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, if (receiptOnly) "Проверяю номер поручения" else "Отправляю TXT на компьютер",
+                    Toast.LENGTH_SHORT).show()
                 lifecycleScope.launch {
                     try {
                         val summary = withContext(Dispatchers.IO) {
@@ -5666,14 +5669,13 @@ class MainActivity : AppCompatActivity() {
                             val pair = PhoneStand.pairing(rawAddress, rawPin, rawToken)
                             val fingerprint = PhoneStand.fingerprint(pair, draft.text)
                             val state = getSharedPreferences("computer_txt_pilot", MODE_PRIVATE)
-                            val requestId = state.getString(fingerprint, null)
-                                ?: java.util.UUID.randomUUID().toString().also {
-                                    check(state.edit().putString(fingerprint, it).commit()) {
-                                        "Номер поручения не удалось сохранить"
-                                    }
-                                }
-                            ChatDocuments.read("computer-summary.txt",
-                                PhoneStand.send(pair, requestId, draft.text).toByteArray())
+                            val requestId = PhoneStand.requestId(state.getString(fingerprint, null), receiptOnly) {
+                                state.edit().putString(fingerprint, it).commit()
+                            }
+                            check(processObjects.documentDraft.value == draft) { "Вложение изменилось. Запрос отменён." }
+                            val text = if (receiptOnly) PhoneStand.receipt(pair, requestId)
+                                else PhoneStand.send(pair, requestId, draft.text)
+                            ChatDocuments.read("computer-summary.txt", text.toByteArray())
                         }
                         if (EmergencyStop.isActive() || MoveState.holdReason(this@MainActivity) != null ||
                             watchdog.zone.value == SafetyZone.CRITICAL) return@launch
@@ -5690,9 +5692,15 @@ class MainActivity : AppCompatActivity() {
                             }.show()
                     } catch (e: CancellationException) {
                         throw e
+                    } catch (e: javax.net.ssl.SSLException) {
+                        Toast.makeText(this@MainActivity, "Защищённое соединение не установлено. Проверьте отпечаток и время.",
+                            Toast.LENGTH_LONG).show()
+                    } catch (e: java.io.IOException) {
+                        Toast.makeText(this@MainActivity, "Нет ответа. Проверьте локальную сеть и выберите «Забрать сводку» с тем же TXT.",
+                            Toast.LENGTH_LONG).show()
                     } catch (e: Exception) {
                         Toast.makeText(this@MainActivity,
-                            e.localizedMessage ?: "Связь прервана. Повторите с тем же TXT.",
+                            e.localizedMessage ?: "Проверить ответ компьютера не удалось.",
                             Toast.LENGTH_LONG).show()
                     } finally {
                         computerTxtRunning = false
@@ -6347,8 +6355,8 @@ class MainActivity : AppCompatActivity() {
             if (draft == null || draft.format != "txt") {
                 chooseFile()
             } else {
-                AlertDialog.Builder(this).setItems(arrayOf("Выбрать файл", "Сводка на компьютере")) { _, item ->
-                    if (item == 0) chooseFile() else showComputerTxt(draft)
+                AlertDialog.Builder(this).setItems(arrayOf("Выбрать файл", "Сводка на компьютере", "Забрать сводку")) { _, item ->
+                    if (item == 0) chooseFile() else showComputerTxt(draft, receiptOnly = item == 2)
                 }.show()
             }
         }
