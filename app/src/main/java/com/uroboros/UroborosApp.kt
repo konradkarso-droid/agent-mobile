@@ -22,6 +22,8 @@ import com.uroboros.move.MoveState
 class UroborosApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Изолированный процесс не открывает файлы, память и фоновые задачи агента.
+        if (android.os.Process.isIsolated()) return
         JavaCrash.install(File(filesDir, "crash"))
         runCatching { MoveAndroid.applyOnStart(this) }
             .onFailure { MoveState.noteArrived(this, "не применён: ${it.javaClass.simpleName} ${it.message.orEmpty()}") }

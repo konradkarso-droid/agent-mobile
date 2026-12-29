@@ -55,6 +55,12 @@
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <service
+            android:name=".project.ProbeService"
+            android:isolatedProcess="true"
+            android:process=":forge_probe"
+            android:exported="false" />
+
+        <service
             android:name=".will.TermuxResultService"
             android:exported="false" />
 
