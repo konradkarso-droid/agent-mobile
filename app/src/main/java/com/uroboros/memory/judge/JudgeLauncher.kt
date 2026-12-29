@@ -243,13 +243,29 @@ class JudgeLauncher(
         } catch (_: Exception) {
             false
         }
+        // Пишем готовый ранний замер до долгого обращения. При отмене
+        // следующий запуск снова начнёт со сверки. Ошибка прибора безопасна.
+        fun record(text: String, retry: Boolean, count: CourtSelection.Count? = null) {
+            try {
+                JudgeRunStatus.saveSelection(app, key, automatic, text, retry, checked = count != null && count.checked > 0 && count.stop == null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Проверка памяти продолжается и при недоступности настроек.
+            }
+        }
+        val pending = "Суд начат. Итог пока не записан."
+        record(pending, true)
         val shadow = if (!early) CourtShadow() else CourtShadow { sample ->
             context.ensureActive()
             val features = if (allowed()) SemanticFeatures.available() else null
             sample.measure(features, 0L, {
                 context.ensureActive()
                 allowed()
-            })
+            }).also { count ->
+                remember(key, automatic, count, sample)
+                record("$pending До первого вызова модели. " + count.summary(), true, count)
+            }
         }
         val meter = JudgeCallMeter(DeviceSafetyWatchdog.HARD_TIMEOUT_MS) {
             JudgeCallMeter.Reading(SystemClock.elapsedRealtime(), Process.getElapsedCpuTime())
@@ -290,14 +306,15 @@ class JudgeLauncher(
                 currentCoroutineContext().ensureActive()
                 val stopped = report.outcome == RunOutcome.INTERRUPTED || !allowed()
                 val outside = "Вне очереди по словам · ${report.outsideSieve}."
-                val selection = when {
-                    shadow.measured != null -> "До первого вызова модели. " + checkNotNull(shadow.measured).summary()
-                    stopped -> "$outside Сравнение пропущено из-за остановки."
-                    shadow.attemptedEarly -> "$outside Раннее измерение не состоялось."
-                    else -> shadow.selection.measure(SemanticFeatures.available(), used, {
+                val measured = shadow.measured ?: if (stopped || shadow.attemptedEarly) null else
+                    shadow.selection.measure(SemanticFeatures.available(), used, {
                         context.ensureActive()
                         allowed()
-                    }).summary()
+                    }).also { remember(key, automatic, it, shadow.selection) }
+                val selection = when {
+                    measured != null -> (if (shadow.attemptedEarly) "До первого вызова модели. " else "") + measured.summary()
+                    stopped -> "$outside Сравнение пропущено из-за остановки."
+                    else -> "$outside Раннее измерение не состоялось."
                 }
                 val actual = "Суд · ${report.spentMs} мс · текст ${shadow.texts} · слой ${direct.layerCalls} · $before → $after"
                 val end = when {
@@ -305,7 +322,7 @@ class JudgeLauncher(
                     stopped -> "Сработала защита."
                     else -> ""
                 }
-                JudgeRunStatus.saveSelection(app, key, automatic, "$actual $end\n$selection", earlyNext = stopped)
+                record("$actual $end\n$selection", stopped || measured == null || measured.stop != null, measured)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -313,6 +330,38 @@ class JudgeLauncher(
             }
         }
         return describe(report) + "\n" + judgeLine(modelIdentity)
+    }
+
+    private class Preview(val key: String, val automatic: Boolean, val pairs: List<CourtPreview>) {
+        val at = System.currentTimeMillis()
+    }
+
+    private fun remember(key: String, automatic: Boolean, count: CourtSelection.Count, sample: CourtSelection) {
+        if (count.stop == null) latest = Preview(key, automatic, sample.preview)
+    }
+
+    /** Только по кнопке. Не строим новую очередь, не выдаём исторический
+     * замер или дело другого судьи за текущие записи владельца. */
+    internal suspend fun preview(modelIdentity: String): String = withContext(Dispatchers.Default) {
+        val empty = "Нет подходящих пар из завершённой сверки в этом сеансе."
+        val blocked = "Сверка остановлена защитой телефона или по времени."
+        if (!allowed()) return@withContext blocked
+        val sample = latest ?: return@withContext empty
+        val print = fingerprint(modelIdentity)
+        if (sample.key != shadowKey(print) || sample.pairs.isEmpty()) return@withContext empty
+        val words = LemmaHolder.loaded ?: return@withContext "Словарь не загружен."
+        val semantic = SemanticFeatures.available() ?: return@withContext "Векторы не загружены."
+        val start = System.nanoTime()
+        val results = CourtPreview.inspect(sample.pairs, verdicts, print, semantic, words) {
+            ensureActive()
+            allowed() && latest === sample && System.nanoTime() - start < CourtShadow.BUDGET_NS
+        } ?: return@withContext blocked
+        val at = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(sample.at))
+        val mode = if (sample.automatic) "самостоятельный" else "по кнопке"
+        val ms = (System.nanoTime() - start) / 1_000_000L
+        "Последняя полная сверка · $mode · $at. Проверено в обе стороны ${results.size} из ${sample.pairs.size} · $ms мс. " +
+            "Изменённые, недоступные и уже разобранные пары пропущены. Это вопросы без записи ответов и без вердикта." +
+            results.joinToString("\n\n", prefix = "\n\n")
     }
 
     private fun shadowKey(print: String) = "$print-d${directVersion()}"
@@ -621,6 +670,9 @@ class JudgeLauncher(
     }
 
     private companion object {
+        // Служба и экран создают разные JudgeLauncher в одном процессе.
+        @Volatile private var latest: Preview? = null
+
         /** Сколько номеров длинных записей называть: список длиннее строки не читают. */
         const val SHOWN_IDS = 5
     }

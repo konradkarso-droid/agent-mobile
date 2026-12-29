@@ -1,41 +1,20 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.memory.judge.CourtStates
 import com.uroboros.memory.nav.LemmaDictionary
-import com.uroboros.util.TextFold
 
 /** Только дополнения к широкому отбору на стенде. Сходство формы не
  * устанавливает непротиворечивость или спор. Границы эпизода и адресат
  * приходят от вызывающего кода, из «сейчас» и «тебе» их не восстановить. */
-internal class PredicateStudy(private val words: LemmaDictionary) {
+internal class PredicateStudy(words: LemmaDictionary) {
     data class Line(val text: String, val stream: StreamKey, val listener: String? = null)
     enum class Pick { PASS, WHO, WHEN, CANDIDATE }
 
-    private val frame = Regex("""(мне|тебе) (?:сейчас )?([а-я]+)[.!]?""")
-    private fun read(text: String): Pair<String, String>? {
-        if (text.length > 1500) return null
-        val (person, state) = frame.matchEntire(TextFold.fold(text))?.destructured ?: return null
-        return person to state
-    }
-
-    // Одного совпадения букв после «не» мало. Обе словарные статьи
-    // должны иметь и наречие, и согласованные краткие прилагательные.
-    // Мобильная таблица хранит число без рода, окончание проверяем отдельно.
-    private fun adjective(value: String): String? {
-        val forms = words.analyze(value)
-        if (forms.none { it.partOfSpeech == "ADVB" }) return null
-        return forms.filter { it.partOfSpeech == "ADJS" && "sing" in it.tags }
-            .map { it.lemma }.distinct().singleOrNull()
-    }
+    private val states = CourtStates(words)
 
     fun pick(a: Line, b: Line, sameMoment: Boolean?): Pick {
         if (a.stream != b.stream || sameMoment == false) return Pick.PASS
-        val (who, x) = read(a.text) ?: return Pick.PASS
-        val (other, y) = read(b.text) ?: return Pick.PASS
-        if (who != other) return Pick.PASS
-        val (plain, negative) = if (x.length < y.length) x to y else y to x
-        if (!plain.endsWith("о") || plain.startsWith("не") || negative != "не$plain") return Pick.PASS
-        val lemma = adjective(plain) ?: return Pick.PASS
-        if (adjective(negative) != "не$lemma") return Pick.PASS
+        val who = states.match(a.text, b.text)?.person ?: return Pick.PASS
         if (who == "тебе") {
             if (a.listener.isNullOrBlank() || b.listener.isNullOrBlank()) return Pick.WHO
             if (a.listener != b.listener) return Pick.PASS

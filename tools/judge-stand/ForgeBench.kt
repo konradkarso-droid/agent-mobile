@@ -2,6 +2,9 @@ package com.uroboros.memory.judge.lab
 
 import com.uroboros.llm.LayerRead
 import com.uroboros.memory.SourceKind
+import com.uroboros.memory.judge.CourtSeats
+import com.uroboros.memory.judge.CourtStates
+import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.judge.MemoryJudge
 import com.uroboros.memory.judge.SieveDecision
 import com.uroboros.memory.judge.lab.KnowledgeForge.Stage
@@ -66,6 +69,71 @@ internal object ForgeBench {
                 appendLine("${rule?.title ?: "Все пары"} | ${limit ?: "без лимита"} | пар ${ids.size} | " +
                     "споров по разметке ${hits.size} из 8, из них условных $conditional | добавлены ${added.map { it + 1 }}")
             }
+        }
+    }
+
+    /** Время и разметку открываем только после выбора. Циклические
+     * сдвиги проверяют порядок, это не новые независимые примеры. */
+    fun stateSelection(court: CourtComparison, words: LemmaDictionary) = buildString {
+        val states = CourtStates(words)
+        fun measure(name: String, rows: List<ForgeCases.Case>) {
+            val rules = Selection(court, rows).rules
+            val regular = rules.indices.filter { rules[it]?.contains(CourtTransfer.Rule.CURRENT) == true }
+            val hints = rows.map {
+                val hint = states.match(it.a, it.b)?.person
+                check(hint == states.match(it.b, it.a)?.person)
+                hint == "мне"
+            }
+            val choices = rows.indices.map { offset ->
+                val seats = CourtSeats()
+                for (j in rows.indices) {
+                    val i = (j + offset) % rows.size
+                    val available = rules[i] ?: continue
+                    if (CourtTransfer.Rule.CURRENT !in available)
+                        seats.offer(i, CourtTransfer.Rule.WIDE in available, hints[i])
+                }
+                listOf(seats.wide, seats.fill, seats.reserve, seats.first)
+            }
+            fun hits(ids: List<Int>) = ids.count { rows[it].conflict }
+            appendLine("$name · сдвигов ${rows.size} · штатно ${hits(regular)} из ${rows.count { it.conflict }} за ${regular.size} пар.")
+            for ((k, mode) in listOf("Широкий", "На свободные", "Сохранить первую", "Состояния первыми").withIndex()) {
+                var gained = 0
+                var lost = 0
+                var compatible = 0
+                var pairs = 0
+                for (order in choices) {
+                    val extra = order[k]
+                    check(extra.size <= EXTRA && extra.distinct() == extra && extra.none { it in regular })
+                    if (k == 1) check(extra.take(order[0].size) == order[0])
+                    pairs += extra.size
+                    compatible += extra.size - hits(extra)
+                    gained += hits(extra - order[0])
+                    lost += hits(order[0] - extra)
+                }
+                val all = hits(regular) * rows.size + pairs - compatible
+                appendLine("$mode · всего попаданий $all · добавочных пар $pairs · совместимых $compatible " +
+                    "· приобретено $gained · потеряно $lost · первый порядок ${choices.first()[k].map { it + 1 }}")
+            }
+        }
+        measure("Пересказы", ForgeCases.retelling)
+        val study = PredicateStudy(words)
+        val background = CourtTransfer.book.filterKeys { it != CourtTransfer.Group.NOUNLESS }.values.flatten()
+        val mixed = study.cases.indices.flatMap { i ->
+            val rows = background.subList(2 * i, 2 * i + 2)
+            listOf(ForgeCases.Case(true, study.cases[i].first, study.cases[i].second),
+                   ForgeCases.Case(false, study.controls[i].first, study.controls[i].second)) +
+                rows.flatMap { listOf(ForgeCases.Case(true, it.base, it.conflict), ForgeCases.Case(false, it.base, it.compatible)) }
+        }
+        measure("Смешанный набор", mixed)
+        // Два мира с одним и тем же текстом. Вторая отметка времени
+        // дана проверяющему. Новая форма не подбирается по словарю.
+        val fresh = listOf("ясно", "безопасно", "выгодно", "знакомо", "понятно", "ловко", "страшно", "приятно")
+        for (same in listOf(true, false)) {
+            val pairs = fresh.flatMap { listOf(ForgeCases.Case(same, "Мне $it.", "Мне не$it."),
+                ForgeCases.Case(false, "Мне $it.", "Тебе не$it.")) }
+            val title = if (same) "Общий момент" else "Разные моменты"
+            measure("$title без фона", pairs)
+            measure("$title с фоном", pairs.zip(ForgeCases.reserve).flatMap { listOf(it.first, it.second) })
         }
     }
 

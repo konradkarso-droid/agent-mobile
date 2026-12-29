@@ -33,28 +33,44 @@ internal object JudgeRunStatus {
     // Первое измерение для каждого вида запуска и отпечатка собираем до
     // длинного вызова. Старую сводку без этого признака не разбираем по тексту.
     fun beforeModel(context: Context, key: String, automatic: Boolean): Boolean {
-        val name = slot(automatic)
+        val name = slot(automatic) + "_attempt"
         val state = prefs(context).all
         return state["${name}_key"] != key || state["${name}_early"] != false
     }
 
-    fun saveSelection(context: Context, key: String, automatic: Boolean, summary: String, earlyNext: Boolean) {
+    /** Начало, отмена и пустая попытка не стирают последний сделанный
+     * замер. Отпечаток и время каждой сводки проверяются отдельно. */
+    fun saveSelection(context: Context, key: String, automatic: Boolean, summary: String,
+                      earlyNext: Boolean, checked: Boolean = false) {
         val name = slot(automatic)
-        prefs(context).edit().putString("${name}_key", key)
-            .putBoolean("${name}_early", earlyNext)
-            .putLong("${name}_at", System.currentTimeMillis()).putString(name, summary).apply()
+        val attempt = "${name}_attempt"
+        val now = System.currentTimeMillis()
+        val edit = prefs(context).edit().putBoolean("${attempt}_early", earlyNext)
+        fun put(slot: String) {
+            edit.putString("${slot}_key", key).putLong("${slot}_at", now).putString(slot, summary)
+        }
+        put(attempt)
+        // Прежний формат сохраняется до первой полной сверки после обновления.
+        if (checked) put(name)
+        edit.apply()
     }
 
     fun selectionLines(context: Context, key: String): String {
         val snapshot = prefs(context).all
+        fun read(slot: String): String? {
+            if (snapshot["${slot}_key"] != key) return null
+            val at = snapshot["${slot}_at"] as? Long ?: return null
+            val summary = snapshot[slot] as? String ?: return null
+            val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at))
+            return "$time\n$summary"
+        }
         fun line(automatic: Boolean): String {
             val name = slot(automatic)
             val label = if (automatic) "Самостоятельно" else "По кнопке"
-            val at = snapshot["${name}_at"] as? Long
-            val summary = snapshot[name] as? String
-            if (snapshot["${name}_key"] != key || at == null || summary == null) return "$label · пока нет замера."
-            val time = java.text.DateFormat.getDateTimeInstance().format(java.util.Date(at))
-            return "$label · $time\n$summary"
+            val previous = read(name)
+            val current = read("${name}_attempt") ?: previous ?: return "$label · пока нет замера."
+            val saved = if (previous != null && previous != current) "\nПредыдущая сводка · $previous" else ""
+            return "$label · $current$saved"
         }
         return "Отбор без вызова модели · совпадение темы ещё не означает спор.\n" +
             line(false) + "\n" + line(true)

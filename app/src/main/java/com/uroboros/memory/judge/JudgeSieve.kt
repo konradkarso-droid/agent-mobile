@@ -2,9 +2,11 @@ package com.uroboros.memory.judge
 
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.STOP_WORDS
+import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.Meaning
 import com.uroboros.memory.nav.PersonForm
 import com.uroboros.memory.nav.SemanticFeatures
+import com.uroboros.util.TextFold
 
 /**
  * Кольцо, в которое пара попала при отборе в суд.
@@ -110,4 +112,62 @@ internal class CourtTopics(private val semantic: SemanticFeatures) {
         return Theme(ring, best, words, shared,
             best != null && best >= Meaning.NOUN_CLOSE && !shared && left.firstPerson && right.firstPerson)
     }
+}
+
+/** Только повод уточнить время. Ни «сейчас», ни один и тот же автор
+ * не доказывают, что обе фразы относятся к одному моменту. */
+internal class CourtStates(private val words: LemmaDictionary) {
+    class Match(val person: String, val positiveFirst: Boolean)
+
+    private val frame = Regex("""(мне|тебе) (?:сейчас )?([а-я]+)[.!]?""")
+    private fun read(text: String): Pair<String, String>? {
+        if (text.length > 1500) return null
+        val (person, state) = frame.matchEntire(TextFold.fold(text))?.destructured ?: return null
+        return person to state
+    }
+
+    // Одного совпадения букв после «не» мало. Обе словарные статьи
+    // должны иметь и наречие, и согласованные краткие прилагательные.
+    // Мобильная таблица хранит число без рода, окончание проверяем отдельно.
+    private fun adjective(value: String): String? {
+        val forms = words.analyze(value)
+        if (forms.none { it.partOfSpeech == "ADVB" }) return null
+        return forms.filter { it.partOfSpeech == "ADJS" && "sing" in it.tags }
+            .map { it.lemma }.distinct().singleOrNull()
+    }
+
+    fun match(a: String, b: String): Match? {
+        val (who, x) = read(a) ?: return null
+        val (other, y) = read(b) ?: return null
+        if (who != other) return null
+        val (plain, negative) = if (x.length < y.length) x to y else y to x
+        if (!plain.endsWith("о") || plain.startsWith("не") || negative != "не$plain") return null
+        val lemma = adjective(plain) ?: return null
+        if (adjective(negative) != "не$lemma") return null
+        return Match(who, plain == x)
+    }
+}
+
+/** Два условных места вне штатной очереди. Номера живут только до
+ * конца замера. Совпадение по теме и по форме занимает одно место. */
+internal class CourtSeats {
+    companion object { const val PLACES = 2 }
+
+    private val themes = mutableListOf<Int>()
+    private val states = mutableListOf<Int>()
+    var questions = 0
+        private set
+
+    fun offer(index: Int, theme: Boolean, state: Boolean) {
+        if (theme && themes.size < PLACES) themes += index
+        if (state) {
+            questions++
+            if (states.size < PLACES) states += index
+        }
+    }
+
+    val wide: List<Int> get() = themes.toList()
+    val fill get() = (themes + states).distinct().take(PLACES)
+    val first get() = (states + themes).distinct().take(PLACES)
+    val reserve get() = (themes.take(1) + states + themes).distinct().take(PLACES)
 }

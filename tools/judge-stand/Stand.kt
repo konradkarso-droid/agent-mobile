@@ -327,6 +327,7 @@ fun main(args: Array<String>) {
         "--horizon" -> print(LessonStudy.horizon())
         "--reconsider" -> print(LessonStudy.demo() + LessonStudy.experiment())
         "--learning" -> print(QuestionStudy.describe())
+        "--state-selection" -> print(ForgeBench.stateSelection(comparison, lexicon))
         "--predicates" -> print(immediate { PredicateStudy(lexicon).report(comparison) })
         "--advance-context" -> print(immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), context = true) })
         "--advance-cost" -> print(immediate { AdvanceStudy.report(comparison, PredicateStudy(lexicon), PairGround(lexicon), cost = true) })

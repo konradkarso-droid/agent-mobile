@@ -135,6 +135,21 @@ internal class ShadowCourt(private val lexicon: LemmaDictionary, private val own
         return compareMoments(a, b, actionTime.split(a.content, b.content) ?: return null)
     }
 
+    /** По запросу владельца проверяем ещё не судившуюся пару.
+     * Здесь нет ни одной цифры модели. Вопрос не попадает в обучение. */
+    fun beforeTrial(a: Sticker, b: Sticker, month: YearMonth): String? {
+        val form = com.uroboros.memory.judge.CourtStates(lexicon).match(a.content, b.content)
+        if (form?.person == "мне") {
+            if (a.id == b.id || a.place != b.place || a.chat != b.chat ||
+                speaker(a) == null || speaker(a) != speaker(b)) return null
+            return compareMoments(a, b, form.positiveFirst to !form.positiveFirst)
+        }
+        return when (val reason = inspect(a, b, month).reason) {
+            Reason.PASS, Reason.SKIP -> null
+            else -> reason.message
+        }
+    }
+
     private fun compareMoments(a: Sticker, b: Sticker, signs: Pair<Boolean, Boolean>): String? {
         // Два наблюдения в один момент конфликтуют. Проверяем, существует
         // ли хотя бы одна версия, где моменты различаются. Свидетельства

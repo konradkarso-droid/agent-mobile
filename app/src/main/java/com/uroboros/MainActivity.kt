@@ -1236,7 +1236,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val judgeUi by lazy {
-        JudgeUi(this, judgeLauncher, colorRecordsLink, lifecycleScope) { id ->
+        JudgeUi(this, judgeLauncher, colorRecordsLink, lifecycleScope,
+            unlocked = { boardVisible && presenceLock.isUnlocked }) { id ->
             (mediator.reject(id, RejectPath.DISPUTE) == RejectOutcome.DONE)
                 .also { refreshWallLearned() }
         }
