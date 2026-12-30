@@ -149,8 +149,20 @@ class ConclusionTest {
         brief = CuriosityPressure.Brief(DreamWeaver.Kind.TIME.name, listOf(cat)),
         contribution = contribution,
         dream = Dream(nightAt = nightAt, recordIds = ids, kind = DreamWeaver.Kind.TIME.name),
-        records = listOf(Sticker(id = 1, content = cat)),
+        records = listOf(Sticker(id = 1, content = cat), Sticker(id = 2, content = rain)),
     )
+
+    @Test fun unsupportedDreamsDoNotOccupyTheNightOrCountAsAnswers() {
+        val bad = leader(1, "1,2").copy(records = listOf(
+            Sticker(id = 1, content = cat), Sticker(id = 2, content = "Запись. Связь. Вместе.")))
+        val empty = leader(2, "3,4").copy(records = emptyList())
+        val usable = leader(3, "5,6")
+        assertTrue(Conclusion.pick(listOf(bad, empty), emptySet()) is Conclusion.Pick.Silent)
+        val chosen = Conclusion.pick(listOf(bad, empty, usable), emptySet()) as Conclusion.Pick.Dreams
+        assertEquals(2, chosen.unsupported)
+        assertEquals(listOf(usable), chosen.dreams)
+        assertTrue(Conclusion.check(cat, bad.records.map { it.content }) != null)
+    }
 
     @Test
     fun `давление ноль — не делаю, связывать нечего`() {

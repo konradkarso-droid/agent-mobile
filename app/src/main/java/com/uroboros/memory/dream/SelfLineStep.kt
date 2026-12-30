@@ -23,6 +23,31 @@ import kotlinx.coroutines.ensureActive
  * остановили) обрывает шаг раньше и ничего не оставляет.
  */
 object SelfLineStep {
+    // Только последняя проверенная тема в оперативной памяти. Сам текст
+    // записи не копируется. Решение о предложении строки принимается заново.
+    internal class Probe {
+        private data class Item(val id: Long, val model: String, val stamp: List<Byte>, val topic: String)
+        @Volatile private var last: Item? = null
+
+        private fun stamp(text: String) = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.encodeToByteArray()).toList()
+
+        fun clear() { last = null }
+
+        fun verified(id: Long, text: String, model: String?): String? {
+            val item = last ?: return null
+            return item.topic.takeIf { item.id == id && item.model == model && item.stamp == stamp(text) &&
+                SelfLine.checkTopic(it, id, text) == null }
+        }
+
+        fun remember(id: Long, text: String, before: String?, after: String?, topic: String) {
+            last = if (!before.isNullOrBlank() && before == after && SelfLine.checkTopic(topic, id, text) == null)
+                Item(id, before, stamp(text), topic) else null
+        }
+    }
+
+    private val probe = Probe()
+
 
     /**
      * Системная инструкция вопроса о теме. Своя, не судьи: промпт и отпечаток
@@ -106,22 +131,38 @@ object SelfLineStep {
 
         whyNot()?.let { return SelfLine.notOfferedOutcome(it) }
         val base = db.stickerDao().getById(baseId)
-            ?: return SelfLine.silentOutcome("№$baseId не найдена")
+        if (base == null || base.reviewPending || base.rejectedAt != null) {
+            probe.clear()
+            return SelfLine.silentOutcome("№$baseId недоступна")
+        }
+        if (com.uroboros.memory.RiskTrigger.significantStems(base.content).isEmpty()) {
+            probe.clear()
+            return failed("в №$baseId нет значимых слов для темы")
+        }
 
-        val answer = try {
-            engine.withDeterministicSampling {
-                EngineJudgeLlm(engine, ANSWER_TOKENS).answer(SYSTEM, base.content)
+        val model = engine.loadFingerprint
+        val verified = probe.verified(baseId, base.content, model)
+        val topic = verified ?: run {
+            probe.clear()
+            val answer = try {
+                engine.withDeterministicSampling {
+                    EngineJudgeLlm(engine, ANSWER_TOKENS).answer(SYSTEM, base.content)
+                }
+            } catch (broken: JudgeGenerationException) {
+                return failed("модель не ответила: ${broken.message ?: "без пояснения"}")
             }
-        } catch (broken: JudgeGenerationException) {
-            return failed("модель не ответила: ${broken.message ?: "без пояснения"}")
-        }
 
-        val topic = when (val parsed = SelfLine.parseTopic(answer)) {
-            is SelfLine.Parsed.Refused -> return failed(parsed.reason)
-            is SelfLine.Parsed.Topic -> parsed.text
+            val topic = when (val parsed = SelfLine.parseTopic(answer)) {
+                is SelfLine.Parsed.Refused -> return failed(parsed.reason)
+                is SelfLine.Parsed.Topic -> parsed.text
+            }
+            SelfLine.checkTopic(topic, baseId, base.content)?.let { return failed(it) }
+            currentCoroutineContext().ensureActive()
+            if (!propose) probe.remember(baseId, base.content, model, engine.loadFingerprint, topic)
+            topic
         }
-        SelfLine.checkTopic(topic, baseId, base.content)?.let { return failed(it) }
-        if (!propose) return SelfLine.probeOutcome(baseId, topic, null)
+        val note = if (verified == null) "" else " · тема повторно проверена без модели"
+        if (!propose) return SelfLine.probeOutcome(baseId, topic, null) + note
 
         // Отмена, пришедшая за время ответа, не должна успеть оставить строку.
         currentCoroutineContext().ensureActive()
@@ -131,6 +172,6 @@ object SelfLineStep {
                 SelfLine.proposedOutcome(saved.id, baseId, topic, saved.similarToContent)
             is SaveResult.Duplicate ->
                 SelfLine.droppedOutcome("такая строка уже лежит — №${saved.existingId}")
-        }
+        } + note
     }
 }

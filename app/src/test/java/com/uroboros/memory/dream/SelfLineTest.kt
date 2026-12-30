@@ -17,6 +17,25 @@ import org.junit.Test
  * проверяет владелец на телефоне.
  */
 class SelfLineTest {
+    @Test fun onlyTheSameVerifiedProbeSurvivesWithoutAnotherGeneration() {
+        val cache = SelfLineStep.Probe()
+        val text = "Снова говорили о ремонте дома."
+        val topic = "ремонте дома"
+        cache.remember(1, text, "A", "A", topic)
+        assertEquals(topic, cache.verified(1, text, "A"))
+        assertNull(cache.verified(1, text, null))
+        assertNull(cache.verified(2, text, "A"))
+        assertNull(cache.verified(1, text, "Б"))
+        assertNull(cache.verified(1, "$text Изменение.", "A"))
+        cache.remember(1, text, "A", "Б", topic)
+        assertNull(cache.verified(1, text, "A"))
+        cache.remember(1, text, "A", "A", "морском прибое")
+        assertNull(cache.verified(1, text, "A"))
+        cache.remember(1, text, "A", "A", topic)
+        cache.clear()
+        assertNull(cache.verified(1, text, "A"))
+    }
+
 
     // ---- Рамка ----
 

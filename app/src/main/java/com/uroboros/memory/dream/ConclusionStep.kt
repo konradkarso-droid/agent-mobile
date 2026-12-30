@@ -98,10 +98,9 @@ object ConclusionStep {
         val tried = if (print == null) triedAny.toHashSet() else conclusions.triedKeysUnder(print).toHashSet()
         // Пробовавшиеся с другим отпечатком — только для счёта повторных проб.
         val triedBefore = ConclusionKey.sameRecords(triedAny)
-        val candidates = when (val picked = Conclusion.pick(pressure.ranked, tried, pressure.pressure)) {
-            is Conclusion.Pick.Silent -> return outcome(Conclusion.silentOutcome(picked.reason))
-            is Conclusion.Pick.Dreams -> picked.dreams
-        }
+        val picked = Conclusion.pick(pressure.ranked, tried, pressure.pressure)
+        if (picked is Conclusion.Pick.Silent) return outcome(Conclusion.silentOutcome(picked.reason))
+        val candidates = (picked as Conclusion.Pick.Dreams).dreams
 
         var made = 0
         var retried = 0
@@ -143,7 +142,8 @@ object ConclusionStep {
             if (reason == null) made++ else dropped += reason
         }
         if (answered == 0 && stoppedBy != null) return outcome(Conclusion.silentOutcome(stoppedBy))
-        return outcome(Conclusion.doneOutcome(made, dropped, stoppedBy, retried))
+        return outcome(Conclusion.doneOutcome(made, dropped, stoppedBy, retried)) +
+            if (picked.unsupported == 0) "" else " · без вызова, мало опоры в записях: ${picked.unsupported}"
     }
 
     /**
