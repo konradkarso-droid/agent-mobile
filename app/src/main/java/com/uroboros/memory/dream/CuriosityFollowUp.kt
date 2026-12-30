@@ -1,6 +1,7 @@
 package com.uroboros.memory.dream
 
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.RepairMirror
 import com.uroboros.memory.RiskTrigger
 import com.uroboros.memory.SentenceKind
 import com.uroboros.memory.Sentences
@@ -161,4 +162,36 @@ internal object CuriosityFollowUp {
 
     // Объявленная пауза: позднее возвращение к теме, а не повтор только что данного обещания.
     internal const val MIN_AGE_MS = 60 * 60_000L
+}
+
+
+/** Прогноз только для прямого вопроса с личной доски. Два одинаковых
+ * явных ответа подряд — объявленный минимум для ставки. Уточнения и
+ * молчание не становятся голосами. Прогноз не участвует в закрытии. */
+internal object PromiseMirror {
+    enum class Fact(val confirmed: Boolean?) {
+        WAIT(null), UNCLEAR(null), DONE(true), RELEASED(false)
+    }
+
+    data class Entry(val id: String, val at: Long, val prediction: Boolean?, val fact: Fact = Fact.WAIT)
+
+    fun forecast(recent: List<Entry>): Boolean? {
+        val known = recent.filter { it.fact.confirmed != null }.sortedByDescending { it.at }.take(2)
+        return known.firstOrNull()?.fact?.confirmed?.takeIf {
+            known.size == 2 && known[0].at != known[1].at && it == known[1].fact.confirmed
+        }
+    }
+
+    fun line(recent: List<Entry>): String {
+        if (recent.isEmpty()) return "Обещания · прямых сверок пока нет"
+        val checked = recent.filter { it.fact.confirmed != null }.map {
+            RepairMirror.Check(it.prediction, it.fact.confirmed).verdict
+        }
+        return "Обещания · жду ответа ${recent.count { it.fact == Fact.WAIT }}, " +
+            "неясно ${recent.count { it.fact == Fact.UNCLEAR }}, " +
+            "выполнено со слов владельца ${recent.count { it.fact == Fact.DONE }}, " +
+            "снято ${recent.count { it.fact == Fact.RELEASED }}. " +
+            "Прогноз · совпало ${checked.count { it == "MATCH" }}, " +
+            "промахов ${checked.count { it == "MISS" }}, без прогноза ${checked.count { it == "ABSTAIN" }}"
+    }
 }

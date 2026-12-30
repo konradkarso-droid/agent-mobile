@@ -6,6 +6,8 @@ import com.uroboros.memory.nav.PersonKey
 import com.uroboros.memory.nav.ForeignSpeech
 import com.uroboros.project.ProjectStudy
 import com.uroboros.search.SearchIntent
+import com.uroboros.will.forge.DebateOutcome
+import com.uroboros.will.forge.DebateRound
 import com.uroboros.will.forge.FirstDraft
 import com.uroboros.will.forge.IntExamples
 import com.uroboros.will.forge.TestStrength
@@ -129,31 +131,127 @@ internal object LocalStudy {
         return null
     }
 
-    data class Evidence(val matches: List<Match>, val blocked: String? = null, val recalled: Boolean = false)
+    data class Evidence(
+        val matches: List<Match>, val blocked: String? = null, val recalled: Boolean = false,
+        val order: String? = null, val reordered: Boolean = false, val inspected: Int = 0,
+        val stalled: Boolean = false, val lead: Match? = null,
+    )
 
     private data class Source(val host: String, val quotes: Iterator<Match>)
     private val spaces = Regex("\\s+")
     private val endings = Regex("[.!?\\n]+")
 
-    private fun source(topic: Topic, page: Page): Source? {
+    private fun host(page: Page): String? {
         if (page.url.length > 480) return null
         val uri = runCatching { java.net.URI(page.url) }.getOrNull() ?: return null
         if (uri.scheme !in setOf("https", "http") || uri.userInfo != null) return null
-        val host = uri.host?.lowercase()?.removePrefix("www.")?.removeSuffix(".") ?: return null
-        val quotes = page.body.take(CHARS).splitToSequence(endings)
+        return uri.host?.lowercase()?.removePrefix("www.")?.removeSuffix(".")
+    }
+
+    private fun source(topic: Topic, page: Page, inspected: () -> Unit): Source? {
+        val host = host(page) ?: return null
+        val quotes = sequence {
+            inspected()
+            yieldAll(page.body.take(CHARS).splitToSequence(endings))
+        }
             .map { it.trim().replace(spaces, " ") }
             .filter { it.length in 12..350 && RiskTrigger.significantStems(it).containsAll(topic.subject) }
             .map { Match(page.url, it) }
         return Source(host, quotes.iterator())
     }
 
+    // Как в ProbeOrder, подсказка действует только в пределах исходной выборки.
+    // Сверяем вопрос и редакцию обеих страниц. Положительный опыт не отменяет
+    // известный тупик и не заменяет повторную проверку самих отрывков.
+    fun compare(topic: Topic, pages: List<Page>, previous: String? = null,
+                order: String? = null, previousBest: Int? = null, rememberOrder: Boolean = true): Evidence {
+        if (topic.subject.isEmpty()) return Evidence(emptyList())
+        val sample = pages.take(PAGES)
+        // Объявленная граница для пробы на телефоне. Если повторно
+        // пропустили бы меньше 1024 знаков, сохраняем обычный обход.
+        // Учитываем только страницы до второй находки, без самих находок.
+        fun worthwhile(a: Int, b: Int): Boolean {
+            if (a !in sample.indices || b !in sample.indices || a == b || !rememberOrder) return false
+            val skipped = (0 until maxOf(a, b)).filter { it != a && it != b }
+                .sumOf { minOf(CHARS, sample[it].body.length) }
+            return skipped >= 1024 && sample.map { it.url }.distinct().size == sample.size
+        }
+        // Проверяем только две прежние позиции за одно вычисление отпечатка.
+        // Перестановка страниц или их правка возвращает обычный обход.
+        fun receipt(a: Int, b: Int): String {
+            val proof = ForgeIntake.checklistRef(buildString {
+                append("${topic.question.length}/${topic.question}/${topic.subject.sorted()}/")
+                for (page in listOf(sample[a], sample[b])) {
+                    val text = page.body.take(CHARS)
+                    append("${page.url.length}/${page.url}/${text.length}/$text")
+                }
+            })
+            return "$a/$b/$proof"
+        }
+        val slots = order?.split('/', limit = 3)
+        val a = slots?.getOrNull(0)?.toIntOrNull() ?: -1
+        val b = slots?.getOrNull(1)?.toIntOrNull() ?: -1
+        val useOrder = previous == null && worthwhile(a, b) && receipt(a, b) == order
+        val ranked = if (useOrder) listOf(sample[a], sample[b]) +
+            sample.filterIndexed { index, _ -> index != a && index != b } else sample
+        var opened = 0
+        val result = findPair(ranked.mapNotNull { source(topic, it) { opened++ } }, topic, previous)
+        val next = when {
+            !rememberOrder || result.blocked != null || result.matches.size != 2 -> null
+            useOrder -> order
+            opened <= 2 -> null
+            else -> {
+                val (left, right) = result.matches.map { hit -> sample.indexOfFirst { it.url == hit.url } }
+                if (worthwhile(left, right)) receipt(left, right) else null
+            }
+        }
+
+        // Две доски — какие свидетельства ещё нужны и какие найдены сейчас.
+        // Когда остался тот же пробел, меняем масштаб один раз. Подсказка
+        // из соседних предложений не увеличивает счётчик полных совпадений.
+        fun gaps(hits: Int) = listOf("отрывок по теме", "другой текст с другого сайта").drop(hits.coerceIn(0, 2))
+        val stalled = previousBest != null &&
+            DebateRound.outcome(gaps(previousBest), gaps(result.matches.size)) == DebateOutcome.NO_PROGRESS
+        val lead = if (stalled && topic.subject.size > 1) {
+            val first = result.matches.firstOrNull()?.url
+            val used = sample.firstOrNull { it.url == first }?.let(::host)
+            sample.asSequence().filter { host(it)?.let { site -> site != used } == true }
+                .mapNotNull { nearby(topic, it) }.firstOrNull()
+        } else null
+        return result.copy(order = next, reordered = ranked != sample, inspected = opened, stalled = stalled, lead = lead)
+    }
+
+    private fun nearby(topic: Topic, page: Page): Match? {
+        // Только два соседних предложения одного абзаца с разными частями
+        // вопроса. Точка сохраняется, чтобы две фразы не стали одной цитатой.
+        for (line in page.body.take(CHARS).lineSequence()) {
+            var prior: Pair<String, Set<String>>? = null
+            for (raw in line.splitToSequence(sentenceBreak)) {
+                val text = raw.trim().replace(spaces, " ")
+                val stems = if (text.length in 1..350) RiskTrigger.significantStems(text).intersect(topic.subject)
+                    else emptySet()
+                if (stems.isEmpty() || stems == topic.subject) {
+                    prior = null
+                    continue
+                }
+                val last = prior
+                if (last != null && last.second + stems == topic.subject) {
+                    val quote = last.first + " " + text
+                    if (quote.length in 12..350) return Match(page.url, quote)
+                }
+                prior = text to stems
+            }
+        }
+        return null
+    }
+
+    private val sentenceBreak = Regex("""(?<=[.!?])\s+""")
+
     /** Проверяем узкую гипотезу о разных отрывках с разных сайтов. Если все другие
      * сайты повторили первый отрывок, пара возможна только при замене на первом
      * сайте. Продолжаем его с места остановки. Каждый отрывок читаем один раз.
      * Прошлый тупик меняет лишь порядок проверки при новой встрече с копией. */
-    fun compare(topic: Topic, pages: List<Page>, previous: String? = null): Evidence {
-        if (topic.subject.isEmpty()) return Evidence(emptyList())
-        val sources = pages.take(PAGES).mapNotNull { source(topic, it) }
+    private fun findPair(sources: List<Source>, topic: Topic, previous: String?): Evidence {
         val origin = sources.firstOrNull { it.quotes.hasNext() } ?: return Evidence(emptyList())
         val first = origin.quotes.next()
         val text = first.quote.lowercase()
@@ -183,6 +281,10 @@ internal object LocalStudy {
     fun report(topic: Topic, evidence: Evidence): String = buildString {
         appendLine("Открытый вопрос · ${topic.question}")
         appendLine("Слова для поиска в сохранённых страницах · ${topic.terms.joinToString(", ")}")
+        appendLine("Проверено страниц при поиске пары · ${evidence.inspected}. " +
+            if (evidence.reordered) "Начал с ранее найденной пары и заново проверил тексты." else "Обычный порядок.")
+        if (evidence.stalled) appendLine("Остался прежний пробел. " +
+            if (evidence.lead == null) "Дополнительной зацепки нет." else "Нашёл слова вопроса в соседних предложениях.")
         if (evidence.blocked != null) {
             appendLine(if (evidence.recalled) "Вновь встретил тот же текст. Сразу поискал замену на первом сайте."
                 else "На другом сайте текст повторился. Проверил, есть ли замена на первом сайте.")
@@ -194,6 +296,9 @@ internal object LocalStudy {
             else -> "Есть совпадение по словам на одном сайте."
         })
         append(" Вопрос остаётся открытым.")
+        evidence.lead?.let {
+            append("\n\nЗацепка для проверки, отдельно от совпадений · «${it.quote}»\n${readableSource(it.url)}")
+        }
         for (match in evidence.matches) {
             append("\n\n«${match.quote}»\n${readableSource(match.url)}")
         }
