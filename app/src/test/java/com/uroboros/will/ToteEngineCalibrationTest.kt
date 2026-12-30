@@ -131,18 +131,7 @@ class ToteEngineCalibrationTest {
         assertEquals(100, budget.energy.value)
     }
 
-    /**
-     * Чередование двух ошибок (A, B, A, B). Защита от залипания сравнивает подпись
-     * только с непосредственно предыдущей, поэтому повтором это не считается ни разу,
-     * и цикл честно доходит до потолка итераций. Поведение осознанное, барьера под
-     * него нет намеренно: живого чередования пока не наблюдалось, а детектор
-     * промахивался бы в сторону обрыва сходящегося прогона.
-     *
-     * Тест закрепляет две вещи сразу: что чередование доходит до жёсткого стопа, и
-     * что прибор его отличает — разных подписей две при десяти итерациях. Пока это
-     * число доезжает до экрана, хождение по кругу можно заметить глазами; если
-     * однажды оно перестанет считаться, здесь станет красно.
-     */
+    /** Без снимка работы и при признаке продвижения повтор подписей остаётся показанием прибора. */
     @Test
     fun `alternating failures reach the ceiling and are visible as few distinct errors`() = runBlocking {
         val budget = EnergyBudget()
@@ -225,5 +214,91 @@ class ToteEngineCalibrationTest {
 
         assertTrue("цикл не должен был засчитать успех: $result", result is ToteResult.Evacuated)
         assertTrue((result as ToteResult.Evacuated).reason.startsWith("застряли"))
+    }
+
+    @Test fun smallLoopsSwitchInPlaceThenStopWithoutAnExtraOperation() = runBlocking {
+        for (period in 2..3) {
+            val modes = mutableListOf<Int>()
+            val engine = ToteEngine<Int>(
+                test = { StepOutcome(false, false, "ошибка ${it % period}") },
+                operate = { n, outcome -> modes += outcome.loopPeriod; n + 1 },
+                watchdog = FakeZoneSource()
+            )
+            val stop = engine.run(0) as ToteResult.Evacuated
+            assertEquals(period * 3, stop.iterations)
+            assertEquals(period, stop.distinctFailures)
+            assertTrue(stop.reason.contains("цикл из $period"))
+            assertEquals(List(period * 2 - 1) { 0 } + List(period) { period }, modes)
+        }
+    }
+
+    @Test fun repeatedWorkAfterAnUnrelatedPrefixPreservesEveryVerifiableChance() = runBlocking {
+        val shapes = listOf("AB", "BA", "AC", "CA", "BC", "CB", "ABC", "ACB", "BCA", "BAC", "CAB", "CBA")
+        for (shape in shapes) for (intro in 0..3) {
+            fun phase(n: Int) = if (n < intro) "вход $n" else shape[(n - intro) % shape.length].toString()
+            suspend fun trial(finish: Int?, changing: Boolean = false, verifyLast: Boolean = false) {
+                var operations = 0
+                val result = ToteEngine<Int>(
+                    test = { n -> StepOutcome(n == finish, true, phase(n)) },
+                    operate = { n, _ -> operations++; n + 1 },
+                    watchdog = FakeZoneSource(),
+                    verifyLastOperation = verifyLast,
+                    workKey = { n -> if (changing) "версия $n" else phase(n) }
+                ).run(0)
+                assertEquals(finish != null, result is ToteResult.Success)
+                assertEquals(finish ?: 9, operations)
+            }
+            trial(null)
+            trial(9, changing = true)
+            for (finish in 1..9) trial(finish)
+            trial(10, verifyLast = true)
+        }
+    }
+
+    @Test fun identicalErrorsOnDifferentWorkDoNotStopOrChangeTheNextOperation() = runBlocking {
+        val modes = mutableListOf<Int>()
+        val result = ToteEngine<Int>(
+            test = { StepOutcome(it == 9, true, "ошибка ${it % 2}") },
+            operate = { n, outcome -> modes += outcome.loopPeriod; n + 1 },
+            watchdog = FakeZoneSource(),
+            workKey = { "код $it" }
+        ).run(0)
+        assertTrue(result is ToteResult.Success)
+        assertEquals(List(9) { 0 }, modes)
+    }
+
+    @Test fun usefulProgressOrWaitingBreaksAnUnproductiveSeries() = runBlocking {
+        for (waiting in listOf(false, true)) {
+            val modes = mutableListOf<Int>()
+            val result = ToteEngine<Int>(
+                test = { n -> StepOutcome(n == 7, n == 7 || n == 3 && !waiting, "ошибка ${n % 2}",
+                    awaitingFirstAttempt = n == 3 && waiting) },
+                operate = { n, outcome -> modes += outcome.loopPeriod; n + 1 },
+                watchdog = FakeZoneSource()
+            ).run(0)
+            assertTrue(result is ToteResult.Success)
+            assertEquals(List(7) { 0 }, modes)
+        }
+    }
+
+    @Test fun promptAndPhysicalGatesStillPrecedeTheAlternative() = runBlocking {
+        for (physical in listOf(false, true)) {
+            val zone = MutableStateFlow(SafetyZone.COMFORT)
+            val guard = object : SafetyZoneSource { override val zone = zone }
+            var count = 0
+            val result = ToteEngine<Int>(
+                test = { n ->
+                    if (physical && n == 3) zone.value = SafetyZone.CRITICAL
+                    StepOutcome(false, false, "ошибка ${n % 2}")
+                },
+                operate = { n, _ -> count++; n + 1 },
+                watchdog = guard,
+                promptBudgetGate = { _, next ->
+                    if (next.loopPeriod == 0) BudgetVerdict.Allow else BudgetVerdict.Reject("предел")
+                }
+            ).run(0) as ToteResult.Evacuated
+            assertEquals(3, count)
+            assertTrue(result.reason.contains(if (physical) "физическая защита" else "предел"))
+        }
     }
 }

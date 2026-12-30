@@ -264,27 +264,21 @@ class AgentService : Service() {
     @Volatile
     private var judgedReport: String? = null
 
-    /**
-     * Поводы заговорить первым, по порядку: выбрать себе имя (пробел о себе —
-     * не чаще раза за разговор), затем рассказ накопившегося вывода сна, затем
-     * рассказ несказанных ночей (memory.dream.DreamTopic), затем любопытство о
-     * сне, затем разрыв — «что нового с прошлого раза» (сон конкретнее,
-     * поэтому раньше). Рассказ раньше вопроса о сне — тот же порядок, что в
-     * ответе на реплику (dream.CuriosityAsk, «ТРЕТИЙ ИСТОЧНИК»): готовая мысль
-     * раньше сырой связи; мысль раньше ночи — как в ответе (DreamTopic,
-     * «НЕСКАЗАННАЯ НОЧЬ»).
-     */
+    // На личной стороне готовая мысль по-прежнему предшествует сырой связи.
+    // Общий вопрос после перерыва не вытесняет ни один конкретный повод.
     private val initiativeSource: InitiativeSource by lazy {
         val turns = ProcessObjects.get(applicationContext).turns
         FirstOfSources(
-            listOf(
+            sources = listOf(
                 SelfGapSource(turns, SelfGapReader(applicationContext, turns.store)),
-                study,
                 TellSource(applicationContext),
                 NightSource(applicationContext, turns),
                 CuriositySource(applicationContext),
-                GapSource(turns, conversationTimes::ownerReplyAt),
-            )
+            ),
+            study = study,
+            fallback = GapSource(turns, conversationTimes::ownerReplyAt),
+            // Та же оценка, что в ConversationTurns.gate. Проверка под замком остаётся обязательной.
+            fits = { line -> turns.journal.shortage(line, null) == null },
         )
     }
 

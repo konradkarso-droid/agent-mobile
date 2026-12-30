@@ -101,14 +101,18 @@ internal object LocalStudy {
 
     /** Только экран. Берём общий предмет вопроса и фразы незнания, без личного
      * пробела, повторного вопроса и уже полученного пояснения. */
+    // Для повторной сверки ищем только прежний вопрос. Сначала строим
+    // пробелы по всему окну, иначе потеряем ответ, закрывший старую тему.
     fun topic(
         turns: List<Gaps.Turn>,
         dictionary: LemmaDictionary? = null,
+        reviewOf: String? = null,
         forbidden: (String) -> Boolean,
     ): Topic? {
         val recent = turns.takeLast(TURNS)
         val gaps = Gaps.of(recent)
         for (gap in gaps.asReversed()) {
+            if (reviewOf != null && gap.question != reviewOf) continue
             if (gap.state != Gaps.State.OPEN || gap.aboutOwner || gap.subject.isEmpty()) continue
             if (gap.question.length > 300 || forbidden(gap.question)) continue
             val words = RiskTrigger.significantWords(gap.question)

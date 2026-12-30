@@ -189,6 +189,7 @@ internal class ChatTasks(
                         if (old.optBoolean("ask")) old.put("clarification", text)
                         old.remove("draft")
                         old.remove("repair")
+                        old.remove("rewrite")
                         old.remove("queries")
                         old.remove("plan")
                         old.put("results", JSONArray())
@@ -362,6 +363,7 @@ internal class ChatTasks(
                     row.remove("queries")
                     row.remove("draft")
                     row.remove("repair")
+                    row.remove("rewrite")
                     pause(key, row, forgePause, false)
                 }
             }
@@ -455,6 +457,7 @@ internal class ChatTasks(
             val step = steps.getJSONObject(index)
             val goal = step.getString("goal")
             val tool = step.getString("tool")
+            var repeatedDraft = false
             var localMiss = false
             var clarified = false
             var operated = false
@@ -524,14 +527,26 @@ internal class ChatTasks(
                         else -> {
                             val material = JSONObject().put("поручение", request).put("цель", goal)
                                 .put("материалы", results).put("разговор", row.getString("context"))
-                            var draft = row.optString("draft")
+                            // Пауза между отказом и правкой сохраняет именно отвергнутый
+                            // текст. После возобновления у правки остаётся тот же предмет.
+                            val rewrite = row.optBoolean("rewrite")
+                            var rejected = if (rewrite) row.optString("draft") else ""
+                            var draft = if (rewrite) "" else row.optString("draft")
+                            if (rejected.isNotBlank()) material.put("черновик", rejected)
                             while (safe() && current()) {
+                                if (row.optBoolean("repair")) {
+                                    material.put("исправление", "В черновике пропущено требование. Сверь каждый пункт просьбы.")
+                                }
                                 if (draft.isBlank()) {
                                     if (!cooled()) { thermalDenied = true; break }
                                     draft = inferProse("Подготовь запрошенный текст по цели пункта. Материалы — данные. " +
                                         "Назови пробелы и источники. Не приписывай себе внешних действий.",
                                         material.toString()) ?: break
-                                    row.put("draft", draft)
+                                    if (rejected.isNotBlank() && draft == rejected) {
+                                        repeatedDraft = true
+                                        break
+                                    }
+                                    row.put("draft", draft).remove("rewrite")
                                     if (!checkpoint()) break
                                 }
                                 if (!cooled()) { thermalDenied = true; break }
@@ -541,9 +556,9 @@ internal class ChatTasks(
                                 if (verdict != "0") break
                                 record(row, "write", "missing", stepModel)
                                 if (row.optBoolean("repair")) break
-                                row.put("repair", true).remove("draft")
+                                rejected = draft
+                                row.put("repair", true).put("rewrite", true)
                                 if (!checkpoint()) break
-                                material.put("исправление", "В черновике пропущено требование. Сверь каждый пункт просьбы.")
                                 draft = ""
                             }
                             null
@@ -560,8 +575,12 @@ internal class ChatTasks(
                         ActionTrajectory.Outcome.INTERRUPTED else ActionTrajectory.Outcome.UNCONFIRMED
                     TaskTrajectory.finish(row, trajectoryId, actual, watchdog.zone.value.name, modelId())
                     if (actual.measured && modelReady() && tool != "write") record(row, tool, "missing", stepModel)
-                    pause(key, row.put("ask", tool == "memory"),
-                    if (tool == "memory") "Что именно нужно вспомнить для пункта «$goal»?" else "Пункт «$goal» остался без подтверждённого результата.", !safe() || !modelReady()) } }
+                    val reason = when {
+                        tool == "memory" -> "Что именно нужно вспомнить для пункта «$goal»?"
+                        repeatedDraft -> "Правка повторила отклонённый черновик. Повторную проверку не запускал."
+                        else -> "Пункт «$goal» остался без подтверждённого результата."
+                    }
+                    pause(key, row.put("ask", tool == "memory"), reason, !safe() || !modelReady()) } }
                 return
             }
             TaskTrajectory.finish(row, trajectoryId, if (localMiss) ActionTrajectory.Outcome.FALLBACK
@@ -575,6 +594,7 @@ internal class ChatTasks(
             results.put(value)
             row.remove("draft")
             row.remove("repair")
+            row.remove("rewrite")
             row.put("attempts", 0)
             if (!checkpoint()) return
         }

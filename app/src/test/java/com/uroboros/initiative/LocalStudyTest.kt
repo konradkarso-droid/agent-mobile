@@ -52,6 +52,19 @@ class LocalStudyTest {
         assertNull(LocalStudy.topic(listOf(turn) + List(LocalStudy.TURNS) { Gaps.Turn("Что?", "Да.", 1) }) { false })
     }
 
+    @Test fun reviewKeepsTheOriginalOpenQuestionButNeverRevivesAClosedOne() {
+        val newer = Gaps.Turn("Какая рукоятка молотка?", "Не знаю, какая рукоятка молотка.", 1)
+        val turns = listOf(turn, newer)
+        assertEquals(newer.question, LocalStudy.topic(turns) { false }?.question)
+        fun review(rows: List<Gaps.Turn>) = LocalStudy.topic(rows, reviewOf = turn.question) { false }
+        assertEquals(turn.question, review(turns)?.question)
+        assertNull(review(listOf(newer)))
+        assertNull(review(turns + Gaps.Turn("Колодка рубанка деревянная.", "Спасибо.", 1)))
+        assertNull(review(turns + List(LocalStudy.TURNS) { newer }))
+        assertNull(LocalStudy.topic(turns, reviewOf = turn.question) { it == turn.question })
+        assertNull(review(listOf(turn.copy(answer = turn.answer + " А какая колодка рубанка?"), newer)))
+    }
+
     @Test fun twoHostsAndDifferentExcerptsAreRequired() {
         val topic = LocalStudy.topic(listOf(turn)) { false }!!
         val a = LocalStudy.Page("https://a.example/doc", "Колодка рубанка бывает деревянной.")

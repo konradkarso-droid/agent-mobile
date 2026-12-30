@@ -337,6 +337,51 @@ class ChatTasksTest {
         assertEquals(2, verdicts.get())
     }
 
+    @Test fun rejectedDuplicateNeverGetsASecondVoteOrAnotherAutomaticRun() = runBlocking {
+        val votes = AtomicInteger()
+        val generations = AtomicInteger()
+        val worker = tasks(this, { if (votes.incrementAndGet() == 1) "0" else "1" }) {
+            generations.incrementAndGet()
+            if (it.contains("материалы")) "Без изменений" else plan
+        }
+        worker.submit(request, "")
+        until { state() == "paused" }
+        repeat(3) { worker.recover() }
+        val row = JSONObject(store.read("app")!!)
+        assertFalse(row.getBoolean("retry"))
+        assertTrue(row.getString("why").contains("повторила"))
+        assertEquals(1, row.getJSONArray("results").length())
+        assertEquals(3, generations.get()) // план, черновик, одна правка
+        assertEquals(1, votes.get())
+        assertEquals(1, recalls.get())
+    }
+
+    @Test fun interruptionBeforeRepairKeepsTheOriginalGoalAndRejectedDraft() = runBlocking {
+        val first = CoroutineScope(Job())
+        val repairing = CompletableDeferred<Unit>()
+        tasks(first, { "0" }) {
+            when {
+                it.contains("исправление") -> { repairing.complete(Unit); awaitCancellation() }
+                it.contains("материалы") -> "Первый текст"
+                else -> plan
+            }
+        }.submit(request, "")
+        withTimeout(5000) { repairing.await() }
+        first.coroutineContext.job.cancelAndJoin()
+        val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val next = tasks(this) { inputs.add(it); "Исправленный текст" }
+        next.recover()
+        until { state() == "done" }
+        val input = JSONObject(inputs.single())
+        assertEquals(request, input.getString("поручение"))
+        assertEquals("Первый текст", input.getString("черновик"))
+        assertTrue(input.has("исправление"))
+        assertEquals(1, recalls.get())
+        assertEquals("Исправленный текст", next.appStatus.value?.answer)
+        val row = JSONObject(store.read("app")!!)
+        assertFalse(row.has("rewrite") || row.has("draft") || row.has("repair"))
+    }
+
     @Test fun missingOrAmbiguousVerdictLeavesDraftOpen() = runBlocking {
         val worker = tasks(this, { "2" }) { if (it.contains("материалы")) "Черновик" else plan }
         worker.submit(request, "")

@@ -61,11 +61,9 @@ import com.uroboros.safety.SafetyZone
  * Порядок проверок в run() — сначала застревание, потом энергия — не переставляется:
  * жёсткий барьер обязан срабатывать раньше мягкой деградации.
  *
- * Чего защита от залипания НЕ умеет: repeatDetector сравнивает подпись только с
- * НЕПОСРЕДСТВЕННО предыдущей. Чередование двух ошибок (A, B, A, B) повтором не
- * считается ни разу — consecutiveSimilar сбрасывается в ноль на каждом шаге,
- * нарастающий урон не начисляется, и из трёх барьеров остаётся один, maxIterations.
- * Ограничение известное; чем его закрывать, не решено.
+ * Короткие циклы проверяет [FailureLoop]. Само по себе чередование ошибок
+ * при полезной работе не повод остановиться. Задача может указать точный
+ * снимок проверяемой работы, если один признак usefulProgress слишком груб.
  *
  * Item 9: опциональный pendingQuerySource опрашивается сразу после test() и ещё раз
  * при исчерпании итераций. При наличии запроса QueryUrgencyClassifier классифицирует
@@ -98,7 +96,54 @@ data class StepOutcome(
     val signature: String,
     val detail: String = "",
     val awaitingFirstAttempt: Boolean = false,
+    /** Только для предстоящей операции. Ноль означает обычный ход. */
+    val loopPeriod: Int = 0,
 )
+
+/**
+ * Объявленная граница — два или три шага в круге. Второй полный круг
+ * меняет способ следующей штатной попытки. Третий останавливает прогон
+ * только при явном отсутствии продвижения на всём отрезке.
+ * Одиночный повтор остаётся за прежним счётчиком. Сравнение точное:
+ * сходства формулировок недостаточно для досрочной остановки.
+ *
+ * Снимки существуют только во время одного run. Без снимка считаем лишь
+ * явно бесполезные шаги подряд. Разные тексты с одинаковым поведением
+ * здесь не распознаются.
+ */
+private class FailureLoop {
+    private data class Point(val signature: String, val work: String?, val useful: Boolean)
+    private val recent = ArrayDeque<Point>()
+
+    fun observe(outcome: StepOutcome, work: String?): Int {
+        if (outcome.awaitingFirstAttempt || outcome.success || (work == null && outcome.usefulProgress)) {
+            recent.clear()
+            return 0
+        }
+        if (recent.size == MAX_PERIOD * STOP_LAPS) recent.removeFirst()
+        recent.addLast(Point(outcome.signature, work, outcome.usefulProgress))
+        for (period in 2..MAX_PERIOD) {
+            if (recent.size < period * 2) continue
+            val start = recent.size - period
+            if ((start until recent.size).all { recent[it].signature == outcome.signature }) continue
+            if (repeats(period, 2)) return period
+        }
+        return 0
+    }
+
+    fun exhausted(period: Int) = period > 0 && repeats(period, STOP_LAPS) &&
+        (recent.size - period * STOP_LAPS until recent.size).none { recent[it].useful }
+
+    private fun repeats(period: Int, laps: Int): Boolean {
+        val start = recent.size - period * laps
+        return start >= 0 && (start until recent.size - period).all { recent[it] == recent[it + period] }
+    }
+
+    private companion object {
+        const val MAX_PERIOD = 3
+        const val STOP_LAPS = 3
+    }
+}
 
 /**
  * Исполнитель явно отказал в шаге. Повтор и исправление кода по такому
@@ -165,6 +210,7 @@ class ToteEngine<S>(
     private val queryHandler: QueryHandler<S>? = null,
     private val promptBudgetGate: PromptBudgetGate<S>? = null,
     private val verifyLastOperation: Boolean = false,
+    private val workKey: ((S) -> String)? = null,
 ) {
     /**
      * Item 9: опрос шва — забрать вопрос, если он есть, классифицировать и отдать
@@ -206,19 +252,8 @@ class ToteEngine<S>(
         var consecutiveSimilar = 0
         var iteration = 0
 
-        // Прибор, а не барьер. Считает, сколько РАЗНЫХ подписей ошибок встретилось за
-        // прогон, и ни на что в цикле не влияет.
-        //
-        // Зачем: защита от залипания сравнивает подпись только с непосредственно
-        // предыдущей, поэтому чередование двух ошибок (A, B, A, B) повтором не
-        // считается ни разу и доводит цикл до maxIterations. Это осознанное поведение,
-        // закреплённое тестом, но на экране оно до сих пор было неотличимо от честного
-        // исчерпания попыток: обе картины давали "достигнут лимит". Малое число разных
-        // ошибок при большом числе итераций и означает хождение по кругу.
-        //
-        // Порога здесь намеренно нет. Сколько именно "мало" — назначать не из чего:
-        // живого чередования пока не наблюдалось ни разу, и придуманный сейчас порог
-        // был бы догадкой, выдающей себя за измерение. Сперва числа, потом правило.
+        val loop = FailureLoop()
+        // Число разных ошибок за весь прогон — по-прежнему только прибор.
         val seenSignatures = HashSet<String>()
 
         fun stopped(stop: StepUnavailable) =
@@ -286,6 +321,20 @@ class ToteEngine<S>(
                 )
             }
 
+            val period = loop.observe(outcome, workKey?.invoke(state))
+            // Повтор кода не доказывает, что следующая правка не поможет.
+            // Сохраняем все проверяемые попытки при возможном продвижении.
+            // Без финального теста последняя правка в круге осталась бы вслепую.
+            if (period > 0 && iteration == maxIterations && !verifyLastOperation) {
+                return ToteResult.HardStopped(state, iteration, lastOutcome, seenSignatures.size)
+            }
+            if (loop.exhausted(period)) {
+                return ToteResult.Evacuated(
+                    state, iteration, "застряли: повторился цикл из $period шагов без продвижения",
+                    lastOutcome, seenSignatures.size
+                )
+            }
+
             when (energyBudget.zone) {
                 WillZone.EVACUATION -> return ToteResult.Evacuated(
                     state, iteration,
@@ -309,7 +358,8 @@ class ToteEngine<S>(
                     // помещается в промпт, это ясно уже на этом шаге, а лишние круги
                     // стоят генераций и запусков kotlinc. Почему именно fail-closed —
                     // см. комментарий класса.
-                    val budgetVerdict = promptBudgetGate?.evaluate(state, outcome)
+                    val next = if (period == 0) outcome else outcome.copy(loopPeriod = period)
+                    val budgetVerdict = promptBudgetGate?.evaluate(state, next)
                     if (budgetVerdict is BudgetVerdict.Reject) {
                         return ToteResult.Evacuated(
                             state, iteration,
@@ -320,7 +370,7 @@ class ToteEngine<S>(
                     }
 
                     state = try {
-                        operate.invoke(state, outcome)
+                        operate.invoke(state, next)
                     } catch (stop: StepUnavailable) {
                         return stopped(stop)
                     }

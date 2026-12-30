@@ -22,6 +22,8 @@ class PortableCodingTest {
         override val zone = MutableStateFlow(SafetyZone.COMFORT)
         val inputs = mutableListOf<String>()
         val limits = mutableListOf<Int>()
+        val prompts = mutableListOf<String>()
+        var alternating = false
         val reports = mutableListOf<String>()
         val snapshots = mutableListOf<String>()
         val answers = mutableListOf<String>()
@@ -37,7 +39,7 @@ class PortableCodingTest {
         override suspend fun compile(fragment: String): CompileResult {
             inputs += fragment
             return refused ?: if ("return total" in fragment) CompileResult.Success("")
-                else CompileResult.CompileFailure("", "ошибка в tota", 1)
+                else CompileResult.CompileFailure("", if (alternating) "ошибка в tota ${inputs.size % 2}" else "ошибка в tota", 1)
         }
 
         override suspend fun measureBytecodeSize(fragment: String) = error("нет спорного сокращения")
@@ -47,6 +49,7 @@ class PortableCodingTest {
             KotlinCodingTask.Model({ prompt, limit, work ->
                 check(work == Work.CODE)
                 if (limit == 512) check("ошибка в tota" in prompt)
+                prompts += prompt
                 limits += limit
                 output(limit)
             }, { end }, { "причина $end" }, { "защита" }),
@@ -56,6 +59,36 @@ class PortableCodingTest {
             }),
             this, pendingQuerySource = pending, onAnswer = { answers += it },
         )
+    }
+
+    @Test fun codeAndErrorMustBothReturnAndOnlyVerifiedRepairCanExit() = runBlocking {
+        for (fixed in listOf(false, true)) {
+            val d = Desk()
+            d.alternating = true
+            d.output = {
+                val code = when {
+                    fixed && d.prompts.last().contains("по кругу") -> d.inputs.first().replace("return tota", "return total")
+                    d.inputs.size % 2 == 1 -> d.inputs.first().replace("return tota", "return tot")
+                    else -> d.inputs.first()
+                }
+                flowOf(GenerationEvent.Token(code), GenerationEvent.Done)
+            }
+            val result = d.task.run()
+            assertFalse(d.prompts.take(3).any { it.contains("по кругу") })
+            assertTrue(d.prompts[3].contains("по кругу"))
+            assertEquals(d.inputs.size - 1, d.limits.size)
+            assertTrue(d.limits.all { it == 512 })
+            if (fixed) {
+                assertTrue(result is ToteResult.Success)
+                assertEquals(4, d.limits.size)
+                assertEquals(d.inputs.last(), d.snapshots.single())
+            } else {
+                assertTrue(result is ToteResult.HardStopped)
+                assertEquals(9, d.limits.size)
+                assertTrue(d.task.getDebugLog().contains("Повторился цикл"))
+                assertTrue(d.snapshots.isEmpty())
+            }
+        }
     }
 
     @Test fun onlyVerifiedRepairSavesSnapshot() = runBlocking {
