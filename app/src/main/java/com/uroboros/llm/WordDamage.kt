@@ -134,13 +134,21 @@ class WordDamage private constructor(private val codes: Packed) {
      * порчи нет. [request] — слова запроса из [requestWords]: слово ответа,
      * стоящее там в той же форме, трафаретом не проверяется.
      */
-    fun check(answer: String, request: Set<String>, english: Boolean = false): List<String> {
+    fun check(answer: String, request: Set<String>, english: Boolean = false): List<String> =
+        inspect(answer, request, english, emptySet())
+
+    /** Только реплики. Проверяем точную форму отдельно от слов запроса.
+     * Склейку букв и чужой алфавит по-прежнему проверяем по исходному ответу. */
+    internal fun checkReply(answer: String, request: Set<String>, english: Boolean): List<String> =
+        inspect(answer, request, english, REPLY_TERMS)
+
+    private fun inspect(answer: String, request: Set<String>, english: Boolean, terms: Set<String>): List<String> {
         val found = ArrayList<String>()
         val caps = CAPS.findAll(answer).mapTo(HashSet()) { TextFold.fold(it.value) }
         for (m in WORD.findAll(TextFold.fold(answer))) {
             val w = m.value
             if (w in caps || w in request || inflectedFrom(w, request)) continue
-            if (!fits(w)) found += w
+            if (!fits(w) && w !in terms) found += w
         }
         GLUED.find(answer)?.let { found += it.value }
         // Английские слова закономерно новые. Склейку алфавитов проверяем в обоих режимах.
@@ -229,6 +237,16 @@ class WordDamage private constructor(private val codes: Packed) {
          */
         const val BLOCK = 64
 
+        // Берём только явно проверенные формы. Повтор моделью нового слова не подтверждает его.
+        private val REPLY_TERMS = setOf(
+            "конфиг", "конфига", "конфигу", "конфигом", "конфиге",
+            "конфиги", "конфигов", "конфигам", "конфигами", "конфигах",
+            "промпт", "промпта", "промпту", "промптом", "промпте",
+            "промпты", "промптов", "промптам", "промптами", "промптах",
+            "нейросеть", "нейросети", "нейросетью", "нейросетей", "нейросетям", "нейросетями", "нейросетях",
+            "системник", "системника", "системнику", "системником", "системнике",
+            "системники", "системников", "системникам", "системниками", "системниках",
+        )
         private val WORD = Regex("[а-я]+")
         private val PLAIN = Regex("[а-яёА-ЯЁ ,.?!]+")
         private val PROSE = Regex("[а-яёА-ЯЁa-z ,.?!]+")

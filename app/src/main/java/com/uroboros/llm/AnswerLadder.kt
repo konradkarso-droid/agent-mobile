@@ -818,7 +818,7 @@ class AnswerLadder(
      *
      * ГОДНЫЙ ВАРИАНТ — не вызов приборов, не строка-вступление (кончается двоеточием: «Конечно, вот три
      * варианта:»), не повтор себя и не зеркало той же мерой, что у перехвата, и без порчи слов.
-     * Разбор ответа на варианты — у ночного зеркала ([com.uroboros.memory.dream.Mirror.parse]).
+     * Разбор ответа на варианты — у ночного зеркала ([com.uroboros.memory.dream.Mirror.replyChoices]).
      *
      * ИСХОД — взятый вариант ложится ответом, первый ответ хода — отброшенным.
      * Выдача дошла до конца, а годного нет — [Ribbon.hide]: что это значит, решает
@@ -901,7 +901,9 @@ class AnswerLadder(
                 // глянуть, которое не исполнится, — не ответ.
                 val spoken = CALL_BLOCK.replace(text.toString(), "${Glance.CALL_OPEN}\n")
                 val dmg = damage()
-                for (raw in com.uroboros.memory.dream.Mirror.parse(spoken)) {
+                val (regular, reserve) = com.uroboros.memory.dream.Mirror.replyChoices(spoken)
+                // Только при полном отказе. Резерв проходит те же проверки, сохраняя лимит в три строки.
+                for (raw in regular.asSequence() + reserve.asSequence().takeWhile { chosen == null }) {
                     val v = raw.replaceFirst(AGENT_PREFIX, "").trim()
                     if (v.isEmpty()) continue
                     val why = when {
@@ -948,7 +950,7 @@ class AnswerLadder(
 
     private fun problems(detector: WordDamage?, answer: String, words: Set<String>, english: Boolean): List<String> =
         if (english && ReplyLanguage.wrongLanguage(answer)) listOf("ответ на другом языке")
-        else detector?.check(answer, words, english).orEmpty()
+        else detector?.checkReply(answer, words, english).orEmpty()
 
     private fun reasonOf(cause: Cause): String = when (cause) {
         is Cause.Repeat -> "повтор «${cause.sentence}»"
