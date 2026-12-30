@@ -24,6 +24,7 @@ import com.uroboros.util.TextFold
 internal object ChatAddress {
     // Пробные границы давности. Окно действует дополнительно к сроку.
     const val WINDOW = 64
+    private const val RESPONSE = "Ответ на сообщение №"
     private const val PENDING = "До уточнения только в ленте. "
     private const val ASK = "Уточнение адресата сообщения №"
     private const val CONFIRMED = "Автор подтвердил обращение в ответе на переспрос №"
@@ -38,6 +39,40 @@ internal object ChatAddress {
     )
 
     fun askReason(messageId: Long): String? = if (messageId > 0) "$ASK$messageId" else null
+
+    fun responseReason(messageId: Long): String? = if (messageId > 0) "$RESPONSE$messageId" else null
+    fun explicitDenial(text: String): Boolean =
+        rejects(text) && TextFold.fold(text).contains("тебе") && '?' !in text
+
+    data class Withdrawal(val source: ChatLine, val turn: ChatLine, val response: ChatLine?)
+
+    /** Позднее «не тебе» принимаем только от автора в ответ на своё
+     * сообщение, для которого ещё видна вся проверенная цепочка. */
+    fun withdrawal(w: TgWords.Words, self: AddressSorter.Self, repliedId: Long?,
+                   recent: List<ChatLine>): Withdrawal? {
+        if (w.place != Place.GROUP || w.senderIsBot || w.message.replyTo != self.key ||
+            w.messageId <= 0 || repliedId == null || repliedId <= 0 || !explicitDenial(w.message.text)) return null
+        val rows = recent.take(WINDOW).filter {
+            it.chat == w.chat.id && it.thread == w.thread && it.place == w.place.name
+        }
+        val author = w.message.sender.id
+        val reply = rows.singleOrNull { it.messageId == repliedId } ?: return null
+        if (!reply.isAgent || reply.sender != self.key.id || reply.replyTo != author ||
+            w.atMs - reply.at !in -999L..ChatReply.STALE_MS) return null
+        val ask = reply.reason?.startsWith(ASK) == true && reply.text == ChatReply.ASK_TEXT
+        val turn = if (ask) rows.singleOrNull { it.id > reply.id && it.reason == "$CONFIRMED$repliedId" }
+        else {
+            val id = reply.reason?.takeIf { it.startsWith(RESPONSE) }?.removePrefix(RESPONSE)?.toLongOrNull() ?: return null
+            rows.singleOrNull { it.id < reply.id && it.messageId == id }
+        } ?: return null
+        if (turn.isAgent || turn.isBot || turn.sender != author || turn.ring != Ring.TO_AGENT.name ||
+            turn.messageId <= 0 || turn.at > w.atMs + 999 || turn.taskBot != null) return null
+        val source = if (isConfirmation(turn.reason))
+            confirmedSource(turn, rows.filter { it.id < turn.id }) ?: return null else turn
+        val response = if (!ask) reply else rows.singleOrNull { it.isAgent && it.sender == self.key.id &&
+            it.replyTo == author && it.id > turn.id && it.reason == responseReason(turn.messageId) }
+        return Withdrawal(source, turn, response)
+    }
 
     private fun accepts(text: String): Boolean =
         TextFold.fold(text.trim().trimEnd('.', '!', '…', ')').trimEnd()) in

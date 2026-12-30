@@ -187,6 +187,7 @@ class TrustedMediator(
             replyTo = heard?.replyTo,
             messageId = heard?.messageId,
             confirmationMessageId = heard?.confirmationMessageId,
+            speakerIsBot = heard?.speakerIsBot,
             createdAt = heard?.at?.takeIf { it > 0 } ?: System.currentTimeMillis(),
         )
         return describeSave(hourglass.saveEventChecked(sticker))
@@ -518,5 +519,6 @@ data class Heard(
     val replyTo: String? = null,
     val messageId: Long? = null,
     val confirmationMessageId: Long? = null,
+    val speakerIsBot: Boolean? = null,
     val at: Long? = null,
 )

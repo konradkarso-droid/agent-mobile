@@ -1773,6 +1773,7 @@ class HourglassMemory(
         // Номера сообщений в сравнение не входят, иначе повтор не обнаружится.
         return pool.firstOrNull {
             it.id != candidate.id && it.speaker == candidate.speaker && it.chat == candidate.chat &&
+                it.speakerIsBot == candidate.speakerIsBot &&
                 it.replyTo == candidate.replyTo && it.addressRing == candidate.addressRing &&
                 (it.confirmationMessageId != null) == (candidate.confirmationMessageId != null) && mark(it.content) == key
         }

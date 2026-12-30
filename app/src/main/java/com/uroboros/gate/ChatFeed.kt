@@ -147,8 +147,10 @@ object ChatFeed {
         /** Автор сообщения, к которому привязан ответ. На права не влияет. */
         val replyTo: String? = null,
         val confirmed: Boolean = false,
+        val isBot: Boolean = false,
     ) {
         val displayed: String get() = when {
+            !isAgent && isBot -> "$signature (" + listOfNotNull(groupRole, "бот").joinToString(" · ") + ")"
             groupRole == null -> signature
             isAgent -> ConversationJournal.toAgent(groupRole)
             else -> "$signature ($groupRole)"
@@ -533,10 +535,10 @@ internal object TaskConversation {
         val read = lines.filter { it.isAgent || it.modelReads }.takeLast(HISTORY + 1)
         val request = read.lastOrNull() ?: return ""
         val episodes = ChatFeed.conversations(read.map { it.at }, installedAt)
-        val known = !author.isNullOrBlank() && request.addressed && !request.isAgent && request.sender == author
+        val known = !author.isNullOrBlank() && request.addressed && !request.isAgent && !request.isBot && request.sender == author
         val rows = read.dropLast(1).mapIndexedNotNull { i, line ->
             if (episodes[i] != episodes.last()) return@mapIndexedNotNull null
-            val words = line.text.takeIf { known && !line.isAgent && line.addressed && line.sender == author }
+            val words = line.text.takeIf { known && !line.isAgent && !line.isBot && line.addressed && line.sender == author }
             val name = if (line.isAgent) "агент" else line.displayed
             Row("$name: ${line.text}", words)
         }

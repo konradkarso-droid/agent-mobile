@@ -92,6 +92,7 @@ interface StickerDao {
             replyTo = sticker.replyTo,
             messageId = sticker.messageId,
             confirmationMessageId = sticker.confirmationMessageId,
+            speakerIsBot = sticker.speakerIsBot,
         )
     )
 

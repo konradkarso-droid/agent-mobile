@@ -136,6 +136,13 @@ object ProvenanceLabels {
      */
     fun recordParts(sticker: Sticker, ownerKey: String? = null): Parts? {
         val speaker = sticker.speaker
+        // Даже при повторном чтении в приложении сохраняем роль источника.
+        // Старые записи без признака бота не переопределяем по имени.
+        if (sticker.speakerIsBot == true) {
+            val name = speaker?.let { foreignName(it, sticker.content) }
+            val label = if (name == null) "Слова бота" else "Слова бота ($name)"
+            return Parts(label, " «${sticker.content}».")
+        }
         if (speaker != null && speaker != ownerKey) {
             return Parts("$FOREIGN_FOR_MODEL (${foreignName(speaker, sticker.content)})", " «${sticker.content}».")
         }

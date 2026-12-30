@@ -166,12 +166,13 @@ object ChatRecall {
 
     /** Повторный локальный поиск для поручения. Пул уже ограничен адресатом. */
     fun forTask(question: String, pool: List<Sticker>, dictionary: LemmaDictionary?): List<Sticker> {
-        val direct = pick(question, pool, dictionary, emptyList())
+        val people = pool.filterNot { it.speakerIsBot == true }
+        val direct = pick(question, people, dictionary, emptyList())
         if (direct.isNotEmpty()) return direct
         val semantic = com.uroboros.memory.nav.SemanticFeatures.available() ?: return emptyList()
         val topic = semantic.words(allMeaningfulWords(question)).filter { it.noun }
         if (topic.size < 2) return emptyList()
-        return pool.asSequence().take(48).filterNot {
+        return people.asSequence().take(48).filterNot {
             it.addressRing == AddressSorter.Ring.DOUBTFUL.name ||
                 RiskTrigger.isOnlyQuestions(it.content) || RiskTrigger.isOnlyRequests(it.content) ||
                 RiskTrigger.isOnlySocial(it.content)
@@ -231,9 +232,10 @@ object ChatRecall {
         }
         val time = if (past) ProvenanceLabels.pastEpisodeTime(record.createdAt, now, zone)
         else ProvenanceLabels.ageForModel(record.createdAt, now, zone)
-        if (speakers != null) return "В этом чате, $time (${speakers.attribution(record.speaker, record.replyTo, record.confirmationMessageId != null)}): «${record.content}»."
+        val source = if (record.speakerIsBot == true) "бот · " else ""
+        if (speakers != null) return "В этом чате, $time ($source${speakers.attribution(record.speaker, record.replyTo, record.confirmationMessageId != null)}): «${record.content}»."
         val text = if (ownerKey != null && ownerName != null && record.speaker == ownerKey) "$ownerName: ${record.content}" else record.content
-        return "В этом чате, $time: «$text»."
+        return "В этом чате, $time: $source«$text»."
     }
 
     /** Сообщение агента с записями хода; null — подавать нечего. Форма — как на экране (ConversationJournal.recallOf). */

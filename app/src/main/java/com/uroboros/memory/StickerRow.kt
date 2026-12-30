@@ -46,4 +46,5 @@ data class StickerRow(
     val replyTo: String? = null,
     val messageId: Long? = null,
     val confirmationMessageId: Long? = null,
+    val speakerIsBot: Boolean? = null,
 )

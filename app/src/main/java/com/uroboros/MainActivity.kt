@@ -2646,6 +2646,7 @@ class MainActivity : AppCompatActivity() {
         RejectPath.DISPUTE.name -> "из спора"
         RejectPath.MISTAKE.name -> "как ошибочная"
         RejectPath.CORRECTED.name -> "поправлена в разговоре"
+        "ADDRESS" -> "нет подтверждения адресата"
         else -> "путь «$via»"
     }
 

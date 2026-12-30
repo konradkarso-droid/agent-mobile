@@ -57,6 +57,7 @@ object ChatPromises {
         val records: List<String> = emptyList(),
         /** Описание ночи, поданное в этот ход (llm.ChatLine.dreamNote). */
         val dreamNote: String? = null,
+        val isBot: Boolean = false,
     )
 
     /** Строка ленты чатов (llm.ChatLine) — для [find]. */
@@ -71,6 +72,7 @@ object ChatPromises {
         direct = l.place == Place.DIRECT.name,
         records = ChatOwnSpeech.unpack(l.recall),
         dreamNote = l.dreamNote,
+        isBot = l.isBot,
     )
 
     /**
@@ -143,7 +145,8 @@ object ChatPromises {
                         claimed += f.claimSkipped
                         val base = address(chatLines, to, line, ownerKey, dictionary)
                         val address = if (speakers == null || line.direct || Coordinates.personOf(to, ownerKey) == PersonKey.OWNER) base else {
-                            val label = " (${speakers.role(to)})"
+                            val bot = chatLines.lastOrNull { !it.isAgent && it.sender == to }?.isBot == true
+                            val label = " (${speakers.role(to)}" + (if (bot) " · бот" else "") + ")"
                             base.copy(chatDative = base.chatDative + label, chatWithWhom = base.chatWithWhom + label)
                         }
                         f.promises.mapTo(out) { it.copy(to = address) }
