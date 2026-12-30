@@ -5,11 +5,11 @@ import java.security.MessageDigest
 /** Одна квитанция. В ней время ночи и отпечаток, без текста и основ.
  * После перезапуска сверяем и исходное окно, и живое состояние записи в БД.
  * Повреждённая или недоступная квитанция не запрещает обычный прогон. */
-internal class MirrorPending(
+class MirrorPending internal constructor(
     private val restore: () -> String? = { null },
     private val persist: (String?) -> Unit = {},
 ) {
-    data class Key(val at: Long, val archive: Int?, val from: Int, val to: Int, val digest: List<Byte>)
+    internal data class Key(val at: Long, val archive: Int?, val from: Int, val to: Int, val digest: List<Byte>)
     private data class Pending(val stamp: String, val night: Long)
     @Volatile private var last: Pending? = try {
         restore()?.let { raw ->
@@ -26,7 +26,7 @@ internal class MirrorPending(
         return sha.digest(key.digest.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
-    fun key(request: Mirror.Request.Ready, at: Long?): Key? {
+    internal fun key(request: Mirror.Request.Ready, at: Long?): Key? {
         if (at == null || at <= 0) return null
         val bytes = request.text.encodeToByteArray()
         val sha = MessageDigest.getInstance("SHA-256")
@@ -38,7 +38,7 @@ internal class MirrorPending(
     }
 
     /** Вызывается после успешной вставки всей группы. */
-    fun recorded(key: Key?, night: Long, checkable: Boolean) {
+    internal fun recorded(key: Key?, night: Long, checkable: Boolean) {
         val next = if (key != null && checkable && night >= key.at) Pending(stamp(key, night), night) else null
         last = next
         try {
@@ -48,7 +48,7 @@ internal class MirrorPending(
         }
     }
 
-    suspend fun waiting(key: Key?, night: Long, automatic: Boolean, untouched: suspend (Long) -> Boolean): Boolean {
+    internal suspend fun waiting(key: Key?, night: Long, automatic: Boolean, untouched: suspend (Long) -> Boolean): Boolean {
         val prior = last ?: return false
         if (!automatic || key == null || night <= prior.night || prior.night < key.at ||
             prior.stamp != stamp(key, prior.night)) return false

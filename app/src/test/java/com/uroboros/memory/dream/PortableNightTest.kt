@@ -86,8 +86,8 @@ class PortableNightTest {
             calls++
             ModelReply.Completed("Расскажи про ремонт рубанка")
         }
-        suspend fun night(at: Long) = MirrorStep.run(MirrorPending({ stored }, { stored = it }),
-            dao, model, at, talk, true) { null }
+        suspend fun night(at: Long) = MirrorStep.run(dao, model, at, talk, true,
+            ledger = MirrorPending({ stored }, { stored = it })) { null }
         night(2L)
         assertTrue(night(3L).contains("ждёт первой реплики"))
         assertEquals(1, calls)
