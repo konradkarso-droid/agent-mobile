@@ -495,6 +495,59 @@ class AnswerLadderTest {
         assertTrue(res.glanced)
     }
 
+    @Test fun technicalTermKeepsTheOriginalQuestion() {
+        val detector = com.uroboros.memory.nav.TestVerbs.stencil
+        val good = "Интересно, какой конфиг собираешь?"
+        val ask = "Собираю новый компьютер."
+        assertEquals(listOf("конфиг"), detector.check(good, emptySet()))
+        val engine = FakeEngine(Reply(good))
+        assertEquals(good, run(engine, FakeRibbon(current = ask), ask, damage = detector).kept)
+        assertEquals(1, engine.calls.size)
+        for (sample in listOf("Измени промпт.", "Нейросеть отвечает.", "Открой системник.")) {
+            assertTrue(sample, detector.checkReply(sample, emptySet(), false).isEmpty())
+        }
+        for (word in "конфиг конфига конфигу конфигом конфиге конфиги конфигов конфигам конфигами конфигах".split(" ")) {
+            assertTrue(word, detector.checkReply(word, emptySet(), false).isEmpty())
+        }
+    }
+
+    @Test fun aKnownTermDoesNotExcuseDamageOrEcho() {
+        val detector = com.uroboros.memory.nav.TestVerbs.stencil
+        for (bad in listOf("Конфиг людьмами", "конФиг", "конфиг新", "кoнфиг", "конффиг", "конфигамиами", "конфиг wipe", "промптт", "нейросетямиами", "систеМник")) {
+            assertTrue(bad, detector.checkReply(bad, emptySet(), false).isNotEmpty())
+        }
+        val ask = "Покажи конфиг домашнего сервера."
+        val engine = FakeEngine(Reply(ask), Reply("Можешь уточнить вопрос?"))
+        assertEquals("Можешь уточнить вопрос?", run(engine, FakeRibbon(current = ask), ask, damage = detector).kept)
+        assertEquals(2, engine.calls.size)
+    }
+
+    @Test fun aDamagedCandidateCannotDiscardItsCleanTwin() {
+        val bad = "Сегодня поГода."
+        val clean = "Сегодня погода."
+        fun decide(third: String, question: String = "Как дела?"): AnswerLadder.Third {
+            val engine = FakeEngine(Reply("Порчаслово."), Reply("Порчаслово."), Reply(third))
+            val result = run(engine, question = question)
+            assertEquals(3, engine.calls.size)
+            val choice = checkNotNull(result.intercept?.third)
+            assertTrue(choice.variants.size <= 3)
+            assertEquals(choice.chosen, result.kept)
+            return choice
+        }
+        assertEquals(clean, decide("$bad\n$clean\nПорчаслово.").chosen)
+        assertEquals(clean, decide("$clean\n$bad\nПорчаслово.").chosen)
+        assertEquals("Привет.", decide("$bad\n$clean\nПривет.").chosen)
+        assertEquals("Привет.", decide("$bad\n$clean\nПорчаслово.\nПривет.").chosen)
+        assertTrue(decide("$bad\nСегодня погоДа.\nПорчаслово.").hidden)
+        val repeated = "Сегодня мы просто болтаем про лес и грибы."
+        val echo = decide("Сегодня мы просто болтаем про лес и грИбы.\n$repeated\nПорчаслово.", repeated)
+        assertTrue(echo.variants.toString(), echo.hidden)
+        assertTrue(echo.variants.any { it.first == repeated && it.second != null })
+        // Приоритет у готового ответа. Ночное зеркало сохраняет собственную меру дублей.
+        assertEquals(listOf(bad), com.uroboros.memory.dream.Mirror.parse("$bad\n$clean"))
+        assertEquals(1, decide("$bad\n$bad\n$bad").variants.size)
+    }
+
     @Test
     fun `порча — вторая попытка на том же запросе, чистая вторая ложится, первый отброшен`() {
         val e = FakeEngine(Reply("Привет, всё повторяюек хорошо."), Reply("Привет, всё хорошо."))

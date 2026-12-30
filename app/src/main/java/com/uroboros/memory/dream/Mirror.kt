@@ -157,7 +157,20 @@ object Mirror {
      * сравнивается текстом); не больше [MAX_VARIANTS]. Пустой список — модель
      * не дала вариантов.
      */
-    fun parse(answer: String): List<String> {
+    fun parse(answer: String): List<String> = parse(answer, null)
+
+    /**
+     * Для ответа можно сохранить несколько строк, совпавших по основам.
+     * Отсев по основам не различает порчу регистра и чистое написание.
+     * Вначале остаются все обычные варианты, резерв занимает лишь свободные места.
+     */
+    internal fun replyChoices(answer: String): Pair<List<String>, List<String>> {
+        val reserve = linkedSetOf<String>()
+        val main = parse(answer, reserve)
+        return main to reserve.take(MAX_VARIANTS - main.size)
+    }
+
+    private fun parse(answer: String, reserve: MutableSet<String>?): List<String> {
         val seen = HashSet<Any>()
         val out = mutableListOf<String>()
         for (raw in answer.lines()) {
@@ -167,7 +180,10 @@ object Mirror {
             if (line.isEmpty()) continue
             val stems = RiskTrigger.significantStems(line)
             val key: Any = stems.ifEmpty { TextFold.fold(line) }
-            if (!seen.add(key)) continue
+            if (!seen.add(key)) {
+                if (reserve != null && reserve.size < MAX_VARIANTS && line !in out) reserve += line
+                continue
+            }
             out += line
             if (out.size == MAX_VARIANTS) break
         }
