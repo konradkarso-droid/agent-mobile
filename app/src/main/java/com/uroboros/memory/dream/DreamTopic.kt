@@ -116,6 +116,10 @@ object DreamTopic {
         return Parsed.Topic(text)
     }
 
+    // Пустой набор основ не может содержать непустую тему, которую
+    // потребует check. Положительный ответ здесь только разрешает пробу.
+    fun canName(records: List<String>) = records.any { RiskTrigger.significantStems(it).isNotEmpty() }
+
     /**
      * Взята ли тема из записей сна: значимые основы темы непусты и целиком
      * входят в основы записей. null — прошла; иначе причина словами.
