@@ -4,10 +4,13 @@ import com.uroboros.initiative.ForgeInitiative
 import com.uroboros.will.forge.ForgeAdmission
 import com.uroboros.will.forge.ForgeIntake
 import com.uroboros.will.forge.ForgeRun
+import com.uroboros.memory.RiskTrigger
+import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.ExampleFields
 import com.uroboros.will.forge.ExampleReview
 import com.uroboros.will.forge.ExpenseProject
 import com.uroboros.will.forge.FirstDraft
@@ -281,7 +284,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             }
             return Reply("$question Например, вести учёт расходов без интернета.")
         }
-        val plan = ApplicationPlan.design(goal, example)
+        val plan = ApplicationPlan.design(goal, example, ProjectWords())
         draft = if (plan.proposed == null && plan.example == null)
             Draft(plan.goal, null, application = true, review = plan.review) else null
         val project = ExpenseProject.from(plan)
@@ -414,5 +417,27 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         val integer = topic(listOf("число", "целое", "цифра"), listOf("числ", "удво", "удваива"))
         val string = topic(listOf("строка", "текст", "слово", "буква"), listOf("строк", "текст", "букв", "пробел", "регистр"))
         return integer.takeIf { integer != string }
+    }
+}
+
+/** Словари уже загружены приложением. В автономном диалоге без векторов
+ * и морфологии по-прежнему доступны числа из общей таблицы. */
+internal class ProjectWords(
+    private val dictionary: LemmaDictionary? = LemmaHolder.loaded,
+    private val semantic: SemanticFeatures? = SemanticFeatures.available(),
+) : ExampleFields.Words {
+    override fun number(word: String) = RiskTrigger.wordNumber(word)
+
+    override fun pastVerb(word: String): String? {
+        // «Спишут» и «списали» различаются. Только однозначное прошедшее время.
+        val analysis = dictionary?.analyze(word) ?: return null
+        if (analysis.any { "past" !in it.tags || it.partOfSpeech != "VERB" }) return null
+        return analysis.map { it.lemma }.distinct().singleOrNull()
+    }
+
+    override fun near(word: String, roots: Set<String>): Boolean {
+        val token = semantic?.words(listOf(word))?.singleOrNull() ?: return false
+        // Порог взят из отбора тем ChatTaskPlan. Здесь он влияет только на вопрос.
+        return semantic.matches(token, semantic.words(roots), 0.60)
     }
 }

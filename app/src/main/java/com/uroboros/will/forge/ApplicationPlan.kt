@@ -1,6 +1,5 @@
 package com.uroboros.will.forge
 
-import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ExampleFields.Role
 import com.uroboros.will.forge.ApplicationModules.Data
@@ -112,11 +111,12 @@ internal class ApplicationPlan private constructor(
             }
         }
 
-        fun design(goal: String, example: String? = null): ApplicationPlan {
+        fun design(goal: String, example: String? = null,
+                   lexicon: ExampleFields.Words? = null): ApplicationPlan {
             val (subject, inline) = ExampleReview.split(goal)
             val text = TextFold.fold(subject)
             val sample = example ?: inline
-            val review = ExampleReview.review(text, sample)
+            val review = ExampleReview.review(text, sample, lexicon)
             val accepted = sample.takeIf { review?.question == null }
             val words = token.findAll(text).map { it.value }.toList()
             val target = targetOf(words)
@@ -268,6 +268,7 @@ internal enum class Calculation(
 internal data class ExampleReview(
     val kind: Calculation,
     val forbidDebt: Boolean,
+    private val lexicon: ExampleFields.Words?,
     val question: String? = null,
     private val missing: Role? = null,
     private val keep: List<String> = emptyList(),
@@ -284,8 +285,8 @@ internal data class ExampleReview(
         }
         if (missing != null) {
             val addition = when {
-                ExampleFields.number(text) != null -> missing.title + " " + phrase.removeSuffix(".")
-                ExampleFields.field(text, kind.labels)?.role == missing -> phrase.removeSuffix(".")
+                ExampleFields.number(text, lexicon) != null -> missing.title + " " + phrase.removeSuffix(".")
+                ExampleFields.field(text, kind.labels, lexicon)?.role == missing -> phrase.removeSuffix(".")
                 else -> null
             }
             if (addition != null) return (keep + addition).joinToString(", ")
@@ -294,10 +295,10 @@ internal data class ExampleReview(
         // пример заменяет спорный целиком, не наследуя его числа.
         if (ExampleFields.formula(text, kind == Calculation.STOCK) != null) return phrase
         val parts = ExampleFields.parts(text)
-        return phrase.takeIf { parts.size in 2..4 && ExampleFields.field(parts.first(), kind.labels) != null }
+        return phrase.takeIf { parts.size in 2..4 && ExampleFields.field(parts.first(), kind.labels, lexicon) != null }
     }
 
-    private fun read(sample: String, semantic: SemanticFeatures?): ExampleReview {
+    private fun read(sample: String): ExampleReview {
         val body = ExampleFields.body(sample)
         val stock = kind == Calculation.STOCK
         val values = ExampleFields.formula(body, stock)
@@ -308,8 +309,8 @@ internal data class ExampleReview(
         if (parts.size !in kind.roles.size - 1..kind.roles.size) return unclear()
         val fields = linkedMapOf<Role, ExampleFields.Field>()
         for ((index, part) in parts.withIndex()) {
-            val field = ExampleFields.field(part, kind.labels) ?: run {
-                val hint = if (stock) ExampleFields.hint(part, semantic) else null
+            val field = ExampleFields.field(part, kind.labels, lexicon) ?: run {
+                val hint = if (stock) ExampleFields.hint(part, lexicon) else null
                 return if (hint == null) unclear() else copy(question = hint, disputed = index, keep = parts)
             }
             val key = when (field.role) {
@@ -391,10 +392,10 @@ internal data class ExampleReview(
         }
 
         fun review(goal: String, sample: String?,
-                   semantic: SemanticFeatures? = SemanticFeatures.available()): ExampleReview? {
+                   lexicon: ExampleFields.Words?): ExampleReview? {
             val kind = Calculation.of(goal) ?: return null
-            val review = ExampleReview(kind, kind == Calculation.STOCK && StockReview.forbidden(goal))
-            return if (sample == null) review.copy(question = kind.ask) else review.read(sample, semantic)
+            val review = ExampleReview(kind, kind == Calculation.STOCK && StockReview.forbidden(goal), lexicon)
+            return if (sample == null) review.copy(question = kind.ask) else review.read(sample)
         }
     }
 }

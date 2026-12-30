@@ -1,9 +1,5 @@
 package com.uroboros.will.forge
 
-import com.uroboros.memory.RiskTrigger
-import com.uroboros.memory.nav.LemmaDictionary
-import com.uroboros.memory.nav.LemmaHolder
-import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 
 /**
@@ -105,6 +101,14 @@ internal class ApplicationModules private constructor(
  * Без загруженных словарей остаются явные названия и формы числительных.
  */
 internal object ExampleFields {
+    // Короткая сборка «Расходов» не содержит память и словари агента.
+    // Диалог передаёт доступ к ним только при наличии соответствующего слоя.
+    interface Words {
+        fun number(word: String): Int?
+        fun pastVerb(word: String): String?
+        fun near(word: String, roots: Set<String>): Boolean
+    }
+
     enum class Role(val title: String, vararg names: String) {
         START("было", "в начале", "изначально", "начальный остаток"),
         IN("приход", "пришло", "поступило", "поступление", "получили", "завезли", "привезли",
@@ -148,38 +152,34 @@ internal object ExampleFields {
 
     // Единицы можно прибавить только к целому десятку. Не соединяем два
     // самостоятельных числа, не удаляем знаки, дробную часть или ведущий текст.
-    fun number(text: String): Long? {
+    fun number(text: String, lexicon: Words?): Long? {
         if (digits.matches(text)) return text.toLong()
         val words = text.split(' ')
         if (words.size !in 1..2) return null
-        val first = RiskTrigger.wordNumber(words.first()) ?: return null
+        val first = lexicon?.number(words.first()) ?: return null
         if (words.size == 1) return first.toLong()
-        val last = RiskTrigger.wordNumber(words.last()) ?: return null
+        val last = lexicon.number(words.last()) ?: return null
         return if (first in 20..90 && first % 10 == 0 && last in 1..9) (first + last).toLong() else null
     }
 
     fun normalize(text: String) = spaces.replace(TextFold.fold(text.trim()), " ").removeSuffix(".")
 
-    private fun role(label: String, roles: List<Role>, dictionary: LemmaDictionary?): Role? {
+    private fun role(label: String, roles: List<Role>, lexicon: Words?): Role? {
         roles.singleOrNull { label in it.labels }?.let { return it }
-        if (dictionary == null || !word.matches(label) || Role.IN !in roles) return null
-        // «Спишут» и «списали» различаются. Только однозначное прошедшее время.
-        val analysis = dictionary.analyze(label)
-        if (analysis.isEmpty() || analysis.any { "past" !in it.tags || it.partOfSpeech != "VERB" }) return null
-        val root = analysis.map { it.lemma }.distinct().singleOrNull() ?: return null
-        return movements[root]
+        if (lexicon == null || !word.matches(label) || Role.IN !in roles) return null
+        return movements[lexicon.pastVerb(label) ?: return null]
     }
 
-    fun field(text: String, roles: List<Role>, dictionary: LemmaDictionary? = LemmaHolder.loaded): Field? {
+    fun field(text: String, roles: List<Role>, lexicon: Words?): Field? {
         val parts = normalize(text).split(' ')
         if (parts.size !in 2..6) return null
         val unit = measures.entries.firstOrNull { parts.last().removeSuffix(".") in it.value }?.key
         val end = parts.size - if (unit == null) 0 else 1
         for (size in 1..2) {
             if (end <= size) continue
-            val n = number(parts.subList(end - size, end).joinToString(" ")) ?: continue
+            val n = number(parts.subList(end - size, end).joinToString(" "), lexicon) ?: continue
             val label = parts.take(end - size).joinToString(" ")
-            val role = role(label, roles, dictionary) ?: continue
+            val role = role(label, roles, lexicon) ?: continue
             val allowed = when (role) {
                 Role.PRICE, Role.COST -> unit == "руб"
                 Role.COUNT -> unit == "шт"
@@ -202,13 +202,10 @@ internal object ExampleFields {
 
     // Неизвестный глагол не определяет знак операции. Вектор подсказывает
     // формулировку вопроса и не меняет ни поля примера, ни приёмку.
-    fun hint(item: String, semantic: SemanticFeatures?): String? {
+    fun hint(item: String, lexicon: Words?): String? {
         val label = item.substringBefore(' ')
-        if (semantic == null || !word.matches(label) || number(item.substringAfter(' ')) == null) return null
-        val token = semantic.words(listOf(label)).singleOrNull() ?: return null
-        val nearby = semantic.words(movements.keys)
-        // Порог взят из отбора тем ChatTaskPlan. Здесь он влияет только на вопрос.
-        if (!semantic.matches(token, nearby, 0.60)) return null
+        if (lexicon == null || !word.matches(label) || number(item.substringAfter(' '), lexicon) == null) return null
+        if (!lexicon.near(label, movements.keys)) return null
         return "Что значит «$label» в этом примере — приход или списание?"
     }
 }

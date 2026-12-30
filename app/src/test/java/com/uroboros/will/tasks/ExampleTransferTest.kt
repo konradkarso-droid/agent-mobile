@@ -26,7 +26,7 @@ class ExampleTransferTest {
     }
 
     private fun blocked(goal: String, sample: String): String {
-        val plan = ApplicationPlan.design(goal, sample)
+        val plan = ApplicationPlan.design(goal, sample, ProjectWords())
         assertNull(sample, plan.example)
         assertNull(plan.modules.acceptance.example)
         assertNull(ExpenseProject.from(plan))
@@ -34,12 +34,19 @@ class ExampleTransferTest {
         return ChecklistGraph.questions(plan.graph).single()
     }
 
+    @Test fun isolatedPlannerWorksWithDigitsWithoutLoadingAgentDictionaries() {
+        val sample = "было 8, завезли 3, списано 1, осталось 10"
+        assertEquals(sample, ApplicationPlan.design(stock, sample).example)
+        assertNull(ApplicationPlan.design(stock, sample.replace("8", "восемь")).example)
+        assertNotNull(ExpenseProject.from(ApplicationPlan.design("Сделай приложение для учёта расходов на Android")))
+    }
+
     @Test fun fourPreviouslyLostFormsAndTheirCounterexamples() {
         for (prefix in listOf("19 + 42 − 13 = ", "пришло 42, было 19, списано 13, осталось ",
             "было 19, завезли 42, списано 13, осталось ",
             "было девятнадцать, пришло сорок два, списали тринадцать, осталось ")) {
             val sample = "Например, " + prefix + "48"
-            assertEquals(sample, ApplicationPlan.design(stock, sample).example)
+            assertEquals(sample, ApplicationPlan.design(stock, sample, ProjectWords()).example)
             assertTrue(prefix, "19 + 42 − 13 = 48" in blocked(stock, prefix + "74"))
         }
         val chat = ForgeDialogue()
@@ -61,7 +68,7 @@ class ExampleTransferTest {
 
     @Test fun dictionaryOnlyExtendsKnownCompletedEvents() {
         val labels = Calculation.STOCK.labels
-        val dictionary = TestVerbs.lemmas
+        val dictionary = ProjectWords(TestVerbs.lemmas, null)
         assertNull(ExampleFields.field("привезла 20", labels, null))
         assertEquals(ExampleFields.Role.IN, ExampleFields.field("привезла 20", labels, dictionary)?.role)
         assertEquals(ExampleFields.Role.OUT, ExampleFields.field("списала 20", labels, dictionary)?.role)
@@ -72,11 +79,11 @@ class ExampleTransferTest {
     @Test fun semanticSimilarityCanOnlyProposeAQuestion() {
         val semantic = SemanticFeatures(TestVerbs.vectors, TestVerbs.lemmas)
         val sample = "было 2, вывезли 11, списали 7, осталось 6"
-        val review = requireNotNull(ExampleReview.review("учет материалов", sample, semantic))
+        val review = requireNotNull(ExampleReview.review("учет материалов", sample, ProjectWords(TestVerbs.lemmas, semantic)))
         assertTrue("приход или списание" in requireNotNull(review.question))
         assertNull(review.challenge)
         assertNull(review.answer("да"))
-        assertNull(ApplicationPlan.design(stock, sample).example)
+        assertNull(ApplicationPlan.design(stock, sample, ProjectWords()).example)
         assertNull(ApplicationPlan.design(stock, requireNotNull(review.answer("списание"))).example)
         val clarified = requireNotNull(review.answer("приход"))
         assertEquals(clarified, ApplicationPlan.design(stock, clarified).example)
