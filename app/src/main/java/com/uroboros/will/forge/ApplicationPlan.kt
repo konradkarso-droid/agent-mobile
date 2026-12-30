@@ -1,6 +1,7 @@
 package com.uroboros.will.forge
 
 import com.uroboros.util.TextFold
+import com.uroboros.will.forge.ExampleFields.Role
 import com.uroboros.will.forge.ApplicationModules.Data
 import com.uroboros.will.forge.ApplicationModules.Part
 
@@ -19,7 +20,7 @@ internal class ApplicationPlan private constructor(
     val modules: ApplicationModules,
     val example: String?,
     val proposed: String?,
-    val stock: StockReview?,
+    val review: ExampleReview?,
 ) {
     enum class Target { ANDROID, DESKTOP, BOTH, OPEN }
 
@@ -62,7 +63,7 @@ internal class ApplicationPlan private constructor(
         if (example != null) appendLine("Твой пример для проверки · $example")
         else if (proposed != null) appendLine("Предлагаю проверить на примере · $proposed")
         append("План составлен без сети. Сборку и тесты не запускал, APK не создан.")
-        if (stock?.question != null) append("\n" + stock.question)
+        if (review?.question != null) append("\n" + review.question)
         else if (example == null && proposed == null)
             append("\nКакое действие и какой результат взять для проверки? Приведи один пример.")
     }
@@ -110,12 +111,13 @@ internal class ApplicationPlan private constructor(
             }
         }
 
-        fun design(goal: String, example: String? = null): ApplicationPlan {
-            val (subject, inline) = StockReview.split(goal)
+        fun design(goal: String, example: String? = null,
+                   lexicon: ExampleFields.Words? = null): ApplicationPlan {
+            val (subject, inline) = ExampleReview.split(goal)
             val text = TextFold.fold(subject)
             val sample = example ?: inline
-            val stock = StockReview.review(text, sample)
-            val accepted = sample.takeIf { stock?.question == null }
+            val review = ExampleReview.review(text, sample, lexicon)
+            val accepted = sample.takeIf { review?.question == null }
             val words = token.findAll(text).map { it.value }.toList()
             val target = targetOf(words)
             val languages = words.mapIndexedNotNull { i, word ->
@@ -128,7 +130,7 @@ internal class ApplicationPlan private constructor(
             val research = words.withIndex().any { (index, word) ->
                 word in setOf("поищи", "изучи", "найди") && words.getOrNull(index - 1) != "не"
             }
-            val expenses = stock == null && words.any { it in setOf("расходы", "расходов", "трат", "траты") }
+            val expenses = review == null && words.any { it in setOf("расходы", "расходов", "трат", "траты") }
             val chart = words.any { it.startsWith("диаграмм") || it in setOf("график", "графиками", "графики") } &&
                 !Regex("""(?<!\p{L})без\s+(диаграмм|график)""").containsMatchIn(text)
             val store = (expenses || words.any { it.startsWith("сохран") || it.startsWith("заметк") || it == "заметок" }) &&
@@ -136,20 +138,20 @@ internal class ApplicationPlan private constructor(
             val proposed = if (expenses) "120 и 80 дают итог 200" +
                 (if (store) " и после перезапуска" else "") + "." else null
             val value = when {
-                stock != null -> Data.BALANCE
+                review != null -> review.kind.value
                 expenses -> Data.TOTAL
                 else -> Data.VALUE
             }
             val acceptance = ApplicationModules.Acceptance(value, store, chart, offline,
-                accepted ?: proposed, stock?.question)
-            val modules = parts(target, languages, acceptance, stock)
-            return ApplicationPlan(subject, target, languages, offline, research, modules, accepted, proposed, stock)
+                accepted ?: proposed, review?.question)
+            val modules = parts(target, languages, acceptance, review)
+            return ApplicationPlan(subject, target, languages, offline, research, modules, accepted, proposed, review)
         }
 
         // Для известной пары предлагаем интерфейс на Kotlin и обработку на Python.
         // Остальные сочетания требуют распределения ролей при уточнении заказа.
         private fun parts(target: Target, languages: List<String>,
-                          acceptance: ApplicationModules.Acceptance, stock: StockReview?): ApplicationModules {
+                          acceptance: ApplicationModules.Acceptance, review: ExampleReview?): ApplicationModules {
             val (value, store, chart, offline) = acceptance
             val expenses = value == Data.TOTAL
             val mixed = languages.toSet() == setOf("Kotlin", "Python")
@@ -161,20 +163,19 @@ internal class ApplicationPlan private constructor(
             val records = if (expenses) Data.AMOUNTS else Data.RECORDS
             val parts = mutableListOf<Part>()
             parts += Part("input", "Ввод", ui, emptyMap(), records, when {
-                stock != null -> "Отличить начальный остаток, приход и списание одного товара."
+                review != null -> review.kind.input
                 expenses -> "Отличить пустое поле от нуля."
                 else -> "Проверить пустой ввод."
             })
-            // Журнал получает только проверенный остаток. Суммы расходов и заметки
+            // Результат расчёта проверяем до записи. Суммы расходов и заметки
             // по-прежнему восстанавливаются из первичных записей.
-            val source = mapOf((if (store && stock == null) "store" else "input") to records)
-            if (stock != null) {
-                val rule = if (stock.forbidDebt) " Списать ровно остаток до нуля. При превышении остатка " +
+            val source = mapOf((if (store && review == null) "store" else "input") to records)
+            if (review != null) {
+                val rule = if (review.forbidDebt) " Списать ровно остаток до нуля. При превышении остатка " +
                     "отказать до записи и оставить остаток прежним." else ""
-                parts += Part("logic", "Расчёт остатка", core, source, value,
-                    "К начальному остатку прибавить приход и вычесть списание.$rule")
+                parts += Part("logic", review.kind.title, core, source, value, review.kind.test + rule)
                 if (store) parts += Part("store", "Хранение", ui, mapOf("logic" to value), value,
-                    "После перезапуска сверить остаток с последним принятым значением.")
+                    "После перезапуска сверить ${value.label} с последним принятым значением.")
             } else {
                 if (store) parts += Part("store", "Хранение", ui, mapOf("input" to records), records,
                     "Сверить записи после перезапуска.")
@@ -190,142 +191,211 @@ internal class ApplicationPlan private constructor(
             parts += Part("result", "Вывод", ui, display, Data.SCREEN,
                 if (chart) "Сверить диаграмму и результат." else "Сверить показанное с результатом обработки.")
             val required = linkedMapOf("result" to Data.SCREEN)
-            if (store) required["store"] = if (stock != null) value else records
+            if (store) required["store"] = if (review != null) value else records
             val repeat = if (offline) "Отключить сеть и повторить весь сценарий." else "Повторить весь сценарий."
             parts += Part("check", "Приёмка", null, required, Data.VERDICT,
-                listOfNotNull(stock?.challenge, repeat).joinToString(" "))
+                listOfNotNull(review?.challenge, repeat).joinToString(" "))
             return checkNotNull(ApplicationModules.connect(parts, acceptance))
         }
     }
 }
 
-/**
- * Один товар, одна операция каждого вида, целые количества. Доска А строит
- * переход от начального остатка, доска Б восстанавливает начало по итогу.
- * Совпадение говорит только о примере. Свидетельство испытания программы
- * по-прежнему может дать лишь внешний проверяющий.
- */
-internal class StockReview private constructor(
+/** Одна операция каждого вида. Роль начального остатка не зависит от
+ * места фразы, но порядок реальных операций изменять нельзя. */
+internal object StockReview {
+    private val stock = Regex("""(?<!\p{L})(?:материал(?:ы|ов|а|ам|ами)?|склад(?:а|е|ской)?|товар(?:ы|ов|а)?|запас(?:ы|ов))(?!\p{L})""")
+    private val movement = Regex("""(?<!\p{L})(?:приход\p{L}*|списан\p{L}*|остат(?:ок|к\p{L}*)|поступлени\p{L}*)(?!\p{L})""")
+    private val materialUse = Regex("""(?<!\p{L})(?:расход(?:ы|ов|а)?|учета?)\s+материалов(?!\p{L})""")
+    private val prohibition = Regex(
+        """(?<!\p{L})(?:запрет(?:ить)?|запрещать|не допускай|не допускать|без)\s+ухода?\s+в\s+минус(?!\p{L})""")
+
+    fun applies(text: String) = materialUse.containsMatchIn(text) ||
+        (stock.containsMatchIn(text) && movement.containsMatchIn(text))
+
+    fun forbidden(text: String) = prohibition.containsMatchIn(text)
+
+    // Только для распознавания проекта. Остальные запреты остаются в исходном тексте.
+    fun withoutStockRule(text: String): String =
+        if (applies(text)) prohibition.replace(text, " ") else text
+}
+
+/** Какой расчёт заказан, определяет цель. Подгонять тип расчёта под
+ * ожидаемый ответ нельзя. Распознаём только явно названные величины. */
+internal enum class Calculation(
+    val value: Data, val title: String, val input: String, val test: String,
+    val ask: String, val roles: List<Role>,
+) {
+    STOCK(Data.BALANCE, "Расчёт остатка", "Отличить начальный остаток, приход и списание одного товара.",
+        "К начальному остатку прибавить приход и вычесть списание.",
+        "Сколько было, сколько пришло, сколько списали и сколько осталось?",
+        listOf(Role.START, Role.IN, Role.OUT, Role.BALANCE)),
+    PURCHASE(Data.COST, "Расчёт стоимости", "Указать цену за штуку в рублях и количество штук.",
+        "Умножить цену за штуку на количество. При нулевом количестве проверить нулевую стоимость.",
+        "Какие цену за штуку, количество и стоимость взять для проверки?",
+        listOf(Role.PRICE, Role.COUNT, Role.COST)),
+    TRIP(Data.DISTANCE, "Расчёт расстояния", "Указать постоянную скорость в км/ч и время в часах.",
+        "Умножить постоянную скорость на время. При нулевом времени проверить нулевой путь.",
+        "Какие скорость в км/ч, время в часах и расстояние в км взять для проверки?",
+        listOf(Role.SPEED, Role.TIME, Role.DISTANCE));
+
+    val labels = if (value == Data.BALANCE) roles + listOf(Role.REQUEST, Role.REFUSAL) else roles
+
+    companion object {
+        private val price = Regex("""(?<!\p{L})цен(?:а|е|у|ы|ой)(?!\p{L})""")
+        private val count = Regex("""(?<!\p{L})количеств(?:о|у|а|ом)(?!\p{L})""")
+        private val total = Regex("""(?<!\p{L})стоимост(?:ь|и)(?!\p{L})""")
+        private val speed = Regex("""(?<!\p{L})скорост(?:ь|и|ью)(?!\p{L})""")
+        private val duration = Regex("""(?<!\p{L})(?:время|времени|временем)(?!\p{L})""")
+        private val distance = Regex("""(?<!\p{L})(?:расстояни[еяю]|путь|пути)(?!\p{L})""")
+        private val other = Regex("""(?<!\p{L})(?:скидк|налог|доставк|ускорени|остановк|средн|заметк|расходов|расходы|трат)""")
+
+        fun of(text: String): Calculation? {
+            if (StockReview.applies(text)) return STOCK
+            if (other.containsMatchIn(text)) return null
+            val buy = listOf(price, count, total).all { it.containsMatchIn(text) }
+            val trip = listOf(speed, duration, distance).all { it.containsMatchIn(text) }
+            return when {
+                buy == trip -> null
+                buy -> PURCHASE
+                else -> TRIP
+            }
+        }
+    }
+}
+
+/** Проверка исходных данных до кода. Уточнение живёт в черновике одной
+ * беседы. Проба другой ветви попадает в план, свидетельств запуска не даёт. */
+internal data class ExampleReview(
+    val kind: Calculation,
     val forbidDebt: Boolean,
-    val question: String?,
-    private val pending: String? = null,
-    private val correctEnd: String? = null,
+    private val lexicon: ExampleFields.Words?,
+    val question: String? = null,
+    private val missing: Role? = null,
+    private val keep: List<String> = emptyList(),
+    private val disputed: Int? = null,
     val challenge: String? = null,
 ) {
-    // Короткое число относится только к явно запрошенному начальному остатку.
-    // Повторный полный пример заменяет прежний целиком, без склейки двух задач.
     fun answer(phrase: String): String? {
-        val text = TextFold.fold(phrase)
-        if (pending != null) {
-            val opening = when {
-                count.matches(text.trimEnd('.')) -> "Было $phrase".trimEnd('.')
-                start.matches(text.trimEnd('.')) -> phrase.trimEnd('.')
+        val text = ExampleFields.normalize(phrase)
+        // Даже при сходстве с глаголом прихода знак определяет владелец.
+        if (disputed != null && text in setOf("приход", "списание")) {
+            return keep.mapIndexed { i, part ->
+                if (i == disputed) "$text " + part.substringAfter(' ') else part
+            }.joinToString(", ")
+        }
+        if (missing != null) {
+            val addition = when {
+                ExampleFields.number(text, lexicon) != null -> missing.title + " " + phrase.removeSuffix(".")
+                ExampleFields.field(text, kind.labels, lexicon)?.role == missing -> phrase.removeSuffix(".")
                 else -> null
             }
-            if (opening != null) return "$opening, $pending"
+            if (addition != null) return (keep + addition).joinToString(", ")
         }
-        if (correctEnd != null && end.matches(text.trimEnd('.'))) return "$correctEnd, $phrase"
-        return phrase.takeIf { lead.containsMatchIn(text) || startsExample.containsMatchIn(text) }
+        // Реплику постороннего разговора не удерживаем. Явный полный
+        // пример заменяет спорный целиком, не наследуя его числа.
+        if (ExampleFields.formula(text, kind == Calculation.STOCK) != null) return phrase
+        val parts = ExampleFields.parts(text)
+        return phrase.takeIf { parts.size in 2..4 && ExampleFields.field(parts.first(), kind.labels, lexicon) != null }
+    }
+
+    private fun read(sample: String): ExampleReview {
+        val body = ExampleFields.body(sample)
+        val stock = kind == Calculation.STOCK
+        val values = ExampleFields.formula(body, stock)
+        val parts = values?.mapIndexed { i, n -> kind.roles[i].title + " " + n } ?: ExampleFields.parts(body)
+        val format = if (stock) "Нужен один товар и целые количества в одной единице измерения."
+            else "Нужны целые неотрицательные значения. " + kind.input
+        fun unclear() = copy(question = "$format ${kind.ask}")
+        if (parts.size !in kind.roles.size - 1..kind.roles.size) return unclear()
+        val fields = linkedMapOf<Role, ExampleFields.Field>()
+        for ((index, part) in parts.withIndex()) {
+            val field = ExampleFields.field(part, kind.labels, lexicon) ?: run {
+                val hint = if (stock) ExampleFields.hint(part, lexicon) else null
+                return if (hint == null) unclear() else copy(question = hint, disputed = index, keep = parts)
+            }
+            val key = when (field.role) {
+                Role.REQUEST, Role.REFUSAL -> Role.OUT
+                else -> field.role
+            }
+            if (key in fields) return unclear()
+            if (key == Role.OUT && Role.IN !in fields) return copy(question =
+                "Списание указано раньше прихода. Можешь привести пример с приходом до списания?")
+            fields[key] = field
+        }
+        if (stock && fields.values.mapNotNull { it.unit }.distinct().size > 1) return unclear()
+        val absent = (kind.roles - fields.keys).singleOrNull()
+        if (absent != null) {
+            if (stock && absent != Role.START) return unclear()
+            val prompt = if (stock) "Вторая доска. Без начального остатка итог неоднозначен. Сколько было до прихода?"
+                else "Какое значение у поля «${absent.title}»?"
+            return copy(question = prompt, missing = absent, keep = parts)
+        }
+        val ordered = kind.roles.map(fields::getValue)
+        val prefix = fields.filterKeys { it != kind.roles.last() }.values.map { it.text }
+        return if (stock) balance(ordered, prefix) else product(ordered, prefix)
+    }
+
+    private fun mismatch(calculation: String, actual: Long, prefix: List<String>): ExampleReview {
+        val end = kind.roles.last()
+        return copy(question = "Вторая доска. $calculation, а в примере $actual. " +
+            "Уточни итог словами «${end.title} …» или пришли пример целиком. Какой итог верен?",
+            missing = end, keep = prefix)
+    }
+
+    private fun balance(fields: List<ExampleFields.Field>, prefix: List<String>): ExampleReview {
+        val (before, received, issued, after) = fields.map { it.value }
+        // Сумма двух полей до 18 цифр помещается в Long.
+        val available = before + received
+        val action = fields[2].role
+        if (issued > available) {
+            if (!forbidDebt) return copy(question =
+                "Доступно $available, запрошено $issued. Как поступать при нехватке товара?")
+            if (action == Role.OUT) return copy(question =
+                "Вторая доска. Списано $issued при наличии $available, хотя уход в минус запрещён. " +
+                    "Как выглядит пример с отказом в списании и неизменным остатком?")
+            if (after != available) return copy(question =
+                "Вторая доска. После отказа должно остаться $available, указано $after. ${kind.ask}")
+        } else {
+            if (action == Role.REFUSAL) return copy(question =
+                "Доступно $available, списание $issued укладывается в остаток. Чем вызван отказ?")
+            if (after + issued - received != before)
+                return mismatch("$before + $received − $issued = ${available - issued}", after, prefix)
+        }
+        val balance = after.coerceAtLeast(1L)
+        val probe = if (forbidDebt) "При остатке $balance запросить списание ${balance + 1}. " +
+            "Проверить отказ и остаток $balance." else null
+        return copy(challenge = probe)
+    }
+
+    private fun product(fields: List<ExampleFields.Field>, prefix: List<String>): ExampleReview {
+        val (rate, count, result) = fields.map { it.value }
+        // Обратный ход требует и частного, и нулевого остатка. При нуле
+        // деление не определено. Для объяснения перемножаем без переполнения.
+        val agrees = if (count == 0L) result == 0L else result / count == rate && result % count == 0L
+        if (!agrees) {
+            val expected = rate.toBigInteger() * count.toBigInteger()
+            return mismatch("$rate × $count = $expected", result, prefix)
+        }
+        val probe = if (kind == Calculation.PURCHASE)
+            "При цене $rate руб. проверить стоимость одной штуки и двух штук."
+        else "При скорости $rate км/ч проверить путь за один час и за два часа."
+        return copy(challenge = "$probe Ожидаемые значения — $rate и ${rate * 2}.")
     }
 
     companion object {
-        private val stock = Regex("""(?<!\p{L})(?:материал(?:ы|ов|а|ам|ами)?|склад(?:а|е|ской)?|товар(?:ы|ов|а)?|запас(?:ы|ов))(?!\p{L})""")
-        private val movement = Regex("""(?<!\p{L})(?:приход\p{L}*|списан\p{L}*|остат(?:ок|к\p{L}*)|поступлени\p{L}*)(?!\p{L})""")
-        private val materialUse = Regex("""(?<!\p{L})(?:расход(?:ы|ов|а)?|учета?)\s+материалов(?!\p{L})""")
-        private val prohibition = Regex(
-            """(?<!\p{L})(?:запрет(?:ить)?|запрещать|не допускай|не допускать|без)\s+ухода?\s+в\s+минус(?!\p{L})""")
         private val marker = Regex("""(?<!\p{L})например(?!\p{L})""", RegexOption.IGNORE_CASE)
-        private val lead = Regex("""^(?:например|если)(?!\p{L})[,:]?\s*""", RegexOption.IGNORE_CASE)
-        private const val OPEN = "(?:было|в начале|изначально|начальный остаток)"
-        private const val IN = "(?:приход|пришло|поступило|получили)"
-        private const val OUT = "(?:списано|списали|списание|списать|попытка списать|попытались списать|отказ в списании)"
-        private const val END = "(?:остаток|осталось|итог)"
-        private val startsExample = Regex("""^(?:$OPEN|$IN)\s+[0-9]""")
-        // Не теряем знак, дробную часть, вторую операцию или название другого товара.
-        // До 18 цифр в поле, поэтому суммы двух полей помещаются в Long.
-        private const val NUMBER = "[0-9]{1,18}"
-        private const val UNIT = """единиц(?:а|ы)?|ед\.?|шт\.?|штук(?:а|и)?|кг"""
-        private val count = Regex(NUMBER)
-        private val start = Regex("""$OPEN\s+$NUMBER(?:\s+(?:$UNIT))?""")
-        private val field = Regex("""($OPEN|$IN|$OUT|$END)\s+($NUMBER)(?:\s+($UNIT))?""")
-        private val end = Regex("""$END\s+$NUMBER(?:\s+(?:$UNIT))?""")
-        private val ending = Regex(END)
-        private val incoming = Regex(IN)
-        private val outgoing = Regex(OUT)
-        private val opening = Regex(OPEN)
-        private val separator = Regex("""[,;]|→|->|(?<!\p{L})и(?!\p{L})""")
-        private const val ASK = "Можешь указать по порядку, сколько было, сколько пришло, сколько списали и сколько осталось?"
-        private const val FORMAT = "Нужен один товар и целые количества в одной единице измерения. $ASK"
-
-        fun applies(text: String) = materialUse.containsMatchIn(text) ||
-            (stock.containsMatchIn(text) && movement.containsMatchIn(text))
-
-        // Только для распознавания проекта. Остальные запреты остаются в исходном тексте.
-        fun withoutStockRule(text: String): String =
-            if (applies(text)) prohibition.replace(text, " ") else text
 
         fun split(goal: String): Pair<String, String?> {
             val i = marker.find(goal)?.range?.first ?: return goal to null
-            if (!applies(TextFold.fold(goal.take(i)))) return goal to null
+            if (Calculation.of(TextFold.fold(goal.take(i))) == null) return goal to null
             return goal.take(i).trimEnd(' ', ',', '.', ':', '\n') to goal.drop(i)
         }
 
-        fun review(goal: String, sample: String?): StockReview? {
-            if (!applies(goal)) return null
-            val rule = prohibition.containsMatchIn(goal)
-            if (sample == null) return StockReview(rule, ASK)
-            val body = sample.trim().replaceFirst(lead, "").trimEnd('.')
-            val fields = separator.split(TextFold.fold(body))
-            if (fields.size !in 3..4) return StockReview(rule, FORMAT)
-            val values = mutableListOf<Long>()
-            val units = mutableSetOf<String>()
-            var action = ""
-            for ((index, item) in fields.withIndex()) {
-                val match = field.matchEntire(item.trim()) ?: return StockReview(rule, FORMAT)
-                val (label, amount, unit) = match.destructured
-                when (index + 4 - fields.size) {
-                    0 -> if (!opening.matches(label)) return StockReview(rule, FORMAT)
-                    1 -> if (!incoming.matches(label)) return StockReview(rule, FORMAT)
-                    2 -> {
-                        if (!outgoing.matches(label)) return StockReview(rule, FORMAT)
-                        action = label
-                    }
-                    // На последнем месте допустим только итог.
-                    3 -> if (!ending.matches(label)) return StockReview(rule, FORMAT)
-                }
-                values += amount.toLong()
-                if (unit.isNotEmpty()) units += if (unit == "кг") "кг" else "шт"
-            }
-            if (units.size > 1) return StockReview(rule, FORMAT)
-            if (values.size == 3) return StockReview(rule,
-                "Вторая доска. Без начального остатка итог неоднозначен. Сколько было до прихода?", body)
-            val (before, received, issued, after) = values
-            val available = before + received
-            val attempted = action in setOf("попытка списать", "попытались списать", "списать")
-            val rejected = action == "отказ в списании"
-            if (issued > available) {
-                if (!rule) return StockReview(false,
-                    "Доступно $available, запрошено $issued. Как поступать при нехватке товара?")
-                if (!attempted && !rejected) return StockReview(true,
-                    "Вторая доска. Списано $issued при наличии $available, хотя уход в минус запрещён. " +
-                        "Как выглядит пример с отказом в списании и неизменным остатком?")
-                if (after != available) return StockReview(true,
-                    "Вторая доска. После отказа должно остаться $available, указано $after. $ASK")
-            } else {
-                if (rejected) return StockReview(rule,
-                    "Доступно $available, списание $issued укладывается в остаток. Чем вызван отказ?")
-                val impliedStart = after + issued - received
-                if (impliedStart != before) return StockReview(rule,
-                    "Вторая доска. $before + $received − $issued = ${available - issued}, " +
-                        "а в примере $after. Уточни итог словами «осталось …» или пришли пример целиком. Какой итог верен?",
-                    correctEnd = fields.dropLast(1).joinToString(", ") { it.trim() })
-            }
-            // Обычное списание не отличает отказ от обнуления. Перебор на одну
-            // единицу при положительном запасе различает эти два варианта.
-            val balance = after.coerceAtLeast(1L)
-            val probe = if (rule) "При остатке $balance запросить списание ${balance + 1}. " +
-                "Проверить отказ и остаток $balance." else null
-            return StockReview(rule, null, challenge = probe)
+        fun review(goal: String, sample: String?,
+                   lexicon: ExampleFields.Words?): ExampleReview? {
+            val kind = Calculation.of(goal) ?: return null
+            val review = ExampleReview(kind, kind == Calculation.STOCK && StockReview.forbidden(goal), lexicon)
+            return if (sample == null) review.copy(question = kind.ask) else review.read(sample)
         }
     }
 }
