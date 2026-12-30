@@ -78,6 +78,47 @@ class LocalStudyTest {
         assertTrue(LocalStudy.compare(topic, emptyList()).matches.isEmpty())
     }
 
+    @Test fun exactExperienceMovesTwoChecksWithoutHidingOtherSources() {
+        val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
+        val noise = List(4) { LocalStudy.Page("https://x.example/$it", "Другое предложение. ".repeat(120)) }
+        val a = LocalStudy.Page("https://a.example", "Колодка рубанка из дерева.")
+        val b = LocalStudy.Page("https://b.example", "Колодка рубанка из металла.")
+        val pages = noise + a + b
+        val first = LocalStudy.compare(topic, pages)
+        val order = requireNotNull(first.order)
+        assertFalse("example" in order || "Колодка" in order)
+        assertEquals(6, first.inspected)
+        val next = LocalStudy.compare(topic, pages, order = order, previousBest = 2)
+        assertEquals(first.matches, next.matches)
+        assertEquals(2, next.inspected)
+        assertTrue(next.reordered)
+        assertFalse(next.stalled)
+        assertFalse(LocalStudy.compare(topic, pages, "тупик", order).reordered)
+        assertFalse(LocalStudy.compare(topic.copy(question = "Что ещё?"), pages, order = order).reordered)
+        val changed = LocalStudy.compare(topic, noise + a + b.copy(body = a.body), order = order)
+        assertFalse(changed.reordered)
+        assertNull(changed.order)
+        assertEquals(1, changed.matches.size)
+        assertEquals(1, LocalStudy.compare(topic, noise + a + a + b, order = order).matches.size)
+    }
+
+    @Test fun changeScaleOnceAtAStallAndNeverCountAClueAsProof() {
+        val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
+        val a = LocalStudy.Page("https://a.example", "Колодка рубанка из дерева.")
+        val b = LocalStudy.Page("https://b.example", "Колодка деревянная. У рубанка есть нож.")
+        val result = LocalStudy.compare(topic, listOf(a, b), previousBest = 1)
+        assertTrue(result.stalled)
+        assertEquals(b.body, result.lead?.quote)
+        assertEquals(1, result.matches.size)
+        assertTrue("остаётся открытым" in LocalStudy.report(topic, result))
+        assertNull(LocalStudy.compare(topic, listOf(a, b), previousBest = 0).lead)
+        assertNull(LocalStudy.compare(topic, listOf(a, b.copy(url = a.url)), previousBest = 1).lead)
+        assertNull(LocalStudy.compare(topic, listOf(b.copy(body = b.body.replace(". ", ".\n"))), previousBest = 0).lead)
+        assertNull(LocalStudy.compare(topic, listOf(b.copy(url = "file:///x")), previousBest = 0).lead)
+        assertNull(LocalStudy.compare(topic, emptyList(), previousBest = 0).lead)
+        assertNull(LocalStudy.compare(topic, listOf(b)).lead)
+    }
+
     @Test fun previousDeadEndChangesOrderOnlyAfterSeeingTheCopyAgain() {
         val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
         val a = LocalStudy.Page("https://a.example", "Колодка рубанка из дерева.")

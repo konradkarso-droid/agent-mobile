@@ -204,6 +204,7 @@ internal class StudySession(private val app: Context) : InitiativeSource {
             var question: String? = null
             var progress = StudyLoop.Progress()
             var blocked: String? = null
+            var order: String? = null
             var testId: String? = null
             var measured: Pair<CuriosityFollowUp.Check, StudyProbe.Outcome>? = null
             val report = when (step) {
@@ -261,7 +262,11 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                             val pages = withContext(Dispatchers.IO) { objects.search.studyPages(topic.terms) }
                             waitFor()?.let { return it }
                             val previous = if (same) prefs.getString(BLOCKED, null) else null
-                            val result = withContext(Dispatchers.Default) { LocalStudy.compare(topic, pages, previous) }
+                            val orderHint = if (same && repeating()) prefs.getString(ORDER, null) else null
+                            val result = withContext(Dispatchers.Default) {
+                                LocalStudy.compare(topic, pages, previous, orderHint, previousBest.takeIf { same && repeating() })
+                            }
+                            order = result.order
                             hits = result.matches.size
                             blocked = result.blocked
                             if (!reviewing && !same && prefs.getLong(INDEX, 0) > 0)
@@ -295,7 +300,7 @@ internal class StudySession(private val app: Context) : InitiativeSource {
             val edit = prefs.edit().putString(key, report)
             if (step == LocalStudy.Step.GAP) {
                 edit.putStringSet(TAGS, tags.toSet()).putString(QUESTION, question).putInt(HITS, progress.best)
-                if (repeating()) edit.putString(BLOCKED, blocked)
+                if (repeating()) edit.putString(BLOCKED, blocked).putString(ORDER, order)
                 if (testId != null) edit.putString(CHECK, testId)
                 if (reviewing && question == null) edit.remove(NOTICE)
                 if (notice != null) edit.putString(NOTICE, notice)
@@ -323,6 +328,7 @@ internal class StudySession(private val app: Context) : InitiativeSource {
         const val TAGS = "categories"
         const val QUESTION = "question"
         const val HITS = "matches"
+        const val ORDER = "lastSourceOrder"
         const val BLOCKED = "blockedExcerpt"
         const val REVIEW = "checkedAgain"
         const val NOTICE = "notice"
