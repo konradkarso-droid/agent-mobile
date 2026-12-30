@@ -50,7 +50,9 @@ object ChatTurnMeter {
             "перехват: " + causeWords(i.cause) + " → " + when {
                 sentFirst -> "годного нет, ушёл первый ответ"
                 r.hidden -> "годного ответа нет"
+                i.third?.sentenceNumber != null -> "сохранено предложение из варианта №${i.third.sentenceNumber}"
                 i.third?.chosen != null -> "ушёл вариант из трёх"
+                i.sentenceSource != null -> i.sentenceSource.note
                 i.replaced -> "ушла вторая попытка"
                 else -> "вторая не лучше, ушёл первый ответ"
             }

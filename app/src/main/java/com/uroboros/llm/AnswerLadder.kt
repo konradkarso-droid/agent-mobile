@@ -2,6 +2,8 @@ package com.uroboros.llm
 
 import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
+import com.uroboros.memory.RiskTrigger
+import com.uroboros.memory.Sentences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.transformWhile
@@ -38,8 +40,8 @@ import kotlinx.coroutines.flow.transformWhile
  *     с теми же правилами второго вызова и пустоты;
  *  2. готовый ответ меряется ([causeOf]) — повтор, зеркало, чужое «я», порча; петля до
  *     потолка ([loopAtCeiling]) ход скрывает без второй попытки;
- *  3. пойманный — вторая попытка ([secondAttempt]), негодная вторая — три
- *     варианта ([thirdAttempt]).
+ *  3. пойманный — вторая попытка ([secondAttempt]). Если обе не годятся,
+ *     пробуем сохранить целое предложение, затем три варианта ([thirdAttempt]).
  * Перед каждым следующим проходом спрашивается [run] `halt`: стоп, ночь,
  * сторож. Остановленная лестница больше не зовёт модель, а ход ложится тем,
  * что уже есть.
@@ -175,7 +177,7 @@ class AnswerLadder(
      * @property secondTokens сколько токенов она выдала — по отчёту движка; null —
      *   отчёта не пришло. Счёт событий Token токенами не является: движок шлёт
      *   текст пачками, по нескольку токенов в событии.
-     * @property replaced в ленту лёг второй ответ (или вариант третьей ступени), а
+     * @property replaced в ленту лёг второй ответ, целое предложение или вариант третьей ступени, а
      *   первый — отброшенным. false у скрытого хода ([Third.hidden]) и когда —
      *   в ленту лёг первый ответ как есть: вторая попытка не состоялась (оборвана,
      *   сбой, ноль токенов) или, при порче, сама оказалась не лучше (см. [secondAttempt]).
@@ -209,14 +211,20 @@ class AnswerLadder(
         val secondAppropriates: Boolean = false,
         /** Исправлена одна буква перед третьей попыткой. Сырой текст остаётся в secondAnswer. */
         val letterRestored: Boolean = false,
+        val sentenceSource: SentenceSource? = null,
     )
+
+    enum class SentenceSource(val note: String) {
+        FIRST("сохранено предложение из первой попытки"),
+        SECOND("сохранено предложение из второй попытки"),
+    }
 
     /**
      * Третья ступень: три варианта в одном ответе с включённым DRY, отбор кодом.
      *
      * @property variants варианты по порядку и почему каждый отброшен; null у
      *   причины — вариант годен (первый годный, если [Ribbon.prefer] не различил их).
-     * @property chosen взятый вариант; null — годного не нашлось (см. [hidden]).
+     * @property chosen взятый вариант или его предложение; null — годного не нашлось (см. [hidden]).
      * @property hidden годного нет, выдача дошла до конца — ход отдан
      *   [Ribbon.hide]. false при [chosen] = null — выдача оборвана или сбилась,
      *   в ленте то, что было бы без третьей ступени.
@@ -235,6 +243,8 @@ class AnswerLadder(
         val tokens: Int?,
         val dryFed: Int,
         val hidden: Boolean = false,
+        /** Номер варианта, из которого взяли одно предложение, если все целиком отклонены. */
+        val sentenceNumber: Int? = null,
     )
 
     /**
@@ -498,7 +508,9 @@ class AnswerLadder(
         // Сюда ход доходит, только если первую попытку не отменили (отмена
         // брошена выше, и ход уже закрыт первым ответом).
         val intercept = cause?.takeIf { haltedBy == null }?.let { c ->
-            secondAttempt(english, c, ribbon, question, answer.toString(), misplaced, { request }, glanceTail, desk, halt = ::stopped, onGlance, onRetry, onThird, onEvent, close, hide)
+            secondAttempt(english, c, ribbon, question, answer.toString(),
+                firstComplete = !cutByCall && belowLimit(metrics),
+                misplaced, { request }, glanceTail, desk, halt = ::stopped, onGlance, onRetry, onThird, onEvent, close, hide)
         }
         return Result(
             answer = answer.toString(),
@@ -543,6 +555,32 @@ class AnswerLadder(
         EchoCheck.mirrorToIntercept(answer, question)?.let { return Cause.Mirror(it) }
         val found = problems(damage(), answer, request(), english)
         return if (found.isEmpty()) null else Cause.Damage(found)
+    }
+
+    private fun belowLimit(metrics: DecodingMetrics?) =
+        metrics?.tokensPredicted?.let { it in 1 until answerLimit } == true
+
+    private data class SavedSentence(val index: Int, val text: String)
+
+    /** Только после отказа всем целым ответам. Вариант после отсечения может оказаться
+     * целиком эхом. Сверяем его с той же историей, речью автора и словами запроса. */
+    private fun saveSentence(
+        rejected: List<String>,
+        question: String,
+        ribbon: Ribbon,
+        misplaced: (String) -> String?,
+        request: () -> Set<String>,
+    ): SavedSentence? {
+        if (ribbon.requestedAnswer() != null || damage() == null) return null
+        val current = ribbon.currentText(question)
+        if (!ReplySentence.ordinary(current)) return null
+        var best: SavedSentence? = null
+        for ((index, raw) in rejected.withIndex()) {
+            val text = ReplySentence.keep(raw, current) ?: continue
+            if (misplaced(raw) != null || causeOf(false, text, question, ribbon, misplaced, request) != null) continue
+            if (best == null || ribbon.prefer(best.text, text)) best = SavedSentence(index, text)
+        }
+        return best
     }
 
     /**
@@ -635,8 +673,9 @@ class AnswerLadder(
      * нет. Вторая попытка оборвана, сбилась или пуста — первый ответ как есть:
      * оборванный второй ответом не является.
      *
-     * ВТОРАЯ ВЫДАНА ДО КОНЦА, НО НЕ ГОДНА (повтор, зеркало или порча) — ход закрывает
-     * третья ступень ([thirdAttempt]). Пересчёта ленты она не добавляет: её запрос
+     * Если вторая завершена, но тоже не годится, сначала проверяем восстановление
+     * буквы и [ReplySentence]. Если не помогло, ход закрывает третья ступень
+     * ([thirdAttempt]). Пересчёта ленты она не добавляет: её запрос
      * — запрос второй попытки плюс одна просьба в конце.
      *
      * ВЗГЛЯД НА ПРИБОРЫ. Вторая попытка ловит вызов приборов так же, как
@@ -657,6 +696,7 @@ class AnswerLadder(
         ribbon: Ribbon,
         question: String,
         first: String,
+        firstComplete: Boolean,
         misplaced: (String) -> String?,
         request: () -> Set<String>,
         glanceTail: List<Pair<String, String>>,
@@ -706,6 +746,8 @@ class AnswerLadder(
         var found = emptyList<String>()
         var needThird = false
         var restored: String? = null
+        var sentenceSource: SentenceSource? = null
+        var sentence: String? = null
         // Слова доски — тоже запрос: своя доска попытки дописывается к ним,
         // иначе её числа и названия сошли бы за порчу.
         var requestHere = request
@@ -773,9 +815,23 @@ class AnswerLadder(
                     needThird = false
                 }
             }
+            // Вторая ближе к исправлению. При равенстве сохраняем её.
+            if (needThird && !english && !cutByCall && tail.isEmpty() && belowLimit(metrics)) {
+                // При повторе из запроса второй попытки могли убрать записи.
+                // Не приписываем такому контексту фразу из первого прохода.
+                val attempts = if (firstComplete && (cause is Cause.Mirror || cause is Cause.Damage))
+                    listOf(second.toString(), first) else listOf(second.toString())
+                val saved = saveSentence(attempts, question, ribbon, misplaced, requestHere)
+                if (saved != null) {
+                    sentence = saved.text
+                    sentenceSource = if (saved.index == 0) SentenceSource.SECOND else SentenceSource.FIRST
+                    replaced = true
+                    needThird = false
+                }
+            }
             // Третья ступень закроет ход сама — при любом своём исходе.
             if (!needThird) {
-                if (replaced) close(restored ?: second.toString(), first, requestHere) else close(first, null, request)
+                if (replaced) close(restored ?: sentence ?: second.toString(), first, requestHere) else close(first, null, request)
             }
         }
         val secondMs = System.currentTimeMillis() - startedAt
@@ -803,6 +859,7 @@ class AnswerLadder(
             secondMirrors = mirrors,
             secondAppropriates = appropriates,
             letterRestored = restored != null,
+            sentenceSource = sentenceSource,
         )
     }
 
@@ -873,6 +930,7 @@ class AnswerLadder(
         var end = GenerationEnd.UNEXPLAINED
         val variants = mutableListOf<Pair<String, String?>>()
         var chosen: String? = null
+        var sentenceNumber: Int? = null
         var dryFed = 0
         var hidden = false
         try {
@@ -925,6 +983,16 @@ class AnswerLadder(
                     val current = chosen
                     if (why == null && (current == null || ribbon.prefer(current, v))) chosen = v
                 }
+                // Сначала исчерпываем целые варианты. Разбор строк снимает кавычки,
+                // поэтому цитату и вызов прибора исключаем по исходной выдаче.
+                if (chosen == null && !english && glanceTail.isEmpty() && belowLimit(metrics) &&
+                    ReplySentence.plainVariants(text)) {
+                    val saved = saveSentence(variants.map { it.first }, question, ribbon, misplaced, request)
+                    if (saved != null) {
+                        chosen = saved.text
+                        sentenceNumber = saved.index + 1
+                    }
+                }
             }
             val pick = chosen
             when {
@@ -944,6 +1012,7 @@ class AnswerLadder(
             tokens = metrics?.tokensPredicted,
             dryFed = dryFed,
             hidden = hidden,
+            sentenceNumber = sentenceNumber,
         )
     }
 
@@ -1037,6 +1106,61 @@ class AnswerLadder(
             if (predicted < limit) return null
             val result = EchoCheck.check(answer.substringBefore(Glance.CALL_OPEN), "", emptyList())
             return if (result.loop == null) null else result
+        }
+    }
+}
+
+/**
+ * Два простых предложения. Убрать можно только узнанную испорченную формулу
+ * вежливости либо дословное зеркало перед самостоятельным вопросом. Никакой
+ * склейки и правки слов. Произвольная порча может скрывать оговорку или
+ * поправку, поэтому неизвестную фразу не выбрасываем. Окончательный отбор
+ * остаётся у лестницы. Списки объявлены, полноты разбора русского языка нет.
+ */
+private object ReplySentence {
+    private val prose = Regex("[А-Яа-яЁё ,.!?]+")
+    private val simple = Regex("[А-ЯЁ][А-Яа-яЁё ]+[.!?]")
+    private val courtesy = setOf("спасибо", "большое спасибо", "спасибо за рассказ", "привет",
+        "здравствуй", "здравствуйте", "поздравляю", "удачи", "желаю удачи", "желаю успехов")
+    private val depends = setOf("же", "их", "такой", "такая", "такие", "зато", "этом", "эту", "это",
+        "этот", "эта", "эти", "его", "её", "ее", "он", "она", "они",
+        "там", "тогда", "поэтому", "так", "тоже", "ещё", "еще", "иначе", "а", "но", "однако", "если")
+    private val question = Regex("(?:Как(?:ой|ая|ое|ие|ую)?|Когда|Где|Зачем|Почему|Сколько|Что|Чем|С чего) .+[?]")
+    private val qualification = Regex(
+        "(?<![а-яё])(?:не|нет|ни|без|если|но|лишь|кроме|или|пока|однако|вместо|возможно|наверное|" +
+            "отмен[а-яё]*|ошиб[а-яё]*)(?![а-яё])",
+    )
+    private val variants = Regex("[А-Яа-яЁё ,.!?0-9)\n\r]+")
+    private val brokenCase = Regex("[а-яё][А-ЯЁ]")
+
+    fun plainVariants(text: CharSequence) = variants.matches(text)
+
+    fun ordinary(current: String) = current.isNotBlank() && prose.matches(current) && !EchoIntercept.asksForLast(current)
+
+    fun keep(raw: String, current: String): String? {
+        val parts = Sentences.split(raw)
+        if (parts.size != 2 || parts.joinToString(" ") != raw.trim() || !parts.all(simple::matches)) return null
+        val (left, right) = parts
+        fun polite(text: String) = !text.endsWith('?') && text.dropLast(1).lowercase() in courtesy
+        val kept = when {
+            polite(left) && brokenCase.containsMatchIn(left) -> right
+            polite(right) && brokenCase.containsMatchIn(right) -> left
+            left.endsWith('.') && question.matches(right) && !brokenCase.containsMatchIn(left) &&
+                EchoCheck.mirrorOf(left, current) != null && copied(left.dropLast(1), current) -> right
+            else -> return null
+        }
+        val words = kept.dropLast(1).lowercase().split(' ')
+        // Объявленная граница — три слова. Одного «Как он?» недостаточно.
+        if (words.any { it in depends } || words.count { it.isNotEmpty() } < 3 || polite(kept)) return null
+        val stems = RiskTrigger.significantStems(kept)
+        if (stems.size < EchoCheck.MIN_STEMS || (stems - RiskTrigger.significantStems(current)).isEmpty()) return null
+        return kept
+    }
+
+    private fun copied(phrase: String, current: String): Boolean {
+        val exact = Regex("(?<![А-Яа-яЁё])" + Regex.escape(phrase) + "(?![А-Яа-яЁё])", RegexOption.IGNORE_CASE)
+        return Sentences.split(current).any {
+            !it.endsWith('?') && !qualification.containsMatchIn(it.lowercase()) && exact.containsMatchIn(it)
         }
     }
 }
