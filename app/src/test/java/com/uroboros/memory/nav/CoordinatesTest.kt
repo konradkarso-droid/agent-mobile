@@ -65,33 +65,33 @@ class CoordinatesTest {
 
     @Test
     fun `смешанная запись владельца — о владельце и об агенте`() {
-        val about = Coordinates.aboutRecord("Работаю над твоей памятью", owner)
+        val about = Coordinates.aboutRecord(Sticker(content = "Работаю над твоей памятью", source = owner), null)
         assertEquals(setOf(PersonKey.OWNER, PersonKey.AGENT), about.persons)
         assertEquals("владелец → владелец+агент", Coordinates.mark(PersonKey.OWNER, about))
     }
 
     @Test
     fun `запись владельца со вторым лицом — только об агенте`() {
-        val about = Coordinates.aboutRecord("Будет тебе новый опыт, не волнуйся", owner)
+        val about = Coordinates.aboutRecord(Sticker(content = "Будет тебе новый опыт, не волнуйся", source = owner), null)
         assertEquals(setOf(PersonKey.AGENT), about.persons)
     }
 
     @Test
     fun `вывод агента с я — об агенте`() {
-        val about = Coordinates.aboutRecord("Я думаю, что радуга красивая", agent)
+        val about = Coordinates.aboutRecord(Sticker(content = "Я думаю, что радуга красивая", source = agent), null)
         assertEquals(setOf(PersonKey.AGENT), about.persons)
     }
 
     @Test
     fun `распознанное с картинки — не ясно, даже с я`() {
-        val about = Coordinates.aboutRecord("Я люблю чай", ocr)
+        val about = Coordinates.aboutRecord(Sticker(content = "Я люблю чай", source = ocr), null)
         assertTrue(about.unclear)
         assertTrue(about.persons.isEmpty())
     }
 
     @Test
     fun `безличная запись — о мире`() {
-        val about = Coordinates.aboutRecord("Вода кипит при ста градусах", owner)
+        val about = Coordinates.aboutRecord(Sticker(content = "Вода кипит при ста градусах", source = owner), null)
         assertTrue(about.aboutWorld)
         assertEquals("владелец → о мире", Coordinates.mark(PersonKey.OWNER, about))
     }

@@ -123,15 +123,6 @@ object Coordinates {
     }
 
     /**
-     * «О ком» записи памяти целиком: кто сказал — по `source` и ключу канала
-     * ([speakerOf] с ключом владельца), не по одному `source`.
-     */
-    fun aboutRecord(content: String, source: String, speaker: String? = null, ownerKey: String? = null): About =
-        speakerOf(source, speaker, ownerKey).let { who ->
-            aboutOf(content, who, if (speaker == null) addresseeOf(who) else null)
-        }
-
-    /**
      * Кольцо определяет участие агента. В группе упоминание бота в ответе
      * человеку само по себе не разрешает «ты». Подтверждение автора сильнее
      * этой неоднозначности. Третьих лиц по совпадению имени не назначаем.
