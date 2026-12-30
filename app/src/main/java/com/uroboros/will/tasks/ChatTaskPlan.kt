@@ -196,9 +196,41 @@ internal object ChatTaskPlan {
     fun needsForgeConfirmation(request: String): Boolean =
         request.split("\nУточнение: ").any(::forgeRequest)
 
+    // Порядок задаётся в начале реплики. «Потом» внутри плана относится к его
+    // пунктам. Даже когда ждём деталь, обсуждение будущего не уточняет старый план.
+    private val nextTask = Regex(
+        """^(?:(?:а\s+)?(?:потом|затем|следом|после этого|когда (?:закончишь|завершишь|справишься)(?: с этим)?)|и ещ[её])(?:[\s,.:!—–-]+|(?=\?)|$)""",
+        RegexOption.IGNORE_CASE)
+
+    fun following(text: String): String? {
+        if (text.length > 1600) return null
+        val line = text.trim()
+        val prefix = nextTask.find(line) ?: return null
+        return line.drop(prefix.value.length)
+    }
+
+    fun canQueue(body: String): Boolean {
+        if (body.length !in 3..1600 || SearchCommand.hasDelay(body) ||
+            quoted.containsMatchIn(body) || SearchIntent.hasLink(body)) return false
+        val verb = body.takeWhile(Char::isLetter).lowercase()
+        // Нельзя вырывать просьбу из «решим, стоит ли ...» или «не делай ...».
+        if (verb.isBlank() || verb == "не" || body.substringAfter(' ', "").isBlank()) return false
+        val imperative = LemmaHolder.loaded?.analyze(verb)?.any { "impr" in it.tags } == true
+        if (!imperative && verb !in setOf("вспомни", "сравни", "сопоставь", "составь", "найди",
+                "поищи", "обобщи", "опиши", "перескажи")) return false
+        if (control(body, active = true, awaitingDetail = false) in setOf("cancel", "resume", "status", "clear")) return false
+        return accepts(body) || verb in setOf("сравни", "сопоставь", "обобщи", "перескажи") ||
+            (verb == "составь" && Regex("""(?i)\b(сводку|обзор|сравнение)\b""").containsMatchIn(body))
+    }
+
     fun control(text: String, active: Boolean, awaitingDetail: Boolean): String? {
         if (text.length > 1600 || quoted.containsMatchIn(text)) return null
+        if (following(text) != null) return null
         val surface = tokens.findAll(TextFold.fold(text)).map { it.value }.toList()
+        when (surface.joinToString(" ")) {
+            "очисти очередь", "отмени очередь", "отмени следующие поручения" -> return "clear"
+            "что в очереди", "как продвигается очередь", "статус очереди" -> return "status"
+        }
         val forms = surface.flatMap { listOf(it) + LemmaHolder.loaded?.lemmas(it).orEmpty() }.toSet()
         val topic = forms.any { it in setOf("задача", "задачей", "поручение", "поручением", "план", "прогресс") }
         if ((topic && forms.any { it in setOf("что", "как", "статус", "где", "этап") }) ||

@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.first
 import android.content.Context
 import com.uroboros.gate.ChatRecall
 import com.uroboros.gate.link.ChatLink
+import com.uroboros.gate.link.GateLink
 import com.uroboros.memory.MemoryDatabase
 import com.uroboros.memory.Prism
 import com.uroboros.memory.nav.LemmaHolder
@@ -42,9 +43,11 @@ internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope,
             check(prefs.edit().putString(key, value).commit()) { "Не удалось сохранить задачу" }
         }
     }
+    fun admitted(target: DeferredSearchTelegram) =
+        GateLink.activeBotId() == target.botId && ChatLink.deferredSearchAllowed(app, target)
     return ChatTasks(scope, watchdog, storage, { target ->
         watchdog.zoneObservation().powerLastAtMs != null && watchdog.longRunBlockReason() == null &&
-            search.deferredSearchAllowed() && (target == null || ChatLink.deferredSearchAllowed(app, target))
+            search.deferredSearchAllowed() && (target == null || admitted(target))
     }, ready, { request, recipient ->
         val dao = MemoryDatabase.getInstance(app).stickerDao()
         val pool = if (recipient != null && recipient.chatId != recipient.ownerId) {
@@ -64,7 +67,7 @@ internal fun ChatTasks.Companion.forProcess(app: Context, scope: CoroutineScope,
         waitReason = search::powerReason,
         // Короткое объяснение в уже разрешённом чате не запускает модель.
         // В критической зоне, при стопе, переезде и отзыве доступ закрыт и для него.
-        mayNotify = { target -> search.deferredSearchAllowed() && ChatLink.deferredSearchAllowed(app, target) },
+        mayNotify = { target -> search.deferredSearchAllowed() && admitted(target) },
         deliverResult = { recipient, text, safe ->
             val sent = ChatLink.sendTaskReply(app, recipient, text, finished = true, allowed = safe)
             sent.failure == null && sent.messageId != null

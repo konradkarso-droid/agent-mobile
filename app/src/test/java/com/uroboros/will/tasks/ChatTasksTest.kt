@@ -44,6 +44,232 @@ class ChatTasksTest {
     private suspend fun until(test: () -> Boolean) = withTimeout(5000) { while (!test()) delay(5) }
     private fun state(key: String = "app") = store.read(key)?.let(::JSONObject)?.optString("state")
 
+    private fun loadDictionary() {
+        val name = com.uroboros.memory.nav.LemmaHolder.ASSET
+        val file = listOf("src/main/assets", "app/src/main/assets").map { java.io.File(it, name) }.first { it.exists() }
+        com.uroboros.memory.nav.LemmaHolder.load { file.inputStream() }
+    }
+
+    private fun stored(key: String = "app") = JSONObject(requireNotNull(store.read(key)))
+    private fun stopped() = tasks(CoroutineScope(Job().apply { cancel() })) { error("Для очереди модель не нужна") }
+
+    @Test fun followUpIsNotAnAnswerToPendingClarification() {
+        loadDictionary()
+        val worker = stopped()
+        val follow = listOf("А потом вспомни прошлый выбор и сравни варианты",
+            "Когда закончишь, вспомни прошлый выбор и сравни варианты",
+            "А потом вспомни прошлый выбор, поищи в интернете Android и сравни варианты",
+            "И ещё. Вспомни прошлый выбор и сравни варианты",
+            "После этого составь краткую сводку разговора",
+            "Потом найди сведения о Kotlin и сравни версии", request)
+        val original = "Сравни расходы за май и июнь"
+        worker.submit(original, "контекст")
+        val current = stored()
+        for (ask in listOf(false, true)) {
+            current.put("ask", ask).put("state", if (ask) "paused" else "work")
+            for (line in follow) {
+                store.write("app", current.toString())
+                assertTrue(line, worker.accepts(line))
+                assertTrue(line, worker.submit(line, "другой контекст").contains("Место 1"))
+                val saved = stored()
+                assertEquals(original, saved.getString("request"))
+                assertEquals(current.getString("state"), saved.getString("state"))
+                assertEquals(current.getString("id"), saved.getJSONArray("pending").getJSONObject(0).getString("after"))
+            }
+            for (line in listOf("Потом решим, стоит ли сравнивать версии", "А потом?", "Потом не сравнивай версии",
+                "Когда закончишь, «$request»", "Потом прочитай https://example.org и сравни варианты")) {
+                assertFalse(line, worker.accepts(line))
+            }
+            assertFalse(ChatTaskPlan.canQueue("Найди завтра Kotlin и сравни версии"))
+            assertTrue(worker.submit("Потом собери приложение на Android", "").contains("Кузница"))
+            assertTrue(worker.submit("Что в очереди?", "").contains("поручения: 1"))
+            worker.submit("Поправка, сравни только расходы за июнь", "")
+            assertTrue(stored().getString("request").contains("только расходы"))
+            assertEquals(1, stored().getJSONArray("pending").length())
+        }
+    }
+
+    @Test fun queuedWhileRunningHoldsOrderAndResultsUntilShown() = runBlocking {
+        loadDictionary()
+        val gate = CompletableDeferred<Unit>()
+        val plans = java.util.concurrent.CopyOnWriteArrayList<JSONObject>()
+        val writes = AtomicInteger()
+        val worker = tasks(this) { material ->
+            if (material.contains("материалы")) "Итог " + writes.incrementAndGet()
+            else {
+                plans.add(JSONObject(material))
+                gate.await()
+                plan
+            }
+        }
+        worker.submit(request, "первый контекст")
+        until { plans.size == 1 }
+        val root = stored().getString("id")
+        val second = "Вспомни прошлый выбор и сравни цены"
+        val third = "Вспомни прошлый выбор и сравни сроки"
+        assertTrue(worker.submit("Потом $second", "второй контекст").contains("Место 1"))
+        assertTrue(worker.submit("Затем $third", "третий контекст").contains("Место 2"))
+        val waiting = stored().getJSONArray("pending")
+        val mid = waiting.getJSONObject(0).getString("id")
+        assertEquals(mid, waiting.getJSONObject(1).getString("after"))
+        assertEquals(1, plans.size)
+        assertEquals(0, recalls.get())
+        gate.complete(Unit)
+        until { worker.appStatus.value?.answer == "Итог 3" && state() == "done" }
+        assertEquals(waiting.getJSONObject(1).getString("id"), stored().getString("id"))
+        assertEquals(listOf(request, second, third), plans.map { it.getString("поручение") })
+        assertEquals(listOf("первый контекст", "второй контекст", "третий контекст"), plans.map { it.getString("контекст") })
+        assertEquals(3, recalls.get())
+        assertEquals(3, writes.get())
+        val unseen = requireNotNull(worker.appStatus.value).unseen
+        assertEquals(listOf(root, mid), unseen.map { it.id })
+        assertEquals(listOf("Итог 1", "Итог 2"), unseen.map { it.answer })
+        worker.shown(setOf(root))
+        assertEquals(mid, requireNotNull(worker.appStatus.value).unseen.single().id)
+        worker.shown(setOf(root, mid))
+        assertFalse(stored().has("unseen"))
+        assertFalse(stored().has("pending"))
+    }
+
+    @Test fun clearingQueueSurvivesOlderCheckpoint() = runBlocking {
+        loadDictionary()
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val worker = tasks(this) { material ->
+            if (material.contains("материалы")) "Результат"
+            else { entered.complete(Unit); gate.await(); plan }
+        }
+        worker.submit(request, "")
+        until { entered.isCompleted }
+        repeat(4) { worker.submit("Потом $request $it", "") }
+        val full = store.read("app")
+        assertTrue(worker.submit("Потом $request", "").contains("заполнена"))
+        assertEquals(full, store.read("app"))
+        assertTrue(worker.submit("Очисти очередь", "").contains("Снял с очереди: 4"))
+        assertEquals("work", state())
+        gate.complete(Unit)
+        until { state() == "done" }
+        assertFalse(stored().has("pending"))
+        assertEquals(1, recalls.get())
+    }
+
+    @Test fun cancellingParentRemovesDependents() {
+        loadDictionary()
+        val worker = stopped()
+        worker.submit(request, "")
+        worker.submit("Потом $request", "")
+        assertTrue(worker.submit("Отмени поручение", "").contains("зависимых поручений: 1"))
+        worker.recover()
+        assertEquals("cancelled", state())
+        assertFalse(stored().has("pending"))
+    }
+
+    @Test fun recoveryChecksCompletedParentBeforeHandoff() = runBlocking {
+        loadDictionary()
+        val stopped = stopped()
+        stopped.submit(request, "")
+        stopped.submit("Затем $request", "второе")
+        val saved = stored().put("state", "done").put("plan", JSONArray(plan)).put("results", JSONArray().put("Факт").put("Итог"))
+        val next = saved.getJSONArray("pending").getJSONObject(0)
+        val resumed = tasks(this) { if (it.contains("материалы")) "Второй итог" else plan }
+        next.put("after", "другая задача")
+        store.write("app", saved.toString())
+        resumed.recover()
+        assertEquals(saved.getString("id"), stored().getString("id"))
+        next.put("after", saved.getString("id"))
+        store.write("app", saved.toString())
+        resumed.recover()
+        resumed.recover()
+        until { state() == "done" && stored().getString("id") == next.getString("id") }
+        assertEquals(1, recalls.get())
+        assertEquals("Итог", requireNotNull(resumed.appStatus.value).unseen.single().answer)
+    }
+
+    @Test fun telegramQueuePreservesOwnerGrantAndReplyAddresses() = runBlocking {
+        loadDictionary()
+        val first = DeferredSearchTelegram(7, -8, 24, "grant", 42, 11)
+        val second = first.copy(messageId = 25)
+        val key = "tg:7:-8/11"
+        val stopped = stopped()
+        stopped.submit(request, "", first, 101)
+        val follow = "Когда закончишь, $request"
+        assertTrue(stopped.managing(follow, second))
+        stopped.submit(follow, "", second, 102)
+        assertTrue(stopped.ownsTelegramMessage(102))
+        val before = store.read(key)
+        stopped.submit(follow, "", second, 102)
+        for (other in listOf(second.copy(ownerId = 43), second.copy(consentId = "new"))) {
+            assertTrue(stopped.submit("Что в очереди?", "", other).contains("изменился доступ"))
+            stopped.submit(follow, "", other)
+            stopped.submit("Очисти очередь", "", other)
+        }
+        assertEquals(before, store.read(key))
+        val recipients = java.util.concurrent.CopyOnWriteArrayList<DeferredSearchTelegram>()
+        val worker = ChatTasks(this, guard, store, { true }, { true },
+            { _, _ -> "Факт" }, { _, _ -> error("Сеть") }, { _, _, _ -> true }, { "1" },
+            { _, material -> if (material.contains("материалы")) "Готово" else plan },
+            deliverResult = { recipient, _, safe -> check(safe()); recipients.add(recipient); true })
+        worker.recover()
+        until { recipients.size == 2 && state(key) == "done" }
+        assertEquals(listOf(first, second), recipients.toList())
+        assertEquals(25L, stored(key).getLong("message"))
+        assertTrue(worker.ownsTelegramMessage(101))
+        assertTrue(worker.submit(request, "", first, 101).contains("уже было принято"))
+        assertEquals(25L, stored(key).getLong("message"))
+    }
+
+    @Test fun changedGrantCannotTakeTheOldQueueOrItsHistory() {
+        loadDictionary()
+        val key = "tg:7:8"
+        val first = DeferredSearchTelegram(7, 8, 24, "grant")
+        val worker = stopped()
+        worker.submit(request, "старый контекст", first, 101)
+        worker.submit("Потом $request", "ещё один", first.copy(messageId = 25), 102)
+        worker.submit(request, "новое", first.copy(messageId = 26, consentId = "other"), 103)
+        val clean = stored(key)
+        assertEquals("other", clean.getString("grant"))
+        assertFalse(clean.has("pending"))
+        assertFalse(clean.has("receipts"))
+        assertEquals("новое", clean.getString("context"))
+        assertEquals(0, clean.getJSONArray("events").length())
+    }
+
+    @Test fun restoredQueueWaitsForPowerBeforeStartingTheNextTask() = runBlocking {
+        loadDictionary()
+        val stopped = stopped()
+        stopped.submit(request, "")
+        stopped.submit("Потом $request", "второе")
+        val ready = java.util.concurrent.atomic.AtomicBoolean(false)
+        val worker = ChatTasks(this, guard, store, { ready.get() }, { true },
+            { _, _ -> recalls.incrementAndGet(); "Факт" }, { _, _ -> error("Сеть") },
+            { _, _, _ -> error("Отправка") }, { "1" },
+            { _, material -> if (material.contains("материалы")) "Итог" else plan })
+        worker.recover()
+        until { state() == "paused" }
+        assertEquals(0, recalls.get())
+        assertEquals(1, stored().getJSONArray("pending").length())
+        ready.set(true)
+        worker.recover()
+        until { state() == "done" && stored().optString("context") == "второе" }
+        assertEquals(2, recalls.get())
+    }
+
+    @Test fun uncertainDeliveryDoesNotAdvanceEvenAfterRestart() = runBlocking {
+        loadDictionary()
+        val first = DeferredSearchTelegram(7, 8, 9, "grant")
+        val stopped = stopped()
+        stopped.submit(request, "", first)
+        stopped.submit("Потом $request", "", first.copy(messageId = 10))
+        tasks(this) { if (it.contains("материалы")) "Готово" else plan }.recover()
+        until { sends.get() == 1 }
+        val restored = tasks(this) { error("Повтор") }
+        restored.recover()
+        assertEquals("sending", state("tg:7:8"))
+        assertEquals(1, stored("tg:7:8").getJSONArray("pending").length())
+        assertEquals(1, recalls.get())
+        assertEquals(1, sends.get())
+    }
+
     @Test fun oldPauseStaysAvailableWithoutOpeningANewTurn() = runBlocking {
         val row = JSONObject().put("id", "old").put("request", request).put("state", "paused")
             .put("why", "Нужен план").put("retry", false).put("results", JSONArray())
@@ -516,9 +742,7 @@ class ChatTasksTest {
     }
 
     @Test fun ordinaryRequestUsesDictionaryAndKeepsTwoDifferentSearchTopics() {
-        val filename = com.uroboros.memory.nav.LemmaHolder.ASSET
-        val file = listOf(java.io.File("src/main/assets", filename), java.io.File("app/src/main/assets", filename)).first { it.exists() }
-        com.uroboros.memory.nav.LemmaHolder.load { file.inputStream() }
+        loadDictionary()
         assertTrue(ChatTaskPlan.accepts(request))
         val two = "Поищи в интернете Kotlin, поищи в интернете Android и сравни результаты"
         assertEquals(listOf("Kotlin", "Android"), ChatTaskPlan.webQueries(two))

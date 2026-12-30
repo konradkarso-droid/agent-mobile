@@ -6026,6 +6026,10 @@ class MainActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             processObjects.tasks.appStatus.collect { task ->
+                if (task != null && task.unseen.isNotEmpty()) {
+                    task.unseen.forEach { journal.showTask(it.id, it.question, it.answer, finished = true) }
+                    withContext(Dispatchers.IO) { processObjects.tasks.shown(task.unseen.map { it.id }.toSet()) }
+                }
                 if (task != null) journal.showTask(task.id, task.question, task.answer,
                     updateOnly = task.updateOnly, finished = task.finished)
                 binding.textTaskTrajectory.text = task?.trajectory ?: "Траектория: нет поручения"

@@ -5,6 +5,7 @@ import com.uroboros.documents.DocumentText
 import com.uroboros.gate.TaskConversation
 import com.uroboros.search.*
 import com.uroboros.will.*
+import com.uroboros.will.forge.ChecklistGraph
 import com.uroboros.will.forge.ForgeIntake
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,7 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-/** На диске лежит последний план каждого диалога. Пункт закрывает только запись его результата. */
+/** На диске лежат текущий план диалога и следующие за ним поручения. Пункт закрывает только запись его результата. */
 internal class ChatTasks(
     private val scope: CoroutineScope,
     private val watchdog: com.uroboros.safety.SafetyZoneSource,
@@ -58,15 +59,18 @@ internal class ChatTasks(
     // Сигнал восстановления мог прийти, пока предыдущий обработчик ещё сообщает о паузе.
     // Сохраняем один сигнал, без опроса и без самоповтора при неизменных условиях.
     private val wake = mutableSetOf<String>()
+    data class Finished(val id: String, val question: String, val answer: String)
     data class Display(
         val id: String, val question: String, val answer: String, val trajectory: String, val finished: Boolean = false,
-        val updateOnly: Boolean = false,
+        val updateOnly: Boolean = false, val unseen: List<Finished> = emptyList(),
     )
     val appStatus = MutableStateFlow<Display?>(null)
     private fun display(row: JSONObject, updateOnly: Boolean) = Display(
         row.getString("id"), ChatDocuments.chatLabel(row.getString("request"), row.optString("attachmentName").ifBlank { null }), status(row),
         TaskTrajectory.summary(row), finished = row.getString("state") in setOf("ready", "done"),
-        updateOnly = updateOnly,
+        updateOnly = updateOnly, unseen = row.items("unseen").map {
+            Finished(it.getString("id"), it.getString("question"), it.getString("answer"))
+        },
     )
     private var cut = 0L
 
@@ -77,7 +81,26 @@ internal class ChatTasks(
     )
 
     @Synchronized private fun read(key: String) = storage.read(key)?.let(::JSONObject)
+    private fun JSONObject.items(name: String): List<JSONObject> {
+        val list = optJSONArray(name) ?: return emptyList()
+        return (0 until list.length()).map(list::getJSONObject)
+    }
+
+    // Исполнитель держит снимок плана между контрольными точками. За это время
+    // собеседник мог добавить или снять поручение, а экран принять прошлый ответ.
     @Synchronized private fun save(key: String, row: JSONObject) {
+        val latest = read(key)
+        if (latest != null && latest.optString("id") == row.optString("id")) {
+            for (name in listOf("pending", "unseen", "receipts")) row.put(name, latest.optJSONArray(name))
+            if (row.optInt("version") == latest.optInt("version") && latest.has("controlLine")) {
+                row.put("controlLine", latest.getLong("controlLine"))
+            }
+        }
+        commit(key, row)
+    }
+
+    // Здесь и при смене головы записываем целиком под тем же замком.
+    private fun commit(key: String, row: JSONObject) {
         storage.write(key, row.toString())
         if (key == "app") publishApp(row)
     }
@@ -128,22 +151,127 @@ internal class ChatTasks(
         }
     }
 
+    // StateFlow может объединить окончание одного плана и старт следующего.
+    // Держим результаты до показа в журнале, в контекст модели они не идут.
+    @Synchronized fun shown(ids: Set<String>) {
+        val row = read("app") ?: return
+        val unseen = row.items("unseen")
+        val left = unseen.filterNot { it.getString("id") in ids }
+        if (left.size == unseen.size) return
+        row.put("unseen", if (left.isEmpty()) null else JSONArray(left))
+        commit("app", row)
+    }
+
+    private fun sameRoute(row: JSONObject, incoming: DeferredSearchTelegram?): Boolean =
+        if (incoming == null) !row.has("bot")
+        else target(row)?.copy(messageId = incoming.messageId) == incoming
+
+    private fun pendingStatus(row: JSONObject): String {
+        val count = row.items("pending").size
+        return if (count == 0) "" else "В очереди после текущего поручения: $count."
+    }
+
+    private fun busy(row: JSONObject) = row.optString("state") !in setOf("done", "cancelled") ||
+        row.items("pending").isNotEmpty()
+
+    private fun newTask(text: String, context: String, recipient: DeferredSearchTelegram?, lineId: Long?): JSONObject {
+        val row = JSONObject().put("request", text)
+            .put("context", context.takeIf { it.length <= TaskConversation.LIMIT } ?: "История не поместилась целиком.")
+            .put("id", UUID.randomUUID().toString()).put("state", "work").put("results", JSONArray())
+            .put("intakeMissing", intakeMissing())
+        lineId?.let { row.put("line", it) }
+        recipient?.let { row.put("bot", it.botId).put("chat", it.chatId).put("message", it.messageId)
+            .put("grant", it.consentId).put("owner", it.ownerId).put("thread", it.threadId) }
+        return row
+    }
+
+    // Объявленный предел на диалог. Ограничиваем число снимков контекста и
+    // ещё не показанных ответов на телефоне. Занятое место не вытесняем.
+    private val slots = 4
+
+    // Восстановленная Вратами строка может прийти уже после передачи очереди.
+    // Держим только номера недавних строк и сообщений этого же маршрута.
+    private fun remember(row: JSONObject, prior: JSONObject, removed: List<JSONObject> = emptyList()) {
+        if (!prior.has("bot")) return
+        val recent = prior.items("receipts") + removed + listOf(prior)
+        row.put("receipts", JSONArray(recent.takeLast(slots + 1).map {
+            JSONObject().put("line", it.opt("line")).put("message", it.opt("message"))
+                .put("controlLine", it.opt("controlLine"))
+        }))
+    }
+
+    private fun enqueue(key: String, row: JSONObject, next: JSONObject): String {
+        val pending = row.items("pending")
+        if (pending.size + row.items("unseen").size >= slots) return "Очередь заполнена. Новое поручение не добавлено."
+        val prior = pending.lastOrNull() ?: row
+        next.put("after", prior.getString("id")).put("state", "waiting")
+        row.put("pending", JSONArray(pending).put(next))
+        commit(key, row)
+        return "Поставил в очередь. Место " + (pending.size + 1) + " после текущего поручения."
+    }
+
+    // В граф попадают только задачи одного маршрута. Закрытие означает готовый
+    // результат, а для Telegram ещё и подтверждение доставки именно этого ответа.
+    private fun advance(key: String, row: JSONObject): JSONObject? {
+        val pending = row.items("pending")
+        val next = pending.firstOrNull() ?: return null
+        if (next.optString("state") != "waiting" || !sameRoute(next, target(row))) return null
+        val completed = row.optString("state") == "done" && row.getJSONArray("results").length() > 0 &&
+            row.getJSONArray("results").length() == row.optJSONArray("plan")?.length()
+        val graph = ChecklistGraph.Graph(listOf(
+            ChecklistGraph.Item(row.getString("id"), completed, ChecklistGraph.Gate.L1),
+            ChecklistGraph.Item(next.getString("id"), false, ChecklistGraph.Gate.L1, listOf(next.getString("after"))),
+        ))
+        if (ChecklistGraph.state(graph, next.getString("id")) != ChecklistGraph.State.READY) return null
+        next.remove("after")
+        next.put("state", "work").put("events", row.optJSONArray("events") ?: JSONArray())
+        TaskTrajectory.inherit(row, next)
+        remember(next, row)
+        if (pending.size > 1) next.put("pending", JSONArray(pending.drop(1)))
+        if (key == "app") {
+            val result = display(row, updateOnly = false)
+            next.put("unseen", JSONArray(row.items("unseen")).put(JSONObject().put("id", result.id)
+                .put("question", result.question).put("answer", result.answer)))
+        }
+        commit(key, next)
+        return next
+    }
+
     @Synchronized fun ownsTelegramMessage(lineId: Long): Boolean =
         storage.keys().asSequence().filter { it.startsWith("tg:") }.mapNotNull(::read).any {
-            it.optLong("line") == lineId || it.optLong("controlLine") == lineId
+            it.optLong("line") == lineId || it.optLong("controlLine") == lineId ||
+                it.items("pending").any { next -> next.optLong("line") == lineId } ||
+                it.items("receipts").any { prior -> prior.optLong("line") == lineId || prior.optLong("controlLine") == lineId }
         }
 
     @Synchronized fun accepts(text: String, target: DeferredSearchTelegram? = null): Boolean {
         val key = key(target)
         val row = read(key)?.takeIf { target != null || appTask(it) }
         val document = if (target == null) ChatDocuments.requestsAppFile(text) else ChatDocuments.requested(text, hasAttachment(key))
+        ChatTaskPlan.following(text)?.let { body ->
+            if (row != null && busy(row)) return ChatTaskPlan.canQueue(body) ||
+                ChatTaskPlan.forgeRequest(body) || document
+        }
         return (row != null && control(text, row) != null) || document ||
             ChatTaskPlan.forgeRequest(text) || ChatTaskPlan.accepts(text) ||
             (target == null && ChatTaskPlan.conversationGoal(text) != null)
     }
 
+    @Synchronized fun managing(text: String, target: DeferredSearchTelegram): Boolean {
+        val row = read(key(target)) ?: return false
+        return (sameRoute(row, target) && busy(row)) ||
+            ChatTaskPlan.control(text, active = true, awaitingDetail = false) != null || ChatTaskPlan.following(text) != null
+    }
+
+    // Отдельный составной заказ узнаём тем же разбором, что и при пустой очереди.
+    // Явная правка имеет приоритет. Ответ на вопрос о детали остаётся уточнением.
+    private fun separate(text: String, row: JSONObject): Boolean =
+        text != row.optString("request") && ChatTaskPlan.parts(text).size >= 2 &&
+            ChatTaskPlan.control(text, active = true, awaitingDetail = false) == null &&
+            ChatTaskPlan.canQueue(text)
+
     private fun control(text: String, row: JSONObject) = ChatTaskPlan.control(
-        text, row.getString("state") !in setOf("done", "cancelled", "sending"), row.optBoolean("ask"),
+        text, busy(row), row.optBoolean("ask"),
     )
 
     private val forgePause = "Кузница не запущена. Укажите один заказ и подтвердите сборку в чате приложения."
@@ -167,20 +295,57 @@ internal class ChatTasks(
             !(if (target == null) ChatDocuments.requestsAppFile(text) else ChatDocuments.requested(text, hasAttachment(key)))) {
             return forgePause
         }
-        val old = read(key)?.takeIf { target != null || appTask(it) }
-        if (old != null && target != null && old.optLong("message") == target.messageId) return status(old)
+        val saved = read(key)?.takeIf { target != null || appTask(it) }
+        val old = saved?.takeIf { sameRoute(it, target) }
+        val following = ChatTaskPlan.following(text)
+        // После смены разрешения нельзя дописывать прежнюю очередь или показывать
+        // её статус. Новое самостоятельное поручение может начать чистый план.
+        if (saved != null && old == null &&
+            (following != null || ChatTaskPlan.control(text, active = true, awaitingDetail = false) != null ||
+                (!ChatTaskPlan.accepts(text) && !ChatDocuments.requested(text, hasAttachment(key))))) {
+            return "Для этого поручения изменился доступ. План не изменён."
+        }
+        if (old != null && target != null) {
+            if (old.optLong("message") == target.messageId) return status(old)
+            if (old.items("pending").any { it.optLong("message") == target.messageId }) return pendingStatus(old)
+            if (old.items("receipts").any { it.optLong("message") == target.messageId }) return "Это поручение уже было принято."
+        }
+        if (following != null && ChatTaskPlan.needsForgeConfirmation(following)) return forgePause
         if (old != null) {
+            val next = if (busy(old)) following ?: text.takeIf { separate(it, old) } else null
+            if (next != null) {
+                if (old.optString("state") == "sending") return status(old)
+                if (appDocument != null || (if (target == null) ChatDocuments.requestsAppFile(next)
+                        else ChatDocuments.requested(next, hasAttachment(key)))) {
+                    return "Задание с файлом в очередь не добавлено. Сохранил прежний план."
+                }
+                if (!ChatTaskPlan.canQueue(next)) return "Следующее поручение не распознал. План не изменён."
+                return enqueue(key, old, newTask(next, context, target, lineId))
+            }
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old), TaskTrajectory.compact(old)).filter(String::isNotBlank).joinToString("\n")
+                "status" -> return listOf(status(old), pendingStatus(old), TaskTrajectory.compact(old))
+                    .filter(String::isNotBlank).joinToString("\n")
+                "clear" -> {
+                    val count = old.items("pending").size
+                    if (count == 0) return "Очередь пуста."
+                    remember(old, old, old.items("pending"))
+                    old.remove("pending")
+                    commit(key, old)
+                    return "Снял с очереди: $count. Текущее поручение не изменено."
+                }
                 "cancel" -> {
                     old.put("version", old.optInt("version") + 1)
                     TaskTrajectory.interrupt(old)
-                    save(key, old.put("state", "cancelled"))
-                    return status(old)
+                    val count = old.items("pending").size
+                    remember(old, old, old.items("pending"))
+                    old.remove("pending")
+                    commit(key, old.put("state", "cancelled"))
+                    return status(old) + if (count == 0) "" else " Снял зависимых поручений: $count."
                 }
                 "resume", "amend" -> {
+                    if (old.optString("state") == "sending") return status(old)
                     if (action == "amend") {
                         val previous = old.getJSONArray("results")
                         if (previous.length() > 0) amendContext(old, previous)
@@ -201,14 +366,14 @@ internal class ChatTasks(
                     return status(old)
                 }
             }
-            if (old.getString("state") !in setOf("done", "cancelled", "sending")) {
+            if (busy(old)) {
                 return "Уже выполняю поручение. " + status(old)
             }
         }
-        val row = JSONObject().put("request", text).put("context", context.takeIf { it.length <= TaskConversation.LIMIT } ?: "История не поместилась целиком.")
+        val request = following?.takeIf(ChatTaskPlan::canQueue) ?: text
+        val row = newTask(request, context, target, lineId)
             .put("events", old?.optJSONArray("events") ?: JSONArray())
-            .put("id", UUID.randomUUID().toString()).put("state", "work").put("results", JSONArray())
-            .put("intakeMissing", intakeMissing())
+        old?.optJSONArray("unseen")?.let { row.put("unseen", it) }
         val document = if (target == null) ChatDocuments.requestsAppFile(text) else {
             val hasSource = sourceKey?.let { !it.endsWith(":empty") } ?: hasAttachment(key)
             ChatDocuments.requested(text, hasSource)
@@ -223,8 +388,7 @@ internal class ChatTasks(
             }
         }
         TaskTrajectory.inherit(old, row)
-        lineId?.let { row.put("line", it) }
-        target?.let { row.put("bot", it.botId).put("chat", it.chatId).put("message", it.messageId).put("grant", it.consentId).put("owner", it.ownerId).put("thread", it.threadId) }
+        if (old != null) remember(row, old)
         save(key, row)
         start(key)
         return status(row)
@@ -240,7 +404,10 @@ internal class ChatTasks(
                 // статус уже опубликован через save, в том числе свежая пауза.
                 if (appStatus.value == null) publishApp(row, restored = true)
             }
-            if (row.getString("state") in listOf("work", "ready") ||
+            // Обрыв между записью результата и передачей места.
+            if (row.optString("state") == "done" && advance(key, row) != null) {
+                start(key)
+            } else if (row.getString("state") in listOf("work", "ready") ||
                 (row.optString("state") == "paused" && row.optBoolean("retry"))) {
                 if (key in active) wake.add(key) else start(key)
             }
@@ -611,7 +778,12 @@ internal class ChatTasks(
             } else deliverResult(recipient, value) { current() && safe() }
             if (!sent) return
         }
-        synchronized(this) { if (current()) save(key, row.put("state", "done")) }
+        synchronized(this) {
+            if (current()) {
+                save(key, row.put("state", "done"))
+                advance(key, row) // следующий id подхватит finally после выхода из исполнителя
+            }
+        }
     }
 
     /** Сборка для процесса из Context — в ChatTasksWiring.kt (L4); здесь она тянула бы Android в мозг. */
