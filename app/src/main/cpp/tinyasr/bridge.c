@@ -9,6 +9,60 @@
 #define CHUNK 16000
 typedef struct { jdouble input[CHUNK]; float samples[CHUNK]; } buffer;
 
+static int copy_samples(JNIEnv *env, jdoubleArray audio, jsize offset, jsize count,
+                        jdouble *input, float *samples) {
+    (*env)->GetDoubleArrayRegion(env, audio, offset, count, input);
+    if ((*env)->ExceptionCheck(env)) return 0;
+    for (jsize i = 0; i < count; ++i) {
+        double x = input[i];
+        samples[i] = !isfinite(x) ? 0 : x > 1 ? 1 : x < -1 ? -1 : (float)x;
+    }
+    return 1;
+}
+
+// Детектор читает тот же исходный звук порциями. Он не загружает модель
+// распознавания и прекращает чтение при первом уверенном участке речи.
+extern int tiny_voice_probe(const char *, void *, int (*)(void *, float *, int));
+
+typedef struct {
+    JNIEnv *env;
+    jobject self;
+    jmethodID allowed;
+    jdoubleArray audio;
+    jsize offset, length;
+    jdouble *input;
+} probe_source;
+
+static int next_samples(void *ctx, float *samples, int capacity) {
+    probe_source *s = ctx;
+    JNIEnv *env = s->env;
+    jboolean ok = (*env)->CallBooleanMethod(env, s->self, s->allowed);
+    if ((*env)->ExceptionCheck(env) || !ok) return -2;
+    jsize count = s->length - s->offset;
+    if (count > capacity) count = capacity;
+    if (!count) return 0;
+    if (count > CHUNK || !copy_samples(env, s->audio, s->offset, count, s->input, samples)) return -1;
+    s->offset += count;
+    return count;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_uroboros_audio_android_TinyNative_probe(
+        JNIEnv *env, jobject self, jstring vad, jdoubleArray audio) {
+    jclass cls = (*env)->GetObjectClass(env, self);
+    if (!cls) return -1;
+    jmethodID allowed = (*env)->GetMethodID(env, cls, "allowed", "()Z");
+    if (!allowed) return -1;
+    const char *path = (*env)->GetStringUTFChars(env, vad, NULL);
+    if (!path) return -1;
+    probe_source source = {env, self, allowed, audio, 0, (*env)->GetArrayLength(env, audio),
+                           malloc(CHUNK * sizeof(jdouble))};
+    int status = source.input ? tiny_voice_probe(path, &source, next_samples) : -1;
+    free(source.input);
+    (*env)->ReleaseStringUTFChars(env, vad, path);
+    return status;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_uroboros_audio_android_TinyNative_recognize(
         JNIEnv *env, jobject self, jstring model, jstring vad, jstring lang, jdoubleArray audio) {
@@ -44,12 +98,7 @@ Java_com_uroboros_audio_android_TinyNative_recognize(
             tinyasr_file_finish(file);
         } else {
             jsize count = n - offset < CHUNK ? n - offset : CHUNK;
-            (*env)->GetDoubleArrayRegion(env, audio, offset, count, buf->input);
-            if ((*env)->ExceptionCheck(env)) goto done;
-            for (jsize i = 0; i < count; ++i) {
-                double x = buf->input[i];
-                buf->samples[i] = !isfinite(x) ? 0 : x > 1 ? 1 : x < -1 ? -1 : (float)x;
-            }
+            if (!copy_samples(env, audio, offset, count, buf->input, buf->samples)) goto done;
             tinyasr_file_push(file, buf->samples, count);
             offset += count;
         }

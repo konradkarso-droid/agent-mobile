@@ -11,11 +11,16 @@ object MicTurn {
         data class NotTurn(val why: String) : Read
     }
 
-    fun of(metered: AudioKind.Result, words: Engines.AsrText?, headphones: Boolean): Read {
+    fun of(
+        metered: AudioKind.Result,
+        words: Engines.AsrText?,
+        headphones: Boolean,
+        opinion: VoiceInput.Opinion? = null,
+    ): Read {
         val whyNotSpeech = when (metered.kind) {
             AudioKind.Kind.SPEECH -> null
-            AudioKind.Kind.MUSIC -> "музыка"
-            AudioKind.Kind.SILENCE -> "тишина"
+            AudioKind.Kind.MUSIC -> if (opinion == VoiceInput.Opinion.SPEECH) null else "музыка"
+            AudioKind.Kind.SILENCE -> if (opinion == VoiceInput.Opinion.SPEECH) null else "тишина"
             AudioKind.Kind.NOT_ENOUGH -> "короче секунды, не сужу"
             AudioKind.Kind.UNCLEAR -> "неясно: сплошной звук без пауз"
         }

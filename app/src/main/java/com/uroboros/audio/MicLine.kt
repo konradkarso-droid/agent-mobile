@@ -11,32 +11,8 @@ package com.uroboros.audio
  * ([Heard.voiceLine]): живой замер 32/32 — одно решение о чертах на обе
  * ленты, иначе строки противоречили бы друг другу.
  *
- * КАК СЧИТАЕТСЯ. PCM 16 кГц моно ([AudioKind.SAMPLE_RATE], платформенный
- * [com.uroboros.audio.android.MicRecorder] пишет приборной сеткой сразу —
- * без декода и ресемпла) → [AudioKind.meter] → [Heard.verdict] — та же
- * форма вердикта, что у вложений. Если вид решён «речь» и потребитель
- * подал ASR — слова той же записью с ручательством; «неясно» (сплошной
- * звук без пауз — гул под речью) — тоже пускается, БЕЗ ручательства:
- * правило 5 прибора, та же правка, что у вложений (PR #254, замечание D),
- * иначе строки разошлись бы. Движок — [Engines.AsrEngine], у прибора —
- * whisper_lib из папки моделей: экран владельца — единственное место,
- * где слова можно проверить без телеграма и собеседника. Длительность —
- * стенные миллисекунды записи, не отсчёты: экран показывает, сколько
- * писали, и короче секунды прибор не судит ([AudioKind.MIN_FRAMES]).
- *
- * ЧЕГО В СТРОКЕ НЕТ — СОЗНАТЕЛЬНО. MicLine только мерит и показывает
- * запись: сама строка не становится репликой, не идёт в память и не
- * сохраняет PCM. Превращение слов в реплику решает [MicTurn]: только
- * «речь», непустые слова и наушники; «неясно» остаётся показанием прибора.
- * Запись не сохраняется в файл: файл — отдельное решение владельца.
- * Слова запрашиваются только для «речь» и «неясно», как у вложений:
- * на музыке и тишине whisper может сочинить слова.
- *
- * ГДЕ СВЕРЕНО: MicLineTest — canned-PCM на все ветки прибора (речь,
- * музыка, тишина, сплошной шум, короче секунды), строки утверждены
- * замером, не наугад; слова — движок-подмена (слова при «речь», музыка
- * без слов, причина молчания движка); живой прогон — кнопкой на
- * устройстве владельца.
+ * Решение о допуске к словам общее с голосовым, см. [VoiceInput].
+ * Длительность берётся с часов записи, исходный замер — с PCM 16 кГц.
  */
 object MicLine {
 
@@ -45,6 +21,7 @@ object MicLine {
         val line: String,
         val metered: AudioKind.Result,
         val words: Engines.AsrText?,
+        val opinion: VoiceInput.Opinion? = null,
     )
 
     /** Десятичная секунда для коротких экранов: замер стучит долями. */
@@ -63,18 +40,18 @@ object MicLine {
         tuning: MicTuning? = null,
     ): Read {
         val metered = AudioKind.meter(pcm, AudioKind.SAMPLE_RATE)
-        val words = if (metered.kind == AudioKind.Kind.SPEECH ||
-            metered.kind == AudioKind.Kind.UNCLEAR
-        ) asr?.transcribe(pcm) else null
+        val reading = VoiceInput.read(metered.kind, pcm, asr)
+        val words = reading.words
         val wordLine = words?.let {
             " · " + wordsLine(it, pcm) +
                 if (metered.kind == AudioKind.Kind.UNCLEAR) " (без ручательства)" else ""
         }
         val setting = tuning?.takeIf { it.nonDefault }?.let { " · ${it.lineName}" } ?: ""
         return Read(
-            "Слух с экрана: " + Heard.verdict(metered) + (wordLine ?: "") + setting + " · ${sec(millis)}",
+            "Слух с экрана: " + Heard.verdict(metered) + reading.note + (wordLine ?: "") + setting + " · ${sec(millis)}",
             metered,
             words,
+            reading.opinion,
         )
     }
 

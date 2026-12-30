@@ -22,12 +22,16 @@ audio/PcmTail.kt
 audio/Prosody.kt
 audio/Resample.kt
 audio/Speech.kt
+audio/SteadyNoise.kt
 audio/Tags.kt
 audio/Tracks.kt
+audio/VoiceInput.kt
 audio/VoicedParts.kt
 audio/Wav.kt
 audio/Wer.kt
 audio/WhisperAsr.kt
+audio/android/TinyNative.kt
+audio/android/TinyPack.kt
 documents/ChatDocuments.kt
 gate/ChatAddress.kt
 gate/ChatFeed.kt

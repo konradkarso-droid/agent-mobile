@@ -48,3 +48,12 @@ subprocess.run(["cargo", "+" + RUST, "build", "--release", "--lib", "--offline",
                 "--features", "c-api", "--target", TARGET, "--target-dir", str(work / "target")],
                cwd=source, check=True)
 (work / "tinyasr.h").write_bytes((source / "include/tinyasr.h").read_bytes())
+
+# В общий архив входят готовый C API и наш доступ к детектору. Проверенные
+# исходники и заголовки TinyASR остаются неизменными.
+out = work / "target" / TARGET / "release"
+subprocess.run(["rustc", "+" + RUST, "--edition=2024", "--crate-type=staticlib",
+                "--target", TARGET, "-O", "-C", "panic=abort",
+                "--extern", f"tinyasr={out / 'libtinyasr.rlib'}",
+                str(Path(__file__).with_name("probe.rs")), "-o", str(out / "libtiny_voice.a")],
+               check=True)
