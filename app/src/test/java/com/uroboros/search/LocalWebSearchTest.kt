@@ -226,10 +226,88 @@ class LocalWebSearchTest {
         assertEquals(listOf("Раздел 1", "Раздел 2", "Раздел 3"), read)
     }
     @Test
+    fun onlyACompleteValidatedNoteForTheSameInputCanBeReusedWithinOneReading() = runBlocking {
+        val section = "# Правила\n" + "Вход до пяти. ".repeat(200)
+        val page = IndexedPage("https://example.org/a", "Музей", List(3) { section }.joinToString("\n"))
+        var reads = 0
+        var summaries = 0
+        val reader = PageReader { system, input ->
+            if (system.startsWith("Выпиши")) {
+                reads++
+                "До пяти [1]."
+            } else {
+                summaries++
+                assertEquals(3, JSONObject(input).getJSONArray("заметки").length())
+                "До пяти [1]."
+            }
+        }
+        repeat(2) { assertEquals("До пяти [1].", reader.answer("прочитай всю статью", listOf(page))) }
+        assertEquals(2, reads)
+        assertEquals(2, summaries)
+    }
+
+    @Test
+    fun repeatedPageDoesNotReuseMissingOrInvalidEvidenceOrOtherHeadings() = runBlocking {
+        val section = "Вход до пяти. ".repeat(200)
+        val page = IndexedPage("https://example.org/a", "Музей",
+            listOf("Один", "Один", "Один", "Два").joinToString("\n") { "# $it\n$section" })
+        var reads = 0
+        val reader = PageReader { system, input ->
+            if (system.startsWith("Выпиши")) {
+                when (++reads) {
+                    1 -> "Нет [2]"
+                    2 -> "Сведений нет"
+                    else -> "До пяти [1]."
+                }
+            } else {
+                assertEquals(2, JSONObject(input).getJSONArray("заметки").length())
+                "До пяти [1]."
+            }
+        }
+        assertEquals("До пяти [1].", reader.answer("прочитай всю статью", listOf(page)))
+        assertEquals(4, reads)
+    }
+
+    @Test
+    fun sourceNumberIsPartOfNoteIdentityAndMustSurviveClipping() = runBlocking {
+        val pages = listOf("a", "b").map { IndexedPage("https://example.org/$it", "Музей", "Вход до пяти. ".repeat(200)) }
+        val read = mutableListOf<Int>()
+        val reader = PageReader { system, input ->
+            when {
+                system.startsWith("Выбери") -> "1,2"
+                system.startsWith("Выпиши") -> {
+                    val id = JSONObject(input).getJSONArray("источники").getJSONObject(0).getInt("source")
+                    read += id
+                    if (id == 1) "До пяти [1]." else "Заметка ".repeat(60) + "[2]"
+                }
+                else -> "До пяти [2]."
+            }
+        }
+        assertEquals(UNCONFIRMED_READING, reader.answer("Что известно?", pages))
+        assertEquals(listOf(1, 2), read)
+    }
+
+    @Test
+    fun inventedSourceDuringIntermediateMergeStopsSynthesis() = runBlocking {
+        val body = (1..14).joinToString("\n") { "# Раздел $it\n" + "Текст. ".repeat(400) }
+        val page = IndexedPage("https://example.org/a", "Музей", body)
+        val reader = PageReader { system, _ ->
+            when {
+                system.startsWith("Выпиши") -> "Факт [1] " + "текст ".repeat(55)
+                system.startsWith("Сведи") -> "Факт [2]."
+                else -> error("Недостоверный пересказ попал в итог")
+            }
+        }
+        assertEquals(UNCONFIRMED_READING, reader.answer("прочитай всю статью", listOf(page)))
+    }
+
+    @Test
     fun combiningReadingNotesIncludesTheLastSection() = runBlocking {
         val body = (1..14).joinToString("\n") { "# Раздел $it\n" + "Текст $it. ".repeat(360) }
         val page = IndexedPage("https://ru.wikipedia.org/wiki/HTML", "Руководство", body)
+        var calls = 0
         val reader = PageReader { system, user ->
+            calls++
             val input = JSONObject(user)
             val sources = input.optJSONArray("источники")
             when {
@@ -239,7 +317,10 @@ class LocalWebSearchTest {
                     group.getString(group.length() - 1).substringBefore(" заметка")
                 }
                 else -> {
-                    assertTrue(input.getJSONArray("заметки").toString().contains("Раздел 14"))
+                    val notes = input.getJSONArray("заметки")
+                    assertEquals(7, notes.length())
+                    assertTrue(notes.getString(6).startsWith("Раздел 14 заметка"))
+                    assertEquals(16, calls)
                     "Итог [1]"
                 }
             }
