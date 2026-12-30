@@ -86,6 +86,12 @@ class ChatPrivacyTest {
             assertEquals(pending, result.source)
             assertEquals(note, result.turn)
             assertEquals(response, result.response)
+            val removed = note.copy(ring = Ring.GENERAL.name, reason = result.reason)
+            val again = yes.copy(messageId = 60, atMs = 7000)
+            val second = ChatAddress.refine(again, me, 20, AddressSorter.sort(again.message, me)) {
+                listOf(removed) + prior
+            }
+            assertEquals(Ring.GENERAL, second.ring)
         }
     }
 }

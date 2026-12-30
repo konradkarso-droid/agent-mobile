@@ -27,8 +27,8 @@ internal object SpeechMonitor {
         fun meter() = "$length/$sentences/$openings/$vocabulary/$density"
     }
 
-    /** Последний непрерывный отрезок ответов ботам и два соседних ему
-     * отрезка ответов людям. У каждого масштаба одинаковый объём сравнения. */
+    /** Свои ответы людям до и после ответов ботам.
+     * У каждого масштаба одинаковый объём сравнения. */
     enum class State(val label: String) {
         WAIT("мало ответов"), STEADY("без заметного сдвига"),
         SHIFT("сдвиг, жду ответов людям"), BACK("возврат"), DIFFERENT("различие сохраняется")
@@ -64,8 +64,21 @@ internal object SpeechMonitor {
     fun read(samples: List<Sample>, size: Int, dictionary: LemmaDictionary? = null): Reading {
         require(size > 0)
         val end = samples.indexOfLast { it.bot } + 1
-        val during = samples.take(end).takeLastWhile { it.bot }
-        val before = samples.take(end - during.size).takeLastWhile { !it.bot }
+        if (end == 0) return Reading(size, State.WAIT)
+        // Длинная шкала больше предела непрерывного разговора с ботами.
+        // Короткие вставки ответов людям разделяют серии на малой шкале.
+        // На большой исключаем их из замера, пока нет полной серии людям.
+        val separation = if (size > ChatReply.MAX_BOT_ANSWERS_IN_A_ROW) size else 1
+        var start = end
+        var gap = 0
+        for (i in end - 1 downTo 0) {
+            if (samples[i].bot) {
+                start = i
+                gap = 0
+            } else if (++gap >= separation) break
+        }
+        val before = samples.take(start).takeLastWhile { !it.bot }
+        val during = samples.subList(start, end).filter { it.bot }
         if (minOf(before.size, during.size) < size) return Reading(size, State.WAIT)
         val neutral = profile(before.takeLast(size), dictionary)
         val exposed = profile(during.takeLast(size), dictionary)

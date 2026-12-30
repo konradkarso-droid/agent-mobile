@@ -96,6 +96,19 @@ class DialogueChoiceTest {
         assertTrue(find(listOf(goal, detour.copy(text = "Цель — построить дом."))).isEmpty())
     }
 
+    @Test fun longScaleDoesNotNeedAnUnbrokenChainOfFiveBotReplies() {
+        val people = List(5) { SpeechMonitor.Sample(false, "Сохранил заметку $it.") }
+        val bots = List(2) { SpeechMonitor.Sample(true, "Разберём подробнее. ".repeat(9)) }
+        val series = people + bots + people.take(1) + bots + people.take(1) + bots.take(1)
+        assertEquals(SpeechMonitor.State.WAIT, SpeechMonitor.read(series, 2).state)
+        assertEquals(SpeechMonitor.State.SHIFT, SpeechMonitor.read(series, 5).state)
+        assertEquals(SpeechMonitor.State.BACK, SpeechMonitor.read(series + people, 5).state)
+        // По пять ответов людям до и после каждой короткой серии. Склеивать нельзя.
+        val separate = people + bots + people + bots + people + bots + people
+        assertEquals(SpeechMonitor.State.WAIT, SpeechMonitor.read(separate, 5).state)
+        assertEquals(SpeechMonitor.State.BACK, SpeechMonitor.read(separate, 2).state)
+    }
+
     @Test fun twoScalesAndReturnAreIndependentOfTheIncomingVocabulary() {
         fun batch(bot: Boolean, repeated: Boolean) = List(5) {
             SpeechMonitor.Sample(bot, if (repeated) "Разберём подробнее. ".repeat(12) else "Пункт $it готов.")

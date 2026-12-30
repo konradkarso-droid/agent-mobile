@@ -44,7 +44,12 @@ internal object ChatAddress {
     fun explicitDenial(text: String): Boolean =
         rejects(text) && TextFold.fold(text).contains("тебе") && '?' !in text
 
-    data class Withdrawal(val source: ChatLine, val turn: ChatLine, val response: ChatLine?)
+    data class Withdrawal(val source: ChatLine, val turn: ChatLine, val response: ChatLine?) {
+        // После «Да, тебе» и затем «Не тебе» ранний переспрос остаётся
+        // закрыт. Иначе ещё одно «Да» снова запишет исходный текст.
+        val reason: String get() = turn.reason?.takeIf { isConfirmation(it) }
+            ?.replaceFirst(CONFIRMED, CORRECTION) ?: "Автор уточнил адресата"
+    }
 
     /** Позднее «не тебе» принимаем только от автора в ответ на своё
      * сообщение, для которого ещё видна вся проверенная цепочка. */

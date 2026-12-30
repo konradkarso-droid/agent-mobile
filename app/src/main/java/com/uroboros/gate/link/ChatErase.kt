@@ -33,9 +33,9 @@ internal object ChatErase {
                     feed.execSQL("UPDATE chat_lines SET replyTo=NULL WHERE replyTo=?", arrayOf(author))
                 } else {
                     val turn = withdrawal.turn
-                    feed.execSQL("UPDATE chat_lines SET ring='GENERAL', reason='Автор уточнил адресата' " +
+                    feed.execSQL("UPDATE chat_lines SET ring='GENERAL', reason=? " +
                         "WHERE id=? AND sender=? AND chat=? AND messageId=? AND isAgent=0",
-                        arrayOf(turn.id, author, turn.chat, turn.messageId))
+                        arrayOf(withdrawal.reason, turn.id, author, turn.chat, turn.messageId))
                     withdrawal.response?.let {
                         feed.execSQL("DELETE FROM chat_lines WHERE id=? AND isAgent=1 AND replyTo=?",
                             arrayOf(it.id, author))
