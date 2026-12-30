@@ -18,18 +18,16 @@ import com.uroboros.llm.ConversationHistory
  */
 class GapSource(
     private val turns: ConversationHistory,
-    private val ownerReplyAt: suspend () -> Long?,
+    private val silenceMs: Long?,
 ) : InitiativeSource {
 
     override suspend fun offer(): InitiativeSource.Offer {
-        val ownerAt = runCatching { ownerReplyAt() }.getOrElse {
-            return InitiativeSource.Offer.Silent("разрыв — не прочиталось, когда писал собеседник")
-        }
         val last = lastTalk() ?: return InitiativeSource.Offer.Silent("разрыв — архив ленты не прочитался")
-        return when (val d = GapCuriosity.decide(ownerAt?.let { System.currentTimeMillis() - it }, last)) {
+        return when (val d = GapCuriosity.decide(silenceMs, last)) {
             is GapCuriosity.Decision.Refuse -> InitiativeSource.Offer.Silent(d.reason)
             is GapCuriosity.Decision.Ask -> InitiativeSource.Offer.Say(
                 line = d.line,
+                gapQuestion = true,
                 what = d.what,
                 onSent = {},
                 onAppended = {},

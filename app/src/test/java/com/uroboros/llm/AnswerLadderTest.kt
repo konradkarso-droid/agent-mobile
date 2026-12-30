@@ -2,6 +2,7 @@ package com.uroboros.llm
 
 import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
+import com.uroboros.initiative.GapCuriosity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
@@ -49,6 +50,7 @@ class AnswerLadderTest {
         private val current: String? = null,
         private val requested: String? = null,
         private val progress: com.uroboros.gate.DialogueProgress? = null,
+        private val publish: (String) -> String = { it },
     ) : AnswerLadder.Ribbon {
         var closed: Pair<String, String?>? = null
         var hidden: Pair<String, String>? = null
@@ -64,6 +66,7 @@ class AnswerLadderTest {
         override fun messages(without: Set<Int>, withoutRecall: Set<String>) =
             messages(without).map { (role, text) -> role to text + if (withoutRecall.isEmpty()) "" else " (без записей ${withoutRecall.size})" }
         override fun stableMessages(without: Set<Int>) = if (without.isEmpty()) 0 else null
+        override fun forPublication(answer: String) = publish(answer)
         override fun close(answer: String, rejected: String?) {
             closed = answer to rejected
         }
@@ -93,6 +96,29 @@ class AnswerLadderTest {
     ) = runBlocking { ladder(engine, damage).run(ribbon, question, { desk }, halt, deskFirst = deskFirst, deskGate = deskGate) }
 
     private val call = "<tool_call>\n{\"name\": \"look_at_instruments\", \"arguments\": {}}\n</tool_call>"
+
+    @Test fun initiativeChecksTheFinalChoiceOnceBeforeJournalAndDelivery() {
+        val raw = "Привет! Полгода как мы не говорили. Что нового у тебя за это время?"
+        val neutral = "Привет! Что у тебя нового?"
+        val ribbon = FakeRibbon(publish = { GapCuriosity.forPublication(it, true) })
+        val engine = FakeEngine(Reply(raw))
+        val result = run(engine, ribbon, question = "", damage = null)
+        assertEquals(1, engine.calls.size)
+        assertEquals(raw, result.answer)
+        assertEquals(neutral, result.kept)
+        assertEquals(neutral to null, ribbon.closed)
+        assertEquals(raw, run(FakeEngine(Reply(raw)), question = "Повтори текст", damage = null).kept)
+    }
+
+    @Test fun secondChoiceCannotBypassTheGuard() {
+        val words = WordDamage.fromWords("мы не говорили полгода привет как дела".split(" "))
+        val engine = FakeEngine(Reply("Привет порчаслово."), Reply("Мы не говорили полгода."))
+        val ribbon = FakeRibbon(publish = { GapCuriosity.forPublication(it, false) })
+        val result = run(engine, ribbon, question = "", damage = words)
+        assertEquals(2, engine.calls.size)
+        assertEquals("Привет! Что у тебя нового?", result.kept)
+        assertEquals(result.kept, ribbon.closed?.first)
+    }
 
     @Test fun oneConfirmedLetterSavesOnlyTheThirdGeneration() {
         for (wrong in listOf("погoда", "погОда")) {

@@ -2,6 +2,8 @@ package com.uroboros.llm
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
+import android.provider.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
@@ -37,39 +39,66 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class ConversationTimes(context: Context) {
 
-    private val prefs = context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
-
-    /** Последнее сообщение, написанное агентом первым. */
-    data class Initiative(val at: Long, val what: String)
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences(NAME, Context.MODE_PRIVATE)
 
     /**
-     * @param ownerReplyAt когда ушла в движок последняя реплика владельца;
-     *   null — ни одной с тех пор, как времена пишутся на диск.
-     * @param initiative последнее сообщение агента, написанное первым; null — не было.
+     * Пауза начинается с местного приёма. Дата отправителя (например, Telegram)
+     * не может состарить только что пришедший ответ. Показания разных загрузок
+     * не вычитаем. Для старой отметки используем только ту часть паузы, которая
+     * помещается в текущую загрузку. После перезагрузки вопрос может опоздать.
      */
-    data class Snapshot(val ownerReplyAt: Long?, val initiative: Initiative?)
+    data class Moment(val at: Long, val elapsed: Long, val boot: Int, val eventAt: Long? = at) {
+        private fun comparable(other: Moment) =
+            boot >= 0 && boot == other.boot && elapsed >= 0 && other.elapsed >= 0
 
-    /** Прочитать оба времени. Бросает, если прочитать нельзя (см. шапку). */
+        fun after(other: Moment): Boolean = when {
+            comparable(other) -> elapsed > other.elapsed
+            boot >= 0 && other.boot >= 0 && boot != other.boot -> boot > other.boot
+            else -> at > other.at
+        }
+
+        fun silenceUntil(now: Moment): Long = when {
+            comparable(now) -> (now.elapsed - elapsed).coerceAtLeast(0)
+            at <= 0 || at > now.at || now.elapsed < 0 -> 0
+            else -> minOf(now.at - at, now.elapsed)
+        }
+    }
+
+    data class Initiative(val moment: Moment, val what: String) {
+        val at get() = moment.at
+    }
+
+    data class Snapshot(val owner: Moment?, val initiative: Initiative?) {
+        val ownerReplyAt get() = owner?.at
+        val waiting get() = initiative != null && owner?.after(initiative.moment) != true
+
+        /** Только уже проверенный ответ на личную копию текущего хода. */
+        fun withReply(reply: Moment?): Snapshot =
+            if (reply != null && (owner == null || reply.after(owner))) copy(owner = reply) else this
+    }
+
+    /** Прочитать времена целиком, в том числе после перезапуска процесса. */
     suspend fun read(): Snapshot = withContext(Dispatchers.IO) {
         writeFailures.entries.firstOrNull()?.let { (key, why) ->
             throw IllegalStateException("последняя запись ($key) не удалась: $why")
         }
-        val initiativeAt = if (prefs.contains(KEY_INITIATIVE_AT)) prefs.getLong(KEY_INITIATIVE_AT, 0L) else null
+        val values = prefs.all
         Snapshot(
-            ownerReplyAt = if (prefs.contains(KEY_OWNER_REPLY_AT)) prefs.getLong(KEY_OWNER_REPLY_AT, 0L) else null,
-            initiative = initiativeAt?.let { Initiative(it, prefs.getString(KEY_INITIATIVE_WHAT, null) ?: "о чём — не записано") },
+            moment(values, KEY_OWNER_REPLY_AT),
+            moment(values, KEY_INITIATIVE_AT)?.let { Initiative(it, values[KEY_INITIATIVE_WHAT] as? String ?: "о чём — не записано") },
         )
     }
 
-    /** Время последней реплики владельца; бросает, если прочитать нельзя. */
     suspend fun ownerReplyAt(): Long? = read().ownerReplyAt
 
-    /** Реплика владельца ушла в движок в момент [at]. */
-    suspend fun noteOwnerReply(at: Long) = write(KEY_OWNER_REPLY_AT) { putLong(KEY_OWNER_REPLY_AT, at) }
+    suspend fun noteOwnerReply(at: Long) {
+        val stamp = now(app, at)
+        write(KEY_OWNER_REPLY_AT) { putMoment(this, KEY_OWNER_REPLY_AT, stamp) }
+    }
 
-    /** Агент написал первым в момент [at]; [what] — о чём, словами для прибора. */
-    suspend fun noteInitiative(at: Long, what: String) =
-        write(KEY_INITIATIVE_AT) { putLong(KEY_INITIATIVE_AT, at).putString(KEY_INITIATIVE_WHAT, what) }
+    suspend fun noteInitiative(stamp: Moment, what: String) =
+        write(KEY_INITIATIVE_AT) { putMoment(this, KEY_INITIATIVE_AT, stamp).putString(KEY_INITIATIVE_WHAT, what) }
 
     /** Отказ записи помнится, пока та же величина не запишется удачно. */
     private suspend fun write(key: String, edit: SharedPreferences.Editor.() -> Unit) {
@@ -89,6 +118,24 @@ class ConversationTimes(context: Context) {
     }
 
     companion object {
+        internal fun now(app: Context, at: Long = System.currentTimeMillis()) =
+            Moment(at, SystemClock.elapsedRealtime(), runCatching {
+                Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+            }.getOrDefault(-1))
+
+        internal fun putMoment(editor: SharedPreferences.Editor, key: String, stamp: Moment) =
+            editor.putLong(key, stamp.at).putLong("$key/elapsed", stamp.elapsed)
+                .putInt("$key/boot", stamp.boot).putLong("$key/event", stamp.eventAt ?: 0L)
+
+        internal fun removeMoment(editor: SharedPreferences.Editor, key: String) =
+            editor.remove(key).remove("$key/elapsed").remove("$key/boot").remove("$key/event")
+
+        internal fun moment(values: Map<String, *>, key: String): Moment? {
+            val at = values[key] ?: return null
+            return Moment(at as Long, values["$key/elapsed"] as? Long ?: -1L, values["$key/boot"] as? Int ?: -1,
+                (values["$key/event"] as? Long)?.takeIf { it > 0 })
+        }
+
         private const val NAME = "uroboros_conversation_times"
         private const val KEY_OWNER_REPLY_AT = "owner_reply_at"
         private const val KEY_INITIATIVE_AT = "initiative_at"

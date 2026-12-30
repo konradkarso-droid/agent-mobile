@@ -119,6 +119,9 @@ class AnswerLadder(
         /** Только между двумя уже годными вариантами. По умолчанию остаётся первый. */
         fun prefer(current: String, other: String): Boolean = false
 
+        /** Последняя проверка выбранного варианта сразу для ленты и доставки. */
+        fun forPublication(answer: String): String = answer
+
         /** Ход ложится ответом [answer]; [rejected] — отброшенный первый ответ или null. */
         fun close(answer: String, rejected: String?)
 
@@ -369,8 +372,9 @@ class AnswerLadder(
             val rejection = if (damaged.isNotEmpty()) Cause.Damage(damaged)
                 else misplaced(content)?.let { Cause.Appropriated(it) }
             if (rejection == null) {
-                ribbon.close(content, rejected)
-                kept = content
+                val published = ribbon.forPublication(content)
+                ribbon.close(published, rejected)
+                kept = published
             } else {
                 hide(reasonOf(rejection), rejected ?: content,
                     listOfNotNull(rejected?.let { ConversationJournal.Rejected("первый", it) },

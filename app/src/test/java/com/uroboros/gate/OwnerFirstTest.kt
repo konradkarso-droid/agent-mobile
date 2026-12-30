@@ -77,10 +77,9 @@ class OwnerFirstTest {
     }
 
     @Test fun oldAnswerDoesNotUnlockANewTurn() {
-        assertEquals(125L, OwnerFirst.replyAt(42, 120, 120, 125))
-        assertEquals(140L, OwnerFirst.replyAt(140, 120, 120, 125))
-        assertEquals(42L, OwnerFirst.replyAt(42, 130, 120, 125))
-        assertEquals(42L, OwnerFirst.replyAt(42, 120, 120, 0))
-        assertNull(OwnerFirst.replyAt(null, null, 0, 0))
+        assertTrue(OwnerFirst.matchesTurn(120, 120))
+        assertFalse(OwnerFirst.matchesTurn(130, 120))
+        assertFalse(OwnerFirst.matchesTurn(null, 120))
+        assertFalse(OwnerFirst.matchesTurn(0, 0))
     }
 }

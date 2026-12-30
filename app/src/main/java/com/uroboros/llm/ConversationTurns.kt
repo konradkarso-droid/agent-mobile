@@ -353,6 +353,7 @@ class ConversationTurns(
         liveRead: LiveReadOrder? = null,
         questionForScreen: String = question,
         page: ConversationJournal.Page? = null,
+        forPublication: (String) -> String = { it },
         onArchived: (Int) -> Unit = {},
     ): Outcome {
         var closedIndex: Int? = null
@@ -378,7 +379,7 @@ class ConversationTurns(
                 currentCoroutineContext().ensureActive()
                 onArchived(page.expected.size)
             }
-            runLocked(content, question, records, selfNote, recordMarks, dreamNote, recall, onAccepted, onStarted, onEvent, afterSend, onRetry, onThird, desk, onGlance, liveRead, questionForScreen) { closedIndex = it }
+            runLocked(content, question, records, selfNote, recordMarks, dreamNote, recall, onAccepted, onStarted, onEvent, afterSend, onRetry, onThird, desk, onGlance, liveRead, questionForScreen, forPublication) { closedIndex = it }
         }
         // Замок уже отпущен — затем событие и шлётся здесь (см. [closedEvents]).
         closedIndex?.let {
@@ -406,6 +407,7 @@ class ConversationTurns(
         onGlance: () -> Unit,
         liveRead: LiveReadOrder?,
         questionForScreen: String,
+        forPublication: (String) -> String,
         onClosed: (Int) -> Unit,
     ): Outcome {
         gate(journal, content, CONTEXT_SIZE, ANSWER_TOKEN_LIMIT, recall)?.let { return it }
@@ -463,6 +465,7 @@ class ConversationTurns(
                 return journal.messagesFor(attempt, selfNote, dreamNote, remembered, without = without)
             }
             override fun stableMessages(without: Set<Int>) = if (without.isEmpty()) journal.stableMessageCount() else null
+            override fun forPublication(answer: String) = forPublication.invoke(answer)
             override fun close(answer: String, rejected: String?) {
                 journal.appendTurn(
                     userContent = content,
