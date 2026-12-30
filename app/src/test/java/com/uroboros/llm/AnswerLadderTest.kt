@@ -94,6 +94,57 @@ class AnswerLadderTest {
 
     private val call = "<tool_call>\n{\"name\": \"look_at_instruments\", \"arguments\": {}}\n</tool_call>"
 
+    @Test fun oneConfirmedLetterSavesOnlyTheThirdGeneration() {
+        for (wrong in listOf("погoда", "погОда")) {
+            val first = "Привет порчаслово."
+            val second = "Как сегодня $wrong?"
+            val engine = FakeEngine(Reply(first), Reply(second))
+            val ribbon = FakeRibbon(current = "Какая погода?")
+            val result = run(engine, ribbon, "О чём речь?")
+            assertEquals(2, engine.calls.size)
+            val intercept = checkNotNull(result.intercept)
+            assertTrue(intercept.letterRestored)
+            assertTrue(intercept.replaced)
+            assertEquals(second, intercept.secondAnswer)
+            assertNull(intercept.third)
+            assertEquals("Как сегодня погода?", result.kept)
+            assertEquals(result.kept to first, ribbon.closed)
+        }
+    }
+
+    @Test fun noGuessFromOthersQuotedTextCodeOrAnUnfinishedPass() {
+        val ask = "Какая погода?"
+        fun checkThird(text: String, current: String = ask, copy: String? = null) {
+            val engine = FakeEngine(Reply("Привет порчаслово."), Reply(text), Reply("1. Привет."))
+            val result = run(engine, FakeRibbon(current = current, requested = copy), ask)
+            assertEquals(text, 3, engine.calls.size)
+            assertFalse(result.intercept!!.letterRestored)
+            assertEquals("Привет.", result.kept)
+        }
+        checkThird("Сегодня погoда.", "Как дела?")
+        checkThird("Сегодня погoда.", "Что значит «погода»?")
+        checkThird("Сегодня погoда.", copy = "Повтор.")
+        checkThird("Сегодня погoда.", "Какая непогода?")
+        checkThird("Сегодня погoда.", "Какая Погода?")
+        for (text in listOf("«погoда».", "погoда.рф", "погoда погoда.", "погoда порчаслово.", "погoда()", "погoда 42.")) {
+            checkThird(text)
+        }
+        val engine = FakeEngine(Reply("Привет порчаслово."), Reply("Сегодня погoда.", GenerationEnd.CANCELLED))
+        val interrupted = run(engine, FakeRibbon(current = ask))
+        assertFalse(interrupted.intercept!!.letterRestored)
+        assertNull(interrupted.kept)
+    }
+
+    @Test fun restoringALetterCannotHideARepeat() {
+        val clean = "Сегодня мы просто болтаем про лес и грибы."
+        val history = listOf(ConversationJournal.Turn("Как дела?", clean, "Как дела?", at = 100L))
+        val engine = FakeEngine(Reply("Привет порчаслово."), Reply(clean.replace("грибы", "грИбы")), Reply("1. Привет."))
+        val result = run(engine, FakeRibbon(history, current = "А грибы?"))
+        assertEquals(3, engine.calls.size)
+        assertFalse(result.intercept!!.letterRestored)
+        assertEquals("Привет.", result.kept)
+    }
+
     @Test fun thirdChoosesConfirmedOnlyAmongCleanCandidates() {
         val ask = "Какой фон я выбрала?"
         val history = listOf("Нужен синий фон.", "Пусть фон будет зелёным.").map {

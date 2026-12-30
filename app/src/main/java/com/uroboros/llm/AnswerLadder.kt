@@ -204,6 +204,8 @@ class AnswerLadder(
         val secondGlanced: Boolean = false,
         val secondMirrors: Boolean = false,
         val secondAppropriates: Boolean = false,
+        /** Исправлена одна буква перед третьей попыткой. Сырой текст остаётся в secondAnswer. */
+        val letterRestored: Boolean = false,
     )
 
     /**
@@ -699,6 +701,7 @@ class AnswerLadder(
         var appropriates = false
         var found = emptyList<String>()
         var needThird = false
+        var restored: String? = null
         // Слова доски — тоже запрос: своя доска попытки дописывается к ним,
         // иначе её числа и названия сошли бы за порчу.
         var requestHere = request
@@ -752,9 +755,23 @@ class AnswerLadder(
             }
             // Остановленная лестница третьей ступени не зовёт: ход ложится тем, что есть.
             if (needThird && halt()) needThird = false
+            // Не подменяем оборванный ответ, вызов прибора или запрошенную дословную копию.
+            // Проверяем заново весь вариант — правка может проявить скрытый до неё повтор.
+            if (needThird && found.isNotEmpty() && !repeats && !mirrors && !appropriates &&
+                !english && !cutByCall && tail.isEmpty() && ribbon.requestedAnswer() == null &&
+                (metrics?.tokensPredicted ?: pieces) < answerLimit) {
+                restored = dmg?.restoreLetter(second.toString(), ribbon.currentText(question))
+                    ?.takeIf { candidate ->
+                        causeOf(english, candidate, question, ribbon, misplaced, requestHere) == null
+                    }
+                if (restored != null) {
+                    replaced = true
+                    needThird = false
+                }
+            }
             // Третья ступень закроет ход сама — при любом своём исходе.
             if (!needThird) {
-                if (replaced) close(second.toString(), first, requestHere) else close(first, null, request)
+                if (replaced) close(restored ?: second.toString(), first, requestHere) else close(first, null, request)
             }
         }
         val secondMs = System.currentTimeMillis() - startedAt
@@ -781,6 +798,7 @@ class AnswerLadder(
             secondGlanced = glancedHere,
             secondMirrors = mirrors,
             secondAppropriates = appropriates,
+            letterRestored = restored != null,
         )
     }
 

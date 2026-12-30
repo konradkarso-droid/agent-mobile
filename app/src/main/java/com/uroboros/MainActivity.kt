@@ -4225,6 +4225,7 @@ class MainActivity : AppCompatActivity() {
             }
             return "$head · не заменила ($why) — оставлен первый ответ"
         }
+        if (intercept.letterRestored) return "$head · во второй попытке восстановлена буква по реплике автора"
         val again = if (secondFaults.isNotEmpty()) " · вторая: $secondFaults — оставлена" else ""
         return "$head$again · отброшено: «${oneLine(rejected ?: "")}»"
     }
