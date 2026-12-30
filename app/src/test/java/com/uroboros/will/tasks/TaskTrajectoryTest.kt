@@ -17,6 +17,40 @@ class TaskTrajectoryTest {
     private fun points(row: JSONObject) = row.getJSONObject("trajectoryRoute").getJSONArray("points")
     private fun JSONObject.count() = getInt("confirmed") + getInt("fallback") + getInt("unconfirmed")
 
+    @Test fun timingUsesOnlyCompletedComparableStepsAndNoRestartDoubleCount() {
+        var current = row("A")
+        fun handoff(id: String, ms: Long, model: String = "m") {
+            TaskTrajectory.prepare(current, model)
+            repeat(2) { index ->
+                val key = TaskTrajectory.begin(current, index, "web", "COMFORT", true, model)
+                TaskTrajectory.finish(current, key, confirmed, "COMFORT", model, ms)
+                TaskTrajectory.finish(current, key, confirmed, "COMFORT", model, 999999)
+                assertTrue(TaskTrajectory.alreadyFinished(current, index))
+                current.getJSONArray("results").put("Ответ")
+            }
+            val next = row(id)
+            TaskTrajectory.inherit(current, next)
+            current = next
+            TaskTrajectory.prepare(current, "m")
+        }
+        handoff("B", 3000)
+        handoff("C", 100000)
+        handoff("D", 10, "другая")
+        assertNull(TaskTrajectory.remainingMs(current))
+        handoff("E", 5000)
+        assertEquals(10000L, TaskTrajectory.remainingMs(current))
+        val changed = JSONObject(current.toString())
+        TaskTrajectory.begin(changed, 0, "web", "COMFORT", true, "новая загрузка")
+        assertNull(TaskTrajectory.remainingMs(changed))
+        assertFalse(TaskTrajectory.alreadyFinished(current, 0))
+        current.getJSONArray("results").put("Первый")
+        assertEquals(5000L, TaskTrajectory.remainingMs(current))
+        assertNull(TaskTrajectory.remainingMs(current.put("cooling", true)))
+        assertNull(TaskTrajectory.remainingMs(current.put("cooling", false).put("state", "paused")))
+        current.put("state", "work").getJSONArray("plan").getJSONObject(0).put("tool", "memory")
+        assertNull(TaskTrajectory.remainingMs(current))
+    }
+
     @Test fun routeBeforeFirstActionAndRefinedPredictionBeforeSecondRemainSeparate() {
         val row = row()
         TaskTrajectory.prepare(row, "model-a")

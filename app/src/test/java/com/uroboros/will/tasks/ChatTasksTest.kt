@@ -17,7 +17,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class ChatTasksTest {
     private val plan = """[{"tool":"memory","goal":"Восстановить выбор"},{"tool":"write","goal":"Сравнить варианты"}]"""
-    private val request = "Вспомни прошлый выбор и сравни варианты"
+    // Для проверок планировщика нужна просьба, которую нельзя разложить локально.
+    private val request = "Проверь прошлый выбор и сравни варианты"
     private val store = object : ChatTasks.Storage {
         val data = ConcurrentHashMap<String, String>()
         override fun keys(): Set<String> = data.keys
@@ -52,6 +53,65 @@ class ChatTasksTest {
 
     private fun stored(key: String = "app") = JSONObject(requireNotNull(store.read(key)))
     private fun stopped() = tasks(CoroutineScope(Job().apply { cancel() })) { error("Для очереди модель не нужна") }
+
+    @Test fun directPlanKeepsBothActionsButNotUnstatedTools() {
+        for (text in listOf("Вспомни прошлый выбор и сравни варианты", "Вспомни наш разговор, затем обобщи доводы",
+            "Вспомни условия, сопоставь цены", "Вспомни наш выбор, а затем перескажи решение.")) {
+            val steps = requireNotNull(ChatTaskPlan.direct(text)) { text }
+            assertEquals(listOf("memory", "write"), (0..1).map { steps.getJSONObject(it).getString("tool") })
+            assertNotNull(ChatTaskPlan.validate(steps.toString(), 0))
+            assertTrue(ChatTaskPlan.accepts(text))
+        }
+        for (text in listOf("Если сможешь, вспомни решение и сравни варианты", "Вспомни прошлый выбор и не сравнивай варианты",
+            "Вспомни цены и сравни варианты и отправь файл", "Вспомни выбор и сравни варианты завтра",
+            "Вспомни выбор и сравни варианты в интернете", "Вспомни цены и сравни файлы", "«Вспомни выбор и сравни цены»",
+            "Вспомни выбор и сравни варианты\nУточнение: только май", "Вспомни выбор и сравни цены?",
+            "Вспомни прошлый выбор, поищи в интернете Android и сравни варианты")) {
+            assertNull(text, ChatTaskPlan.direct(text))
+        }
+    }
+
+    @Test fun queuePreparesOnlyThePlanAndNoStepIsExecutedEarly() = runBlocking {
+        loadDictionary()
+        val prepared = stopped()
+        val initial = "Вспомни прошлый выбор и сравни варианты"
+        prepared.submit(initial, "контекст")
+        val response = prepared.submit("А потом составь краткую сводку разговора", "второй")
+        assertTrue(response.contains("без модели"))
+        val next = stored().getJSONArray("pending").getJSONObject(0)
+        assertFalse(next.has("plan"))
+        assertEquals(1, next.getJSONArray("prepared").length())
+        val plans = AtomicInteger()
+        val answers = AtomicInteger()
+        val checks = AtomicInteger()
+        val worker = tasks(this, { checks.incrementAndGet(); "1" }) {
+            if (it.contains("материалы")) { answers.incrementAndGet(); "Готово" }
+            else { plans.incrementAndGet(); plan }
+        }
+        worker.recover()
+        until { state() == "done" && stored().getString("id") == next.getString("id") }
+        assertEquals(0, plans.get())
+        assertEquals(1, recalls.get())
+        assertEquals(2, answers.get())
+        assertEquals(2, checks.get())
+        assertEquals("queue", stored().getString("planSource"))
+    }
+
+    @Test fun validSingleWriteStepNeedsNoSecondPlanningPass() = runBlocking {
+        val raw = """{"tool":"write","goal":"Описать решение"}"""
+        val calls = AtomicInteger()
+        val worker = tasks(this) { material ->
+            if (material.contains("материалы")) "Итог" else { calls.incrementAndGet(); raw }
+        }
+        worker.submit(request, "")
+        until { state() == "done" }
+        assertEquals("wrapped", stored().getString("planSource"))
+        assertEquals(1, calls.get())
+        assertNull(ChatTaskPlan.singleStep(raw, 1))
+        assertNull(ChatTaskPlan.singleStep("$raw,$raw", 0))
+        assertNull(ChatTaskPlan.singleStep(raw.replace("write", "web"), 0))
+        assertNull(ChatTaskPlan.singleStep("""{"tool":"write","goal":123}""", 0))
+    }
 
     @Test fun followUpIsNotAnAnswerToPendingClarification() {
         loadDictionary()
@@ -105,8 +165,8 @@ class ChatTasksTest {
         worker.submit(request, "первый контекст")
         until { plans.size == 1 }
         val root = stored().getString("id")
-        val second = "Вспомни прошлый выбор и сравни цены"
-        val third = "Вспомни прошлый выбор и сравни сроки"
+        val second = "Проверь прошлый выбор и сравни цены"
+        val third = "Проверь прошлый выбор и сравни сроки"
         assertTrue(worker.submit("Потом $second", "второй контекст").contains("Место 1"))
         assertTrue(worker.submit("Затем $third", "третий контекст").contains("Место 2"))
         val waiting = stored().getJSONArray("pending")

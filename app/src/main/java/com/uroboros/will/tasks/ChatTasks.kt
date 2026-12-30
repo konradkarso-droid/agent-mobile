@@ -205,9 +205,13 @@ internal class ChatTasks(
         if (pending.size + row.items("unseen").size >= slots) return "Очередь заполнена. Новое поручение не добавлено."
         val prior = pending.lastOrNull() ?: row
         next.put("after", prior.getString("id")).put("state", "waiting")
+        // Пока исполнитель занят, можно разобрать собственную просьбу из очереди.
+        // Ни чтения памяти, ни запуска шага, ни передачи результата соседу.
+        ChatTaskPlan.direct(next.getString("request"))?.let { next.put("prepared", it) }
         row.put("pending", JSONArray(pending).put(next))
         commit(key, row)
-        return "Поставил в очередь. Место " + (pending.size + 1) + " после текущего поручения."
+        return "Поставил в очередь. Место " + (pending.size + 1) + " после текущего поручения." +
+            if (next.has("prepared")) " План уже составлен без модели." else ""
     }
 
     // В граф попадают только задачи одного маршрута. Закрытие означает готовый
@@ -324,7 +328,7 @@ internal class ChatTasks(
             val action = control(text, old)
             if (action != null && lineId != null) old.put("controlLine", lineId)
             when (action) {
-                "status" -> return listOf(status(old), pendingStatus(old), TaskTrajectory.compact(old))
+                "status" -> return listOf(status(old), TaskTrajectory.compact(old))
                     .filter(String::isNotBlank).joinToString("\n")
                 "clear" -> {
                     val count = old.items("pending").size
@@ -355,6 +359,8 @@ internal class ChatTasks(
                         old.remove("repair")
                         old.remove("rewrite")
                         old.remove("queries")
+                        old.remove("prepared")
+                        old.remove("planSource")
                         old.remove("plan")
                         old.put("results", JSONArray())
                     }
@@ -504,8 +510,10 @@ internal class ChatTasks(
         fun current() = synchronized(this) { cut == epoch && read(key)?.let {
             it.optInt("version") == version && it.getString("id") == row.getString("id")
         } == true }
+        var cooledDuringStep = false
         suspend fun cooled(): Boolean {
             awaitTaskComfort(watchdog, ::current) {
+                cooledDuringStep = true
                 synchronized(this) { if (current()) save(key, row.put("cooling", true)) }
             }
             if (row.optBoolean("cooling")) synchronized(this) {
@@ -567,9 +575,20 @@ internal class ChatTasks(
                 "Если поручение невозможно этими инструментами, верни пустой массив. Сохрани ограничения пользователя. Верни объекты с полями tool и goal. goal — конкретный ожидаемый результат. Инструменты: memory (найти прежние сведения), " +
                 "write (подготовить текст по поручению). Последний пункт write даёт весь ответ. " +
                 (if (queries.isEmpty()) "Интернет для этого поручения недоступен." else "Добавь по пункту web для каждой темы по порядку: ${queries.joinToString()}.")
-            val local = if (key == "app" && queries.isEmpty()) ChatTaskPlan.conversationGoal(request) else null
-            var plan = if (local != null) JSONArray().put(JSONObject().put("tool", "write").put("goal", local))
-                else ChatTaskPlan.searchAndWrite(request, queries)
+            val prepared = row.remove("prepared") as? JSONArray
+            var plan = if (queries.isEmpty()) {
+                prepared?.let { ChatTaskPlan.validate(it.toString(), 0) } ?: ChatTaskPlan.direct(request)
+            } else ChatTaskPlan.searchAndWrite(request, queries)
+            if (plan == null && key == "app" && queries.isEmpty()) {
+                ChatTaskPlan.conversationGoal(request)?.let { goal ->
+                    plan = JSONArray().put(JSONObject().put("tool", "write").put("goal", goal))
+                }
+            }
+            row.put("planSource", when {
+                plan == null -> "model"
+                prepared != null -> "queue"
+                else -> "local"
+            })
             var raw: String? = null
             var planningModel: String? = null
             var suggested: String? = null
@@ -580,6 +599,10 @@ internal class ChatTasks(
                 val instruction = TaskReview.CHECK + " " + TaskReview.hint(suggested) + instructions
                 raw = infer(instruction, JSONObject().put("поручение", request).put("контекст", row.getString("context")).toString())
                 plan = raw?.let { ChatTaskPlan.validate(it, queries.size) }
+                if (plan == null && raw != null) {
+                    plan = ChatTaskPlan.singleStep(raw, queries.size)
+                    if (plan != null) row.put("planSource", "wrapped")
+                }
                 // Ремонт вместо немедленного отказа: один целевой второй проход,
                 // чтобы не гонять модель полным re-plan после паузы/повтора.
                 if (plan == null && raw != null) {
@@ -597,7 +620,7 @@ internal class ChatTasks(
                 } }
                 return
             }
-            record(row, "plan", "ok", planningModel, suggested)
+            if (planningModel != null) record(row, "plan", "ok", planningModel, suggested)
             row.put("queries", JSONArray(queries)).put("plan", plan)
             if (!checkpoint()) return
         }
@@ -629,6 +652,10 @@ internal class ChatTasks(
             var operated = false
             var thermalDenied = false
             val stepModel = modelId()
+            if (TaskTrajectory.alreadyFinished(row, index)) {
+                synchronized(this) { if (current()) pause(key, row, "Шаг уже подтверждён, но результата нет. Не запускаю повторно.", false) }
+                return
+            }
             val trajectoryId = TaskTrajectory.begin(row, index, tool, watchdog.zone.value.name, modelReady(), stepModel)
             // Если ставка не сохранена, не начинаем новый вызов. Старые ворота
             // остаются единственным разрешением; это тот же штатный checkpoint.
@@ -732,7 +759,10 @@ internal class ChatTasks(
                     }
                 }, watchdog = watchdog, energyBudget = budget, maxIterations = 1, verifyLastOperation = true,
             )
+            cooledDuringStep = false
+            val startedAt = System.nanoTime()
             val out = cycle.run(null, goal)
+            val duration = (System.nanoTime() - startedAt) / 1_000_000
             if (!current()) return
             val value = (out as? ToteResult.Success)?.finalState
             if (value.isNullOrBlank() || !safe()) {
@@ -750,7 +780,8 @@ internal class ChatTasks(
                 return
             }
             TaskTrajectory.finish(row, trajectoryId, if (localMiss) ActionTrajectory.Outcome.FALLBACK
-                else ActionTrajectory.Outcome.CONFIRMED, watchdog.zone.value.name, modelId())
+                else ActionTrajectory.Outcome.CONFIRMED, watchdog.zone.value.name, modelId(),
+                duration.takeUnless { cooledDuringStep || clarified || row.optBoolean("repair") || row.optInt("attempts") > 1 })
             // Уточнение позволяет продолжить, но не показывает, что сработала память.
             record(row, tool, when {
                 clarified -> "clarified"
