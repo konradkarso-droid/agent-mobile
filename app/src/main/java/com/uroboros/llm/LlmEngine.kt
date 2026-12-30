@@ -318,7 +318,10 @@ class LlmEngine(
      *
      * Собирается на момент вызова, ничего не хранит и не сбрасывает.
      */
-    fun getGenerationEndReport(): String = when (generationEnd.get()) {
+    fun getGenerationEndReport(): String = reportFor(lastGenerationEnd)
+
+    /** Для уже завершённого хода экран передаёт зафиксированную причину. */
+    fun reportFor(end: GenerationEnd): String = when (end) {
         GenerationEnd.NOT_STARTED -> "Ответ: генерации ещё не было."
         GenerationEnd.RUNNING -> "Ответ: генерация идёт."
         GenerationEnd.COMPLETED -> "Ответ: закончен движком."
