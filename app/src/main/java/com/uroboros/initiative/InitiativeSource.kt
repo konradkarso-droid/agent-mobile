@@ -39,6 +39,8 @@ interface InitiativeSource {
             val onSent: suspend (at: Long) -> Unit,
             val onAppended: suspend () -> Unit,
             val dreamNote: String? = null,
+            /** Общий вопрос после паузы. Не определяем по тексту подсказки или подписи. */
+            val gapQuestion: Boolean = false,
         ) : Offer()
     }
 }

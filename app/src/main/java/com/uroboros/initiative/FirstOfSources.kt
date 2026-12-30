@@ -18,7 +18,10 @@ class FirstOfSources(
 ) : InitiativeSource {
     private var waiting: InitiativeSource? = null
 
-    override suspend fun offer(): InitiativeSource.Offer {
+    override suspend fun offer() = offer(fallback)
+
+    /** Для этой проверки служба передаёт запасной вопрос с уже измеренной паузой. */
+    suspend fun offer(fallback: InitiativeSource?): InitiativeSource.Offer {
         val reasons = ArrayList<String>()
         var tooLong = false
         suspend fun ready(source: InitiativeSource): InitiativeSource.Offer.Say? {
@@ -63,6 +66,7 @@ class FirstOfSources(
                 chosen.onAppended()
             },
             dreamNote = chosen.dreamNote,
+            gapQuestion = chosen.gapQuestion,
         )
     }
 }

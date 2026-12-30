@@ -71,7 +71,12 @@ object InitiativeDecision {
         val sourceRefusal: String?,
         /** Выбиралась ли модель хоть раз — иначе загружать нечего. */
         val modelChosen: Boolean,
-    )
+        /** Парные показания часов имеют приоритет перед сравнением календарных дат. */
+        val measuredSilenceMs: Long? = null,
+        val waitingForReply: Boolean? = null,
+    ) {
+        val silenceMs get() = ownerReplyAt?.let { measuredSilenceMs ?: (now - it).coerceAtLeast(0) }
+    }
 
     /**
      * Какое общее условие не выполнено — для счёта за сутки ([InitiativeTally]).
@@ -90,7 +95,7 @@ object InitiativeDecision {
 
     /** То же, что [refusal], но с видом условия; null — условия выполнены. */
     fun check(i: Inputs): Refusal? {
-        val silentMs = i.ownerReplyAt?.let { i.now - it }
+        val silentMs = i.silenceMs
         return when {
             i.running -> Refusal(Kind.RUNNING, "идёт разбор памяти или сон")
             i.emergencyStop -> Refusal(Kind.EMERGENCY_STOP, "взведён аварийный стоп")
@@ -102,7 +107,7 @@ object InitiativeDecision {
             silentMs == null -> Refusal(Kind.OWNER_NEVER, "владелец ещё не писал — молчание не с чего считать")
             silentMs < SILENCE_MS ->
                 Refusal(Kind.SILENCE_SHORT, "владелец молчит ${minutes(silentMs)} мин из ${minutes(SILENCE_MS)}")
-            awaiting(i.lastInitiativeAt, i.ownerReplyAt) -> Refusal(Kind.AWAITING, "прошлое сообщение первым ещё без ответа")
+            (i.waitingForReply ?: awaiting(i.lastInitiativeAt, i.ownerReplyAt)) -> Refusal(Kind.AWAITING, "прошлое сообщение первым ещё без ответа")
             i.sourceRefusal != null -> Refusal(Kind.NOTHING_TO_SAY, "нечего сказать: ${i.sourceRefusal}")
             !i.modelChosen -> Refusal(Kind.NO_MODEL, "модель ни разу не выбиралась — загружать нечего")
             else -> null
@@ -127,10 +132,11 @@ object InitiativeDecision {
         what: String?,
         ownerReplyAt: Long?,
         note: String? = null,
+        waitingForReply: Boolean = awaiting(lastInitiativeAt, ownerReplyAt),
         clock: (Long) -> String = ::clock,
     ): String {
         val tail = note?.let { " · $it" } ?: ""
-        if (lastInitiativeAt != null && awaiting(lastInitiativeAt, ownerReplyAt)) {
+        if (lastInitiativeAt != null && waitingForReply) {
             return "Первым: написал в ${clock(lastInitiativeAt)} ($what), жду ответа$tail"
         }
         return if (refusal == null) "Первым: пишу$tail" else "Первым: не пишу — $refusal$tail"

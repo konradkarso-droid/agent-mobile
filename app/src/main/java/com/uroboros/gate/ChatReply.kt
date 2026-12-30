@@ -116,8 +116,7 @@ internal data class OwnerFirst(val owner: Long, val bot: Long, val grantedAt: Lo
             sent > 0 && m.replyToMessageId == sent && m.replyToFromId == bot && m.messageId > sent
 
     companion object {
-        fun replyAt(local: Long?, turn: Long?, sentTurn: Long, answer: Long): Long? =
-            if (sentTurn > 0 && sentTurn == turn && answer > sentTurn) maxOf(local ?: 0L, answer) else local
+        fun matchesTurn(turn: Long?, sentTurn: Long): Boolean = sentTurn > 0 && sentTurn == turn
     }
 }
 

@@ -20,6 +20,7 @@ import com.uroboros.gate.link.ChatPrefs
 import com.uroboros.gate.link.GateLink
 import com.uroboros.initiative.CuriositySource
 import com.uroboros.initiative.FirstOfSources
+import com.uroboros.initiative.GapCuriosity
 import com.uroboros.initiative.GapSource
 import com.uroboros.initiative.SelfGapSource
 import com.uroboros.initiative.TellSource
@@ -267,7 +268,7 @@ class AgentService : Service() {
 
     // На личной стороне готовая мысль по-прежнему предшествует сырой связи.
     // Общий вопрос после перерыва не вытесняет ни один конкретный повод.
-    private val initiativeSource: InitiativeSource by lazy {
+    private val initiativeSource: FirstOfSources by lazy {
         val turns = ProcessObjects.get(applicationContext).turns
         FirstOfSources(
             sources = listOf(
@@ -277,7 +278,6 @@ class AgentService : Service() {
                 CuriositySource(applicationContext),
             ),
             study = study,
-            fallback = GapSource(turns, conversationTimes::ownerReplyAt),
             // Та же оценка, что в ConversationTurns.gate. Проверка под замком остаётся обязательной.
             fits = { line -> turns.journal.shortage(line, null) == null },
         )
@@ -445,7 +445,7 @@ class AgentService : Service() {
 
     private suspend fun initiativeTimes(): ConversationTimes.Snapshot {
         val times = conversationTimes.read()
-        return times.copy(ownerReplyAt = ChatPrefs.replyAt(applicationContext, times.initiative?.at, times.ownerReplyAt))
+        return times.withReply(ChatPrefs.firstReply(applicationContext, times.initiative?.moment))
     }
 
     private suspend fun initiativeCheck(): InitiativeCheck {
@@ -455,6 +455,7 @@ class AgentService : Service() {
         val turns = objects.turns
         val times = runCatching { initiativeTimes() }
         val snapshot = times.getOrNull()
+        val now = ConversationTimes.now(applicationContext)
         val inputs = InitiativeDecision.Inputs(
             running = working || job?.isActive == true || nightLock.isLocked,
             emergencyStop = EmergencyStop.isActive(),
@@ -466,14 +467,16 @@ class AgentService : Service() {
             timesUnreadable = times.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName },
             ownerReplyAt = snapshot?.ownerReplyAt,
             lastInitiativeAt = snapshot?.initiative?.at,
-            now = System.currentTimeMillis(),
+            now = now.at,
+            measuredSilenceMs = snapshot?.owner?.silenceUntil(now),
+            waitingForReply = snapshot?.waiting,
             sourceRefusal = null,
             modelChosen = ModelPrefs.lastModelUri(applicationContext) != null,
         )
         if (InitiativeDecision.check(inputs) != null) {
             return InitiativeCheck(inputs, null, snapshot)
         }
-        val offer = runCatching { initiativeSource.offer() }.getOrElse {
+        val offer = runCatching { initiativeSource.offer(GapSource(turns, inputs.silenceMs)) }.getOrElse {
             InitiativeSource.Offer.Silent("не прочиталось, что сказать (${it.javaClass.simpleName})")
         }
         return InitiativeCheck(inputs.copy(sourceRefusal = (offer as? InitiativeSource.Offer.Silent)?.reason), offer, snapshot)
@@ -487,6 +490,7 @@ class AgentService : Service() {
             lastInitiativeAt = last?.at,
             what = last?.what,
             ownerReplyAt = times?.ownerReplyAt,
+            waitingForReply = times?.waiting == true,
             note = deliveryNote?.takeIf { it.first == last?.at }?.second,
         )
     }
@@ -550,8 +554,9 @@ class AgentService : Service() {
     private suspend fun speak(say: InitiativeSource.Offer.Say, objects: ProcessObjects.Held): Boolean {
         _initiativeLine.value = "Первым: пишу — ${say.what}"
         val telegram = runCatching { ChatPrefs.first(applicationContext) }.getOrNull()
-        var sentAt: Long? = null
+        var sentAt: ConversationTimes.Moment? = null
         var sentFailure: String? = null
+        var neutral = false
         acquireTurnWakeLock()
         val outcome = try {
             objects.turns.run(
@@ -559,10 +564,13 @@ class AgentService : Service() {
                 question = "",
                 records = emptyList(),
                 dreamNote = say.dreamNote,
+                forPublication = { answer ->
+                    GapCuriosity.forPublication(answer, say.gapQuestion).also { neutral = it != answer }
+                },
                 afterSend = {
-                    val at = System.currentTimeMillis()
-                    sentAt = at
-                    runCatching { say.onSent(at) }.onFailure { sentFailure = it.javaClass.simpleName }
+                    val stamp = ConversationTimes.now(applicationContext)
+                    sentAt = stamp
+                    runCatching { say.onSent(stamp.at) }.onFailure { sentFailure = it.javaClass.simpleName }
                 },
             )
         } finally {
@@ -594,19 +602,20 @@ class AgentService : Service() {
             return false
         }
 
-        val at = sentAt ?: System.currentTimeMillis()
-        conversationTimes.noteInitiative(at, say.what)
+        val stamp = sentAt ?: ConversationTimes.now(applicationContext)
+        val at = stamp.at
+        conversationTimes.noteInitiative(stamp, say.what + if (neutral) " · убран неподтверждённый срок" else "")
         val appendFailure = runCatching { say.onAppended() }.exceptionOrNull()?.javaClass?.simpleName
         // Оборванное сообщение в ленте остаётся, как у экрана, но уведомлением
         // не уходит: обрывок, присланный на телефон, читался бы как целое.
         val delivery = if (ran.failure == null && ran.generationEnd == GenerationEnd.COMPLETED) {
             // Уходит то, что легло в ленту, а не первая попытка (Outcome.Ran.kept).
-            val text = ran.kept ?: ran.answer
+            val text = checkNotNull(ran.kept)
             val local = deliver(text, ActionProvenance.MODEL_OUTPUT)
             val remote = if (telegram == null) null else try {
                 ChatLink.sendFirst(applicationContext, telegram, at, text) {
                     val times = initiativeTimes()
-                    times.initiative?.at == at && InitiativeDecision.awaiting(at, times.ownerReplyAt)
+                    times.initiative?.at == at && times.waiting
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

@@ -1,6 +1,7 @@
 package com.uroboros.initiative
 
 import com.uroboros.llm.ConversationJournal
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,19 +36,50 @@ class GapCuriosityTest {
         assertTrue(GapCuriosity.decide(23 * hour, emptyList()) is GapCuriosity.Decision.Refuse)
         val ask = GapCuriosity.decide(25 * hour, emptyList()) as GapCuriosity.Decision.Ask
         assertEquals("что нового", ask.what)
-        assertEquals("Мы не говорили 25 ч. Спроси пользователя, что у него нового, одним вопросом.", ask.line)
+        assertTrue("что нового" in ask.line)
+        assertFalse("25" in ask.line)
+        val longBreak = GapCuriosity.decide(180 * 24 * hour, emptyList()) as GapCuriosity.Decision.Ask
+        assertEquals(ask.line, longBreak.line)
     }
 
     @Test
     fun `строка называет тему как то, о чём говорили`() {
         val ask = GapCuriosity.decide(13 * hour, withTopic) as GapCuriosity.Decision.Ask
-        assertTrue(ask.line, ask.line.startsWith("Мы не говорили 13 ч. В прошлый раз говорили о: «"))
-        assertTrue(ask.line, ask.line.endsWith("Спроси пользователя, что у него нового, одним вопросом."))
+        assertTrue(ask.line, ask.line.startsWith("В приложении говорили о: «"))
+        assertFalse("13" in ask.line)
+        assertTrue("что нового" in ask.line)
         assertEquals(GapCuriosity.TOPIC_WORDS, GapCuriosity.topic(withTopic).size)
     }
 
     @Test
     fun `собеседник ещё не писал - молчит`() {
         assertTrue(GapCuriosity.decide(null, withTopic) is GapCuriosity.Decision.Refuse)
+    }
+
+    @Test fun noManufacturedGapOnEitherRoute() {
+        for (claim in listOf(
+            "Привет! Полгода как мы не говорили. Что нового у тебя за это время?",
+            "Не общались шесть месяцев!", "Давно мы с тобой не разговаривали.",
+            "Уже пол-года тишины.", "С нашей последней беседы прошла неделя.",
+            "Мы не переписывались 12 часов.", "Мы не виделись год."
+        )) for (gap in listOf(false, true)) {
+            assertEquals(claim, "Привет! Что у тебя нового?", GapCuriosity.forPublication(claim, gap))
+        }
+        for (claim in listOf("We haven't talked in six months.", "It's been half a year since we last spoke.")) {
+            assertEquals(claim, "Hi! What's new with you?", GapCuriosity.forPublication(claim, false))
+        }
+        for (claim in listOf("Что изменилось за эти полгода?", "Что нового с июля?", "Как дела с 01.02.2026?"))
+            assertEquals(claim, "Привет! Что у тебя нового?", GapCuriosity.forPublication(claim, true))
+    }
+
+    @Test fun keepRealTopicsAndUnrelatedDates() {
+        assertEquals("Проверил 12 записей. Нашёл 2 совпадения.", GapCuriosity.forPublication(
+            "Привет! Мы не общались полгода. Проверил 12 записей. Нашёл 2 совпадения.", false))
+        for (text in listOf("Как дела со стеллажом?", "Привет! Что нового?", "Как продвигается вторая часть?",
+            "Как работает Falcon 7B?", "Что нового с базой v38?"))
+            assertEquals(text, GapCuriosity.forPublication(text, true))
+        for (text in listOf("Как прошли испытания за полгода?", "Ты хотел проверить это через 6 часов.",
+            "Сборка не выходит уже 2 дня.", "The report covers six months.", "Версия 38 открылась."))
+            assertEquals(text, GapCuriosity.forPublication(text, false))
     }
 }

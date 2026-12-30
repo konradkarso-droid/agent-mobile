@@ -6,6 +6,7 @@ import com.uroboros.gate.GateTelegram
 import com.uroboros.gate.OwnerFirst
 import com.uroboros.gate.GroupDiscussion
 import com.uroboros.gate.GroupRoute
+import com.uroboros.llm.ConversationTimes
 import com.uroboros.memory.ActionType
 import com.uroboros.memory.StandingConsent
 import com.uroboros.memory.nav.PersonKey
@@ -154,7 +155,7 @@ object ChatPrefs {
 
     private fun android.content.SharedPreferences.Editor.withoutFirst() =
         remove(FIRST_AT).remove(FIRST_BOT).remove(FIRST_OWNER)
-            .remove(FIRST_SENT).remove(FIRST_TURN).remove(FIRST_REPLY)
+            .remove(FIRST_SENT).remove(FIRST_TURN).also { ConversationTimes.removeMoment(it, FIRST_REPLY) }
 
     @Synchronized
     fun revokeFirst(context: Context) {
@@ -273,7 +274,7 @@ object ChatPrefs {
     internal fun rememberFirst(context: Context, route: OwnerFirst, turn: Long, message: Long): Boolean {
         if (route != first(context) || message <= 0) return false
         return prefs(context).edit().putLong(FIRST_TURN, turn).putLong(FIRST_SENT, message)
-            .remove(FIRST_REPLY).commit()
+            .also { ConversationTimes.removeMoment(it, FIRST_REPLY) }.commit()
     }
 
     @Synchronized
@@ -281,16 +282,22 @@ object ChatPrefs {
         if (!m.privateChat || m.replyToMessageId == null) return
         val p = prefs(context)
         val route = first(context) ?: return
-        if (!p.contains(FIRST_REPLY) && route.answeredBy(m, bot, p.getLong(FIRST_SENT, 0))) {
-            p.edit().putLong(FIRST_REPLY, System.currentTimeMillis()).apply()
+        // Повтор доставки отсекается в ChatLink до записи. Несколько разных
+        // ответов на ту же копию сдвигают начало паузы к последнему.
+        if (route.answeredBy(m, bot, p.getLong(FIRST_SENT, 0))) {
+            val eventAt = m.dateSec.takeIf { it in 1..Long.MAX_VALUE / 1000 }?.times(1000)
+            val receipt = ConversationTimes.now(context).copy(eventAt = eventAt)
+            ConversationTimes.putMoment(p.edit(), FIRST_REPLY, receipt).apply()
         }
     }
 
     /** Снимаем ожидание только для этой инициативы. Время речи в ленте приложения остаётся своим. */
     @Synchronized
-    internal fun replyAt(context: Context, turn: Long?, local: Long?): Long? {
+    internal fun firstReply(context: Context, turn: ConversationTimes.Moment?): ConversationTimes.Moment? {
         val p = prefs(context)
-        return OwnerFirst.replyAt(local, turn, p.getLong(FIRST_TURN, 0), p.getLong(FIRST_REPLY, 0))
+        if (turn == null || !p.contains(FIRST_REPLY)) return null
+        val reply = ConversationTimes.moment(p.all, FIRST_REPLY) ?: return null
+        return reply.takeIf { OwnerFirst.matchesTurn(turn.at, p.getLong(FIRST_TURN, 0)) && it.after(turn) }
     }
 
     // --- Имена агента ---
