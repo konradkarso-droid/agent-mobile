@@ -8,6 +8,7 @@ import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.StockReview
 import com.uroboros.will.forge.ExpenseProject
 import com.uroboros.will.forge.FirstDraft
 import com.uroboros.will.forge.ForgeCore
@@ -37,7 +38,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
                              val question: StagePlan.Question? = null, val application: Boolean = false,
-                             val stopped: Stopped? = null)
+                             val stopped: Stopped? = null, val stock: StockReview? = null)
 
     private val purpose = Regex(
         """^(?:(?:на телефоне|на android|на компьютере)\s+)?(?:для|чтобы|учет|учитывать|записывать|считать|вести|хранить|показывать)\s+""")
@@ -281,7 +282,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             return Reply("$question Например, вести учёт расходов без интернета.")
         }
         val plan = ApplicationPlan.design(goal, example)
-        draft = if (plan.proposed == null && example == null) Draft(goal, null, application = true) else null
+        draft = if (plan.proposed == null && plan.example == null)
+            Draft(plan.goal, null, application = true, stock = plan.stock) else null
         val project = ExpenseProject.from(plan)
         return Reply(plan.describe() + (project?.let { "\n\n" + it.summary } ?: ""), project = project)
     }
@@ -305,6 +307,10 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
                 return Reply("Оставил проект. Сборку не запускал.")
             if (projectTurn != ProjectTurn.DETAIL || previous.goal.length + phrase.length + 1 > 1600)
                 return null
+            previous.stock?.answer(phrase)?.let { sample ->
+                if (previous.goal.length + sample.length + 1 > 1600) return null
+                return project(previous.goal, sample)
+            }
             val needsPurpose = ApplicationPlan.needsPurpose(previous.goal)
             if (ApplicationPlan.platformOnly(phrase)) {
                 if (!needsPurpose || ApplicationPlan.targetOf(previous.goal) != ApplicationPlan.Target.OPEN) return null
