@@ -621,4 +621,145 @@ class AnswerLadderTest {
         assertTrue(AnswerLadder.loopAtCeiling(looped, 300, 300) != null)
         assertNull(AnswerLadder.loopAtCeiling(looped, 299, 300))
     }
+
+    @Test fun keptSentenceIsVerbatimAndUsesOnlyTwoGenerations() {
+        com.uroboros.memory.nav.TestVerbs.install()
+        val message = "Заказал новый комплект оперативной памяти."
+        val question = "Какой процессор выбрал?"
+        val spoiled = "Желаю усПехов."
+        val echoed = "Новый комплект оперативной памяти. $question"
+        val source = AnswerLadder.SentenceSource.SECOND
+        for ((first, second, expected) in listOf(
+            Triple(spoiled, echoed, source),
+            Triple(echoed, spoiled, AnswerLadder.SentenceSource.FIRST),
+            Triple(spoiled, "$spoiled $question", source),
+            Triple(spoiled, "$question СпасИбо!", source),
+        )) {
+            val engine = FakeEngine(Reply(first), Reply(second), Reply("1. Привет."))
+            val ribbon = FakeRibbon()
+            val r = run(engine, ribbon, message, damage = com.uroboros.memory.nav.TestVerbs.stencil)
+            val i = checkNotNull(r.intercept)
+            assertEquals("$first / $second / $i", expected, i.sentenceSource)
+            assertEquals(2, engine.calls.size)
+            assertEquals(question, r.kept)
+            assertEquals(question to first, ribbon.closed)
+            assertEquals(first, r.answer)
+            assertEquals(second, i.secondAnswer)
+            assertTrue(i.replaced)
+            assertFalse(i.letterRestored)
+            assertFalse(r.hidden)
+            assertNull(i.third)
+            assertTrue(com.uroboros.gate.ChatTurnMeter.ladderNote(r, false).contains(expected.note))
+        }
+    }
+
+    @Test fun cleanSecondAndLetterRepairHavePriorityOverShortening() {
+        val ask = "Как сегодня погода?"
+        val first = "СпасИбо! Мы любим собирать грибы."
+        val stencil = com.uroboros.memory.nav.TestVerbs.stencil
+        for (second in listOf("Сегодня прекрасная погода.", "Сегодня прекрасная погОда.")) {
+            val engine = FakeEngine(Reply(first), Reply(second))
+            val r = run(engine, FakeRibbon(), ask, damage = stencil)
+            assertEquals(2, engine.calls.size)
+            assertNull(r.intercept!!.sentenceSource)
+            assertEquals("Сегодня прекрасная погода.", r.kept)
+        }
+    }
+
+    @Test fun preserveTheConditionWhenItsLetterCanBeRestored() {
+        val ask = "Расскажу после обеда."
+        val second = "Какой процессор выбрал? Только поСле доставки."
+        val engine = FakeEngine(Reply("Желаю усПехов."), Reply(second))
+        val r = run(engine, FakeRibbon(), ask, damage = com.uroboros.memory.nav.TestVerbs.stencil)
+        assertTrue(r.intercept!!.letterRestored)
+        assertNull(r.intercept!!.sentenceSource)
+        assertEquals("Какой процессор выбрал? Только после доставки.", r.kept)
+    }
+
+    @Test fun noRemovalOfConditionsRolesOrArbitraryDamage() {
+        com.uroboros.memory.nav.TestVerbs.install()
+        val ask = "Заказал новый комплект оперативной памяти."
+        val intro = "Новый комплект оперативной памяти."
+        val good = "Какой процессор выбрал?"
+        val damaged = "Желаю усПехов."
+        fun third(answer: String, current: String = ask, copy: String? = null,
+                  history: List<ConversationJournal.Turn> = emptyList(), board: String? = null) {
+            val engine = FakeEngine(Reply(damaged), Reply(answer), Reply("1. Привет."))
+            val ribbon = FakeRibbon(history, current = current, requested = copy)
+            val r = run(engine, ribbon, ask, damage = com.uroboros.memory.nav.TestVerbs.stencil, deskFirst = board)
+            assertEquals("$current / $answer", 3, engine.calls.size)
+            assertNull(r.intercept!!.sentenceSource)
+            assertEquals("Привет.", r.kept)
+        }
+        third("$intro $good", current = "Другой участник чата.")
+        third("$intro $good", current = "Не заказал новый комплект оперативной памяти.")
+        third("$intro $good", current = "Если заказал новый комплект оперативной памяти, проверь заказ.")
+        third("$intro $good", current = "Заказал новый комплект оперативной памяти?")
+        third("$intro $good", copy = "Повтор.")
+        third("$intro $good", board = "заряд")
+        third("$intro $good", current = "")
+        third("$intro $good", current = "Повтори последний ответ.")
+        third("$intro Какой он будет?")
+        third("$intro Какой проЦессор выбрал?")
+        third("$intro $good", history = listOf(ConversationJournal.Turn("Тема", good, "Тема", at = 1L)))
+        third("$damaged $intro")
+        third("$damaged Я заказал новый комплект оперативной памяти.")
+        for (text in listOf(
+            "ТоЛько после проверки. $good", "$good Если ты не протИв.",
+            "Я ошИбся. $good", "$good Не сейЧас.", "СпасИбо, но нет. $good",
+            "СпасИбо! Скажи.", "$damaged «$good»", "$damaged 1. $good",
+            "$damaged $good Продолжение.", "$damaged\n$good", "$damaged Какой процессор выбрал",
+            "$damaged Какой процессор выбрал 2?", "$damaged Но какой процессор выбрал?",
+        )) third(text)
+    }
+
+    @Test fun noSentenceAfterWatchdogOrAtTheTokenCeiling() {
+        val good = "СпасИбо! Какой процессор выбрал?"
+        val damaged = "Желаю усПехов."
+        val stencil = com.uroboros.memory.nav.TestVerbs.stencil
+        val engine = FakeEngine(Reply(good), Reply(good, GenerationEnd.WATCHDOG_TIMEOUT))
+        val r = run(engine, damage = stencil)
+        assertEquals(2, engine.calls.size)
+        assertNull(r.intercept!!.sentenceSource)
+        assertNull(r.kept)
+        val stopped = FakeEngine(Reply(good), Reply(damaged))
+        val halted = run(stopped, halt = { if (stopped.calls.size == 2) "стоп" else null }, damage = stencil)
+        assertEquals(2, stopped.calls.size)
+        assertNull(halted.intercept!!.sentenceSource)
+        val capped = FakeEngine(Reply(damaged), Reply(good), Reply("1. Привет."))
+        val result = runBlocking {
+            AnswerLadder(capped, good.length / 4 + 1, { stencil }).run(FakeRibbon(), "Как дела?", null, { null })
+        }
+        assertEquals(3, capped.calls.size)
+        assertNull(result.intercept!!.sentenceSource)
+    }
+
+    @Test fun thirdTriesAllWholeVariantsBeforeKeepingASentence() {
+        com.uroboros.memory.nav.TestVerbs.install()
+        val message = "Заказал новый комплект оперативной памяти."
+        val damaged = "Желаю усПехов."
+        val good = "Какой процессор выбрал?"
+        val part = "Новый комплект оперативной памяти. $good"
+        fun check(variants: String, expected: String?, number: Int?) {
+            val engine = FakeEngine(Reply(damaged), Reply(damaged), Reply(variants))
+            val ribbon = FakeRibbon()
+            val r = run(engine, ribbon, message, damage = com.uroboros.memory.nav.TestVerbs.stencil)
+            val third = checkNotNull(r.intercept?.third)
+            assertEquals(variants, 3, engine.calls.size)
+            assertEquals(variants, expected, r.kept)
+            assertEquals(expected, third.chosen)
+            assertEquals(expected == null, r.hidden)
+            assertEquals(number, third.sentenceNumber)
+            if (number != null) {
+                assertTrue(third.variants.all { it.second != null })
+                assertEquals(expected to damaged, ribbon.closed)
+                assertTrue(com.uroboros.gate.ChatTurnMeter.ladderNote(r, false).contains("№$number"))
+            }
+        }
+        check("1. $damaged\n2. $part\n3. СпасИбо!", good, 2)
+        check("1. $part\n2. Привет.", "Привет.", null)
+        check("1. «$part»", null, null)
+        check("1. $part\n2. $call", null, null)
+        check("1. $damaged Только при услОвии.", null, null)
+    }
 }

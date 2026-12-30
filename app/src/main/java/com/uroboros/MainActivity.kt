@@ -4205,7 +4205,8 @@ class MainActivity : AppCompatActivity() {
                     (earlier?.let { " · отброшено: $it" } ?: "")
             }
             return if (third.chosen != null) {
-                "$thirdHead · взят годный · отброшено: «${oneLine(rejected ?: "")}»"
+                val pick = third.sentenceNumber?.let { "сохранено предложение из варианта №$it" } ?: "взят годный"
+                "$thirdHead · $pick · отброшено: «${oneLine(rejected ?: "")}»"
             } else {
                 val kept = if (intercept.replaced) "оставлена вторая, с пометкой" else "оставлен первый ответ"
                 val why = if (third.end == GenerationEnd.COMPLETED) "годного нет" else "выдача не дошла до конца"
@@ -4225,6 +4226,7 @@ class MainActivity : AppCompatActivity() {
             }
             return "$head · не заменила ($why) — оставлен первый ответ"
         }
+        intercept.sentenceSource?.let { return "$head · вторая попытка — $secondFaults · ${it.note}" }
         if (intercept.letterRestored) return "$head · во второй попытке восстановлена буква по реплике автора"
         val again = if (secondFaults.isNotEmpty()) " · вторая: $secondFaults — оставлена" else ""
         return "$head$again · отброшено: «${oneLine(rejected ?: "")}»"
