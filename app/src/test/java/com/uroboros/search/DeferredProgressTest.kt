@@ -1,5 +1,6 @@
 package com.uroboros.search
 
+import com.uroboros.llm.ConversationJournal
 import com.uroboros.search.DeferredProgress.Order
 import com.uroboros.search.DeferredProgress.Queue
 import com.uroboros.search.DeferredProgress.Stage
@@ -20,6 +21,160 @@ class DeferredProgressTest {
 
     private fun stage(queue: Queue?, vararg entries: SearchEntry, now: Long = 100) =
         DeferredProgress.inspect(queue, SearchView(entries.toList()), now)?.stage
+
+    private val request = DeferredSearch(id, entry.query, order.runAt, SearchChannel.APP)
+    private val hit = SearchHit("Источник", "https://example.com/", "Выдержка")
+    private val found = entry.copy(status = SearchStatus.FOUND, count = 1, notBefore = order.runAt,
+        result = SearchResult(listOf(hit), null, null))
+
+    private fun local(history: SearchHistory, blocked: Boolean = false) =
+        WebSearch(history, MutableStateFlow(false), { blocked }, { true }, { error("Запрос доступа") },
+            SearchProvider { error("Повторный поиск") }, now = { 200L })
+
+    @Test fun placementAndOutcomeAreSeparateAndOnlyTheAppSeesTheReceipt() {
+        val ready = Queue(listOf(order.copy(ready = true)), null)
+        val placed = found.copy(inChatAt = 200L)
+        assertEquals(Stage.READY, stage(ready))
+        assertEquals(Stage.READY, stage(ready, found))
+        assertEquals(Stage.IN_CHAT, stage(ready, placed))
+        assertEquals(Stage.IN_CHAT, stage(cleared, placed))
+        assertEquals(Stage.UNKNOWN, stage(ready, placed.copy(notBefore = 99L)))
+        assertEquals(Stage.UNKNOWN, stage(ready, found.copy(status = SearchStatus.SEARCHING)))
+        assertEquals(Stage.READY, stage(queued.copy(scheduled = emptySet()), found))
+        assertEquals(Stage.UNKNOWN, stage(queued.copy(scheduled = emptySet()), found.copy(result = null)))
+        assertEquals(Stage.RECORDED, stage(cleared, found))
+        val failed = placed.copy(status = SearchStatus.TIMED_OUT, result = null)
+        assertEquals(Stage.STOPPED, stage(cleared, failed))
+        val line = DeferredProgress.inspect(cleared, SearchView(listOf(failed)), 200)!!.attention!!
+        assertTrue(line.contains(SearchStatus.TIMED_OUT.label))
+        assertTrue(line.contains("добавлено в ленту"))
+        assertFalse(SearchView(listOf(placed)).historyText().contains("добавлено в ленту"))
+        assertTrue(SearchView(listOf(placed)).historyText(showAppDelivery = true).contains("добавлено в ленту"))
+        for (row in listOf(placed.copy(channel = SearchChannel.TELEGRAM), placed.copy(refresh = true),
+            placed.copy(requestId = "обычный"), placed.copy(status = SearchStatus.SEARCHING))) {
+            assertNull(DeferredProgress.inChat(row))
+        }
+    }
+
+    @Test fun onlyDueUniqueAppOrdersCanLeaveTheQueue() {
+        val telegram = DeferredSearchTelegram(1, 2, 3, "согласие")
+        for (jobs in listOf(null, setOf(id), emptySet())) {
+            for (ready in listOf(true, false)) {
+                val row = request.copy(reply = if (ready) "готово" else null)
+                fun pending(vararg rows: DeferredSearch, now: Long = 100L) =
+                    DeferredProgress.pendingApp(rows.toList(), jobs, now)
+                assertEquals(ready || jobs == emptySet<String>(), pending(row).isNotEmpty())
+                assertTrue(pending(row, now = 99).isEmpty())
+                assertTrue(pending(row, row.copy(query = "другая")).isEmpty())
+                assertTrue(pending(row.copy(channel = SearchChannel.TELEGRAM)).isEmpty())
+                assertTrue(pending(row.copy(telegram = telegram)).isEmpty())
+                assertTrue(pending(row.copy(id = "обычный")).isEmpty())
+            }
+        }
+    }
+
+    @Test fun recoverTheExactAnswerAfterLosingTheJobAndFinishCleanupAfterRestart() = runBlocking {
+        var encoded = "[]"
+        val history = JsonSearchHistory({ encoded }) { encoded = it; true }
+        var calls = 0
+        val engine = WebSearch(history, MutableStateFlow(false), { false }, { true }, { true },
+            SearchProvider { calls++; SearchPage(listOf(hit)) }, now = { 110L })
+        val result = engine.search(entry.query, SearchChannel.APP, id, resume = true, notBefore = 100)
+        val journal = ConversationJournal()
+        val reopened = local(history)
+        assertFalse(reopened.placeInApp(request) { false })
+        assertNull(history.read().single().inChatAt)
+        assertTrue(reopened.placeInApp(request) {
+            assertEquals(result.chatText, it)
+            journal.showDeferredSearch(id, request.query, it)
+        })
+        assertEquals(200L, history.read().single().inChatAt)
+        assertTrue(local(history).placeInApp(request) { error("Повторная выдача") })
+        assertTrue(local(history).placeInApp(request.copy(reply = result.chatText)) { error("Повторная выдача") })
+        assertEquals(1, calls)
+        assertEquals(1, journal.screenTurns.value.size)
+        assertTrue(journal.history().isEmpty())
+    }
+
+    @Test fun incompleteOrConflictingEvidenceCannotSupplyAReply() = runBlocking {
+        var encoded = "[]"
+        val history = JsonSearchHistory({ encoded }) { encoded = it; true }
+        for (rows in listOf(emptyList(), listOf(found, found), listOf(found.copy(requestId = other)),
+            listOf(found.copy(notBefore = null)), listOf(found.copy(at = 99)), listOf(found.copy(query = "другая")),
+            listOf(found.copy(notBefore = 99)), listOf(found.copy(result = null)),
+            listOf(found.copy(refresh = true)), listOf(found.copy(status = SearchStatus.STOPPED)),
+            listOf(found.copy(channel = SearchChannel.TELEGRAM)))) {
+            assertTrue(history.write(rows))
+            assertFalse(local(history).placeInApp(request) { error("Недостаточно данных") })
+        }
+        assertTrue(history.write(listOf(found)))
+        val ready = request.copy(reply = "готово")
+        assertFalse(local(history, blocked = true).placeInApp(ready) { error("Остановлен") })
+        for (row in listOf(ready.copy(query = "другая"), ready.copy(channel = SearchChannel.TELEGRAM),
+            ready.copy(telegram = DeferredSearchTelegram(1, 2, 3, "нет")), ready.copy(runAt = 101),
+            ready.copy(runAt = 201), ready.copy(id = "не поручение"), ready.copy(reply = " "))) {
+            assertFalse(local(history).placeInApp(row) { error("Выдача запрещена") })
+        }
+        assertNull(history.read().single().inChatAt)
+    }
+
+    @Test fun twoCollectorsCompetingForOneAnswerOnlyAppendOnce() = runBlocking {
+        var encoded = "[]"
+        val history = JsonSearchHistory({ encoded }) { encoded = it; true }
+        assertTrue(history.write(listOf(found)))
+        val engine = local(history)
+        val entered = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val first = async {
+            engine.placeInApp(request) {
+                entered.complete(Unit)
+                resume.await()
+                true
+            }
+        }
+        entered.await()
+        val second = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            engine.placeInApp(request) { error("Второй показ") }
+        }
+        resume.complete(Unit)
+        assertTrue(first.await())
+        assertTrue(second.await())
+        assertEquals(200L, history.read().single().inChatAt)
+    }
+
+    @Test fun evictedRowNeedsItsOwnReadyTextAndIsNeverRecreated() = runBlocking {
+        val history = JsonSearchHistory({ "[]" }) { error("Не возвращаем запись в историю") }
+        val engine = local(history)
+        assertFalse(engine.placeInApp(request) { error("Нет ответа") })
+        assertTrue(engine.placeInApp(request.copy(reply = "сохранённый ответ")) { it == "сохранённый ответ" })
+        assertTrue(engine.snapshot().entries.isEmpty())
+        val broken = JsonSearchHistory({ "{" }) { error("Не затираем повреждённую историю") }
+        assertFalse(local(broken).placeInApp(request.copy(reply = "ответ")) { error("Неизвестна выдача") })
+    }
+
+    @Test fun retryAfterWriteFailureKeepsOneRowAndDoesNotDisplaceANewerSearch() = runBlocking {
+        var encoded = "[]"
+        var writable = true
+        val history = JsonSearchHistory({ encoded }) { if (writable) encoded = it; writable }
+        val newer = found.copy(id = "другая", requestId = other, at = 150L)
+        assertTrue(history.write(listOf(newer, found.copy(result = null))))
+        val ready = request.copy(reply = "первая выдача")
+        val journal = ConversationJournal()
+        val engine = local(history)
+        suspend fun place() = engine.placeInApp(ready) { journal.showDeferredSearch(id, request.query, it) }
+        writable = false
+        assertFalse(place())
+        assertNull(history.read().last().inChatAt)
+        writable = true
+        assertTrue(place())
+        assertEquals(1, journal.screenTurns.value.size)
+        assertFalse(journal.showDeferredSearch(id, request.query, "чужой текст"))
+        assertEquals(newer, history.read().first())
+        assertEquals(200L, history.read().last().inChatAt)
+        assertTrue(journal.showDeferredSearch(other, request.query, "первая выдача"))
+        assertEquals(2, journal.screenTurns.value.size)
+        assertTrue(journal.history().isEmpty())
+    }
 
     @Test fun noDeadlineIsInferredFromMinimumLatency() {
         assertEquals(Stage.WAITING_TIME, stage(queued, now = 99))

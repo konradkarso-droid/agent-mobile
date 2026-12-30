@@ -4416,6 +4416,31 @@ class MainActivity : AppCompatActivity() {
             watchdog.zone.value != SafetyZone.CRITICAL) { "Работа с файлами остановлена" }
     }
 
+    private var deferredSearchJob: Job? = null
+
+    // При возврате из выбора файла замок мог остаться открытым.
+    // Начало показа тоже даёт шанс выдать готовое, без таймера и поиска.
+    private fun observeDeferredSearch() = lifecycleScope.launch {
+        val inbox = DeferredSearchScheduler(applicationContext)
+        val search = processObjects.search
+        fun available() = boardVisible && presenceLock.isUnlocked && !turns.busy.value &&
+            search.deferredSearchAllowed()
+        combine(presenceLock.unlocked, turns.busy, DeferredSearchScheduler.arrivals,
+            EmergencyStop.active, watchdog.zone) { open, busy, _, stopped, zone ->
+            open && !busy && !stopped && zone != SafetyZone.CRITICAL
+        }.collect { ready ->
+            if (!ready || !available()) return@collect
+            val replies = withContext(Dispatchers.IO) { runCatching { inbox.pendingApp() }.getOrDefault(emptyList()) }
+            for (request in replies) {
+                if (!available()) break
+                val placed = search.placeInApp(request) { answer ->
+                    available() && journal.showDeferredSearch(request.id, request.query, answer)
+                }
+                if (placed) withContext(Dispatchers.IO) { runCatching { inbox.finishApp(request) } }
+            }
+        }
+    }
+
     // Событие прогона и открытие экрана вместо таймера. Карточка не является
     // сообщением в ленте и не создаёт разрешения на действие.
     private var boardJob: Job? = null
@@ -6195,21 +6220,6 @@ class MainActivity : AppCompatActivity() {
             binding.scrollResults.post { binding.scrollResults.fullScroll(View.FOCUS_DOWN) }
         }
         renderTurnNavVisibility()
-
-        lifecycleScope.launch {
-            val inbox = DeferredSearchScheduler(applicationContext)
-            combine(presenceLock.unlocked, turns.busy, DeferredSearchScheduler.arrivals) { open, busy, _ ->
-                open && !busy
-            }.collect { ready ->
-                if (!ready) return@collect
-                val replies = withContext(Dispatchers.IO) { runCatching { inbox.pendingApp() }.getOrDefault(emptyList()) }
-                for (request in replies) {
-                    if (!boardVisible || !presenceLock.isUnlocked || turns.busy.value || processObjects.search.cancelled()) break
-                    journal.showDocumentReply("Вернулся к поиску · ${request.query}", request.reply ?: continue, null)
-                    withContext(Dispatchers.IO) { inbox.remove(request.id) }
-                }
-            }
-        }
 
         lifecycleScope.launch {
             var previousWeb = journal.screenTurns.value.filterIsInstance<ConversationJournal.Web>()
@@ -8416,6 +8426,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         presenceLock.onScreenShown()
         boardVisible = true
+        deferredSearchJob = observeDeferredSearch()
         refreshForgeBoard()
         // При открытом экране модель по сигналу памяти не выгружается, а
         // выгруженная, пока экрана не было, поднимается здесь (safety.MemoryWatch).
@@ -8443,6 +8454,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        deferredSearchJob?.cancel()
+        deferredSearchJob = null
         waitingTool?.cancel()
         inquiryJob?.cancel()
         waitingInquiry?.cancel()

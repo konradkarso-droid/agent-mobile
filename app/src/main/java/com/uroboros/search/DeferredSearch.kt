@@ -120,7 +120,18 @@ internal class DeferredSearchScheduler(private val app: Context) {
 
     // После завершения JobService ответ хранится до показа владельцу, в том числе после перезапуска.
     fun pendingApp(): List<DeferredSearch> = synchronized(lock) {
-        read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null && it.reply != null }
+        val rows = read(strict = true)
+        val now = System.currentTimeMillis()
+        val checkJobs = rows.any { it.channel == SearchChannel.APP && it.reply == null && it.runAt <= now }
+        DeferredProgress.pendingApp(rows, if (checkJobs) scheduled() else null, now)
+    }
+
+    /** Между чтением очереди и выдачей строка могла измениться. */
+    fun finishApp(request: DeferredSearch): Boolean = synchronized(lock) {
+        val rows = read(strict = true)
+        if (request.channel != SearchChannel.APP || request.telegram != null || !DeferredProgress.appRequest(request.id) ||
+            rows.singleOrNull { it.id == request.id } != request) return false
+        write(rows.filterNot { it.id == request.id })
     }
 
     fun remove(id: String): Boolean = synchronized(lock) { write(read(strict = true).filterNot { it.id == id }) }
@@ -128,14 +139,15 @@ internal class DeferredSearchScheduler(private val app: Context) {
     /** Читаем под тем же замком, что и постановку, чтобы не поймать
      * полузаписанное поручение. Сбой Android не равен пустому расписанию. */
     fun appQueue(): DeferredProgress.Queue = synchronized(lock) {
-        val orders = read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null && it.reply == null }
-            .map { DeferredProgress.Order(it.id, it.runAt) }
-        val jobs = if (orders.isEmpty()) emptySet() else runCatching {
-            scheduler?.allPendingJobs?.filter { it.service.className == DeferredSearchJobService::class.java.name }
-                ?.mapNotNull { it.extras.getString(EXTRA_ID) }?.toSet()
-        }.getOrNull()
-        DeferredProgress.Queue(orders, jobs)
+        val orders = read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null }
+            .map { DeferredProgress.Order(it.id, it.runAt, ready = it.reply != null) }
+        DeferredProgress.Queue(orders, if (orders.all { it.ready }) emptySet() else scheduled())
     }
+
+    private fun scheduled(): Set<String>? = runCatching {
+        scheduler?.allPendingJobs?.filter { it.service.className == DeferredSearchJobService::class.java.name }
+            ?.mapNotNull { it.extras.getString(EXTRA_ID) }?.toSet()
+    }.getOrNull()
 
     private fun read(strict: Boolean = false): List<DeferredSearch> {
         val array = JSONArray(prefs.getString(ROWS, "[]").orEmpty())

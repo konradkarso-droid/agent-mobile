@@ -228,6 +228,7 @@ class ConversationJournal {
         val answer: String,
         val attachmentName: String?,
         override val preview: String? = null,
+        internal val deferredId: String? = null,
     ) : ScreenTurn
 
     /** Один отброшенный текст скрытого хода: [label] — какая попытка («первый», «вариант 2 (повтор)»). */
@@ -359,6 +360,16 @@ class ConversationJournal {
 
     fun showDocumentReply(question: String, answer: String, attachmentName: String?, lead: String? = null) {
         _screenTurns.value += DocumentReply(turns.size, question, answer, attachmentName, resultPreview(answer, lead))
+    }
+
+    /** Повтор после сбоя записи квитанции узнаём только в этой экранной
+     * ленте. В память, архив ходов и запрос модели номер и ответ не идут. */
+    internal fun showDeferredSearch(id: String, query: String, answer: String): Boolean {
+        val question = "Вернулся к поиску · $query"
+        val existing = _screenTurns.value.firstOrNull { it is DocumentReply && it.deferredId == id } as? DocumentReply
+        if (existing != null) return existing.question == question && existing.answer == answer
+        _screenTurns.value += DocumentReply(turns.size, question, answer, null, resultPreview(answer, null), id)
+        return true
     }
 
     fun dropLastDocumentReply(turn: DocumentReply): Boolean {

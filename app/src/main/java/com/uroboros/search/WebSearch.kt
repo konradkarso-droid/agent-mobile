@@ -53,6 +53,8 @@ internal data class SearchEntry(
     val result: SearchResult? = null,
     // Граница запуска, известная до работы. Старым записям её не приписываем.
     val notBefore: Long? = null,
+    // Только для отложенного поиска приложения. Строка есть в экранной ленте.
+    val inChatAt: Long? = null,
 )
 
 internal data class SearchResult(val hits: List<SearchHit>, val detail: String?, val answer: String?) {
@@ -109,11 +111,13 @@ internal data class SearchView(
 
     fun latestText(): String = latestReply().text
 
-    fun historyText(): String {
+    fun historyText(showAppDelivery: Boolean = false): String {
         val searches = entries.filterNot { it.refresh }
         if (searches.isEmpty() || storageError) return latestText()
         return searches.take(5).joinToString("\n") {
-            "• " + it.timeLabel() + " · " + it.channel.label + " · «" + it.query + "» · " + it.status.label
+            val placed = if (showAppDelivery) DeferredProgress.inChat(it) else null
+            "• " + it.timeLabel() + " · " + it.channel.label + " · «" + it.query + "» · " + it.status.label +
+                (placed?.let { note -> " · $note" } ?: "")
         }
     }
 
@@ -327,6 +331,40 @@ internal class WebSearch(
         }
     }
 
+    /**
+     * Завершение обещания в приложении. Под замком истории сверяем номер,
+     * источник и срок. Экран подтверждает помещение в ленту. Если процесс
+     * прервали после записи отметки, остаётся только убрать поручение.
+     * Показ старого ответа за пределами окна истории не создаёт новую запись.
+     * append не должен обращаться к истории поиска под тем же замком.
+     */
+    suspend fun placeInApp(request: DeferredSearch, append: suspend (String) -> Boolean): Boolean = updates.withLock {
+        val reply = request.reply
+        if (request.runAt !in 1..now() || reply != null && reply.isBlank() || !validSearchPhrase(request.query.trim()) ||
+            request.channel != SearchChannel.APP || request.telegram != null ||
+            !DeferredProgress.appRequest(request.id) || blocked()) return@withLock false
+        load()
+        if (!initialized) return@withLock false
+        val rows = view.value.entries
+        val matches = rows.filter { it.requestId == request.id }
+        if (matches.isEmpty()) return@withLock reply != null && append(reply)
+        val entry = matches.singleOrNull() ?: return@withLock false
+        if (entry.channel != SearchChannel.APP || entry.refresh || entry.status == SearchStatus.SEARCHING ||
+            entry.query != request.query.trim() || (entry.notBefore != null && entry.notBefore != request.runAt)) {
+            return@withLock false
+        }
+        if (entry.inChatAt != null) return@withLock true
+        // Процесс мог остановиться между записью найденного и сохранением ответа
+        // в очереди. Восстанавливаем только из самих источников этого поручения.
+        val text = reply ?: if (DeferredProgress.canRecover(entry, request.runAt)) {
+            resultReply(entry).chatText
+        } else return@withLock false
+        if (!append(text)) return@withLock false
+        val placed = entry.copy(inChatAt = now())
+        // Обычное сохранение поиска передвинуло бы строку вверх и стёрло свежую выдачу.
+        store(rows.map { if (it === entry) placed else it })
+    }
+
     private suspend fun save(entry: SearchEntry): Boolean = updates.withLock {
         load()
         if (!initialized) return@withLock false
@@ -334,11 +372,14 @@ internal class WebSearch(
         val previous = view.value.entries.filterNot { it.id == entry.id }.map {
             if (entry.refresh || it.result == null) it else it.copy(result = null)
         }
-        val next = (listOf(current) + previous).take(HISTORY_LIMIT)
+        store((listOf(current) + previous).take(HISTORY_LIMIT))
+    }
+
+    private fun store(next: List<SearchEntry>): Boolean {
         val stored = runCatching { history.write(next) }.getOrDefault(false)
         view.value = if (stored) SearchView(entries = next) else SearchView(storageError = true)
         if (!stored) initialized = false
-        stored
+        return stored
     }
 
     private class SearchStopped : Exception()

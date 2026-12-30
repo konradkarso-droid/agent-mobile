@@ -27,8 +27,9 @@ internal data class DeferredSearch(
 /**
  * Для обещания «результат появится в истории» заранее известен путь.
  * До первого запуска нужны и запись поручения, и задание Android. Затем
- * свидетельством становится строка истории с тем же номером. После записи
- * исхода планировщик штатно удаляет поручение. Снимки не атомарны, поэтому
+ * свидетельством становится строка истории с тем же номером. Готовый ответ
+ * ждёт ленты в очереди. Отметка о помещении в ленту не доказывает прочтения.
+ * Снимки не атомарны, поэтому
  * отсутствие задания само по себе не доказывает, что поиск сорвался.
  *
  * Сходство запросов здесь ничего не решает. Номера обычного поиска, шагов
@@ -37,11 +38,29 @@ internal data class DeferredSearch(
 internal object DeferredProgress {
     private val appId = Regex("deferred:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}")
 
-    data class Order(val id: String, val runAt: Long)
+    fun appRequest(id: String) = appId.matches(id)
+
+    // Если задание ещё есть или расписание недоступно, за незавершённый
+    // поиск отвечает Android. С готовой строкой очереди это уже не нужно.
+    fun pendingApp(rows: List<DeferredSearch>, scheduled: Set<String>?, now: Long): List<DeferredSearch> {
+        val counts = rows.groupingBy { it.id }.eachCount()
+        return rows.filter {
+            it.channel == SearchChannel.APP && it.telegram == null && appRequest(it.id) &&
+                counts[it.id] == 1 && it.runAt in 1..now && validSearchPhrase(it.query.trim()) &&
+                (it.reply != null || scheduled != null && it.id !in scheduled)
+        }
+    }
+
+    fun canRecover(entry: SearchEntry, runAt: Long) =
+        entry.channel == SearchChannel.APP && appRequest(entry.requestId) && !entry.refresh &&
+            entry.notBefore == runAt && entry.at >= runAt && entry.status == SearchStatus.FOUND &&
+            !entry.result?.hits.isNullOrEmpty()
+
+    data class Order(val id: String, val runAt: Long, val ready: Boolean = false)
     data class Queue(val orders: List<Order>, val scheduled: Set<String>?)
 
     enum class Stage {
-        UNKNOWN, MISSING_JOB, WAITING_TIME, WAITING_ANDROID, EARLY, RUNNING, STOPPED, RECORDED
+        UNKNOWN, MISSING_JOB, WAITING_TIME, WAITING_ANDROID, EARLY, RUNNING, STOPPED, RECORDED, READY, IN_CHAT
     }
 
     data class Reading(val stage: Stage, val detail: String) {
@@ -65,11 +84,27 @@ internal object DeferredProgress {
             "с ${time(order.runAt)} жду запуска Android. Нужны сеть и достаточный заряд")
     }
 
-    private fun receipt(entry: SearchEntry): Reading = when (entry.status) {
-        SearchStatus.SEARCHING -> Reading(Stage.RUNNING, "поиск начат ${time(entry.at)}, итог ещё не записан")
-        SearchStatus.FOUND, SearchStatus.EMPTY, SearchStatus.INSUFFICIENT, SearchStatus.INDEX_EMPTY ->
-            Reading(Stage.RECORDED, "поиск от ${time(entry.at)} · итог в истории · ${entry.status.label}")
-        else -> Reading(Stage.STOPPED, "поиск от ${time(entry.at)} остановлен · ${entry.status.label}")
+    fun inChat(entry: SearchEntry): String? {
+        if (entry.channel != SearchChannel.APP || entry.refresh || !appRequest(entry.requestId) ||
+            entry.status == SearchStatus.SEARCHING) return null
+        return entry.inChatAt?.let { "добавлено в ленту ${time(it)}" }
+    }
+
+    private fun receipt(entry: SearchEntry, ready: Boolean = false): Reading {
+        val placed = inChat(entry)
+        val note = placed ?: if (ready) "ответ ждёт выдачи в ленту" else "выдача не подтверждена"
+        return when (entry.status) {
+            SearchStatus.SEARCHING -> Reading(Stage.RUNNING, "поиск начат ${time(entry.at)}, итог ещё не записан")
+            SearchStatus.FOUND, SearchStatus.EMPTY, SearchStatus.INSUFFICIENT, SearchStatus.INDEX_EMPTY -> {
+                val stage = when {
+                    placed != null -> Stage.IN_CHAT
+                    ready -> Stage.READY
+                    else -> Stage.RECORDED
+                }
+                Reading(stage, "поиск от ${time(entry.at)} · итог в истории · ${entry.status.label} · $note")
+            }
+            else -> Reading(Stage.STOPPED, "поиск от ${time(entry.at)} остановлен · ${entry.status.label} · $note")
+        }
     }
 
     /** Сначала проверяем незавершённые поручения. Старая удача не должна
@@ -86,7 +121,7 @@ internal object DeferredProgress {
         val byId = entries.associateBy { it.requestId }
         if (requests.size != orders.size || byId.size != entries.size)
             return Reading(Stage.UNKNOWN, "номер поручения повторяется, сверка невозможна")
-        val pending = orders.filter { it.id !in byId }
+        val pending = orders.filter { !it.ready && it.id !in byId }
         queue.scheduled?.let { jobs ->
             pending.firstOrNull { it.id !in jobs }?.let { return observation(it, jobs, now) }
         }
@@ -100,9 +135,25 @@ internal object DeferredProgress {
         }
         if (early != null) return Reading(Stage.EARLY,
             "по отметкам времени запуск раньше срока. Стоит сверить часы. В истории · ${early.status.label}")
+        for (order in orders) {
+            val entry = byId[order.id] ?: continue
+            if (entry.notBefore != null && entry.notBefore != order.runAt)
+                return Reading(Stage.UNKNOWN, "срок поручения расходится с записью поиска")
+            if (!order.ready && entry.notBefore != null && entry.inChatAt == null &&
+                entry.status == SearchStatus.FOUND && queue.scheduled != null && order.id !in queue.scheduled) {
+                if (canRecover(entry, order.runAt)) return receipt(entry, ready = true)
+                return Reading(Stage.UNKNOWN, "поиск завершён, в очереди нет ответа, выдержки уже недоступны")
+            }
+        }
+        orders.firstOrNull { it.ready && byId[it.id]?.inChatAt == null }?.let { order ->
+            val entry = byId[order.id] ?: return Reading(Stage.READY, "ответ ждёт выдачи в ленту, записи в истории уже нет")
+            if (entry.status == SearchStatus.SEARCHING)
+                return Reading(Stage.UNKNOWN, "готовый ответ расходится с записью поиска")
+            return receipt(entry, ready = true)
+        }
         entries.firstOrNull { it.status == SearchStatus.SEARCHING }?.let { return receipt(it) }
         pending.minByOrNull { it.runAt }?.let { return observation(it, queue.scheduled, now) }
-        return latest?.let(::receipt)
+        return latest?.let { receipt(it) }
     }
 }
 
