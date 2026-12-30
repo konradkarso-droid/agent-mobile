@@ -164,25 +164,47 @@ internal object LocalStudy {
     // Сверяем вопрос и редакцию обеих страниц. Положительный опыт не отменяет
     // известный тупик и не заменяет повторную проверку самих отрывков.
     fun compare(topic: Topic, pages: List<Page>, previous: String? = null,
-                order: String? = null, previousBest: Int? = null): Evidence {
+                order: String? = null, previousBest: Int? = null, rememberOrder: Boolean = true): Evidence {
         if (topic.subject.isEmpty()) return Evidence(emptyList())
         val sample = pages.take(PAGES)
-        val keys = mutableMapOf<String, String>()
-        fun signature(page: Page) = keys.getOrPut(page.url) {
-            ForgeIntake.checklistRef("${topic.question.length}/${topic.question}/${topic.subject.sorted()}/" +
-                "${page.url.length}/${page.url}/${page.body.take(CHARS)}")
+        // Объявленная граница для пробы на телефоне. Если повторно
+        // пропустили бы меньше 1024 знаков, сохраняем обычный обход.
+        // Учитываем только страницы до второй находки, без самих находок.
+        fun worthwhile(a: Int, b: Int): Boolean {
+            if (a !in sample.indices || b !in sample.indices || a == b || !rememberOrder) return false
+            val skipped = (0 until maxOf(a, b)).filter { it != a && it != b }
+                .sumOf { minOf(CHARS, sample[it].body.length) }
+            return skipped >= 1024 && sample.map { it.url }.distinct().size == sample.size
         }
-        val unique = sample.map { it.url }.distinct().size == sample.size
-        val expected = order?.split('/')?.takeIf {
-            previous == null && unique && it.size == 2 && it[0] != it[1]
+        // Проверяем только две прежние позиции за одно вычисление отпечатка.
+        // Перестановка страниц или их правка возвращает обычный обход.
+        fun receipt(a: Int, b: Int): String {
+            val proof = ForgeIntake.checklistRef(buildString {
+                append("${topic.question.length}/${topic.question}/${topic.subject.sorted()}/")
+                for (page in listOf(sample[a], sample[b])) {
+                    val text = page.body.take(CHARS)
+                    append("${page.url.length}/${page.url}/${text.length}/$text")
+                }
+            })
+            return "$a/$b/$proof"
         }
-        val known = expected?.mapNotNull { id -> sample.singleOrNull { signature(it) == id } }.orEmpty()
-        val ranked = if (known.size == 2) known + sample.filterNot { it in known } else sample
+        val slots = order?.split('/', limit = 3)
+        val a = slots?.getOrNull(0)?.toIntOrNull() ?: -1
+        val b = slots?.getOrNull(1)?.toIntOrNull() ?: -1
+        val useOrder = previous == null && worthwhile(a, b) && receipt(a, b) == order
+        val ranked = if (useOrder) listOf(sample[a], sample[b]) +
+            sample.filterIndexed { index, _ -> index != a && index != b } else sample
         var opened = 0
         val result = findPair(ranked.mapNotNull { source(topic, it) { opened++ } }, topic, previous)
-        val next = if (unique && result.blocked == null && result.matches.size == 2) {
-            result.matches.joinToString("/") { hit -> signature(sample.single { it.url == hit.url }) }
-        } else null
+        val next = when {
+            !rememberOrder || result.blocked != null || result.matches.size != 2 -> null
+            useOrder -> order
+            opened <= 2 -> null
+            else -> {
+                val (left, right) = result.matches.map { hit -> sample.indexOfFirst { it.url == hit.url } }
+                if (worthwhile(left, right)) receipt(left, right) else null
+            }
+        }
 
         // Две доски — какие свидетельства ещё нужны и какие найдены сейчас.
         // Когда остался тот же пробел, меняем масштаб один раз. Подсказка

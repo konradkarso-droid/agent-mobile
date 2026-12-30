@@ -262,9 +262,11 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                             val pages = withContext(Dispatchers.IO) { objects.search.studyPages(topic.terms) }
                             waitFor()?.let { return it }
                             val previous = if (same) prefs.getString(BLOCKED, null) else null
-                            val orderHint = if (same && repeating()) prefs.getString(ORDER, null) else null
+                            val recurring = repeating()
+                            val orderHint = if (same && recurring) prefs.getString(ORDER, null) else null
                             val result = withContext(Dispatchers.Default) {
-                                LocalStudy.compare(topic, pages, previous, orderHint, previousBest.takeIf { same && repeating() })
+                                LocalStudy.compare(topic, pages, previous, orderHint,
+                                    previousBest.takeIf { same && recurring }, rememberOrder = recurring)
                             }
                             order = result.order
                             hits = result.matches.size

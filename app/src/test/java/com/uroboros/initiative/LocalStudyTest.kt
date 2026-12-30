@@ -93,6 +93,13 @@ class LocalStudyTest {
         assertEquals(2, next.inspected)
         assertTrue(next.reordered)
         assertFalse(next.stalled)
+        assertEquals(order, next.order)
+        assertNull(LocalStudy.compare(topic, pages, rememberOrder = false).order)
+        assertFalse(LocalStudy.compare(topic, listOf(a, b) + noise, order = order).reordered)
+        assertNull(LocalStudy.compare(topic, listOf(a, b) + noise).order)
+        val cheap = noise.map { it.copy(body = "Отвлечённая мысль.") } + a + b
+        assertNull(LocalStudy.compare(topic, cheap, order = order).order)
+        assertFalse(LocalStudy.compare(topic, cheap, order = order).reordered)
         assertFalse(LocalStudy.compare(topic, pages, "тупик", order).reordered)
         assertFalse(LocalStudy.compare(topic.copy(question = "Что ещё?"), pages, order = order).reordered)
         val changed = LocalStudy.compare(topic, noise + a + b.copy(body = a.body), order = order)
@@ -100,6 +107,30 @@ class LocalStudyTest {
         assertNull(changed.order)
         assertEquals(1, changed.matches.size)
         assertEquals(1, LocalStudy.compare(topic, noise + a + a + b, order = order).matches.size)
+    }
+
+    @Test fun checkingTwoEarlierPositionsNeverIncreasesTheNumberOfInspectedPages() {
+        val topic = requireNotNull(LocalStudy.topic(listOf(turn)) { false })
+        for (repeats in listOf(1, 120)) {
+            var direct = 0
+            var guided = 0
+            for (left in 0..5) for (right in 0..5) {
+                if (left == right) continue
+                val pages = List(6) { index -> when (index) {
+                    left -> LocalStudy.Page("https://a.example", "Колодка рубанка из дерева.")
+                    right -> LocalStudy.Page("https://b.example", "Колодка рубанка из металла.")
+                    else -> LocalStudy.Page("https://c.example/$index", "Материал о ремонте дома. ".repeat(repeats))
+                } }
+                val plain = LocalStudy.compare(topic, pages)
+                val again = LocalStudy.compare(topic, pages, order = plain.order, previousBest = 2)
+                assertEquals(plain.matches, again.matches)
+                assertTrue(again.inspected <= plain.inspected)
+                direct += plain.inspected
+                guided += again.inspected
+            }
+            assertEquals(140, direct)
+            assertEquals(if (repeats == 1) 140 else 60, guided)
+        }
     }
 
     @Test fun changeScaleOnceAtAStallAndNeverCountAClueAsProof() {
