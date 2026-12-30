@@ -19,17 +19,14 @@ import com.uroboros.memory.Sticker
 object Coordinates {
 
     /**
-     * Кто сказал запись памяти — по её `source`. null — не ясно: распознанное
-     * на картинке («я» там — ни владелец, ни агент) и незнакомое значение.
-     */
-    /**
      * Кто сказал запись памяти — персоной. Записи из канала (телеграм) несут
      * ключ говорящего ([Sticker.speaker], `tg:user:<номер>`): это и есть
      * персона, ключ [ownerKey] — владелец. Владельцем его делает только
      * отметка «это я» на экране врат — слияние персон ставит лишь владелец
      * (Docking, PersonMerge); не отмечен ([ownerKey] null) — его слова из
      * телеграма числятся отдельной персоной, ошибка в безопасную сторону.
-     * Записи без ключа — с экрана: по [speakerOf] от `source`.
+     * У экрана говорящий выводится из происхождения. Пропущенный ключ
+     * у записи из чата не делает её словами владельца.
      *
      * ЗАЧЕМ НЕ ПО `source`. У чужих слов из телеграма `source` тот же, что у
      * слов владельца, — «со слов пользователя», — и по нему одному слова
@@ -37,7 +34,9 @@ object Coordinates {
      * облако, портрет и имя.
      */
     fun speakerOf(record: Sticker, ownerKey: String?): PersonKey? =
-        speakerOf(record.source, record.speaker, ownerKey)
+        if (record.speaker == null && (record.chat != null || record.place == Place.GROUP.name ||
+                record.place == Place.DIRECT.name)) null
+        else speakerOf(record.source, record.speaker, ownerKey)
 
     /**
      * То же по частям записи — [source] и ключ канала [speaker] по отдельности.
@@ -47,7 +46,15 @@ object Coordinates {
      * сверке разных говорящих.
      */
     fun speakerOf(source: String, speaker: String?, ownerKey: String?): PersonKey? =
-        speaker?.let { if (it == ownerKey) PersonKey.OWNER else PersonKey(it) } ?: speakerOf(source)
+        if (speaker == null) speakerOf(source) else personOf(speaker, ownerKey)
+
+    /** Единое место стыковки ключей ленты, памяти и подписей в группе. */
+    fun personOf(key: String?, ownerKey: String?, agentKey: String? = null): PersonKey? = when {
+        key.isNullOrBlank() -> null
+        key == agentKey -> PersonKey.AGENT
+        key == ownerKey -> PersonKey.OWNER
+        else -> PersonKey(key)
+    }
 
     fun speakerOf(source: String): PersonKey? = when (source) {
         SourceKind.USER_STATED.name -> PersonKey.OWNER
@@ -81,8 +88,7 @@ object Coordinates {
 
     /**
      * Кому сказано. На экране собеседников двое: реплика владельца — агенту,
-     * ответ агента — владельцу. В группе адресат — ответ на сообщение или
-     * обращение по имени; этого здесь нет (см. Docking).
+     * ответ агента — владельцу. Для записи из канала нужен контекст [aboutRecord].
      */
     fun addresseeOf(speaker: PersonKey?, place: Place = Place.SCREEN): PersonKey? = when {
         place != Place.SCREEN -> null
@@ -113,22 +119,48 @@ object Coordinates {
         val persons = HashSet<PersonKey>()
         if (form.aboutSpeaker) persons += speaker
         if (form.aboutAddressee && addressee != null) persons += addressee
-        return About(persons, form.unclear)
+        return About(persons, form.unclear || (form.aboutAddressee && addressee == null))
     }
 
     /**
-     * «О ком» записи памяти целиком: кто сказал — по `source` и ключу канала
-     * ([speakerOf] с ключом владельца), не по одному `source`.
+     * Кольцо определяет участие агента. В группе упоминание бота в ответе
+     * человеку само по себе не разрешает «ты». Подтверждение автора сильнее
+     * этой неоднозначности. Третьих лиц по совпадению имени не назначаем.
      */
-    fun aboutRecord(content: String, source: String, speaker: String? = null, ownerKey: String? = null): About =
-        aboutOf(content, speakerOf(source, speaker, ownerKey))
+    fun addresseeOf(record: Sticker, ownerKey: String?): PersonKey? {
+        val speaker = speakerOf(record, ownerKey) ?: return null
+        if (record.place == null || record.place == Place.SCREEN.name) {
+            return if (record.speaker == null && record.chat == null && record.addressRing == null)
+                addresseeOf(speaker) else null
+        }
+        if (record.speaker.isNullOrBlank() || record.chat.isNullOrBlank() ||
+            record.source != SourceKind.USER_STATED.name) return null
+        if (record.place == Place.DIRECT.name && record.addressRing == AddressSorter.Ring.TO_AGENT.name)
+            return PersonKey.AGENT
+        if (record.place != Place.GROUP.name) return null
+        val peer = personOf(record.replyTo, ownerKey)
+        return when (record.addressRing) {
+            AddressSorter.Ring.TO_AGENT.name ->
+                if (peer == PersonKey.AGENT || record.confirmationMessageId != null ||
+                    (peer == null && record.messageId != null)) PersonKey.AGENT else null
+            AddressSorter.Ring.ABOUT_AGENT.name -> peer
+            else -> null
+        }
+    }
+
+    fun aboutRecord(record: Sticker, ownerKey: String?): About =
+        aboutOf(record.content, speakerOf(record, ownerKey), addresseeOf(record, ownerKey))
 
     /** Подпись «кто → о ком» для прибора: «владелец → владелец+агент». */
     fun mark(speaker: PersonKey?, about: About): String {
         val who = nameOf(speaker)
         val whom = when {
             about.persons.isNotEmpty() ->
-                listOf(PersonKey.OWNER, PersonKey.AGENT).filter { it in about.persons }.joinToString("+") { nameOf(it) } +
+                about.persons.sortedBy { when (it) {
+                    PersonKey.OWNER -> 0
+                    PersonKey.AGENT -> 1
+                    else -> 2
+                } }.joinToString("+") { if (it == PersonKey.OWNER || it == PersonKey.AGENT) nameOf(it) else "участник" } +
                     if (about.unclear) "+не ясно" else ""
             about.unclear -> "не ясно"
             else -> "о мире"

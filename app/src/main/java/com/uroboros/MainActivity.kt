@@ -2646,6 +2646,7 @@ class MainActivity : AppCompatActivity() {
         RejectPath.DISPUTE.name -> "из спора"
         RejectPath.MISTAKE.name -> "как ошибочная"
         RejectPath.CORRECTED.name -> "поправлена в разговоре"
+        "ADDRESS" -> "нет подтверждения адресата"
         else -> "путь «$via»"
     }
 
@@ -7357,7 +7358,7 @@ class MainActivity : AppCompatActivity() {
                 val recordMarks = portraitLines.associateWith { "владелец → владелец · портрет" } +
                     drawn.indices.associate { i ->
                         val speaker = Coordinates.speakerOf(drawn[i].first, ownerKey)
-                        stickerLines[i] to Coordinates.mark(speaker, Coordinates.aboutOf(drawn[i].first.content, speaker))
+                        stickerLines[i] to Coordinates.mark(speaker, Coordinates.aboutRecord(drawn[i].first, ownerKey))
                     } + ownSeated.indices.associate { i ->
                     ownLines[i] to Coordinates.mark(
                         PersonKey.AGENT, Coordinates.aboutOf(ownSeated[i].sentence, PersonKey.AGENT),

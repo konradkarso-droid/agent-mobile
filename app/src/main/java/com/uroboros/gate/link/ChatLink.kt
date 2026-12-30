@@ -30,6 +30,9 @@ import com.uroboros.gate.ChatPromises
 import com.uroboros.gate.ChatQuiet
 import com.uroboros.gate.ChatRecall
 import com.uroboros.gate.ChatAddress
+import com.uroboros.gate.ChatPrivacy
+import com.uroboros.gate.DialogueChoice
+import com.uroboros.gate.SpeechMonitor
 import com.uroboros.gate.ChatReply
 import com.uroboros.gate.GroupDiscussion
 import com.uroboros.gate.GroupRoute
@@ -419,6 +422,10 @@ object ChatLink {
     }
 
     private val sendLock = Mutex()
+    // Снятие реплики ждёт конца текущего ответа, чтобы тот не вернул цитату
+    // в ленту уже после удаления. Следующий ход читает ленту под тем же замком.
+    private val chatTurn = Mutex()
+    private val privacy = ChatPrivacy()
     @Volatile private var lastWebReply: SearchIntent.RecentReply? = null
 
     /** Запустить очередь ответов в области службы; уже идёт — ничего. */
@@ -460,7 +467,13 @@ object ChatLink {
         receive(app, question, me, ProjectPost(me.id, grant, inquiry))
     }
 
-    suspend fun heard(app: Context, m: GateBotApi.Message, me: GateBotApi.Me) {
+    suspend fun heard(app: Context, m: GateBotApi.Message, me: GateBotApi.Me, originalText: Boolean) {
+        // После распознавания звука или разбора вложения тип сообщения мог
+        // измениться. Подтверждение принимается только из Telegram text.
+        if (originalText && privacyTurn(app, m, me)) {
+            refresh(app)
+            return
+        }
         val url = LinkFollow.telegramUrl(m)
         val target = url?.let { LinkAdmission.admit(it) }?.let { GitHubTarget.parse(it, null) }
         if (target != null && !m.privateChat) {
@@ -474,6 +487,72 @@ object ChatLink {
             return
         }
         receive(app, m, me, null)
+    }
+
+    /** Вход раньше поиска, поручений и сохранения фраз. Подтверждение и цель
+     * получены из разных обновлений Telegram. Модель здесь ничего не разрешает. */
+    private suspend fun privacyTurn(app: Context, m: GateBotApi.Message, bot: GateBotApi.Me): Boolean {
+        val intent = ChatPrivacy.intent(m, bot)
+        val denial = m.replyToFromId == bot.id && ChatAddress.explicitDenial(m.text.orEmpty())
+        if (intent == null && !denial) return false
+        val route = ChatPrivacy.route(m, bot.id) ?: return false
+        val w = (TgWords.of(m, bot) as? TgWords.Read.Of)?.words ?: return false
+        val withdrawal = if (denial) {
+            val rows = ChatDatabase.getInstance(app).chatLineDao().recent(w.chat.id, w.thread, ChatAddress.WINDOW)
+            ChatAddress.withdrawal(w, self(app, bot), m.replyToMessageId, rows)
+        } else null
+        if (withdrawal == null && intent == null) return false
+        val grant = ChatPrefs.consent(app)?.id ?: return (intent != null && intent != ChatPrivacy.Intent.CANCEL)
+        fun allowed() = GateLink.activeBotId() == bot.id && ChatPrefs.consent(app)?.id == grant &&
+            !EmergencyStop.isActive() && com.uroboros.move.MoveState.holdReason(app) == null &&
+            watchdogRefusal(app) == null && !nightRunning() &&
+            System.currentTimeMillis() - w.atMs in -999L..ChatReply.STALE_MS
+        suspend fun say(text: String): Long? {
+            if (!allowed()) return null
+            val result = sendReply(app, m.chatId, text, m.messageId, w.thread, ActionProvenance.CODE,
+                stillAllowed = ::allowed, botId = bot.id)
+            result.failure?.let { GateLink.note("Память: ответ не доставлен — $it") }
+            return result.messageId
+        }
+        if (intent == ChatPrivacy.Intent.REQUEST) {
+            val id = say(ChatPrivacy.ASK)
+            if (id != null) privacy.offer(ChatPrivacy.Ticket(route, id, System.currentTimeMillis(), grant))
+            GateLink.note(if (id == null) "Память: переспрос не отправлен" else "Память: жду подтверждения автора")
+            return true
+        }
+        val ticket = privacy.take(m, bot, grant, System.currentTimeMillis())
+        if (intent == ChatPrivacy.Intent.CANCEL) {
+            if (ticket == null) return false
+            say("Удаление отменено.")
+            return true
+        }
+        if (ticket == null && withdrawal == null) {
+            say(ChatPrivacy.EXPIRED)
+            return true
+        }
+        val done = try {
+            chatTurn.withLock {
+                // Единица полномочий — одна персона либо одна её реплика.
+                val request = ActionRequest(ActionType.WRITE_MEMORY,
+                    if (ticket == null) "ChatLink: поправка адресата" else "ChatLink: забывание одной персоны",
+                    confirmedBy = "telegram-" + w.messageId, provenance = ActionProvenance.USER,
+                    crossesDeviceBoundary = false, isReversible = false)
+                check(allowed() && GatedAction.evaluate(app, request).result == GateResult.ALLOW)
+                ChatErase.apply(app, w, withdrawal, ::allowed)
+                true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            GateLink.note("Память: обработка не завершена (" + e.javaClass.simpleName + ")")
+            false
+        }
+        if (!done) say("Не удалось завершить обработку. Повторите просьбу позже.")
+        else if (withdrawal == null) {
+            GateLink.note("Память: обработана подтверждённая просьба о забывании")
+            say(ChatPrivacy.DONE)
+        } else GateLink.note("Память: автор исправил адресата, прежний ход снят")
+        return true
     }
 
     private suspend fun receive(app: Context, m: GateBotApi.Message, me: GateBotApi.Me, post: ProjectPost?) {
@@ -548,17 +627,22 @@ object ChatLink {
         }
         val conversation = post == null && !taskWords && !documentRequest && m.doc == null &&
             m.entities.none { it.type in searchQuotedEntities } && LinkFollow.telegramUrl(m) == null
-        val route = ChatAddress.resolve(w, self(app, me), m.replyToMessageId, conversation) { limit ->
-            dao.recent(w.chat.id, w.thread, limit)
+        val agent = self(app, me)
+        var prior = emptyList<ChatLine>()
+        val route = ChatAddress.resolve(w, agent, m.replyToMessageId, conversation) { limit ->
+            dao.recent(w.chat.id, w.thread, limit).also { prior = it }
         }
         if (post != null && AddressSorter.answer(route.ring) != AddressSorter.Answer.ANSWER) return
-        val acceptedTarget = taskTarget.takeIf { taskWords }
-        val documentKey = documentScope?.takeIf { taskWords }?.let { scope ->
+        val acceptedTarget = taskTarget.takeIf {
+            taskWords && route.ring == AddressSorter.Ring.TO_AGENT && !ChatAddress.isConfirmation(route.reason)
+        }
+        val documentKey = documentScope?.takeIf { acceptedTarget != null }?.let { scope ->
             val sourceId = if (m.documentCaption) m.messageId else replyToDocument
                 ?: ChatDocumentStore.latest(app, scope)?.optLong("message")
             sourceId?.let { "$scope:msg:$it" } ?: "$scope:empty"
         }
-        val lineId = dao.insert(
+        val plain = LinkFollow.withoutLinks(m)
+        val incoming = ChatAddress.pending(
             ChatLine(
                 chat = w.chat.id, thread = w.thread, messageId = w.messageId, sender = w.message.sender.id,
                 name = w.name, signature = w.signature, isBot = w.senderIsBot, isAgent = false,
@@ -566,10 +650,12 @@ object ChatLink {
                 ring = route.ring.name, reason = if (post == null) route.reason else PROJECT_REASON,
                 replyTo = w.message.replyTo?.id, at = w.atMs, place = w.place.name,
                 taskBot = acceptedTarget?.botId, taskOwner = acceptedTarget?.ownerId,
-                taskGrant = acceptedTarget?.consentId, taskText = taskText.takeIf { taskWords },
+                taskGrant = acceptedTarget?.consentId, taskText = taskText.takeIf { acceptedTarget != null },
                 taskDocumentKey = documentKey,
-            )
+            ), plain
         )
+        val lineId = dao.insert(incoming)
+        val line = incoming.copy(id = lineId)
         if (w.place == Place.GROUP) observedGroup(app, m, me, lineId,
             post == null && route.ring == AddressSorter.Ring.GENERAL && !documentRequest && !taskWords)
         if (w.place == Place.DIRECT) direct.incrementAndGet() else group.incrementAndGet()
@@ -580,7 +666,17 @@ object ChatLink {
 
         val owner = ChatPrefs.owner(app)?.key == w.message.sender
         if (owner && w.place == Place.DIRECT && post == null) ChatPrefs.answerFirst(app, m, me.id)
-        val memo = if (post == null) remember(app, w, route, owner, LinkFollow.withoutLinks(m)) else "исходники в память не идут"
+        val memo = when {
+            post != null -> "исходники в память не идут"
+            route.ring == AddressSorter.Ring.DOUBTFUL -> "до уточнения только в ленте"
+            AddressSorter.memory(route.ring) == AddressSorter.Memory.NONE -> "в память не идёт"
+            ChatAddress.isConfirmation(line.reason) -> {
+                val original = ChatAddress.confirmedSource(line, prior)
+                if (original == null) "связь с исходной репликой потеряна, в память не идёт"
+                else "исходная реплика — " + remember(app, original, owner, agent.key, line.messageId)
+            }
+            else -> remember(app, line.copy(text = plain), owner, agent.key)
+        }
         GateLink.note("Слова (${w.name}, ${placeWord(w.place)}): ${ringWord(route.ring)} — ${route.reason}; $memo")
 
         // Ссылка из сообщения: матрица разрешений решает до всякой сети, отказ
@@ -625,7 +721,7 @@ object ChatLink {
                         sender = w.message.sender, answer = answer, senderIsBot = w.senderIsBot, atMs = w.atMs,
                         place = w.place, chatTitle = w.chatTitle, tallyKey = tallyKey,
                         documentKey = documentKey,
-                        taskTarget = acceptedTarget, taskText = taskText.takeIf { taskWords },
+                        taskTarget = acceptedTarget, taskText = taskText.takeIf { acceptedTarget != null },
                         voiceInput = m.voice != null, project = post,
                     )
                 )
@@ -815,23 +911,27 @@ object ChatLink {
      * сообщение из одних ссылок: в память не идёт вовсе.
      */
     private suspend fun remember(
-        app: Context, w: TgWords.Words, route: AddressSorter.Route, owner: Boolean, plain: String,
+        app: Context, line: ChatLine, owner: Boolean, agent: PersonKey, confirmationMessageId: Long? = null,
     ): String {
-        if (AddressSorter.memory(route.ring) == AddressSorter.Memory.NONE) return "в память не идёт"
-        if (plain.isBlank()) return "в память не идёт — одни ссылки, реплики нет"
-        val text = TgWords.memoryText(plain, w.signature, owner)
-            ?: return "в память не легло: подпись «${w.signature}» не читается чужой речью"
+        if (line.text.isBlank()) return "в память не идёт — одни ссылки, реплики нет"
+        val text = TgWords.memoryText(line.text, line.signature, owner)
+            ?: return "в память не легло: подпись «${line.signature}» не читается чужой речью"
         return try {
             val saved = ProcessObjects.get(app).mediator.saveEvent(
                 content = text,
                 source = SourceKind.USER_STATED,
                 confidence = ConfidenceLevel.OBSERVED,
-                heard = Heard(w.message.sender.id, w.place.name, w.chatRef, route.ring.name),
+                heard = Heard(
+                    speaker = line.sender, place = line.place, chat = TgWords.chatRefOf(PersonKey(line.chat), line.thread),
+                    addressRing = if (confirmationMessageId == null) requireNotNull(line.ring) else AddressSorter.Ring.TO_AGENT.name,
+                    replyTo = Coordinates.personOf(line.replyTo, null, agent.id)?.id,
+                    messageId = line.messageId.takeIf { it > 0 }, confirmationMessageId = confirmationMessageId, speakerIsBot = line.isBot, at = line.at,
+                ),
             )
             when {
                 !saved.stored -> "в памяти уже есть"
                 owner -> "в память — ваши слова"
-                else -> "в память — с подписью «${w.signature}»"
+                else -> "в память — с подписью «${line.signature}»"
             }
         } catch (c: CancellationException) {
             throw c
@@ -873,7 +973,7 @@ object ChatLink {
         mark(app) { ChatRevive.taking(it, job.lineId) }
         val name = tallies[job.tallyKey]?.first ?: job.chat
         val line = try {
-            reply(app, job)
+            chatTurn.withLock { reply(app, job) }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -1007,6 +1107,7 @@ object ChatLink {
         val recent = dao.recent(job.chat, job.thread, RIBBON_READ).asReversed()
         val at = recent.indexOfLast { it.id == job.lineId }
         if (at < 0) return "не ответил — строки нет в ленте чата"
+        if (recent[at].ring == AddressSorter.Ring.GENERAL.name) return "адресат исправлен"
         val upTo = recent.subList(0, at + 1)
         val now = System.currentTimeMillis()
         val inputs = ChatReply.Inputs(
@@ -1020,17 +1121,22 @@ object ChatLink {
             senderIsBot = job.senderIsBot,
             answersSinceHuman = ChatReply.answersSinceHuman(upTo.dropLast(1).map { ChatReply.Turn(it.isAgent, it.isBot) }),
         )
-        return when (val d = ChatReply.decide(inputs)) {
-            is ChatReply.Decision.Silent -> "не отвечаю — ${d.why}"
-            ChatReply.Decision.Ask -> {
+        val pick = DialogueChoice.pick(ChatReply.decide(inputs), job.taskTarget != null || job.project != null,
+            upTo.takeLast(3).map(::feedLine))
+        val status = when (pick.move) {
+            DialogueChoice.Move.QUIET -> "не отвечаю"
+            DialogueChoice.Move.ASK -> {
                 val failure = send(app, job, ChatReply.ASK_TEXT, ActionProvenance.CODE)
                 if (failure != null) "не переспросил — $failure" else {
                     tallies.computeIfPresent(job.tallyKey) { _, v -> v.first to v.second.asked() }
                     "переспросил ${clock(System.currentTimeMillis())}"
                 }
             }
-            ChatReply.Decision.Answer -> answer(app, job, upTo)
+            DialogueChoice.Move.ACTION -> answer(app, job, upTo)
+            DialogueChoice.Move.ANSWER -> if (job.taskTarget == null && job.project == null)
+                answer(app, job, upTo) else "действие не выбрано"
         }
+        return status + " · " + pick.meter()
     }
 
     /** Только в рамках уже допущенного ответа. Никакого отдельного исходящего сообщения. */
@@ -1081,7 +1187,7 @@ object ChatLink {
             val docTask = ChatDocuments.requested(job.taskText.orEmpty(), job.documentKey?.endsWith(":empty") == false)
             if (!docTask) ensureModel(app, objects)
             val ownerKey = ChatPrefs.owner(app)?.key?.id
-            val speakers = if (job.place == Place.GROUP) GroupSpeakers(ownerKey) else null
+            val speakers = groupSpeakers(job, ownerKey)
             val context = upTo.map { feedLine(it, speakers) }
             val promises = if (docTask) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, ownerKey,
                 objects.llmEngine, runCatching { SelfClaimReader.checker(app) }.getOrNull(), speakers)
@@ -1185,6 +1291,10 @@ object ChatLink {
         it.isNotBlank() && !job.senderIsBot && (job.place == Place.DIRECT || job.place == Place.GROUP)
     }
 
+    private fun groupSpeakers(job: Job, ownerKey: String?): GroupSpeakers? =
+        if (job.place == Place.GROUP) GroupSpeakers(ownerKey, GateLink.activeBotId()?.let { GateTelegram.userKey(it).id })
+        else null
+
     private fun feedLine(l: ChatLine, speakers: GroupSpeakers?): ChatFeed.Line {
         val line = feedLine(l)
         return speakers?.label(line) ?: line
@@ -1201,6 +1311,9 @@ object ChatLink {
         at = l.at,
         sender = l.sender,
         addressed = !l.isBot && l.ring == AddressSorter.Ring.TO_AGENT.name,
+        replyTo = l.replyTo,
+        confirmed = ChatAddress.isConfirmation(l.reason),
+        isBot = l.isBot,
     )
 
     private suspend fun loadCuriosityLexicon(app: Context) = withContext(Dispatchers.IO) {
@@ -1229,13 +1342,19 @@ object ChatLink {
         val dictionary = LemmaHolder.loaded
 
         // Окно — из читаемых строк до текущей; сетка — от начала чата (ChatFeed, «ГДЕ ВСТАЁТ НАЧАЛО»).
-        val readRaw = dao.readBefore(job.chat, job.thread, job.lineId + 1, readRings, WINDOW_READ).asReversed()
-        if (readRaw.lastOrNull()?.id != job.lineId) return Generated(null, "строки нет среди читаемых моделью")
+        val rows = dao.readBefore(job.chat, job.thread, job.lineId + 1, readRings, WINDOW_READ).asReversed()
+        if (rows.lastOrNull()?.id != job.lineId) return Generated(null, "строки нет среди читаемых моделью")
+        val current = rows.last()
+        val readRaw = if (ChatAddress.isConfirmation(current.reason)) {
+            val original = ChatAddress.confirmedSource(current, upTo.asReversed().drop(1))
+                ?: return Generated(null, "нет исходной реплики для подтверждения")
+            rows.dropLast(1) + current.copy(text = original.text, signature = original.signature, replyTo = original.replyTo)
+        } else rows
         val offset = dao.readCostBefore(job.chat, job.thread, readRaw.first().id, readRings)
         // Разговор — окно не заходит за его начало (ChatFeed, «РАЗГОВОР»).
         val installedAt = installedAt(app)
         val raw = ChatFeed.window(readRaw.map(::feedLine), offset, installedAt = installedAt)
-        val speakers = if (job.place == Place.GROUP) GroupSpeakers(owner?.key?.id) else null
+        val speakers = groupSpeakers(job, owner?.key?.id)
         val window = speakers?.window(raw) ?: raw
         val recent = upTo.map { feedLine(it, speakers) }
 
@@ -1249,7 +1368,7 @@ object ChatLink {
         }
         val conditions = ChatThread.conditions(before, window.lines.first().at, conditionAuthor, installedAt)
         val related = if (conditionAuthor == null) emptyList() else
-            ChatThread.related(before, window.lines.first().at, installedAt, window.lines.last(), conditions, dictionary)
+            ChatThread.related(before, window.lines.first().at, installedAt, window.lines.last(), conditions, dictionary, window.lines)
         val previous = if (window.startsConversation) ChatThread.previous(before, dictionary, agentNames, installedAt) else null
         val tail = ChatThread.tail(recent, dictionary, agentNames, installedAt)
         val moved = windowStarts.put(job.tallyKey, window.startId)?.let { it != window.startId }
@@ -1274,15 +1393,19 @@ object ChatLink {
         val cross = crossFor(app, job, owner, upTo.last().at, dictionary, agentNames, installedAt)
         // Заявки прошлого ответа без опоры — последней строкой хвоста, ближе к реплике.
         val claimNote = claims.found?.let { SelfClaim.note(it) }
+        val speech = GateLink.activeBotId()?.let {
+            runCatching { SpeechMonitor.meter(upTo, GateTelegram.userKey(it).id, installedAt, dictionary) }
+                .getOrElse { "Своя речь · не посчиталась" }
+        }
         threads[job.tallyKey] = ChatThread.meterLine(chatName, window, moved, head, tail, dictionary != null, hhmm, previous = previous) +
-            " · по теме из истории: ${related.size} · ${conditions.meter()} · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}"
+            " · по теме из истории: ${related.size} · ${conditions.meter()} · обещаний этого чата: ${promised?.size ?: "не прочитались"} · $body · ${cross.second}" + (speech?.let { "\n$it" } ?: "")
 
         // В группе нет общей подсказки вида «Имя — владелец». Роль у каждой строки своя.
         val ownerSignature = if (job.place == Place.DIRECT && owner?.key == job.sender)
             window.lines.last().signature else null
         val place = ChatFeed.placeLine(job.place == Place.DIRECT, job.chatTitle, ownerSignature)
         val selfLines = ChatFeed.selfLines(engine.wallFor())
-        val note = ChatFeed.prochnostNote(upTo.last().text, upTo.filter { it.isAgent }.map { it.text }, selfLines)
+        val note = ChatFeed.prochnostNote(readRaw.last().text, upTo.filter { it.isAgent }.map { it.text }, selfLines)
         val headText = head?.let { ChatThread.headText(it, hhmm) } ?: previous?.let { ChatThread.previousText(it, hhmm, ::day) }
 
         // Детектор порчи грузит и экран, но служба после комы поднимается без
@@ -1865,7 +1988,7 @@ object ChatLink {
                     sender = GateTelegram.userKey(meId).id, name = "агент", signature = "", isBot = true, isAgent = true,
                     text = text, ring = null, replyTo = job.sender.id, at = now, place = job.place.name,
                     reason = if (provenance == ActionProvenance.CODE && text == ChatReply.ASK_TEXT)
-                        ChatAddress.askReason(job.messageId) else null,
+                        ChatAddress.askReason(job.messageId) else ChatAddress.responseReason(job.messageId),
                     recall = ChatOwnSpeech.pack(records),
                     dreamNote = dreamNote,
                 )

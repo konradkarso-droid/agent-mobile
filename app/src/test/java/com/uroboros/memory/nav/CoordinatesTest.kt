@@ -1,6 +1,7 @@
 package com.uroboros.memory.nav
 
 import com.uroboros.memory.SourceKind
+import com.uroboros.memory.Sticker
 import com.uroboros.memory.nav.Coordinates.Address
 import com.uroboros.memory.nav.Coordinates.TimeSource
 import org.junit.Before
@@ -20,6 +21,33 @@ class CoordinatesTest {
     private val agent = SourceKind.AGENT_INFERRED.name
     private val ocr = SourceKind.OCR_EXTRACTED.name
 
+    @Test fun groupNavigationKeepsAuthorReplyAndSubjectSeparate() {
+        val ivan = "tg:user:21"
+        val sameName = "tg:user:22"
+        val record = Sticker(content = "Александр говорил, что ты передал чертёж Марине.",
+            speaker = ivan, place = Place.GROUP.name, chat = "tg:chat:-1/3", addressRing = "ABOUT_AGENT",
+            replyTo = sameName, messageId = 7L, createdAt = 123L)
+        assertNull(Coordinates.speakerOf(record.copy(speaker = null), ivan))
+        val source = Clouds.fromRecord(record, ivan)
+        assertEquals(PersonKey.OWNER, source.speaker)
+        assertEquals(setOf(PersonKey(sameName)), source.about)
+        assertEquals(setOf(PersonKey.OWNER), Coordinates.aboutRecord(record, sameName).persons)
+        assertEquals(PersonKey(ivan), Coordinates.speakerOf(record, sameName))
+        assertNull(MirrorFilter.shown(record, Coordinates.Address.AGENT, ownerKey = ivan))
+        val uncertain = record.copy(addressRing = "TO_AGENT")
+        assertTrue(Coordinates.aboutRecord(uncertain, ivan).unclear)
+        val confirmed = uncertain.copy(confirmationMessageId = 9)
+        assertEquals(setOf(PersonKey.AGENT), Clouds.fromRecord(confirmed, ivan).about)
+        assertEquals(sameName, confirmed.replyTo)
+        assertEquals(setOf(PersonKey.AGENT), Clouds.fromRecord(uncertain.copy(replyTo = PersonKey.AGENT.id), ivan).about)
+        assertEquals(setOf(PersonKey.AGENT), Clouds.fromRecord(uncertain.copy(place = "DIRECT", replyTo = null), null).about)
+        for (ring in listOf("DOUBTFUL", "GENERAL", "ABOUT_AGENT", "TO_AGENT", null)) {
+            val old = record.copy(replyTo = null, messageId = null, addressRing = ring)
+            assertTrue(Coordinates.aboutRecord(old, ivan).unclear)
+            assertTrue(Clouds.fromRecord(old, ivan).about.isEmpty())
+        }
+    }
+
     // --- Кто сказал, кому, о ком ---
 
     @Test
@@ -37,33 +65,33 @@ class CoordinatesTest {
 
     @Test
     fun `смешанная запись владельца — о владельце и об агенте`() {
-        val about = Coordinates.aboutRecord("Работаю над твоей памятью", owner)
+        val about = Coordinates.aboutRecord(Sticker(content = "Работаю над твоей памятью", source = owner), null)
         assertEquals(setOf(PersonKey.OWNER, PersonKey.AGENT), about.persons)
         assertEquals("владелец → владелец+агент", Coordinates.mark(PersonKey.OWNER, about))
     }
 
     @Test
     fun `запись владельца со вторым лицом — только об агенте`() {
-        val about = Coordinates.aboutRecord("Будет тебе новый опыт, не волнуйся", owner)
+        val about = Coordinates.aboutRecord(Sticker(content = "Будет тебе новый опыт, не волнуйся", source = owner), null)
         assertEquals(setOf(PersonKey.AGENT), about.persons)
     }
 
     @Test
     fun `вывод агента с я — об агенте`() {
-        val about = Coordinates.aboutRecord("Я думаю, что радуга красивая", agent)
+        val about = Coordinates.aboutRecord(Sticker(content = "Я думаю, что радуга красивая", source = agent), null)
         assertEquals(setOf(PersonKey.AGENT), about.persons)
     }
 
     @Test
     fun `распознанное с картинки — не ясно, даже с я`() {
-        val about = Coordinates.aboutRecord("Я люблю чай", ocr)
+        val about = Coordinates.aboutRecord(Sticker(content = "Я люблю чай", source = ocr), null)
         assertTrue(about.unclear)
         assertTrue(about.persons.isEmpty())
     }
 
     @Test
     fun `безличная запись — о мире`() {
-        val about = Coordinates.aboutRecord("Вода кипит при ста градусах", owner)
+        val about = Coordinates.aboutRecord(Sticker(content = "Вода кипит при ста градусах", source = owner), null)
         assertTrue(about.aboutWorld)
         assertEquals("владелец → о мире", Coordinates.mark(PersonKey.OWNER, about))
     }

@@ -351,7 +351,7 @@ object GateLink {
             if (inquiry != null) {
                 val grant = ChatPrefs.consent(app)?.id ?: return
                 ChatLink.projectQuestion(app, m, s.me, inquiry, grant)
-            } else ChatLink.heard(app, m, s.me)
+            } else ChatLink.heard(app, m, s.me, originalText = true)
             return
         }
         val name = doc.name
@@ -395,7 +395,7 @@ object GateLink {
         val documentText = ChatDocumentStore.latest(app, documentKey)?.optString("text") ?: ""
         val text = m.text?.takeIf { it.isNotBlank() }
             ?: "[Приложен документ «$name», ${documentText.length} знаков]"
-        ChatLink.heard(app, m.copy(doc = null, text = text), s.me)
+        ChatLink.heard(app, m.copy(doc = null, text = text), s.me, originalText = false)
     }
 
     private fun receiveForm(s: Session, m: GateBotApi.Message, doc: GateBotApi.Doc) {
@@ -460,7 +460,7 @@ object GateLink {
         val brief = if (measured.length > 320) measured.take(320) + "…" else measured
         note("$kind принято: ${brief.removePrefix("[").removeSuffix("]")}")
         ChatLink.heard(
-            app, m.copy(doc = null, audio = null, text = text), s.me,
+            app, m.copy(doc = null, audio = null, text = text), s.me, originalText = false,
         )
     }
 

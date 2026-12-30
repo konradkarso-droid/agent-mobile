@@ -4,6 +4,7 @@ import com.uroboros.llm.ChatLine
 import com.uroboros.memory.desk.Desk
 import com.uroboros.memory.dream.SelfClaim
 import com.uroboros.memory.desk.Promises
+import com.uroboros.memory.nav.Coordinates
 import com.uroboros.memory.nav.LemmaDictionary
 import com.uroboros.memory.nav.OwnSpeech
 import com.uroboros.memory.nav.PersonKey
@@ -56,6 +57,7 @@ object ChatPromises {
         val records: List<String> = emptyList(),
         /** Описание ночи, поданное в этот ход (llm.ChatLine.dreamNote). */
         val dreamNote: String? = null,
+        val isBot: Boolean = false,
     )
 
     /** Строка ленты чатов (llm.ChatLine) — для [find]. */
@@ -70,6 +72,7 @@ object ChatPromises {
         direct = l.place == Place.DIRECT.name,
         records = ChatOwnSpeech.unpack(l.recall),
         dreamNote = l.dreamNote,
+        isBot = l.isBot,
     )
 
     /**
@@ -141,8 +144,9 @@ object ChatPromises {
                         pressured += f.pressureSkipped
                         claimed += f.claimSkipped
                         val base = address(chatLines, to, line, ownerKey, dictionary)
-                        val address = if (speakers == null || line.direct || to == ownerKey) base else {
-                            val label = " (${speakers.role(to)})"
+                        val address = if (speakers == null || line.direct || Coordinates.personOf(to, ownerKey) == PersonKey.OWNER) base else {
+                            val bot = chatLines.lastOrNull { !it.isAgent && it.sender == to }?.isBot == true
+                            val label = " (${speakers.role(to)}" + (if (bot) " · бот" else "") + ")"
                             base.copy(chatDative = base.chatDative + label, chatWithWhom = base.chatWithWhom + label)
                         }
                         f.promises.mapTo(out) { it.copy(to = address) }
@@ -205,7 +209,7 @@ object ChatPromises {
         val forms = name?.let { NameCases.of(it, dictionary) }
         val dative = forms?.of(NameCases.Case.DAT)
         val withWhom = forms?.of(NameCases.Case.INS)
-        if (to == ownerKey) {
+        if (Coordinates.personOf(to, ownerKey) == PersonKey.OWNER) {
             return Promises.To(
                 "вам", "с вами", where, answer.chat,
                 chatDative = listOfNotNull(OWNER_DAT, dative).joinToString(" "),

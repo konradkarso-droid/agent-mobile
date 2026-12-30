@@ -55,6 +55,9 @@ class SaveEventDedupTest {
         check(again.copy(speaker = "tg:user:22"), false)
         check(again.copy(chat = "tg:chat:-1/2"), false)
         check(again.copy(speaker = null), false)
+        check(again.copy(messageId = 25), true)
+        check(again.copy(replyTo = "tg:user:22"), false)
+        check(again.copy(addressRing = "TO_AGENT"), false)
         check(sticker(phrase), false)
         check(again.copy(speaker = "tg:user:22", content = "Петя, поезд уходит завтра."), false)
     }

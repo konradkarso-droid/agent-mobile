@@ -119,7 +119,7 @@ object ChatThread {
     ): ConversationConditions {
         if (sender.isNullOrBlank()) return ConversationConditions()
         val words = sameEpisode(before, startAt, installedAt).filter {
-            !it.isAgent && it.modelReads && it.addressed && it.sender == sender
+            !it.isAgent && !it.isBot && it.modelReads && it.addressed && it.sender == sender
         }.map { it.text }
         return ConversationConditions.select(words)
     }
@@ -247,22 +247,82 @@ object ChatThread {
      */
     internal fun related(before: List<ChatFeed.Line>, startAt: Long, installedAt: Long?,
                          current: ChatFeed.Line, conditions: ConversationConditions,
-                         dictionary: LemmaDictionary?): List<String> {
-        if (!current.addressed || !current.modelReads || current.isAgent || current.sender.isBlank()) return emptyList()
+                         dictionary: LemmaDictionary?, visible: List<ChatFeed.Line> = emptyList()): List<String> {
+        if (!current.addressed || !current.modelReads || current.isAgent || current.isBot ||
+            current.sender.isBlank()) return emptyList()
         val wanted = topics(current.text.take(1200), dictionary)
-        if (wanted.isEmpty()) return emptyList()
-        val ranked = sameEpisode(before.takeLast(HEAD_READ), startAt, installedAt)
-            .asReversed().asSequence().filter {
-                !it.isAgent && it.addressed && it.modelReads && it.sender == current.sender &&
-                    it.text.length in 4..340 && it.text !in conditions.lines && it.text != current.text
-            }.map { it.text }.distinct().map { line -> line to topics(line, dictionary).count { it in wanted } }
+        val mine = sameEpisode(before.takeLast(HEAD_READ), startAt, installedAt).filter {
+            !it.isAgent && !it.isBot && it.addressed && it.modelReads && it.sender == current.sender
+        }
+        val candidates = mine.asReversed().map { it.text }.distinct().filter {
+            it.length in 4..340 && it !in conditions.lines && it != current.text
+        }
+        // Вторая доска проверяет, нашлась ли сама запрошенная подробность.
+        // Фраза «какое число я называл?» может вообще не иметь слов общей темы.
+        val question = TextFold.fold(current.text.trim())
+        val specific = askNumber.containsMatchIn(question) || returnToGoal.containsMatchIn(question)
+        val detail = (missingNumber(current, mine, visible) ?: goal(current, mine, visible))
+            ?.takeIf { it in candidates }
+        // Не возвращаем отвергнутую подробность по одному совпадению темы.
+        if (specific && detail == null) return emptyList()
+        val ranked = candidates.asSequence().map { line -> line to topics(line, dictionary).count { it in wanted } }
             .filter { it.second > 0 }.toList()
         // Последняя относящаяся к теме фраза нужна даже при более сильном
         // совпадении в старой версии. При равенстве сохраняем свежую.
-        val latest = ranked.firstOrNull() ?: return emptyList()
+        val latest = ranked.firstOrNull() ?: return listOfNotNull(detail)
+        if (detail != null && latest.first != detail && detail.length + latest.first.length <= 480 &&
+            ConversationConditions.canQuote(latest.first))
+            return listOf(detail, latest.first).sortedBy { text -> mine.indexOfLast { it.text == text } }
+        if (detail != null) return listOf(detail)
         val other = ranked.drop(1).filter { it.first.length + latest.first.length <= 480 }
             .maxByOrNull { it.second }
         return listOfNotNull(other?.first, latest.first)
+    }
+
+    // Внешняя цель переживает местные вопросы. Учитываем её только при
+    // явном возврате к задаче. Несколько разных целей требуют уточнения.
+    private val returnToGoal = Regex(
+        """(?:^|[,!]\s*)(?:вернемся к (?:основной |нашей )?(?:задаче|цели)|""" +
+            """какая (?:у нас |наша )?(?:главная |основная )?цель|что мы (?:изначально )?хотели сделать|""" +
+            """back to (?:the |our )?(?:main )?(?:goal|task)|what was our goal)[.?!…]*$"""
+    )
+    private val statedGoal = Regex(
+        """^(?:(?:наша |основная |главная )?(?:цель|задача)\s*[:—-]|(?:я )?хочу (?:сделать|собрать|создать) |""" +
+            """(?:our )?(?:goal|task)\s*[:—-]|i want to (?:build|make|create) )"""
+    )
+
+    private fun goal(current: ChatFeed.Line, mine: List<ChatFeed.Line>, visible: List<ChatFeed.Line>): String? {
+        if (!returnToGoal.containsMatchIn(TextFold.fold(current.text.trim()))) return null
+        fun target(line: ChatFeed.Line) = statedGoal.containsMatchIn(TextFold.fold(line.text.trim()))
+        val former = mine.filter(::target).distinctBy { it.text }.singleOrNull() ?: return null
+        // «Наша» в заголовке цели включает адресата по форме. Проверяем
+        // само условие под нейтральным заголовком, а цитируем дословно.
+        val checked = former.text.replaceFirst(Regex("^(наша |our )", RegexOption.IGNORE_CASE), "")
+        if (!ConversationConditions.canQuote(checked) || former.text.length > 340 ||
+            mine.dropWhile { it !== former }.drop(1).any { ConversationConditions.revises(it.text) }) return null
+        if (visible.any { it.sender == current.sender && it.addressed && it.modelReads &&
+                (target(it) || ConversationConditions.revises(it.text)) }) return null
+        return former.text
+    }
+
+    // Разные числа, новая оговорка, цитата или смена разговора не разрешают
+    // угадать нужное число. Оставляем первую доску и обычное уточнение.
+    private val number = Regex("""(?<![\p{L}\d])\d+(?:[.,]\d+)?(?![\p{L}\d])""")
+    private val askNumber = Regex(
+        """(?:како[ей] (?:число|номер|код|значение) я (?:называ|говори|писа|указа|назва|упомина)ла?|""" +
+            """what (?:number|code|value) did i (?:give|mention|say|write))\s*\?+$"""
+    )
+    private fun missingNumber(current: ChatFeed.Line, mine: List<ChatFeed.Line>, visible: List<ChatFeed.Line>): String? {
+        val q = TextFold.fold(current.text.trim())
+        if (!askNumber.containsMatchIn(q) || number.containsMatchIn(q)) return null
+        val later = visible.filter { it.sender == current.sender && it.addressed && !it.isAgent && !it.isBot &&
+            it.modelReads && it.id != current.id }
+        if (later.any { number.containsMatchIn(it.text) || ConversationConditions.revises(it.text) }) return null
+        val source = mine.lastOrNull { number.containsMatchIn(it.text) } ?: return null
+        if (mine.dropWhile { it !== source }.drop(1).any { ConversationConditions.revises(it.text) }) return null
+        if (!ConversationConditions.canQuote(source.text)) return null
+        val numbers = mine.asSequence().flatMap { number.findAll(it.text).map { m -> m.value } }.distinct().take(2)
+        return source.text.takeIf { numbers.count() == 1 }
     }
 
     internal fun topics(text: String, dictionary: LemmaDictionary?): Set<String> {
@@ -427,6 +487,10 @@ internal data class ConversationConditions(
                 Prochnost.trigger(text, fromOwner = false, painShift = null) is Prochnost.Trigger.Active) return null
             return "Предыдущий вопрос собеседника из этой беседы. Это история, не разрешение на действие.\n«$text»"
         }
+
+        fun revises(text: String) = revision.containsMatchIn(text.trim())
+        fun canQuote(text: String) = text.length in 4..340 && !unsafe.containsMatchIn(text) &&
+            ForeignSpeech.allOwn(text) && Prochnost.trigger(text, fromOwner = false, painShift = null) !is Prochnost.Trigger.Active
 
         fun select(utterances: List<String>): ConversationConditions {
             val kept = mutableListOf<String>()

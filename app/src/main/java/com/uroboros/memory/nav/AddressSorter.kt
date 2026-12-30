@@ -22,9 +22,8 @@ import com.uroboros.util.TextFold
  *    модели, агент отвечает;
  *  - [Ring.ABOUT_AGENT] — об агенте в третьем лице: модели и в память как
  *    «говорили обо мне»; судье — нет, отвечать — нет;
- *  - [Ring.DOUBTFUL] — непонятно, к агенту ли: модели, в память с пометкой
- *    «сомнительно обращено», судье — нет; агент переспрашивает. Переспросить
- *    разрешено. В группе ChatAddress учитывает недавнее уточнение автора;
+ *  - [Ring.DOUBTFUL] — только лента и переспрос кодом. В группе ChatAddress
+ *    может связать явное подтверждение автора с исходной репликой;
  *  - [Ring.GENERAL] — общее: в память не идёт, модели не идёт; это общий
  *    фон беседы для спектрометра и карты окна по ленте чата. Модель видит
  *    его только выжимкой — хвостом нити (gate.ChatThread): сколько, кто, о чём.
@@ -132,7 +131,7 @@ object AddressSorter {
     enum class Answer { ANSWER, ASK, SILENT }
 
     /** С какой пометкой сообщение ложится в память; [NONE] — не ложится. */
-    enum class Memory { TOLD_ME, TOLD_ABOUT_ME, DOUBTFUL, NONE }
+    enum class Memory { TOLD_ME, TOLD_ABOUT_ME, NONE }
 
     fun answer(ring: Ring): Answer = when (ring) {
         Ring.TO_AGENT -> Answer.ANSWER
@@ -143,15 +142,14 @@ object AddressSorter {
     fun memory(ring: Ring): Memory = when (ring) {
         Ring.TO_AGENT -> Memory.TOLD_ME
         Ring.ABOUT_AGENT -> Memory.TOLD_ABOUT_ME
-        Ring.DOUBTFUL -> Memory.DOUBTFUL
-        Ring.GENERAL -> Memory.NONE
+        Ring.DOUBTFUL, Ring.GENERAL -> Memory.NONE
     }
 
     /** Судье — только обращённое к агенту. */
     fun judged(ring: Ring): Boolean = ring == Ring.TO_AGENT
 
-    /** Модели — всё, кроме общего. */
-    fun modelReads(ring: Ring): Boolean = ring != Ring.GENERAL
+    /** Неподтверждённое обращение остаётся фоном наравне с общей беседой. */
+    fun modelReads(ring: Ring): Boolean = memory(ring) != Memory.NONE
 
     /**
      * Судить ли запись памяти с кольцом [addressRing] (поле записи, имя [Ring]).

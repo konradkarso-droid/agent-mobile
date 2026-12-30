@@ -10,6 +10,25 @@ import org.junit.Test
 import java.time.ZoneId
 
 class ChatRecallTest {
+    @Test fun oneSpeakerCanReplyToDifferentPeopleWithTheSameWords() {
+        val text = "Тесто разворачивает билет до моря."
+        val speakers = GroupSpeakers(owner, "tg:user:77")
+        val line = speakers.label(ChatFeed.Line(false, "Praxis", text, true, sender = praxis, replyTo = owner))
+        val one = record(1, "Praxis: $text", praxis, group).copy(replyTo = owner)
+        val two = one.copy(id = 2L, replyTo = "tg:user:21")
+        val pending = two.copy(id = 3L, addressRing = "DOUBTFUL")
+        val picked = ChatRecall.pickInGroup("Что с билетом и морем?", listOf(one, two, pending),
+            dictionary, listOf(line), owner, 3)
+        assertEquals(listOf(two), picked)
+        val prompt = ChatRecall.narrowLine(two, ChatRecall.Scope.GROUP, now, true, owner, "Иван", utc, speakers)
+        assertTrue("участник 1" in line.displayed && "владелец" in line.displayed)
+        assertTrue("участник 1" in prompt && "участник 2" in prompt)
+        assertFalse("tg:user" in prompt + line.displayed)
+        val reply = speakers.label(line.copy(replyTo = "tg:user:77"))
+        assertTrue("агент" in reply.displayed)
+        assertEquals("model:agent", reply.replyTo)
+    }
+
     @Test fun sameWordsByAnotherGroupMemberAreStillEvidence() {
         val text = "Тесто разворачивает билет до моря."
         val lines = listOf(ChatFeed.Line(false, "Praxis", text, true, sender = praxis))

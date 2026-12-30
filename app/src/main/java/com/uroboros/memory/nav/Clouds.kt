@@ -180,7 +180,8 @@ object Clouds {
      * владельца [ownerKey], о ком — по форме.
      */
     fun fromRecord(record: Sticker, ownerKey: String?): Source =
-        source(record.content, Coordinates.speakerOf(record, ownerKey), record.createdAt)
+        Source(record.content, Coordinates.speakerOf(record, ownerKey),
+            Coordinates.aboutRecord(record, ownerKey).persons, record.createdAt)
 
     /** Источник из записи с экрана (без ключа канала): кто сказал — по `source`. */
     fun fromRecord(content: String, source: String, createdAt: Long): Source =

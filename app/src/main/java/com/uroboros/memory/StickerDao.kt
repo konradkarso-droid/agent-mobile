@@ -89,6 +89,10 @@ interface StickerDao {
             place = sticker.place,
             chat = sticker.chat,
             addressRing = sticker.addressRing,
+            replyTo = sticker.replyTo,
+            messageId = sticker.messageId,
+            confirmationMessageId = sticker.confirmationMessageId,
+            speakerIsBot = sticker.speakerIsBot,
         )
     )
 
