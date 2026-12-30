@@ -9,8 +9,14 @@ import com.uroboros.initiative.StudyProbe
 import java.security.MessageDigest
 
 /** Раздельные отметки показа и ответа владельца. В настройках только отпечатки и время. */
-internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
-    constructor(context: Context) : this(context.getSharedPreferences("curiosity_followups", Context.MODE_PRIVATE))
+internal class CuriosityFollowUpStore(
+    private val prefs: SharedPreferences,
+    private val mirror: SharedPreferences? = null,
+) {
+    constructor(context: Context) : this(
+        context.getSharedPreferences("curiosity_followups", Context.MODE_PRIVATE),
+        context.getSharedPreferences("promise_mirror", Context.MODE_PRIVATE),
+    )
 
     fun offered(channel: String, promise: Promises.Promise): Boolean =
         prefs.contains(key(channel, promise)) || (channel == CuriosityFollowUp.SCREEN && closed(promise))
@@ -40,6 +46,11 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
                 now - promise.at !in 0..Promises.TERM_MS || closed(promise) ||
                 !prefs.contains(key(CuriosityFollowUp.SCREEN, promise))) return@synchronized null
             val result = DeskInitiative.resolution(reply)
+            if (reply.isNotBlank()) observe(promise, now, when (result) {
+                DeskInitiative.Resolution.CONFIRMED -> PromiseMirror.Fact.DONE
+                DeskInitiative.Resolution.RELEASED -> PromiseMirror.Fact.RELEASED
+                null -> PromiseMirror.Fact.UNCLEAR
+            })
             if (result == null) {
                 // Сюда попадает реплика сразу после вопроса в ленте. Молчание,
                 // подсказка модели и показ сами по себе не дают такого наблюдения.
@@ -60,7 +71,46 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
         val last = prefs.getLong(id, -1L)
         if (last >= 0 && now - last <= Promises.TERM_MS) return false
         write(id, now)
+        offer.promise?.let { observe(it, now, PromiseMirror.Fact.WAIT) }
         true
+    }
+
+    // Отдельное окно не вытесняет отметки о показе и закрытии. Сбой
+    // измерения не должен сорвать вопрос или явный ответ владельца.
+    private fun recent(now: Long) = mirror?.all.orEmpty().mapNotNull { (key, value) ->
+        val at = value as? Long ?: return@mapNotNull null
+        if (now - at !in 0..Promises.TERM_MS) return@mapNotNull null
+        val parts = key.split('/')
+        if (parts.size != 3 || parts[0].length != 64) return@mapNotNull null
+        val fact = PromiseMirror.Fact.entries.firstOrNull { it.name == parts[2] } ?: return@mapNotNull null
+        PromiseMirror.Entry(parts[0], at, parts[1].toBooleanStrictOrNull(), fact)
+    }.sortedByDescending { it.at }
+
+    fun mirrorLine(now: Long = System.currentTimeMillis()): String = synchronized(lock) {
+        runCatching { PromiseMirror.line(recent(now)) }.getOrDefault("Обещания · сверка недоступна")
+    }
+
+    private fun observe(promise: Promises.Promise, now: Long, fact: PromiseMirror.Fact) {
+        val target = mirror ?: return
+        if (promise.to != null || promise.together || promise.asked.isNullOrBlank() ||
+            now - promise.at !in 0..Promises.TERM_MS) return
+        runCatching {
+            val id = key("screen/mirror/${promise.asked}", promise)
+            val rows = recent(now)
+            val old = rows.firstOrNull { it.id == id }
+            val change = when {
+                fact == PromiseMirror.Fact.WAIT && old == null ->
+                    PromiseMirror.Entry(id, now, PromiseMirror.forecast(rows))
+                fact != PromiseMirror.Fact.WAIT && old?.fact == PromiseMirror.Fact.WAIT ->
+                    old.copy(at = now, fact = fact)
+                else -> return
+            }
+            val keep = listOf(change) + rows.filterNot { it.id == id }.take(MIRROR_SIZE - 1)
+            fun slot(e: PromiseMirror.Entry) = "${e.id}/${e.prediction}/${e.fact.name}"
+            val edit = target.edit()
+            for (gone in target.all.keys - keep.map(::slot).toSet()) edit.remove(gone)
+            edit.putLong(slot(change), change.at).apply()
+        }
     }
 
     private fun offerKey(offer: DeskInitiative.Offer) = offer.promise?.let { key(CuriosityFollowUp.SCREEN, it) }
@@ -140,5 +190,7 @@ internal class CuriosityFollowUpStore(private val prefs: SharedPreferences) {
         val lock = Any()
         // Объявленный предел локальных отметок за срок доски.
         const val MAX_MARKS = 128
+        // Объявленный предел наблюдений личной доски за тот же срок.
+        const val MIRROR_SIZE = 8
     }
 }

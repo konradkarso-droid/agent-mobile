@@ -13,7 +13,9 @@ class CuriosityFollowUpStoreTest {
     private val now = 5 * Promises.TERM_MS
 
     // Два экземпляра читают одни и те же настройки, без Android и записи на диск.
-    private fun store(): CuriosityFollowUpStore {
+    private val observations = mutableMapOf<String, Long>()
+    private fun store() = CuriosityFollowUpStore(prefs(saved), prefs(observations))
+    private fun prefs(saved: MutableMap<String, Long>): SharedPreferences {
         val editor = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(SharedPreferences.Editor::class.java)) { self, method, args ->
             when (method.name) {
                 "putLong" -> self.also { saved[args[0] as String] = args[1] as Long }
@@ -31,7 +33,49 @@ class CuriosityFollowUpStoreTest {
                 else -> error(method.name)
             }
         }
-        return CuriosityFollowUpStore(prefs as SharedPreferences)
+        return prefs as SharedPreferences
+    }
+
+    @Test fun forecastBeforeShowingDoesNotClosePromisesAndOnlyCountsAnActualReplyOnce() {
+        fun ask(n: Int): Promises.Promise {
+            val p = Promises.Promise("Проверю рубанок.", "Проверь рубанок.", now - CuriosityFollowUp.MIN_AGE_MS - n, false)
+            assertTrue(store().claim(DeskInitiative.choose(null, listOf(p), null, now)!!, now + 10 * n))
+            assertFalse(store().closed(p))
+            return p
+        }
+        for (n in 0..1) assertNotNull(store().resolve(ask(n), "Ты уже проверил", now + n * 10 + 1))
+        val next = ask(2)
+        assertTrue(observations.any { (key, at) -> key.endsWith("/true/WAIT") && at == now + 20 })
+        assertNull(store().resolve(next, " ", now + 21))
+        assertTrue(store().mirrorLine(now + 21).contains("жду ответа 1"))
+        assertNull(store().resolve(next, "Может быть", now + 22))
+        assertFalse(store().closed(next))
+        val confirmed = ask(3)
+        assertNotNull(store().resolve(confirmed, "Ты уже проверил", now + 31))
+        assertNull(store().resolve(confirmed, "Больше не надо", now + 32))
+        val cancelled = ask(4)
+        assertNotNull(store().resolve(cancelled, "Больше не надо", now + 41))
+        val line = store().mirrorLine(now + 42)
+        for (part in listOf("неясно 1", "владельца 3", "снято 1", "совпало 1", "промахов 1", "без прогноза 2"))
+            assertTrue(line, line.contains(part))
+        ask(5)
+        assertTrue(observations.any { (key, at) -> key.endsWith("/null/WAIT") && at == now + 50 })
+        for (n in 6..14) ask(n)
+        assertEquals(8, observations.size)
+        assertTrue(store().closed(confirmed))
+        assertTrue(observations.keys.all { it.matches(Regex("[a-f0-9]{64}/(null|true|false)/[A-Z]+")) })
+        assertTrue(store().mirrorLine(now + 200 + Promises.TERM_MS).contains("пока нет"))
+    }
+
+    @Test fun ordinaryMarksTelegramAndSharedPromisesAreOutsideTheForecast() {
+        val p = Promises.Promise("Проверю рубанок.", "Проверь рубанок.", now - CuriosityFollowUp.MIN_AGE_MS, false)
+        val chat = Promises.To("ему", "с ним", "группа", "chat:123")
+        store().note("other", p, now)
+        store().note(CuriosityFollowUp.SCREEN, p, now)
+        for (other in listOf(p.copy(to = chat), p.copy(together = true))) {
+            assertNull(store().resolve(other, "Ты уже проверил", now + 1))
+        }
+        assertTrue(observations.isEmpty())
     }
 
     @Test fun sharingTheScreenMarkDoesNotConsumeAnotherChannel() {

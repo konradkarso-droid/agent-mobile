@@ -3919,6 +3919,7 @@ class MainActivity : AppCompatActivity() {
             "Сны, любопытство, зеркало",
             dreamsLine, recallLine, mirror, conclusions, curiosityLine(), curiosityAskMeter(),
             deskLine ?: "Доска: ещё не прочитано", deskReason,
+            if (boardAllowed()) curiosityFollowUps.mirrorLine() else "Обещания · жду допуска к доске",
             AgentService.initiativeLine.value, *AgentService.initiativeTallyLines.value.toTypedArray(),
             initiativeHolderLine, selfStateLine,
             gapsLine ?: "Пробелы: чисел хода на экране нет",
