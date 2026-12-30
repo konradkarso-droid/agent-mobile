@@ -1,5 +1,10 @@
 package com.uroboros.memory.dream
 
+import com.uroboros.llm.LiveReadOrder
+import com.uroboros.llm.MemoryModel
+import com.uroboros.llm.ModelReply
+import com.uroboros.safety.HomeEvents.Work
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +12,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DreamTopicTest {
+
+    private class Model(override var loadFingerprint: String? = "A") : MemoryModel {
+        var calls = 0
+        var change = false
+        var interrupt = false
+        override suspend fun <T> withDeterministicSampling(block: suspend () -> T) = block()
+        override suspend fun complete(messages: List<Pair<String, String>>, maxTokens: Int,
+                                      liveRead: LiveReadOrder?, work: Work): ModelReply {
+            assertEquals(DreamTopic.SYSTEM, messages.first().second)
+            assertEquals(DreamTopic.ANSWER_TOKENS, maxTokens)
+            assertEquals(Work.MEMORY, work)
+            calls++
+            if (interrupt) throw com.uroboros.memory.judge.JudgeGenerationException("нет ответа")
+            if (change) loadFingerprint = "Б"
+            return ModelReply.Completed("цвета радуги")
+        }
+    }
+
+    @Test fun noTokensForEmptyVocabularyOrRepeatsWithinOnePass() = runBlocking {
+        val model = Model()
+        val texts = listOf("Цвета радуги", "Летняя погода")
+        val rows = listOf(listOf("..."), texts, texts, listOf("..."), texts.reversed())
+        val result = DreamTopicStep.select(rows, model) { null }
+        assertEquals(2, model.calls)
+        assertEquals(listOf("цвета радуги"), result.accepted)
+        assertEquals(3, result.dropped.size)
+        assertTrue(result.answered)
+        assertNull(result.stoppedBy)
+        DreamTopicStep.select(listOf(texts), model) { null }
+        assertEquals(3, model.calls)
+    }
+
+    @Test fun noReuseAfterReloadWithoutFingerprintOrAfterStop() = runBlocking {
+        val texts = listOf("Цвета радуги")
+        for (model in listOf(Model(null), Model().apply { change = true })) {
+            DreamTopicStep.select(listOf(texts, texts), model) { null }
+            assertEquals(2, model.calls)
+        }
+        val broken = Model().apply { interrupt = true }
+        val failed = DreamTopicStep.select(listOf(texts, texts), broken) { null }
+        assertFalse(failed.answered)
+        assertTrue(failed.stoppedBy.orEmpty().contains("нет ответа"))
+        assertEquals(1, broken.calls)
+        var allowed = 1
+        val stopped = DreamTopicStep.select(listOf(listOf("?"), texts), Model()) {
+            if (allowed-- > 0) null else "пауза"
+        }
+        assertEquals("пауза", stopped.stoppedBy)
+        assertFalse(stopped.answered)
+        val model = Model()
+        val skipped = DreamTopicStep.select(List(DreamTopic.MAX_ATTEMPTS) { listOf("...") } + listOf(texts), model) { null }
+        assertTrue(skipped.accepted.isEmpty())
+        assertEquals(0, model.calls)
+    }
 
     // --- Фраза ---
 

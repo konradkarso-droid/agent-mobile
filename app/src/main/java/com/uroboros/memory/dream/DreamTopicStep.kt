@@ -60,25 +60,56 @@ object DreamTopicStep {
             db.dreamDao().setDreamTopics(nightAt, "")
             return DreamTopic.silentOutcome("снов этой ночи нет")
         }
-        val usable = dreams.mapNotNull { dream ->
-            val records = dream.ids().map { stickers.getById(it) }
-            if (records.any { it == null || it.reviewPending || it.rejectedAt != null }) null
-            else records.map { it!!.content }
-        }.take(DreamTopic.MAX_ATTEMPTS)
+        val usable = buildList {
+            for (dream in dreams) {
+                if (size >= DreamTopic.MAX_ATTEMPTS) break
+                val records = dream.ids().map { stickers.getById(it) }
+                if (records.any { it == null || it.reviewPending || it.rejectedAt != null }) continue
+                add(records.map { it!!.content })
+            }
+        }
         if (usable.isEmpty()) {
             db.dreamDao().setDreamTopics(nightAt, "")
             return DreamTopic.silentOutcome("во всех снах есть скрытые записи")
         }
 
+        val result = select(usable, engine, whyNot)
+        // Отмена, пришедшая за время ответа, не должна успеть оставить темы.
+        currentCoroutineContext().ensureActive()
+        if (result.stoppedBy != null && !result.answered) {
+            return DreamTopic.silentOutcome(result.stoppedBy)
+        }
+        db.dreamDao().setDreamTopics(nightAt, DreamTopic.store(result.accepted))
+        return DreamTopic.doneOutcome(result.accepted, result.dropped, result.stoppedBy)
+    }
+
+    internal data class Result(val accepted: List<String>, val dropped: List<String>, val stoppedBy: String?,
+                               val answered: Boolean)
+
+    internal suspend fun select(usable: List<List<String>>, engine: MemoryModel, whyNot: () -> String?): Result {
+        // Только внутри этого прохода. Модель видит ровно эти тексты в этом
+        // порядке. Не объединяем похожие сны и не храним ответы между ночами.
+        val seen = mutableSetOf<Pair<String, List<String>>>()
+        var answered = false
         val accepted = mutableListOf<String>()
         val dropped = mutableListOf<String>()
         var stoppedBy: String? = null
-        for (texts in usable) {
+        for (texts in usable.take(DreamTopic.MAX_ATTEMPTS)) {
+            currentCoroutineContext().ensureActive()
             if (accepted.size >= DreamTopic.MAX_DREAMS) break
             val why = whyNot()
             if (why != null) {
                 stoppedBy = why
                 break
+            }
+            val model = engine.loadFingerprint?.takeIf { it.isNotBlank() }
+            if (model != null && (model to texts) in seen) {
+                dropped += "те же записи уже проверены этой моделью"
+                continue
+            }
+            if (!DreamTopic.canName(texts)) {
+                dropped += "в записях нет значимых слов для темы"
+                continue
             }
             val answer = try {
                 engine.withDeterministicSampling {
@@ -88,6 +119,8 @@ object DreamTopicStep {
                 stoppedBy = "модель не ответила: ${broken.message ?: "без пояснения"}"
                 break
             }
+            answered = true
+            if (model != null && model == engine.loadFingerprint) seen.add(model to texts)
             when (val parsed = DreamTopic.parse(answer)) {
                 is DreamTopic.Parsed.Refused -> dropped += parsed.reason
                 is DreamTopic.Parsed.Topic -> {
@@ -97,12 +130,6 @@ object DreamTopicStep {
                 }
             }
         }
-        // Отмена, пришедшая за время ответа, не должна успеть оставить темы.
-        currentCoroutineContext().ensureActive()
-        if (accepted.isEmpty() && dropped.isEmpty() && stoppedBy != null) {
-            return DreamTopic.silentOutcome(stoppedBy)
-        }
-        db.dreamDao().setDreamTopics(nightAt, DreamTopic.store(accepted))
-        return DreamTopic.doneOutcome(accepted, dropped, stoppedBy)
+        return Result(accepted, dropped, stoppedBy, answered)
     }
 }
