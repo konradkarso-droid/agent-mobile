@@ -422,4 +422,33 @@ class HeardTest {
         assertEquals("", Heard.ownerWords("[Аудио: mp3 без тегов]"))
         assertEquals("подпись", Heard.ownerWords("[Аудио: mp3 без тегов]\nподпись"))
     }
+
+    @Test
+    fun `голосовое перепроверяет исходник для слов и отделяет показания от просьбы`() {
+        val words = speechPcm()
+        val decoder = Heard.OpusDecoder { _, _ -> Heard.Decode.Pcm(musicPcm(), words) }
+        var signal = VoiceInput.Opinion.ABSENT
+        var calls = 0
+        val engine = object : VoiceInput.WithDetector {
+            override fun probe(pcm: DoubleArray): VoiceInput.Opinion {
+                assertTrue(words === pcm)
+                return signal
+            }
+            override fun transcribe(pcm: DoubleArray): Engines.AsrText {
+                assertTrue(words === pcm)
+                calls++
+                return Engines.AsrText("мой вопрос", null, "TinyASR", 1)
+            }
+        }
+        val missed = Heard.voiceLine(voiceBytes(144), decoder, engine)
+        assertTrue(missed.contains("Silero не подтвердил речь"))
+        assertEquals("", Heard.ownerWords(missed))
+        assertEquals(0, calls)
+        signal = VoiceInput.Opinion.SPEECH
+        val line = Heard.voiceLine(voiceBytes(144), decoder, engine)
+        assertTrue(line.contains("музыка"))
+        assertTrue(line.contains("Silero слышит речь"))
+        assertEquals("мой вопрос", Heard.ownerWords(line))
+        assertEquals(1, calls)
+    }
 }

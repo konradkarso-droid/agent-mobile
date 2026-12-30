@@ -4,6 +4,8 @@ import android.content.Context
 import com.uroboros.ProcessObjects
 import com.uroboros.audio.AudioKind
 import com.uroboros.audio.Engines
+import com.uroboros.audio.VoiceInput
+import com.uroboros.audio.VoiceInput.Opinion
 import com.uroboros.memory.EmergencyStop
 import com.uroboros.safety.SafetyZone
 import okhttp3.OkHttpClient
@@ -87,14 +89,36 @@ internal object SpeechOnPhone {
     @Volatile var lastTiny: String? = null
         private set
 
+    @Volatile var lastProbe: String? = null
+        private set
+
     fun asr(context: Context): Engines.AsrEngine {
         val app = context.applicationContext
-        return object : Engines.AsrEngine {
-            override fun transcribe(pcm: DoubleArray): Engines.AsrText {
-                val mode = current(app)
+        // Даже при переключении в меню детектор и слова относятся к одному выбору.
+        val mode = current(app)
+        return object : VoiceInput.WithDetector {
+            override fun probe(pcm: DoubleArray): Opinion? {
+                if (mode.language == null) return null
                 val start = System.nanoTime()
                 val result = try {
-                    read(app, mode, pcm)
+                    withTiny(app, Opinion.STOPPED, Opinion.FAILED) { reader, pack ->
+                        reader.checkSpeech(pack, pcm)
+                    }
+                } catch (_: LinkageError) {
+                    Opinion.FAILED
+                } catch (_: Exception) {
+                    Opinion.FAILED
+                }
+                val ms = (System.nanoTime() - start) / 1_000_000
+                lastProbe = "Последняя перепроверка · ${result.line} · $ms мс с ожиданием"
+                return result
+            }
+
+            override fun transcribe(pcm: DoubleArray): Engines.AsrText {
+                var noiseNote = ""
+                val start = System.nanoTime()
+                val result = try {
+                    read(app, mode, pcm) { noiseNote = it }
                 } catch (_: LinkageError) {
                     Engines.AsrText(null, "не удалось открыть библиотеку распознавания", mode.label, 0)
                 } catch (e: Exception) {
@@ -104,7 +128,7 @@ internal object SpeechOnPhone {
                     val ms = (System.nanoTime() - start) / 1_000_000
                     val seconds = pcm.size.toDouble() / AudioKind.SAMPLE_RATE
                     val line = "${mode.label} · %.1f с звука за %d мс с ожиданием".format(seconds, ms)
-                    if (mode == SpeechMode.WHISPER) lastWhisper = line else lastTiny = line
+                    if (mode == SpeechMode.WHISPER) lastWhisper = line else lastTiny = line + noiseNote
                 }
                 return result
             }
@@ -112,21 +136,33 @@ internal object SpeechOnPhone {
     }
 
     // Выбор фиксируется на одну запись. Второй расшифровки при отказе нет.
-    private fun read(app: Context, mode: SpeechMode, pcm: DoubleArray): Engines.AsrText {
+    private fun read(
+        app: Context, mode: SpeechMode, pcm: DoubleArray, onNoise: (String) -> Unit,
+    ): Engines.AsrText {
         val language = mode.language ?: return AudioNative.run {
             WhisperOnPhone.asr(app).transcribe(pcm)
         }
-        val watchdog = ProcessObjects.get(app).watchdog
-        fun allowed() = !EmergencyStop.isActive() && watchdog.zone.value != SafetyZone.CRITICAL
         fun failed(reason: String) = Engines.AsrText(null, reason, mode.label, 0)
-        if (!allowed()) return failed("распознавание остановлено")
+        return withTiny(app, failed("распознавание остановлено"),
+            failed("проверьте файлы TinyASR в выборе распознавателя")) { reader, pack ->
+            WhisperOnPhone.release()
+            reader.read(pack, language, pcm).also { onNoise(reader.noiseNote) }
+        }
+    }
+
+    private fun <T> withTiny(
+        app: Context, stopped: T, damagedPack: T, action: (TinyNative, TinyPack) -> T,
+    ): T {
+        val watchdog = ProcessObjects.get(app).watchdog
+        fun allowed() = !EmergencyStop.isActive() && watchdog.zone.value != SafetyZone.CRITICAL &&
+            !Thread.currentThread().isInterrupted
+        if (!allowed()) return stopped
         val pack = pack(app)
-        if (!verify(pack)) return failed("проверьте файлы TinyASR в выборе распознавателя")
+        if (!verify(pack)) return damagedPack
         TinyNative.load()
         return AudioNative.run {
-            if (!allowed()) return@run failed("распознавание остановлено")
-            WhisperOnPhone.release()
-            TinyNative(::allowed).read(pack, language, pcm)
+            if (!allowed()) return@run stopped
+            action(TinyNative(::allowed), pack)
         }
     }
 }

@@ -1680,7 +1680,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Реплика идёт через тот же обработчик отправки, что и набранный текст. */
     private fun handleMicRead(read: MicLine.Read) {
-        when (val decision = MicTurn.of(read.metered, read.words, AgentVoice.hasHeadphones(this))) {
+        when (val decision = MicTurn.of(read.metered, read.words, AgentVoice.hasHeadphones(this), read.opinion)) {
             is MicTurn.Read.Turn -> {
                 val existing = binding.editTextInput.text.toString().trimEnd()
                 val text = if (existing.isBlank()) decision.text else "$existing\n${decision.text}"
@@ -3930,7 +3930,7 @@ class MainActivity : AppCompatActivity() {
             selfClaimLine ?: "Выдумки: чисел хода на экране нет",
             glanceLine ?: "Взгляд: чисел хода на экране нет",
             voiceMeter, telegramVoiceMeter, speechMeter, whisperMeter,
-            SpeechOnPhone.lastWhisper, SpeechOnPhone.lastTiny,
+            SpeechOnPhone.lastWhisper, SpeechOnPhone.lastTiny, SpeechOnPhone.lastProbe,
             WordDamageHolder.meterLine(), disputeNoticeLine,
             foreignSpeechLine ?: "Чья речь: чисел хода на экране нет",
             prochnostLine ?: "Прочность: чисел хода на экране нет",

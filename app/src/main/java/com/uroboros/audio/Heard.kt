@@ -36,12 +36,12 @@ import kotlin.math.roundToInt
  * (VAD + фильтр no_speech_prob, ветка vad-slov), а на музыке и тишине
  * whisper по-прежнему сочиняет («[музыка]», строчки песен — живая
  * проверка, docs/checklist/SLOVA_WHISPER_2026-12-13.md), вид решает
- * слух ДО слов.
+ * слух ДО слов. У TinyASR [VoiceInput] может пересмотреть отказ
+ * на голосовом по отдельной проверке Silero.
  * Шов не подан или отказался — строка НЕ врёт: длительность остаётся,
  * слух и слова молчат с названной причиной.
  *
- * ЧЕГО В СТРОКЕ НЕТ — СОЗНАТЕЛЬНО. Слов нет у музыки и тишины — там теги
- * и вердикт, не текст. Меток времени у слов нет и обрезки их нет:
+ * Вложенный трек остаётся в [audioLine], без распознавания слов. Меток времени у слов нет и обрезки их нет:
  * молчаливая потеря хвоста голосового была бы ложью про чужие слова,
  * лента получает текст целиком (п. 5 плана — whisper_lib).
  *
@@ -89,8 +89,7 @@ object Heard {
     /**
      * Строка о голосовом: длительность своей мерой; вердикт слуха — если
      * декодер подан и справился; слова — если подан ASR и вид решён
-     * «речь» (с ручательством) или «неясно» (без ручательства; на музыке
-     * и тишине слов не спрашивают — движок сочиняет).
+     * «речь», «неясно» или сработало второе мнение [VoiceInput].
      */
     fun voiceLine(bytes: ByteArray, decoder: OpusDecoder? = null, asr: Engines.AsrEngine? = null): String {
         val stream = Ogg.packets(bytes) ?: return "[Голосовое: контейнер не разобрался]"
@@ -101,19 +100,15 @@ object Heard {
             null -> null
             is Decode.Refused -> "слух: не услышано — ${d.why}"
             is Decode.Pcm -> {
-                // Вид решается один раз: вердикт и решение о словах — один
-                // замер, дважды мерить одну запись — врать дважды. РЕЧЬ
-                // пускается с ручательством, НЕЯСНО (сплошной звук без
-                // пауз — гул под речью) — без ручательства: правило 5
-                // самого прибора AudioKind, до этой правки не исполнявшееся.
                 // Прибор слуха меряет бокс-сетку (черты замерены на ней),
                 // слова идут с FIR-выхода декодера — свой вход для каждого дела.
                 val metered = AudioKind.meter(d.meter, AudioKind.SAMPLE_RATE)
-                val sure = metered.kind == AudioKind.Kind.SPEECH
-                val words = if (sure || metered.kind == AudioKind.Kind.UNCLEAR) {
-                    asr?.let { " · " + words(it, d.words) + if (sure) "" else " (без ручательства)" }
-                } else null
-                "слух: " + verdict(metered) + (words ?: "")
+                val reading = VoiceInput.read(metered.kind, d.words, asr)
+                val wordLine = reading.words?.let {
+                    " · " + words(it, d.words) +
+                        if (metered.kind == AudioKind.Kind.UNCLEAR) " (без ручательства)" else ""
+                }
+                "слух: " + verdict(metered) + reading.note + wordLine.orEmpty()
             }
         }
         return "[Голосовое: ${sec.roundToInt()} с" + (heard?.let { " · $it" } ?: "") + "]"
@@ -140,7 +135,7 @@ object Heard {
 
     /**
      * Часть строки про слова: «слова: «…»» или названная причина молчания
-     * движка. Зовётся только при уже решённом виде «речь» — границы см.
+     * движка. Зовётся только после допуска к распознаванию — см.
      * KDoc объекта. Слова не режутся: лента должна нести весь текст.
      *
      * ОТКАЗ — РЕЧЬ О ДВИЖКЕ, НЕ О СОБЕСЕДНИКЕ. Живое наблюдение
@@ -167,8 +162,7 @@ object Heard {
      * тестом. Слух при этом назван своей частью строки (он услышал
      * речь) — услышать и прочитать не одно и то же.
      */
-    private fun words(asr: Engines.AsrEngine, pcm: DoubleArray): String {
-        val r = asr.transcribe(pcm)
+    private fun words(r: Engines.AsrText, pcm: DoubleArray): String {
         val measured = Engines.wordsMeasured(r, pcm.size / AudioKind.SAMPLE_RATE.toDouble())
         return if (r.text != null) {
             val flat = r.text.replace(Regex("\\s+"), " ").trim()
