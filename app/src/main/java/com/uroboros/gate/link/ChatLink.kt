@@ -1185,11 +1185,13 @@ object ChatLink {
         job.taskTarget?.let { target ->
             if (GateLink.activeBotId() != target.botId || !deferredSearchAllowed(app, target)) return "поручение остановлено: разрешение изменилось"
             val docTask = ChatDocuments.requested(job.taskText.orEmpty(), job.documentKey?.endsWith(":empty") == false)
-            if (!docTask) ensureModel(app, objects)
+            // При постановке в очередь и управлении не загружаем модель для разбора обещаний.
+            val prepare = !docTask && !objects.tasks.managing(job.taskText.orEmpty(), target)
+            if (prepare) ensureModel(app, objects)
             val ownerKey = ChatPrefs.owner(app)?.key?.id
             val speakers = groupSpeakers(job, ownerKey)
             val context = upTo.map { feedLine(it, speakers) }
-            val promises = if (docTask) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, ownerKey,
+            val promises = if (!prepare) null else promisesFor(app, job, System.currentTimeMillis(), LemmaHolder.loaded, ownerKey,
                 objects.llmEngine, runCatching { SelfClaimReader.checker(app) }.getOrNull(), speakers)
             val history = TaskConversation.telegram(context,
                 conditionAuthor(job), installedAt(app),
