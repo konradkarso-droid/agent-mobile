@@ -49,9 +49,10 @@ object MirrorStep {
         nightAt: Long,
         talk: ConversationHistory.LastTalk?,
         automatic: Boolean,
+        ledger: MirrorPending = pending,
         whyNot: () -> String?,
     ): String = try {
-        attempt(dao, engine, nightAt, talk, automatic, whyNot)
+        attempt(ledger, dao, engine, nightAt, talk, automatic, whyNot)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (t: Throwable) {
@@ -59,6 +60,7 @@ object MirrorStep {
     }
 
     private suspend fun attempt(
+        pending: MirrorPending,
         dao: MirrorDao,
         engine: ModelGateway,
         nightAt: Long,

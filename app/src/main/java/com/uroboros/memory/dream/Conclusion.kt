@@ -116,7 +116,7 @@ data class Conclusion(
 ) {
     /** Какие сны пробовать этой ночью, или почему ни одного. */
     sealed class Pick {
-        data class Dreams(val dreams: List<CuriosityPressure.Leader>) : Pick()
+        data class Dreams(val dreams: List<CuriosityPressure.Leader>, val unsupported: Int = 0) : Pick()
         data class Silent(val reason: String) : Pick()
     }
 
@@ -227,7 +227,19 @@ data class Conclusion(
             val triedRecords = ConclusionKey.sameRecords(tried)
             val fresh = ranked.filter { it.dream.recordIds !in triedRecords }
             if (fresh.isEmpty()) return Pick.Silent("все сны, дающие давление, уже пробовались")
-            return Pick.Dreams(fresh.take(MAX_PER_NIGHT))
+            // Без значимых слов хотя бы в двух записях check неизбежно
+            // откажет при любой формулировке. Освобождаем место до вызова,
+            // не записывая фиктивный ответ и не гася давление любопытства.
+            var skipped = 0
+            val usable = fresh.asSequence().filter { candidate ->
+                val ok = candidate.records.asSequence().filter { record ->
+                    RiskTrigger.significantWords(record.content).keys.any { it !in LINK_STEMS }
+                }.take(MIN_SUPPORT).count() == MIN_SUPPORT
+                if (!ok) skipped++
+                ok
+            }.take(MAX_PER_NIGHT).toList()
+            return if (usable.isEmpty()) Pick.Silent("для вывода не хватает слов из разных записей ($skipped)")
+            else Pick.Dreams(usable, skipped)
         }
 
         // ---- Перепроверка без модели ----

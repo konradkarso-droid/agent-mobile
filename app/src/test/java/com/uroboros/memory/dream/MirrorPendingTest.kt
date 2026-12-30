@@ -9,6 +9,29 @@ class MirrorPendingTest {
     private val window = MirrorPending()
     private val key = window.key(request, 5L)
 
+    @Test fun restoreRequiresBothTheExactWindowAndUntouchedPrediction() = runBlocking {
+        var stamp: String? = null
+        fun restart() = MirrorPending({ stamp }, { stamp = it })
+        restart().recorded(key, 7L, true)
+        val saved = requireNotNull(stamp)
+        assertTrue(saved.matches(Regex("7:[0-9a-f]{64}")))
+        assertTrue(restart().waiting(key, 9L, true) { it == 7L })
+        assertFalse(restart().waiting(key, 9L, true) { false })
+        assertFalse(restart().waiting(key, 9L, false) { error("ручной запуск") })
+        assertFalse(restart().waiting(window.key(request.copy(archiveIndex = 3), 5L), 9L, true) { true })
+        for (bad in listOf("", "8:" + saved.substringAfter(':'), "7:мусор", saved + "0")) {
+            stamp = bad
+            assertFalse(restart().waiting(key, 9L, true) { error("испорченная отметка") })
+        }
+        stamp = saved
+        restart().recorded(key, 8L, false)
+        assertNull(stamp)
+        val missing = MirrorPending({ error("нет доступа") }, { error("запись не удалась") })
+        assertFalse(missing.waiting(key, 9L, true) { true })
+        missing.recorded(key, 7L, true)
+        assertTrue(missing.waiting(key, 9L, true) { true })
+    }
+
     @Test fun onlyAutomaticRepeatWhileWaitingPauses() = runBlocking {
         var reads = 0
         suspend fun pause(auto: Boolean, untouched: Boolean) =

@@ -56,6 +56,7 @@ import com.uroboros.llm.RecordChunkStore
 import com.uroboros.memory.dream.DreamWeaver
 import com.uroboros.memory.dream.Mirror
 import com.uroboros.memory.dream.MirrorStep
+import com.uroboros.memory.dream.MirrorPending
 import com.uroboros.memory.dream.NightStart
 import com.uroboros.memory.dream.NightSteps
 import com.uroboros.memory.dream.SelfLine
@@ -284,6 +285,12 @@ class AgentService : Service() {
 
     private val study by lazy { StudySession(applicationContext) }
 
+    private val mirrorPending by lazy {
+        val ledger = getSharedPreferences("mirror_pending", android.content.Context.MODE_PRIVATE)
+        MirrorPending({ ledger.getString("receipt", null) }, { stamp ->
+            ledger.edit().putString("receipt", stamp).apply()
+        })
+    }
     private val conversationTimes by lazy { ConversationTimes(applicationContext) }
 
     /**
@@ -860,7 +867,7 @@ class AgentService : Service() {
                 if (missing.mirror) {
                     // Лента читается здесь, на главном потоке, как в ночи по кнопке.
                     val talk = objects.turns.lastTalk()
-                    outcomes += noteMirror(db, nightAt, MirrorStep.run(db.mirrorDao(), objects.llmEngine, nightAt, talk, automatic = true) { why() })
+                    outcomes += noteMirror(db, nightAt, MirrorStep.run(db.mirrorDao(), objects.llmEngine, nightAt, talk, automatic = true, ledger = mirrorPending) { why() })
                 }
                 if (missing.conclusions) {
                     // Словарь для проверки выводов: экран мог не открываться с
@@ -1169,7 +1176,7 @@ class AgentService : Service() {
                     // (ConversationTurns.lastTalk).
                     val mirror = if (dreamFirst) {
                         val talk = withContext(Dispatchers.Main) { objects.turns.lastTalk() }
-                        val outcome = MirrorStep.run(db.mirrorDao(), objects.llmEngine, nightAt, talk, automatic = false) {
+                        val outcome = MirrorStep.run(db.mirrorDao(), objects.llmEngine, nightAt, talk, automatic = false, ledger = mirrorPending) {
                             whyModelCannotRun(applicationContext)
                         }
                         noteMirror(db, nightAt, outcome)

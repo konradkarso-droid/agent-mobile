@@ -70,6 +70,32 @@ class PortableNightTest {
         assertEquals(3, calls)
     }
 
+    @Test fun repeatedNightAfterRestartUsesTheReceiptUntilThereIsAReply() = runBlocking {
+        var untouched = true
+        var calls = 0
+        var stored: String? = null
+        val dao = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(MirrorDao::class.java)) { _, method, _ ->
+            when (method.name) {
+                "insertAll" -> Unit
+                "awaitingFirstReply" -> untouched
+                else -> error(method.name)
+            }
+        } as MirrorDao
+        val talk = ConversationHistory.LastTalk(listOf(Turn("скрыто", "привет", "добрый день", at = 1L)), null)
+        val model = ModelGateway { _, _, _, _ ->
+            calls++
+            ModelReply.Completed("Расскажи про ремонт рубанка")
+        }
+        suspend fun night(at: Long) = MirrorStep.run(dao, model, at, talk, true,
+            ledger = MirrorPending({ stored }, { stored = it })) { null }
+        night(2L)
+        assertTrue(night(3L).contains("ждёт первой реплики"))
+        assertEquals(1, calls)
+        untouched = false
+        night(4L)
+        assertEquals(2, calls)
+    }
+
     @Test fun cacheEndsAtTheFirstStopAndRemainsOptional() = runBlocking {
         val store = object : RecordSplit.Cache {
             override var on = false
