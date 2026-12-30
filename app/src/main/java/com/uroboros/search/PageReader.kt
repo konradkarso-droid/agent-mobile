@@ -131,29 +131,63 @@ internal class PageReader(
         val sources = selected.map { it.source }.toSet()
         if (batches.size == 1) return articleAnswer(language(ANSWER, query), request(query, "источники", batches.single()), sources)
 
-        val notes = mutableListOf<String>()
-        val supported = mutableSetOf<Int>()
+        // Только в пределах ответа. Ключ включает вопрос, номера, заголовки и полные тексты.
+        // Повтор раздела сохраняет своё место даже при совпадении заметок.
+        val recent = linkedMapOf<String, String>()
+        val notes = mutableListOf<Note>()
         for (batch in batches) {
             currentCoroutineContext().ensureActive()
-            val note = infer(NOTES, request(query, "источники", batch)) ?: return null
+            val input = request(query, "источники", batch)
+            val note = recent[input] ?: infer(NOTES, input) ?: return null
             val seen = (0 until batch.length()).map { batch.getJSONObject(it).getInt("source") }.toSet()
             val cited = references(note)
             if (noEvidence(note) || cited.any { it !in seen }) continue
             if (cited.isEmpty() && seen.size > 1) continue
-            notes += note.take(350)
-            supported += cited.ifEmpty { seen.toList() }
-        }
-        if (notes.isEmpty()) return UNCONFIRMED_READING
-        var evidence: List<String> = notes
-        // Объединяем все группы заметок, чтобы поздние разделы не исчезли из-за лимита одного запроса.
-        while (evidence.sumOf { it.length + 8 } > BLOCK_CHARS) {
-            evidence = evidence.chunked(8).map { group ->
-                if (group.size == 1) group.single()
-                else infer(MERGE, request(query, "заметки", JSONArray(group)))?.take(350) ?: return null
+            val visible = note.take(350)
+            if (visible.length < note.length && !references(visible).containsAll(cited)) continue
+            if (note.length <= 350 && cited.isNotEmpty() && input !in recent) {
+                if (recent.size == 8) recent.remove(recent.keys.first())
+                recent[input] = note
             }
+            notes += Note(visible, cited.toSet().ifEmpty { seen })
         }
-        if (evidence.all(::noEvidence)) return UNCONFIRMED_READING
-        return articleAnswer(language(SYNTHESIS, query), request(query, "заметки", JSONArray(evidence)), supported)
+        // Как только остаток помещается, сохраняем его дословно. В конце статьи
+        // часто идут исключения, которые при повторном пересказе можно потерять.
+        var evidence: List<Note> = notes
+        var size = evidence.sumOf { it.size }
+        while (size > BLOCK_CHARS) {
+            val reduced = mutableListOf<Note>()
+            for (group in evidence.chunked(8)) {
+                if (size <= BLOCK_CHARS || group.size == 1) {
+                    reduced.addAll(group)
+                    continue
+                }
+                currentCoroutineContext().ensureActive()
+                val input = request(query, "заметки", JSONArray(group.map { it.text }))
+                val merged = infer(MERGE, input) ?: return null
+                val seen = group.flatMap { it.sources }.toSet()
+                val cited = references(merged).toSet()
+                if (noEvidence(merged) || !seen.containsAll(cited) || (cited.isEmpty() && seen.size > 1)) {
+                    return UNCONFIRMED_READING
+                }
+                val visible = merged.take(350)
+                if (visible.length < merged.length && !references(visible).containsAll(cited)) {
+                    return UNCONFIRMED_READING
+                }
+                val note = Note(visible, cited.ifEmpty { seen })
+                size += note.size - group.sumOf { it.size }
+                reduced += note
+            }
+            evidence = reduced
+        }
+        if (evidence.isEmpty()) return UNCONFIRMED_READING
+        currentCoroutineContext().ensureActive()
+        val data = request(query, "заметки", JSONArray(evidence.map { it.text }))
+        return articleAnswer(language(SYNTHESIS, query), data, evidence.flatMap { it.sources }.toSet())
+    }
+
+    private data class Note(val text: String, val sources: Set<Int>) {
+        val size: Int get() = text.length + 8
     }
 
     suspend fun answerBrief(query: String, pages: List<Pair<Int, IndexedPage>>, words: SearchWords): String? {
