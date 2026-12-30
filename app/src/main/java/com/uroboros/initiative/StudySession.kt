@@ -226,8 +226,11 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                 LocalStudy.Step.GAP -> {
                     val turns = objects.turns.store.latestForStudy(LocalStudy.TURNS)
                     waitFor()?.let { return it }
-                    val topic = withContext(Dispatchers.Default) {
-                        LocalStudy.topic(turns, LemmaHolder.loaded) { SearchIntent.forbidsSearch(it) || SearchIntent.hasLink(it) }
+                    val original = prefs.getString(QUESTION, null)
+                    val topic = if (reviewing && original == null) null else withContext(Dispatchers.Default) {
+                        LocalStudy.topic(turns, LemmaHolder.loaded, reviewOf = if (reviewing) original else null) {
+                            SearchIntent.forbidsSearch(it) || SearchIntent.hasLink(it)
+                        }
                     }
                     val review = if (reviewing) null else if (repeating() && turns.isNotEmpty()) {
                         val feedback = CuriosityFollowUpStore(app)
@@ -247,11 +250,11 @@ internal class StudySession(private val app: Context) : InitiativeSource {
                         }
                     } else null
                     waitFor()?.let { return it }
-                    val same = topic != null && topic.question == prefs.getString(QUESTION, null)
+                    val same = topic != null && topic.question == original
                     val previousBest = if (same) prefs.getInt(HITS, 0) else 0
                     var hits = 0
                     val evidence = when {
-                        reviewing && !same -> "Вопрос изменился или закрыт. Прежнюю тему не продолжаю."
+                        reviewing && !same -> "Прежний вопрос закрыт или недоступен. Другую тему вместо него не беру."
                         topic == null -> "Открытый вопрос · среди последних ${turns.size} ходов не нашёл вопроса с ясной темой для проверки. Поиск не запускался."
                         else -> {
                             question = topic.question

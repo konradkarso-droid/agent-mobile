@@ -389,6 +389,9 @@ class KotlinCodingTask(
 
     private val operate = StepOperate<KotlinCodeState> { state, outcome ->
         if (questionInterrupted) throw StepUnavailable("ответ прерван, правка не запускалась")
+        if (outcome.loopPeriod > 0) {
+            debugLog.add("Повторился цикл из ${outcome.loopPeriod} шагов. Ищу общую причину ошибок.")
+        }
         val reply = generate("правка кода", buildPrompt(state, outcome), OPERATE_TOKEN_LIMIT)
         val cleanCode = when (reply) {
             is ModelReply.Completed -> extractKotlinCode(reply.text)
@@ -413,6 +416,10 @@ class KotlinCodingTask(
             append(state.code)
             append("\n\nОшибка компиляции:\n")
             append(outcome.detail)
+            if (outcome.loopPeriod > 0) {
+                append("\n\nОдинаковые версии кода и ошибки ходят по кругу. " +
+                    "Проверь вместе объявление и места использования. Сохрани задачу и сигнатуру функции.")
+            }
             append(
                 "\n\nНапиши ИСПРАВЛЕННЫЙ, полностью рабочий Kotlin-фрагмент. " +
                     "Выведи ТОЛЬКО код, без пояснений и без markdown-разметки."
@@ -650,7 +657,10 @@ class KotlinCodingTask(
             watchdog = watchdog,
             pendingQuerySource = pendingQuerySource,
             queryHandler = queryHandler,
-            promptBudgetGate = promptBudgetGate
+            promptBudgetGate = promptBudgetGate,
+            // Компилятор не измеряет полезность незавершённой правки.
+            // Проверяем возврат к тому же коду с той же ошибкой.
+            workKey = { it.code },
         )
         // Итог пишется в finally: отмена уходит исключением мимо обычного
         // возврата, а прерванный прогон — как раз тот, о котором важнее всего
