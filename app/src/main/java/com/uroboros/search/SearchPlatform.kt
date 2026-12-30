@@ -121,7 +121,7 @@ internal class SearchPlatform(
             SearchCommand.Last -> engine.snapshot().latestReply()
             SearchCommand.History -> {
                 val (history, progress) = appHistory()
-                SearchReply(listOfNotNull(progress?.line, history.historyText()).joinToString("\n"))
+                SearchReply(listOfNotNull(progress?.line, history.historyText(showAppDelivery = true)).joinToString("\n"))
             }
             is SearchCommand.Deferred -> scheduleDeferred(command)
         }
@@ -150,6 +150,13 @@ internal class SearchPlatform(
     }
 
     suspend fun deferredProgress(): DeferredProgress.Reading? = withContext(Dispatchers.IO) { appHistory().second }
+
+    suspend fun placeInApp(request: DeferredSearch, append: (String) -> Boolean): Boolean =
+        withContext(Dispatchers.IO) {
+            engine.placeInApp(request) { text ->
+                withContext(Dispatchers.Main.immediate) { deferredSearchAllowed() && append(text) }
+            }
+        }
 
     fun cancelled() = EmergencyStop.isActive() || MoveState.holdReason(app) != null
 

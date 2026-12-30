@@ -27,6 +27,8 @@ internal class JsonSearchHistory(
                 count = row.getInt("count"),
                 refresh = row.optBoolean("refresh"),
                 notBefore = (row.opt("notBefore") as? Number)?.toLong(),
+                inChatAt = (row.opt("inChatAt") as? Long)?.takeIf { it > 0 }
+                    ?: (row.opt("inChatAt") as? Int)?.toLong()?.takeIf { it > 0 },
                 result = row.optJSONObject("result")?.let(::readResult),
             )
         }
@@ -45,6 +47,7 @@ internal class JsonSearchHistory(
                 .put("count", entry.count)
                 .put("refresh", entry.refresh)
             entry.notBefore?.let { row.put("notBefore", it) }
+            entry.inChatAt?.let { row.put("inChatAt", it) }
             entry.result?.let { row.put("result", writeResult(it)) }
             rows.put(row)
         }

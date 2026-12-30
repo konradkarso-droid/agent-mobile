@@ -34,7 +34,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.dark.gguf_lib.GGMLEngine
 import com.dark.gguf_lib.models.DecodingMetrics
 import com.dark.gguf_lib.models.GenerationEvent
@@ -6198,15 +6200,25 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val inbox = DeferredSearchScheduler(applicationContext)
-            combine(presenceLock.unlocked, turns.busy, DeferredSearchScheduler.arrivals) { open, busy, _ ->
-                open && !busy
-            }.collect { ready ->
-                if (!ready) return@collect
-                val replies = withContext(Dispatchers.IO) { runCatching { inbox.pendingApp() }.getOrDefault(emptyList()) }
-                for (request in replies) {
-                    if (!boardVisible || !presenceLock.isUnlocked || turns.busy.value || processObjects.search.cancelled()) break
-                    journal.showDocumentReply("Вернулся к поиску · ${request.query}", request.reply ?: continue, null)
-                    withContext(Dispatchers.IO) { inbox.remove(request.id) }
+            // При возврате из выбора файла замок мог остаться открытым.
+            // Начало показа тоже даёт шанс выдать готовое, без таймера и поиска.
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                val search = processObjects.search
+                fun available() = boardVisible && presenceLock.isUnlocked && !turns.busy.value &&
+                    search.deferredSearchAllowed()
+                combine(presenceLock.unlocked, turns.busy, DeferredSearchScheduler.arrivals,
+                    EmergencyStop.active, watchdog.zone) { open, busy, _, stopped, zone ->
+                    open && !busy && !stopped && zone != SafetyZone.CRITICAL
+                }.collect { ready ->
+                    if (!ready || !available()) return@collect
+                    val replies = withContext(Dispatchers.IO) { runCatching { inbox.pendingApp() }.getOrDefault(emptyList()) }
+                    for (request in replies) {
+                        if (!available()) break
+                        val placed = search.placeInApp(request) { answer ->
+                            available() && journal.showDeferredSearch(request.id, request.query, answer)
+                        }
+                        if (placed) withContext(Dispatchers.IO) { runCatching { inbox.finishApp(request) } }
+                    }
                 }
             }
         }
