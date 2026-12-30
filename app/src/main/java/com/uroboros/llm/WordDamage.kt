@@ -150,6 +150,29 @@ class WordDamage private constructor(private val codes: Packed) {
         return found
     }
 
+    /**
+     * Единственная ошибочная буква внутри русского слова в обычной прозе.
+     * Для восстановления нужны и трафарет, и точное слово из текущей реплики.
+     * Не меняем имена с заглавной, адреса, код, цитаты или несколько мест сразу.
+     * Годность целого ответа затем проверяет лестница.
+     */
+    internal fun restoreLetter(answer: String, current: String): String? {
+        if (!PLAIN.matches(current) || !PROSE.matches(answer) ||
+            JOINED.containsMatchIn(current) || JOINED.containsMatchIn(answer)) return null
+        val error = ONE_LETTER.findAll(answer).singleOrNull() ?: return null
+        val wrong = error.value
+        val position = wrong.indexOfFirst { it !in 'а'..'я' && it != 'ё' }
+        val letter = wrong[position]
+        val replacement = when (letter) {
+            in 'А'..'Я', 'Ё' -> letter.lowercaseChar()
+            else -> "асеорху"[LOOKALIKES.indexOf(letter).takeIf { it >= 0 } ?: return null]
+        }
+        val restored = wrong.replaceRange(position, position + 1, replacement.toString())
+        if (restored.length < 5 || !looksLikeWord(restored)) return null
+        if (AUTHOR_WORD.findAll(current).none { it.value == restored }) return null
+        return answer.replaceRange(error.range, restored).takeIf(PLAIN::matches)
+    }
+
     /** Готовая речь вне лестницы ответа, например пересказ статьи. */
     fun checkedProse(answer: String, request: String, english: Boolean = false): String? =
         answer.takeIf { it.isNotBlank() && (!english || !ReplyLanguage.wrongLanguage(it)) && check(it, requestWords(request), english).isEmpty() }
@@ -207,6 +230,12 @@ class WordDamage private constructor(private val codes: Packed) {
         const val BLOCK = 64
 
         private val WORD = Regex("[а-я]+")
+        private val PLAIN = Regex("[а-яёА-ЯЁ ,.?!]+")
+        private val PROSE = Regex("[а-яёА-ЯЁa-z ,.?!]+")
+        private val JOINED = Regex("[а-яёА-ЯЁa-z][.][а-яёА-ЯЁa-z]")
+        private val AUTHOR_WORD = Regex("[а-яёА-ЯЁ]+")
+        private const val LOOKALIKES = "aceopxy"
+        private val ONE_LETTER = Regex("(?<![а-яёА-ЯЁa-z])[а-яё]+[А-ЯЁ$LOOKALIKES][а-яё]+(?![а-яёА-ЯЁa-z])")
         private val CAPS = Regex("(?<![\\p{L}\\p{N}_])[А-ЯЁ]{2,}(?![\\p{L}\\p{N}_])")
         private val GLUED = Regex(
             "\\S*(?:[а-яёА-ЯЁ][a-zA-Z]|[a-zA-Z][а-яёА-ЯЁ]|[а-яё][А-ЯЁ]|" +
