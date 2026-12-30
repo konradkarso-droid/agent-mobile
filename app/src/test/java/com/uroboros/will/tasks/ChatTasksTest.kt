@@ -177,6 +177,14 @@ class ChatTasksTest {
         resumed.recover()
         assertEquals(saved.getString("id"), stored().getString("id"))
         next.put("after", saved.getString("id"))
+        for (missing in listOf(" ", JSONObject.NULL)) {
+            saved.getJSONArray("results").put(0, missing)
+            store.write("app", saved.toString())
+            resumed.recover()
+            assertEquals(saved.getString("id"), stored().getString("id"))
+            assertEquals(0, recalls.get())
+        }
+        saved.getJSONArray("results").put(0, "Факт")
         store.write("app", saved.toString())
         resumed.recover()
         resumed.recover()

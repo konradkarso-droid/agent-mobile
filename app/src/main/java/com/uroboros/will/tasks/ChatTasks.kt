@@ -216,8 +216,7 @@ internal class ChatTasks(
         val pending = row.items("pending")
         val next = pending.firstOrNull() ?: return null
         if (next.optString("state") != "waiting" || !sameRoute(next, target(row))) return null
-        val completed = row.optString("state") == "done" && row.getJSONArray("results").length() > 0 &&
-            row.getJSONArray("results").length() == row.optJSONArray("plan")?.length()
+        val completed = row.optString("state") == "done" && TaskTrajectory.complete(row)
         val graph = ChecklistGraph.Graph(listOf(
             ChecklistGraph.Item(row.getString("id"), completed, ChecklistGraph.Gate.L1),
             ChecklistGraph.Item(next.getString("id"), false, ChecklistGraph.Gate.L1, listOf(next.getString("after"))),
@@ -766,6 +765,12 @@ internal class ChatTasks(
             if (!checkpoint()) return
         }
         if (!current() || results.length() != steps.length()) return
+        if (!TaskTrajectory.complete(row)) {
+            synchronized(this) {
+                if (current()) pause(key, row, "Не все результаты плана записаны. Очередь ждёт.", false)
+            }
+            return
+        }
         row.put("state", "ready")
         if (!checkpoint()) return
         if (recipient != null) {

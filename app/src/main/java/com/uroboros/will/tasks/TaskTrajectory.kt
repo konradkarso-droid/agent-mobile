@@ -139,6 +139,15 @@ internal object TaskTrajectory {
         else -> "неизвестная зона ($zone)"
     }
 
+    // У выдачи и передачи места одно условие. Пустая строка после
+    // восстановления не закрывает шаг даже при правильной длине массива.
+    fun complete(row: JSONObject): Boolean {
+        val count = row.optJSONArray("plan")?.length() ?: return false
+        val results = row.optJSONArray("results") ?: return false
+        return count > 0 && count == results.length() &&
+            (0 until count).all { results.optString(it).isNotBlank() && !results.isNull(it) }
+    }
+
     private fun predictionText(forecast: ActionTrajectory.Forecast): String =
         "${outcomeName(forecast.expected)} (наблюдений ${forecast.count}: " +
             "подтв. ${forecast.confirmed}, переходов ${forecast.fallback}, не подтв. ${forecast.unconfirmed})"
@@ -174,12 +183,8 @@ internal object TaskTrajectory {
             append("\nПервое расхождение в окне · шаг ${it.optInt("index") + 1} · ${it.optString("tool")} · ${outcomeName(outcome(it))}")
         }
         if (state !in setOf("ready", "sending", "done")) return@buildString
-        val count = row.optJSONArray("plan")?.length() ?: 0
-        val results = row.optJSONArray("results")
-        val complete = count > 0 && results != null && count == results.length() &&
-            (0 until count).all { results.optString(it).isNotBlank() && !results.isNull(it) }
         val receipt = when {
-            !complete -> "не все результаты плана записаны"
+            !complete(row) -> "не все результаты плана записаны"
             state == "ready" -> "результат сохранён, выдача ещё не подтверждена"
             state == "sending" -> "подтверждения Telegram нет, повторно не отправляю"
             row.has("bot") -> "Telegram принял результат, прочтение неизвестно"
