@@ -440,6 +440,25 @@ internal object ReplyLanguage {
         return russian >= 2 && russian > prose.count { it in 'A'..'Z' || it in 'a'..'z' }
     }
 
+    /** Сообщение для экрана. Ни содержимое отказа, ни чужие черновики сюда не входят. */
+    fun screenNotice(question: String, emptyEnd: GenerationEnd?): String {
+        val en = english(question)
+        return when (emptyEnd) {
+            GenerationEnd.WATCHDOG_TIMEOUT -> if (en)
+                "The time limit was reached before a reply appeared. You can resend the same message."
+            else "Время на ответ истекло. Можно отправить то же сообщение ещё раз."
+            GenerationEnd.WATCHDOG_CRITICAL -> if (en)
+                "Device protection stopped the reply. Wait until the device returns to normal."
+            else "Защита устройства остановила ответ. Дождись, пока устройство вернётся в норму."
+            GenerationEnd.CANCELLED, GenerationEnd.STOPPED_BY_CALLER ->
+                if (en) "Reply cancelled." else "Ответ отменён."
+            GenerationEnd.ENGINE_ERROR ->
+                if (en) "The model stopped with an error." else "При подготовке ответа произошла ошибка движка."
+            null -> if (en) "I couldn't select a suitable reply." else "Не удалось выбрать подходящий ответ."
+            else -> if (en) "The model returned no text." else "Модель не выдала текста."
+        }
+    }
+
     fun stub(text: String): String = if (english(text))
         "I can't give a clear answer right now. Could you rephrase that?" else ConversationJournal.STUB
 }

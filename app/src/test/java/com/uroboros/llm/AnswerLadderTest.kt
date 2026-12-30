@@ -605,6 +605,19 @@ class AnswerLadderTest {
         assertEquals("Привет повторяюек." to null, r.closed)
     }
 
+    @Test fun timeoutBeforeFirstTokenDoesNotRetryOrChooseAnAnswer() {
+        val engine = FakeEngine(Reply("", GenerationEnd.WATCHDOG_TIMEOUT))
+        val ribbon = FakeRibbon()
+        val result = run(engine, ribbon)
+        assertEquals(1, engine.calls.size)
+        assertEquals(0, result.tokensSeen)
+        assertEquals(GenerationEnd.WATCHDOG_TIMEOUT, result.generationEnd)
+        assertNull(result.intercept)
+        assertNull(result.kept)
+        assertNull(ribbon.closed)
+        assertNull(ribbon.hidden)
+    }
+
     @Test
     fun `ноль знаков — ход не ложится`() {
         val e = FakeEngine(Reply(""))

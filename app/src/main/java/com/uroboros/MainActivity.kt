@@ -1550,7 +1550,9 @@ class MainActivity : AppCompatActivity() {
         fun addScreenTurns(afterTurn: Int) {
             screenByPlace[afterTurn]?.forEach { row ->
                 when (row) {
-                    is ConversationJournal.Hidden -> addTurn(row.question, com.uroboros.llm.ReplyLanguage.stub(row.question), null, -1)
+                    is ConversationJournal.Hidden -> addTurn(
+                        row.question, com.uroboros.llm.ReplyLanguage.screenNotice(row.question, row.emptyEnd), null, -1,
+                    )
                     is ConversationJournal.Web -> addTurn(row.question, row.answer, null, -1, row.sourceUrls, row)
                     is ConversationJournal.DocumentReply -> addTurn(row.question, row.answer, null, -1, row = row)
                 }
@@ -4152,6 +4154,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun interceptMeter(): String {
         interceptLine?.let { return it }
+        journal.lastHiddenOnScreen()?.let { return "Перехват: ход скрыт · ${oneLine(it.reason)}" }
         val last = journal.history().lastOrNull() ?: return "Перехват: ответа ещё нет"
         val rejected = last.rejected ?: return "Перехват: на последнем ходе не было"
         return "Перехват: был на последнем ходе (подробности на экране не сохранились) · " +
@@ -4164,7 +4167,11 @@ class MainActivity : AppCompatActivity() {
         rejected: String?,
         hidden: ConversationJournal.Hidden? = null,
     ): String {
-        if (intercept == null) return "Перехват: на этом ходе не было"
+        if (intercept == null) {
+            // Защита могла остановить лестницу перед второй попыткой.
+            if (hidden != null) return "Перехват: ход скрыт · ${oneLine(hidden.reason)}"
+            return "Перехват: на этом ходе не было"
+        }
         val tokens = intercept.secondTokens?.let { "$it ток." } ?: "токенов движок не назвал"
         val cause = when (val c = intercept.cause) {
             // Номера ходов — как на экране, с единицы.
@@ -5302,7 +5309,7 @@ class MainActivity : AppCompatActivity() {
      * заметен, а не спрятан среди обычных чисел.
      */
     private fun llmEngineEndLine(end: GenerationEnd): String {
-        val report = llmEngine.getGenerationEndReport()
+        val report = llmEngine.reportFor(end)
         return if (end == GenerationEnd.COMPLETED) report else "ВНИМАНИЕ: $report"
     }
 
@@ -5547,6 +5554,7 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("Убрать") { _, _ ->
                 journal.dropLastHidden()
+                interceptLine = null
                 navTurnIndex = -1
                 journalRestoreLine = "Разговор: вопрос без ответа убран"
                 binding.textResults.text = renderJournal()
@@ -8034,7 +8042,7 @@ class MainActivity : AppCompatActivity() {
                     // (ConversationTurns.loopAtCeiling).
                     ConversationTurns.loopCutLine(loopAt, loopSentence)
                 } else if (ran.hidden) {
-                    interceptLineOf(ran.intercept, null, journal.hidden().lastOrNull())
+                    interceptLineOf(ran.intercept, null, journal.lastHiddenOnScreen())
                 } else {
                     interceptLineOf(ran.intercept, journal.history().lastOrNull()?.rejected)
                 }
@@ -8109,10 +8117,9 @@ class MainActivity : AppCompatActivity() {
                             "второго раза" +
                             (if (generationEnd == GenerationEnd.CANCELLED) " — снова позвал приборы." else " — выдача пустая.")
                     } else if (generationEnd != GenerationEnd.COMPLETED) {
-                        llmEngine.getGenerationEndReport() + "\n\n" +
-                            "Ход прервался, не начавшись, поэтому о самом запросе " +
-                            "по этому нулю судить нельзя — ни о повторе, ни о " +
-                            "переполнении окна."
+                        llmEngine.reportFor(generationEnd) + "\n\n" +
+                            "Текст ответа не поступил. По этому признаку нельзя судить о повторе " +
+                            "или переполнении окна."
                     } else if (sameAsPrevious) {
                         // Следствие названо прямо, потому что оно неприятное:
                         // лента не выросла, значит повтор того же вопроса даст
@@ -8133,15 +8140,8 @@ class MainActivity : AppCompatActivity() {
                             "поместившийся в окно, даёт такой же ноль. Проверяется это " +
                             "одним способом — задать вопрос заметно короче."
                     }
-                    // В ленте — не объяснение, а скрытый ход: вопрос и
-                    // заглушка, как у хода, на который перехват не нашёл
-                    // годного ответа (см. ConversationJournal.Hidden). Лента —
-                    // разговор, служебное в ней не печатается; объяснение
-                    // нуля — в «Подробно», строка «Перехват:». Скрытый ход
-                    // модели не подаётся и записи не помечает уложенными —
-                    // ровно то, что нужно ходу с нулём; убирается он кнопкой
-                    // «Убрать ход».
-                    journal.hideTurn(documentQuestion, "модель не выдала ни одного знака", emptyList())
+                    // Сообщение остаётся на экране. В следующий запрос ничего не добавляем.
+                    journal.hideEmpty(documentQuestion, generationEnd, explanation)
                     // Первый шаг модели различает «модель уверенно закончила»
                     // и «модель посчитала мусор» — см. first_step_report в
                     // gguf_lib.cpp. Движок не ждёт: занятый — так и скажет.

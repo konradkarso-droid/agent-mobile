@@ -741,6 +741,45 @@ class ConversationJournalRecallTest {
  */
 class ConversationJournalHiddenTest {
 
+    @Test fun timeoutAndRejectedAnswerStaySeparateAcrossRedraws() {
+        val journal = journalWithTwoTurns()
+        val before = journal.messagesFor("Следующий ход")
+        journal.hideEmpty("Почти готово.", GenerationEnd.WATCHDOG_TIMEOUT, "Лимит времени")
+        val timed = checkNotNull(journal.lastHiddenOnScreen())
+        val notice = ReplyLanguage.screenNotice(timed.question, timed.emptyEnd)
+        assertTrue(notice.contains("Время"))
+        assertFalse(notice.contains("по-другому"))
+        assertFalse(notice.contains("нагрев"))
+        journal.hideTurn("Расскажи ещё.", "порча", listOf(ConversationJournal.Rejected("первый", "скрытый текст")))
+        val rejected = checkNotNull(journal.lastHiddenOnScreen())
+        assertNull(rejected.emptyEnd)
+        assertEquals("Не удалось выбрать подходящий ответ.", ReplyLanguage.screenNotice(rejected.question, rejected.emptyEnd))
+        assertEquals(notice, ReplyLanguage.screenNotice(timed.question, timed.emptyEnd))
+        assertEquals(before, journal.messagesFor("Следующий ход"))
+        journal.dropLastHidden()
+        assertEquals(timed, journal.lastHiddenOnScreen())
+        journal.appendTurn("Дальше", "Да", "Дальше", emptyList())
+        assertNull(journal.lastHiddenOnScreen())
+    }
+
+    @Test fun emptyResponseUsesItsOwnReasonAndLanguage() {
+        val journal = ConversationJournal()
+        fun show(end: GenerationEnd, question: String = "Привет"): String {
+            journal.hideEmpty(question, end, "закрытая диагностика")
+            val row = checkNotNull(journal.lastHiddenOnScreen())
+            return ReplyLanguage.screenNotice(row.question, row.emptyEnd)
+        }
+        assertTrue(show(GenerationEnd.WATCHDOG_TIMEOUT, "How are you?").contains("time limit"))
+        assertTrue(show(GenerationEnd.WATCHDOG_CRITICAL).contains("Защита"))
+        assertEquals("Ответ отменён.", show(GenerationEnd.CANCELLED))
+        assertTrue(show(GenerationEnd.ENGINE_ERROR).contains("ошибка"))
+        assertEquals("Модель не выдала текста.", show(GenerationEnd.COMPLETED))
+        assertEquals("Модель не выдала текста.", show(GenerationEnd.UNEXPLAINED))
+        journal.hideTurn("", "скрытая инициатива", emptyList())
+        assertNull(journal.lastHiddenOnScreen())
+        assertTrue(journal.history().isEmpty())
+    }
+
     private fun journalWithTwoTurns() = ConversationJournal().apply {
         appendTurn("Привет", "Привет, рад тебя слышать.", "Привет", listOf("запись А"))
         appendTurn("Как дела?", "Хорошо.", "Как дела?", emptyList())
