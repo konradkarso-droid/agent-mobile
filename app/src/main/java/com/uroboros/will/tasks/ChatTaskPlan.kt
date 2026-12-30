@@ -11,6 +11,8 @@ import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.StringExamples
 import com.uroboros.search.SearchCommand
 import com.uroboros.search.SearchIntent
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Смысл реплики даёт повод строить план. Полномочия даёт канал. */
 internal object ChatTaskPlan {
@@ -26,8 +28,32 @@ internal object ChatTaskPlan {
         }
     }
 
+    // Только прямая просьба о двух известных действиях или итог самого разговора.
+    // Читаем всю строку. Нельзя потерять третье действие, условие или отрицание
+    // при разбиении на части. В сеть из этого плана пути нет.
+    private val recallThenWrite = Regex(
+        """(вспомни [\p{L}\d -]+?)(?:,? (?:и |затем |а затем )|, )((?:сравни|сопоставь|подытожь|обобщи|перескажи|опиши) [\p{L}\d -]+)[.!]?""", RegexOption.IGNORE_CASE)
+    private val discussionSummary = Regex(
+        """(?:(?:дай|сделай|составь) (?:краткую |короткую )?сводку (?:нашего |этого )?(?:разговора|обсуждения|диалога|беседы|переписки)|(?:обобщи|подытожь|перескажи) (?:кратко )?(?:наш |этот )?(?:разговор|диалог|обсуждение|беседу|переписку))[.!]?""", RegexOption.IGNORE_CASE)
+    private val extra = Regex("""\b(не|без|никогда|если|когда|пока|и|или|но|потом|затем|сначала|после|кроме|только|кто|что|как|вместо|найди|поищи|отправь|проверь|запусти|загрузи|скачай|интернет\p{L}*|сети|файл\p{L}*|кузниц\p{L}*)\b""", RegexOption.IGNORE_CASE)
+
+    // Объявленный предел — два шага по 180 знаков, как у проверяемого плана.
+    fun direct(text: String): JSONArray? {
+        if (text.length !in 3..360 || '\n' in text) return null
+        val line = text.trim()
+        fun step(tool: String, goal: String) = JSONObject().put("tool", tool).put("goal", goal)
+        if (discussionSummary.matches(line)) return JSONArray().put(step("write", line))
+        val match = recallThenWrite.matchEntire(line) ?: return null
+        val (read, write) = match.destructured
+        if (SearchCommand.hasDelay(line) || listOf(read, write).any {
+                it.length > 180 || it.substringAfter(' ').none(Char::isLetter) || extra.containsMatchIn(it)
+            }) return null
+        return JSONArray().put(step("memory", read)).put(step("write", write))
+    }
+
     // Два поручения уже образуют список. Для одной реплики ищем просьбу о составном результате.
     fun accepts(text: String): Boolean {
+        if (direct(text) != null) return true
         if (SearchCommand.hasDelay(text)) {
             if (SearchCommand.fromOwnerWords(text) is SearchCommand.Deferred) return false
         }
@@ -328,6 +354,17 @@ internal object ChatTaskPlan {
         steps
     }.getOrNull()
 
+
+    // Один корректный шаг иногда приходит без квадратных скобок.
+    // Разрешено только восстановить оболочку. Содержание и число инструментов
+    // проверяет та же схема. Конкурирующие варианты не выбираем.
+    fun singleStep(raw: String, webSteps: Int): JSONArray? {
+        if (webSteps != 0 || !raw.trimStart().startsWith('{') || !raw.trimEnd().endsWith('}')) return null
+        val candidate = validate("[$raw]", webSteps) ?: return null
+        if (candidate.length() != 1) return null
+        val item = candidate.getJSONObject(0)
+        return candidate.takeIf { item.length() == 2 && item.opt("goal") is String }
+    }
 
     /**
      * Короткий промпт ремонта плана: схема + прежний ответ срезом. Второй проход
