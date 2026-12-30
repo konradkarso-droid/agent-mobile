@@ -9,14 +9,14 @@ internal class ApplicationModules private constructor(
     val order: List<Part>, val graph: ChecklistGraph.Graph, val acceptance: Acceptance,
 ) {
     enum class Data(val label: String) {
-        AMOUNTS("суммы расходов"), RECORDS("записи"), TOTAL("итог"), VALUE("результат"),
+        AMOUNTS("суммы расходов"), RECORDS("записи"), TOTAL("итог"), BALANCE("остаток"), VALUE("результат"),
         CHART("диаграмма"), SCREEN("экран"), VERDICT("итог проверки")
     }
 
     // Требования приходят из постановки. Восстанавливать их из готового
     // графа нельзя — так пропуск целой ветки остался бы незамеченным.
     data class Acceptance(val value: Data, val store: Boolean, val chart: Boolean,
-                          val offline: Boolean, val example: String?)
+                          val offline: Boolean, val example: String?, val question: String? = null)
 
     data class Part(
         val id: String, val name: String, val language: String?,
@@ -79,7 +79,9 @@ internal class ApplicationModules private constructor(
                 if (part.inputs.any { (source, expected) -> byId[source]?.output != expected }) return null
             }
             val graph = ChecklistGraph.Graph(parts.map {
-                ChecklistGraph.Item(it.id, false, ChecklistGraph.Gate.TEST, it.inputs.keys.toList())
+                val question = if (it.id == "input") acceptance.question else null
+                val gate = if (question != null) ChecklistGraph.Gate.HUMAN else ChecklistGraph.Gate.TEST
+                ChecklistGraph.Item(it.id, false, gate, it.inputs.keys.toList(), ask = question)
             })
             val ids = ChecklistGraph.design(graph) ?: return null
             val needed = mutableSetOf("check")
