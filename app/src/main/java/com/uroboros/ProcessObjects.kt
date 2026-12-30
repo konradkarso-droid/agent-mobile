@@ -139,6 +139,7 @@ object ProcessObjects {
         val writer = EngineJudgeLlm(llmEngine, answerTokens = 380, work = Work.TASK)
         val searchWriter = EngineJudgeLlm(llmEngine, answerTokens = 380, work = Work.SEARCH)
         val forgeWriter = EngineJudgeLlm(llmEngine, answerTokens = 380, work = Work.FORGE)
+        val sectionJudge = EngineJudgeLlm(llmEngine, work = Work.SEARCH)
         val shortJudge = EngineJudgeLlm(llmEngine, work = Work.CHECK)
         fun inference(model: EngineJudgeLlm): suspend (String, String) -> String? = { instruction, material ->
             if (!llmEngine.isLoaded) null else turns.aside("поиск и задания") {
@@ -167,6 +168,13 @@ object ProcessObjects {
             // «Накладка: модель не загружена»; здесь она ляжет в строку чтения ссылки.
             modelHalted = { if (!llmEngine.isLoaded) "модель не загружена" else null },
             infer = prose(inference(searchWriter)),
+            choosePair = { instruction, material ->
+                if (!llmEngine.isLoaded) null else turns.aside("выбор раздела") {
+                    try {
+                        llmEngine.withDeterministicSampling { sectionJudge.answer(instruction, material) }
+                    } catch (_: JudgeGenerationException) { null }
+                }
+            },
             readCode = code@{ instruction, material, allowed ->
                 val detector = textChecker() ?: return@code CodeReading.Stop.DICTIONARY
                 turns.aside("чтение кода") {

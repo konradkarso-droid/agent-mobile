@@ -43,6 +43,7 @@ internal class SearchPlatform(
     /** Почему модель сейчас не может отвечать (null — может); причина ляжет в строку «Ответ модели недоступен — …». */
     private val modelHalted: () -> String? = { null },
     infer: suspend (String, String) -> String?,
+    choosePair: suspend (String, String) -> String?,
     private val readCode: suspend (String, String, () -> Boolean) -> CodeReading,
 ) {
     private val preferences = app.getSharedPreferences("web_search", Context.MODE_PRIVATE)
@@ -82,8 +83,10 @@ internal class SearchPlatform(
     private val github by lazy { GitHubRepository(english, directFetch) }
     private val reader = PageReader(semantics = {
         if (!blocked() && watchdog.zone.value == SafetyZone.COMFORT) semanticEncoder() else null
+    }, choosePair = { instruction, material ->
+        if (!blocked() && watchdog.zone.value == SafetyZone.COMFORT) choosePair(instruction, material) else null
     }) { instruction, material ->
-        if (watchdog.zone.value == SafetyZone.COMFORT) infer(instruction, material) else null
+        if (!blocked() && watchdog.zone.value == SafetyZone.COMFORT) infer(instruction, material) else null
     }
     private val autoRefresh = WebRefreshSchedule(app)
 
@@ -515,7 +518,8 @@ internal class SearchPlatform(
             if (allowed()) matches = lookupWithSemantics(request.subject, window, null, allowed, build = false)
         }
         if (window == null && matches.indexed.isEmpty() && matches.status.pages == 0 && update != null) return update
-        if (!evidenceOnly && matches.indexed.isEmpty() && request.subject.isNotBlank() && allowed()) {
+        // Переформулировка повторяет только локальный поиск. В пустом индексе искать нечего.
+        if (!evidenceOnly && matches.status.pages > 0 && matches.indexed.isEmpty() && request.subject.isNotBlank() && allowed()) {
             val alternative = withTimeoutOrNull(10_000) { reader.alternative(request.subject) }
             if (alternative != null && allowed()) {
                 val rewritten = lookup(alternative, window)

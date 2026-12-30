@@ -13,6 +13,63 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalWebSearchTest {
+    @Test fun pairCannotExpandReadingToAnotherBatchOrChooseBetweenDifferentSites() = runBlocking {
+        val page = IndexedPage("https://a.example", "А", "А".repeat(2400))
+        val reader = PageReader(choosePair = { _, _ -> error("Обычный обзор") }) { system, _ ->
+            if (system.startsWith("Выбери")) "1" else "Итог [1]."
+        }
+        assertEquals("Итог [1].", reader.answer("Что видно?", listOf(page, page.copy(url = "https://b.example"))))
+        assertEquals("Итог [1].", reader.answer("Что видно?", listOf(page.copy(text = page.text + "\n# Б\n" + page.text))))
+    }
+
+    @Test fun explicitSectionAndOnlySectionDoNotCallASelector() = runBlocking {
+        var calls = 0
+        val reader = PageReader(choosePair = { _, _ -> error("Выбор однозначен") }) { system, user ->
+            assertFalse(system.startsWith("Выбери"))
+            val body = JSONObject(user).getJSONArray("источники")
+            assertEquals(1, body.length())
+            assertTrue(body.getJSONObject(0).getString("text").contains("сверка"))
+            calls++
+            "Результат [1]."
+        }
+        val text = "<>".repeat(400)
+        val page = IndexedPage("https://example.org", "Книга", "# Начало\n$text\n# Итоги\nсверка")
+        assertNotNull(reader.answer("Прочитай раздел «Итоги»", listOf(page)))
+        assertNotNull(reader.answer("Вопрос", listOf(page.copy(text = "сверка $text"))))
+        assertEquals(2, calls)
+    }
+
+    @Test fun pairUsesOnlyOneDigitAndCannotDiscardExceptionsOrRetryOnFailure() = runBlocking {
+        val page = IndexedPage("https://example.org", "Книга", "# А\n" + "<>".repeat(400) + "\n# Б\nФиниш")
+        for (verdict in listOf("1", "2", "3", "2,1", "", "2.", null)) {
+            var short = 0
+            var long = 0
+            val reader = PageReader(choosePair = { instruction, material ->
+                short++
+                assertTrue(instruction.contains("одной цифрой"))
+                assertEquals(2, JSONObject(material).getJSONArray("разделы").length())
+                verdict
+            }) { system, user ->
+                long++
+                assertFalse(system.startsWith("Выбери"))
+                val parts = JSONObject(user).getJSONArray("источники")
+                assertEquals(if (verdict == "1" || verdict == "2") 1 else 2, parts.length())
+                assertEquals(verdict == "2", parts.getJSONObject(0).getString("text") == "Финиш")
+                "Итог [1]."
+            }
+            val result = reader.answer("Что получилось?", listOf(page))
+            assertEquals(verdict == null, result == null)
+            assertEquals(1, short)
+            assertEquals(if (verdict == null) 0 else 1, long)
+        }
+        val protected = page.copy(text = page.text.replace("# Б", "# Исключения"))
+        val reader = PageReader(choosePair = { _, _ -> error("Условие обязательно") }) { _, user ->
+            assertEquals(2, JSONObject(user).getJSONArray("источники").length())
+            "Итог [1]."
+        }
+        assertNotNull(reader.answer("Прочитай раздел «А»", listOf(protected)))
+    }
+
     @Test
     fun allowedSourcesRejectPrivateAndUnrelatedAddresses() {
         for (address in listOf(
