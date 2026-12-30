@@ -22,8 +22,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import java.time.ZonedDateTime
-import org.json.JSONArray
-import org.json.JSONObject
 
 internal object DeferredSearchParser {
     private val relative = Regex(
@@ -78,7 +76,8 @@ internal class DeferredSearchScheduler(private val app: Context) {
         val rows = read(strict = true)
         val existing = rows.firstOrNull { it.id == request.id } ?: rows.firstOrNull {
             automatic && request.channel == SearchChannel.APP && it.channel == SearchChannel.APP &&
-                it.telegram == null && it.reply == null && it.query == request.query && it.runAt <= request.runAt
+                it.telegram == null && it.reply == null && it.reservedReply == null &&
+                it.query == request.query && it.runAt <= request.runAt
         }
         if (existing != null && (existing.query != request.query || existing.telegram != request.telegram ||
                 existing.channel != request.channel)) return null
@@ -110,10 +109,24 @@ internal class DeferredSearchScheduler(private val app: Context) {
 
     fun get(id: String): DeferredSearch? = synchronized(lock) { read().firstOrNull { it.id == id } }
 
+    fun reserve(entry: SearchEntry, text: String): Boolean = synchronized(lock) {
+        val rows = read(strict = true)
+        val next = DeferredProgress.reserve(rows, entry, text) ?: return true
+        if (!write(next)) {
+            // Даже неудачный commit может сменить значение в памяти процесса.
+            write(rows)
+            return false
+        }
+        arrivals.value++
+        true
+    }
+
     fun saveReply(id: String, reply: String): Boolean = synchronized(lock) {
         val rows = read(strict = true)
-        val current = rows.firstOrNull { it.id == id } ?: return false
-        if (!write(rows.map { if (it.id == id) it.copy(reply = reply) else it })) return false
+        val current = rows.singleOrNull { it.id == id } ?: return false
+        // Пока служба ждала, другой поиск мог уже отдать сюда полный текст.
+        val text = current.reservedReply ?: reply
+        if (!write(rows.map { if (it === current) it.copy(reply = text, reservedReply = null) else it })) return false
         if (current.channel == SearchChannel.APP) arrivals.value++
         true
     }
@@ -140,7 +153,7 @@ internal class DeferredSearchScheduler(private val app: Context) {
      * полузаписанное поручение. Сбой Android не равен пустому расписанию. */
     fun appQueue(): DeferredProgress.Queue = synchronized(lock) {
         val orders = read(strict = true).filter { it.channel == SearchChannel.APP && it.telegram == null }
-            .map { DeferredProgress.Order(it.id, it.runAt, ready = it.reply != null) }
+            .map { DeferredProgress.Order(it.id, it.runAt, ready = it.reply != null, reserved = it.reservedReply != null) }
         DeferredProgress.Queue(orders, if (orders.all { it.ready }) emptySet() else scheduled())
     }
 
@@ -149,37 +162,11 @@ internal class DeferredSearchScheduler(private val app: Context) {
             ?.mapNotNull { it.extras.getString(EXTRA_ID) }?.toSet()
     }.getOrNull()
 
-    private fun read(strict: Boolean = false): List<DeferredSearch> {
-        val array = JSONArray(prefs.getString(ROWS, "[]").orEmpty())
-        return (0 until array.length()).mapNotNull { index ->
-            runCatching {
-                val row = array.getJSONObject(index)
-                val bot = (row.opt("botId") as? Number)?.toLong()
-                val chat = (row.opt("chatId") as? Number)?.toLong()
-                val message = (row.opt("replyMessageId") as? Number)?.toLong()
-                val consent = row.optString("consentId")
-                val telegram = if (bot != null && chat != null && message != null && consent.isNotEmpty()) {
-                    DeferredSearchTelegram(bot, chat, message, consent)
-                } else null
-                DeferredSearch(
-                    row.getString("id"), row.getString("query"), row.getLong("runAt"),
-                    SearchChannel.valueOf(row.getString("channel")), telegram, row.opt("reply") as? String,
-                )
-            }.getOrElse { if (strict) throw it else null }
-        }
-    }
+    private fun read(strict: Boolean = false): List<DeferredSearch> =
+        DeferredQueueJson.decode(prefs.getString(ROWS, "[]").orEmpty(), strict)
 
-    private fun write(rows: List<DeferredSearch>): Boolean {
-        val array = JSONArray()
-        rows.forEach { row ->
-            array.put(JSONObject()
-                .put("id", row.id).put("query", row.query).put("runAt", row.runAt)
-                .put("channel", row.channel.name).put("reply", row.reply)
-                .put("botId", row.telegram?.botId).put("chatId", row.telegram?.chatId)
-                .put("replyMessageId", row.telegram?.messageId).put("consentId", row.telegram?.consentId))
-        }
-        return prefs.edit().putString(ROWS, array.toString()).commit()
-    }
+    private fun write(rows: List<DeferredSearch>): Boolean =
+        prefs.edit().putString(ROWS, DeferredQueueJson.encode(rows)).commit()
 
     companion object {
         const val EXTRA_ID = "id"
@@ -235,6 +222,7 @@ internal class DeferredSearchJobService : JobService() {
         if (inApp && request.reply != null) return false
         if (search.powerReason() != null) return true
         if (telegram == null) {
+            request.reservedReply?.let { return !scheduler.saveReply(id, it) }
             val result = search.runDeferred(request)
             if (search.cancelled()) return !scheduler.remove(id)
             if (!result.historySaved || search.retryReason(result) != null) return true
