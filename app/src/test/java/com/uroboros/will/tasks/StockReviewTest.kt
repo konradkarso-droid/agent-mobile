@@ -94,7 +94,7 @@ class StockReviewTest {
         assertEquals(right, plan.modules.acceptance.example)
         assertFalse("store" in ApplicationPlan.design(request.substringBefore(", сохранение"), right).steps)
         assertNotNull(ExpenseProject.from(ApplicationPlan.design("Сделай приложение для учёта расходов на Android")))
-        assertNull(ApplicationPlan.design("Сделай приложение для заметок", wrong).stock)
+        assertNull(ApplicationPlan.design("Сделай приложение для заметок", wrong).review)
     }
 
     @Test fun refusedOperationCannotChangeTheBalance() {
