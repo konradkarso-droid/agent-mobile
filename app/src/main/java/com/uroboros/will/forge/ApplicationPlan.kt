@@ -296,7 +296,7 @@ internal data class ExampleReview(
         val parts = ExampleFields.parts(ExampleFields.body(text))
         return phrase.takeIf {
             parts.size >= 2 && if (kind == Calculation.STOCK) {
-                ExampleFields.field(parts.first(), kind.labels, lexicon) != null
+                stockField(parts.first(), initial = true) != null
             } else {
                 parts.size <= kind.roles.size && productPart(parts.first()) != null
             }
@@ -365,6 +365,22 @@ internal data class ExampleReview(
         return listOf(left, right)
     }
 
+    // Переставляем только явную подпись внутри одного поля. Без временной
+    // привязки «в наличии» после движения может означать промежуточный итог.
+    private fun stockField(text: String, initial: Boolean): ExampleFields.Field? {
+        ExampleFields.field(text, kind.labels, lexicon)?.let { return it }
+        val tail = text.substringAfterLast(' ')
+        val canonical = when {
+            initial && text.startsWith("в наличии ") -> "было " + text.removePrefix("в наличии ")
+            initial && text.startsWith("сначала было ") -> text.removePrefix("сначала ")
+            tail in listOf("было", "получили", "привезли", "выдали", "списали") ->
+                "$tail " + text.substringBeforeLast(' ')
+            else -> return null
+        }
+        return ExampleFields.field(canonical, kind.labels, lexicon)
+            ?.takeIf { it.unit != null }?.copy(text = text)
+    }
+
     private fun readStock(parts: List<String>, unclear: () -> ExampleReview): ExampleReview {
         if (parts.size < 3) return unclear()
         val fields = mutableListOf<ExampleFields.Field>()
@@ -378,7 +394,7 @@ internal data class ExampleReview(
                 else -> null
             }
             val label = if (place == null) body else body.substringAfter(' ').substringAfter(' ')
-            val field = ExampleFields.field(label, kind.labels, lexicon) ?: run {
+            val field = stockField(label, initial = index == 0) ?: run {
                 if (next || place != null) return unclear()
                 val hint = ExampleFields.hint(part, lexicon) ?: return unclear()
                 return copy(question = hint, disputed = index, keep = parts)
