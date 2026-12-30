@@ -202,6 +202,7 @@ internal class WebSearch(
     private val provider: SearchProvider,
     private val requestTimeoutMs: Long = 15_000,
     private val now: () -> Long = System::currentTimeMillis,
+    private val reserveBeforeDrop: ((SearchEntry, String) -> Boolean)? = null,
 ) {
     private val active = Mutex()
     private val updates = Mutex()
@@ -339,7 +340,7 @@ internal class WebSearch(
      * append не должен обращаться к истории поиска под тем же замком.
      */
     suspend fun placeInApp(request: DeferredSearch, append: suspend (String) -> Boolean): Boolean = updates.withLock {
-        val reply = request.reply
+        val reply = request.reply ?: request.reservedReply
         if (request.runAt !in 1..now() || reply != null && reply.isBlank() || !validSearchPhrase(request.query.trim()) ||
             request.channel != SearchChannel.APP || request.telegram != null ||
             !DeferredProgress.appRequest(request.id) || blocked()) return@withLock false
@@ -354,6 +355,8 @@ internal class WebSearch(
             return@withLock false
         }
         if (entry.inChatAt != null) return@withLock true
+        if (request.reservedReply != null && (entry.status != SearchStatus.FOUND ||
+            entry.notBefore != request.runAt || entry.at < request.runAt)) return@withLock false
         // Процесс мог остановиться между записью найденного и сохранением ответа
         // в очереди. Восстанавливаем только из самих источников этого поручения.
         val text = reply ?: if (DeferredProgress.canRecover(entry, request.runAt)) {
@@ -369,10 +372,25 @@ internal class WebSearch(
         load()
         if (!initialized) return@withLock false
         val current = if (entry.refresh) entry.copy(result = null) else entry
-        val previous = view.value.entries.filterNot { it.id == entry.id }.map {
+        val previous = view.value.entries.filterNot { it.id == entry.id }
+        // Обычно ответ уже у службы. При разрыве между двумя записями
+        // последнюю копию отдаём очереди до перезаписи истории. Обновление
+        // индекса тоже может вытеснить строку с самого края окна.
+        val reserve = reserveBeforeDrop
+        if (reserve != null) {
+            for ((index, old) in previous.withIndex()) {
+                if (old.result == null || entry.refresh && index < HISTORY_LIMIT - 1) continue
+                val due = old.notBefore ?: continue
+                if (old.inChatAt != null || !DeferredProgress.canRecover(old, due) ||
+                    previous.count { it.requestId == old.requestId } != 1) continue
+                val saved = runCatching { reserve(old, resultReply(old).chatText) }.getOrDefault(false)
+                if (!saved) return@withLock false
+            }
+        }
+        val kept = previous.take(HISTORY_LIMIT - 1).map {
             if (entry.refresh || it.result == null) it else it.copy(result = null)
         }
-        store((listOf(current) + previous).take(HISTORY_LIMIT))
+        store(listOf(current) + kept)
     }
 
     private fun store(next: List<SearchEntry>): Boolean {

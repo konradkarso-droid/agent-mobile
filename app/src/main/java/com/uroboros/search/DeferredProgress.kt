@@ -22,6 +22,8 @@ internal data class DeferredSearch(
     val channel: SearchChannel,
     val telegram: DeferredSearchTelegram? = null,
     val reply: String? = null,
+    // Готовый текст до подтверждения службой. Сам по себе права показа не даёт.
+    val reservedReply: String? = null,
 )
 
 /**
@@ -29,8 +31,8 @@ internal data class DeferredSearch(
  * До первого запуска нужны и запись поручения, и задание Android. Затем
  * свидетельством становится строка истории с тем же номером. Готовый ответ
  * ждёт ленты в очереди. Отметка о помещении в ленту не доказывает прочтения.
- * Снимки не атомарны, поэтому
- * отсутствие задания само по себе не доказывает, что поиск сорвался.
+ * Снимки не атомарны, поэтому отсутствие задания само по себе
+ * не доказывает, что поиск сорвался.
  *
  * Сходство запросов здесь ничего не решает. Номера обычного поиска, шагов
  * плана и Telegram имеют другой формат. В сводке нет текста и адресатов.
@@ -56,11 +58,24 @@ internal object DeferredProgress {
             entry.notBefore == runAt && entry.at >= runAt && entry.status == SearchStatus.FOUND &&
             !entry.result?.hits.isNullOrEmpty()
 
-    data class Order(val id: String, val runAt: Long, val ready: Boolean = false)
+    /** Перед вытеснением последней выдачи занимаем только уже существующее
+     * место этого поручения. Никого не добавляем в очередь и не передвигаем. */
+    fun reserve(rows: List<DeferredSearch>, entry: SearchEntry, text: String): List<DeferredSearch>? {
+        val row = rows.singleOrNull { it.id == entry.requestId } ?: return null
+        if (row.channel != SearchChannel.APP || row.telegram != null || row.reply != null ||
+            row.reservedReply != null || row.runAt <= 0 || !canRecover(entry, row.runAt) ||
+            entry.inChatAt != null || !validSearchPhrase(entry.query) ||
+            row.query.trim() != entry.query || text.isBlank()) return null
+        return rows.map { if (it === row) it.copy(reservedReply = text) else it }
+    }
+
+    data class Order(
+        val id: String, val runAt: Long, val ready: Boolean = false, val reserved: Boolean = false,
+    )
     data class Queue(val orders: List<Order>, val scheduled: Set<String>?)
 
     enum class Stage {
-        UNKNOWN, MISSING_JOB, WAITING_TIME, WAITING_ANDROID, EARLY, RUNNING, STOPPED, RECORDED, READY, IN_CHAT
+        UNKNOWN, MISSING_JOB, WAITING_TIME, WAITING_ANDROID, EARLY, RUNNING, STOPPED, RECORDED, RESERVED, READY, IN_CHAT
     }
 
     data class Reading(val stage: Stage, val detail: String) {
@@ -121,7 +136,7 @@ internal object DeferredProgress {
         val byId = entries.associateBy { it.requestId }
         if (requests.size != orders.size || byId.size != entries.size)
             return Reading(Stage.UNKNOWN, "номер поручения повторяется, сверка невозможна")
-        val pending = orders.filter { !it.ready && it.id !in byId }
+        val pending = orders.filter { !it.ready && !it.reserved && it.id !in byId }
         queue.scheduled?.let { jobs ->
             pending.firstOrNull { it.id !in jobs }?.let { return observation(it, jobs, now) }
         }
@@ -139,10 +154,20 @@ internal object DeferredProgress {
             val entry = byId[order.id] ?: continue
             if (entry.notBefore != null && entry.notBefore != order.runAt)
                 return Reading(Stage.UNKNOWN, "срок поручения расходится с записью поиска")
-            if (!order.ready && entry.notBefore != null && entry.inChatAt == null &&
+            if (!order.ready && !order.reserved && entry.notBefore != null && entry.inChatAt == null &&
                 entry.status == SearchStatus.FOUND && queue.scheduled != null && order.id !in queue.scheduled) {
                 if (canRecover(entry, order.runAt)) return receipt(entry, ready = true)
                 return Reading(Stage.UNKNOWN, "поиск завершён, в очереди нет ответа, выдержки уже недоступны")
+            }
+        }
+        orders.firstOrNull { it.reserved && byId[it.id]?.inChatAt == null }?.let { order ->
+            val entry = byId[order.id]
+            if (entry != null && (entry.status != SearchStatus.FOUND || entry.notBefore != order.runAt))
+                return Reading(Stage.UNKNOWN, "ответ в очереди расходится с историей")
+            return when {
+                queue.scheduled == null -> Reading(Stage.UNKNOWN, "ответ сохранён, расписание Android недоступно")
+                order.id in queue.scheduled -> Reading(Stage.RESERVED, "ответ сохранён, жду завершения задания Android")
+                else -> Reading(Stage.READY, "ответ сохранён в очереди и ждёт выдачи в ленту")
             }
         }
         orders.firstOrNull { it.ready && byId[it.id]?.inChatAt == null }?.let { order ->

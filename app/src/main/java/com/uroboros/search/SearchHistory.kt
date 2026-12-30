@@ -74,3 +74,44 @@ internal class JsonSearchHistory(
         return JSONObject().put("hits", hits).put("detail", result.detail).put("answer", result.answer)
     }
 }
+
+/** Старые строки без резерва сохраняют прежнее поведение. */
+internal object DeferredQueueJson {
+    fun decode(json: String, strict: Boolean = true): List<DeferredSearch> {
+        val array = JSONArray(json)
+        return (0 until array.length()).mapNotNull { index ->
+            runCatching {
+                val row = array.getJSONObject(index)
+                val bot = (row.opt("botId") as? Number)?.toLong()
+                val chat = (row.opt("chatId") as? Number)?.toLong()
+                val message = (row.opt("replyMessageId") as? Number)?.toLong()
+                val consent = row.optString("consentId")
+                val telegram = if (bot != null && chat != null && message != null && consent.isNotEmpty()) {
+                    DeferredSearchTelegram(bot, chat, message, consent)
+                } else null
+                val channel = SearchChannel.valueOf(row.getString("channel"))
+                val reply = row.opt("reply") as? String
+                DeferredSearch(
+                    row.getString("id"), row.getString("query"), row.getLong("runAt"),
+                    channel, telegram, reply,
+                    (row.opt("reservedReply") as? String)?.takeIf {
+                        channel == SearchChannel.APP && telegram == null && reply == null && it.isNotBlank()
+                    },
+                )
+            }.getOrElse { if (strict) throw it else null }
+        }
+    }
+
+    fun encode(rows: List<DeferredSearch>): String {
+        val array = JSONArray()
+        rows.forEach { row ->
+            array.put(JSONObject()
+                .put("id", row.id).put("query", row.query).put("runAt", row.runAt)
+                .put("channel", row.channel.name).put("reply", row.reply)
+                .put("reservedReply", row.reservedReply)
+                .put("botId", row.telegram?.botId).put("chatId", row.telegram?.chatId)
+                .put("replyMessageId", row.telegram?.messageId).put("consentId", row.telegram?.consentId))
+        }
+        return array.toString()
+    }
+}

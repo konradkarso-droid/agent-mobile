@@ -107,6 +107,7 @@ internal class SearchPlatform(
         authorize = { true },
         provider = SearchProvider { answer(it, lookup(it)) },
         requestTimeoutMs = 125_000,
+        reserveBeforeDrop = { entry, text -> DeferredSearchScheduler(app).reserve(entry, text) },
     )
 
     suspend fun fromApp(
