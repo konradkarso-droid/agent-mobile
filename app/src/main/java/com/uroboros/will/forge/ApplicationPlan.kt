@@ -24,6 +24,13 @@ internal class ApplicationPlan private constructor(
 ) {
     enum class Target { ANDROID, DESKTOP, BOTH, OPEN }
 
+    // Подтверждение и выдача принадлежат окну на компьютере.
+    val stockExample: StockExample? get() = review?.stockExample?.takeIf {
+        target == Target.DESKTOP && offline && !researchRequested &&
+            languages.all { it == "Kotlin" } && modules.acceptance.store &&
+            !modules.acceptance.chart && example != null && review.question == null
+    }
+
     val graph get() = modules.graph
     val steps = modules.order.associate { it.id to it.describe() }
 
@@ -262,6 +269,12 @@ internal enum class Calculation(
     }
 }
 
+/** Числа для проверки одного товара. Это не заказ и не начальные данные журнала. */
+internal class StockExample(val initial: Long, val unit: String?, steps: List<Step>) {
+    data class Step(val incoming: Boolean, val amount: Long, val refused: Boolean, val balance: Long)
+    val steps: List<Step> = java.util.Collections.unmodifiableList(ArrayList(steps))
+}
+
 /** Проверка исходных данных до кода. Уточнение живёт в черновике одной
  * беседы. Проба другой ветви попадает в план, свидетельств запуска не даёт. */
 internal data class ExampleReview(
@@ -273,6 +286,7 @@ internal data class ExampleReview(
     private val keep: List<String> = emptyList(),
     private val disputed: Int? = null,
     val challenge: String? = null,
+    val stockExample: StockExample? = null,
 ) {
     fun answer(phrase: String): String? {
         val text = ExampleFields.normalize(phrase)
@@ -434,10 +448,13 @@ internal data class ExampleReview(
 
     private fun balance(fields: List<ExampleFields.Field>): ExampleReview {
         var available = fields.single { it.role == Role.START }.value
+        val initial = available
+        val steps = mutableListOf<StockExample.Step>()
         val calculation = StringBuilder(available.toString())
         var received = false
         for (field in fields) {
             val n = field.value
+            val refused = field.role != Role.IN && n > available
             when (field.role) {
                 Role.START, Role.BALANCE -> continue
                 Role.IN -> {
@@ -466,6 +483,7 @@ internal data class ExampleReview(
                 }
                 else -> error("Ожидалось движение одного товара")
             }
+            steps += StockExample.Step(field.role == Role.IN, n, refused, available)
         }
         val after = fields.single { it.role == Role.BALANCE }.value
         if (after != available) return mismatch("$calculation = $available", after,
@@ -473,7 +491,8 @@ internal data class ExampleReview(
         val balance = after.coerceAtLeast(1L)
         val probe = if (forbidDebt) "При остатке $balance запросить списание ${balance + 1}. " +
             "Проверить отказ и остаток $balance." else null
-        return copy(challenge = probe)
+        return copy(challenge = probe, stockExample = if (forbidDebt)
+            StockExample(initial, fields.firstNotNullOfOrNull { it.unit }, steps) else null)
     }
 
     private fun product(fields: List<ExampleFields.Field>, prefix: List<String>): ExampleReview {
