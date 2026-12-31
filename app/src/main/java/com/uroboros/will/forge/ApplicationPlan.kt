@@ -200,8 +200,7 @@ internal class ApplicationPlan private constructor(
     }
 }
 
-/** Одна операция каждого вида. Роль начального остатка не зависит от
- * места фразы, но порядок реальных операций изменять нельзя. */
+/** Начальный остаток можно назвать позже. Операции идут в порядке рассказа. */
 internal object StockReview {
     private val stock = Regex("""(?<!\p{L})(?:материал(?:ы|ов|а|ам|ами)?|склад(?:а|е|ской)?|товар(?:ы|ов|а)?|запас(?:ы|ов))(?!\p{L})""")
     private val movement = Regex("""(?<!\p{L})(?:приход\p{L}*|списан\p{L}*|остат(?:ок|к\p{L}*)|поступлени\p{L}*)(?!\p{L})""")
@@ -226,7 +225,7 @@ internal enum class Calculation(
     val ask: String, val roles: List<Role>,
 ) {
     STOCK(Data.BALANCE, "Расчёт остатка", "Отличить начальный остаток, приход и списание одного товара.",
-        "К начальному остатку прибавить приход и вычесть списание.",
+        "От начального остатка выполнять операции по порядку. После каждой сверять остаток.",
         "Сколько было, сколько пришло, сколько списали и сколько осталось?",
         listOf(Role.START, Role.IN, Role.OUT, Role.BALANCE)),
     PURCHASE(Data.COST, "Расчёт стоимости", "Указать цену за штуку в рублях и количество штук.",
@@ -295,7 +294,10 @@ internal data class ExampleReview(
         // пример заменяет спорный целиком, не наследуя его числа.
         if (ExampleFields.formula(text, kind == Calculation.STOCK) != null) return phrase
         val parts = ExampleFields.parts(text)
-        return phrase.takeIf { parts.size in 2..4 && ExampleFields.field(parts.first(), kind.labels, lexicon) != null }
+        return phrase.takeIf {
+            parts.size >= 2 && (kind == Calculation.STOCK || parts.size <= 4) &&
+                ExampleFields.field(parts.first(), kind.labels, lexicon) != null
+        }
     }
 
     private fun read(sample: String): ExampleReview {
@@ -306,33 +308,62 @@ internal data class ExampleReview(
         val format = if (stock) "Нужен один товар и целые количества в одной единице измерения."
             else "Нужны целые неотрицательные значения. " + kind.input
         fun unclear() = copy(question = "$format ${kind.ask}")
+        if (stock) return readStock(parts, ::unclear)
         if (parts.size !in kind.roles.size - 1..kind.roles.size) return unclear()
         val fields = linkedMapOf<Role, ExampleFields.Field>()
+        for (part in parts) {
+            val field = ExampleFields.field(part, kind.labels, lexicon) ?: return unclear()
+            if (fields.put(field.role, field) != null) return unclear()
+        }
+        val absent = (kind.roles - fields.keys).singleOrNull()
+        if (absent != null) return copy(question = "Какое значение у поля «${absent.title}»?",
+            missing = absent, keep = parts)
+        return product(kind.roles.map(fields::getValue),
+            fields.filterKeys { it != kind.roles.last() }.values.map { it.text })
+    }
+
+    private fun readStock(parts: List<String>, unclear: () -> ExampleReview): ExampleReview {
+        if (parts.size < 3) return unclear()
+        val fields = mutableListOf<ExampleFields.Field>()
+        val seen = mutableSetOf<Role>()
         for ((index, part) in parts.withIndex()) {
-            val field = ExampleFields.field(part, kind.labels, lexicon) ?: run {
-                val hint = if (stock) ExampleFields.hint(part, lexicon) else null
-                return if (hint == null) unclear() else copy(question = hint, disputed = index, keep = parts)
+            val next = part.startsWith("затем ") || part.startsWith("потом ")
+            val body = if (next) part.substringAfter(' ') else part
+            val place = when {
+                body.startsWith("на склад ") -> Role.IN
+                body.startsWith("со склада ") -> Role.OUT
+                else -> null
             }
+            val label = if (place == null) body else body.substringAfter(' ').substringAfter(' ')
+            val field = ExampleFields.field(label, kind.labels, lexicon) ?: run {
+                if (next || place != null) return unclear()
+                val hint = ExampleFields.hint(part, lexicon) ?: return unclear()
+                return copy(question = hint, disputed = index, keep = parts)
+            }
+            if (place != null && place != field.role) return unclear()
             val key = when (field.role) {
                 Role.REQUEST, Role.REFUSAL -> Role.OUT
                 else -> field.role
             }
-            if (key in fields) return unclear()
-            if (key == Role.OUT && Role.IN !in fields) return copy(question =
-                "Списание указано раньше прихода. Можешь привести пример с приходом до списания?")
-            fields[key] = field
+            // Без явного перехода повтор может быть поправкой или дублем.
+            if (next && (key == Role.START || key == Role.BALANCE ||
+                (Role.IN !in seen && Role.OUT !in seen))) return unclear()
+            if (!seen.add(key) && !next) return unclear()
+            // «Списано» в сводке до прихода может означать итог за весь период.
+            if (key == Role.OUT && Role.IN !in seen && !next &&
+                (label.startsWith("списано ") || label.startsWith("списание ")))
+                return copy(question = "Списание указано раньше прихода. В каком порядке прошли операции?")
+            fields += field.copy(text = part)
         }
-        if (stock && fields.values.mapNotNull { it.unit }.distinct().size > 1) return unclear()
-        val absent = (kind.roles - fields.keys).singleOrNull()
-        if (absent != null) {
-            if (stock && absent != Role.START) return unclear()
-            val prompt = if (stock) "Вторая доска. Без начального остатка итог неоднозначен. Сколько было до прихода?"
-                else "Какое значение у поля «${absent.title}»?"
-            return copy(question = prompt, missing = absent, keep = parts)
+        if (fields.mapNotNull { it.unit }.distinct().size > 1) return unclear()
+        if (Role.IN !in seen || Role.OUT !in seen || Role.BALANCE !in seen) return unclear()
+        if (Role.START !in seen) {
+            val first = fields.first { it.role != Role.BALANCE }
+            val whenText = if (first.role == Role.IN) "до прихода" else "до списания"
+            return copy(question = "Вторая доска. Без начального остатка итог неоднозначен. Сколько было $whenText?",
+                missing = Role.START, keep = parts)
         }
-        val ordered = kind.roles.map(fields::getValue)
-        val prefix = fields.filterKeys { it != kind.roles.last() }.values.map { it.text }
-        return if (stock) balance(ordered, prefix) else product(ordered, prefix)
+        return balance(fields)
     }
 
     private fun mismatch(calculation: String, actual: Long, prefix: List<String>): ExampleReview {
@@ -342,25 +373,44 @@ internal data class ExampleReview(
             missing = end, keep = prefix)
     }
 
-    private fun balance(fields: List<ExampleFields.Field>, prefix: List<String>): ExampleReview {
-        val (before, received, issued, after) = fields.map { it.value }
-        // Сумма двух полей до 18 цифр помещается в Long.
-        val available = before + received
-        val action = fields[2].role
-        if (issued > available) {
-            if (!forbidDebt) return copy(question =
-                "Доступно $available, запрошено $issued. Как поступать при нехватке товара?")
-            if (action == Role.OUT) return copy(question =
-                "Вторая доска. Списано $issued при наличии $available, хотя уход в минус запрещён. " +
-                    "Как выглядит пример с отказом в списании и неизменным остатком?")
-            if (after != available) return copy(question =
-                "Вторая доска. После отказа должно остаться $available, указано $after. ${kind.ask}")
-        } else {
-            if (action == Role.REFUSAL) return copy(question =
-                "Доступно $available, списание $issued укладывается в остаток. Чем вызван отказ?")
-            if (after + issued - received != before)
-                return mismatch("$before + $received − $issued = ${available - issued}", after, prefix)
+    private fun balance(fields: List<ExampleFields.Field>): ExampleReview {
+        var available = fields.single { it.role == Role.START }.value
+        val calculation = StringBuilder(available.toString())
+        var received = false
+        for (field in fields) {
+            val n = field.value
+            when (field.role) {
+                Role.START, Role.BALANCE -> continue
+                Role.IN -> {
+                    if (n > Long.MAX_VALUE - available) return copy(question =
+                        "Промежуточный остаток слишком велик. Можешь привести пример с меньшими числами?")
+                    available += n
+                    calculation.append(" + $n")
+                    received = true
+                }
+                Role.REQUEST, Role.REFUSAL, Role.OUT -> {
+                    if (n > available) {
+                        if (!forbidDebt) return copy(question =
+                            "Доступно $available, запрошено $n. Как поступать при нехватке товара?")
+                        if (field.role == Role.OUT) {
+                            val order = if (!received) "Списание указано раньше прихода. " else ""
+                            return copy(question = "Вторая доска. ${order}Списано $n при наличии $available, " +
+                                "хотя уход в минус запрещён. Как выглядела операция с учётом отказа?")
+                        }
+                        calculation.append(" − 0 (отказ списать $n)")
+                    } else {
+                        if (field.role == Role.REFUSAL) return copy(question =
+                            "Доступно $available, списание $n укладывается в остаток. Чем вызван отказ?")
+                        available -= n
+                        calculation.append(" − $n")
+                    }
+                }
+                else -> error("Ожидалось движение одного товара")
+            }
         }
+        val after = fields.single { it.role == Role.BALANCE }.value
+        if (after != available) return mismatch("$calculation = $available", after,
+            fields.filter { it.role != Role.BALANCE }.map { it.text })
         val balance = after.coerceAtLeast(1L)
         val probe = if (forbidDebt) "При остатке $balance запросить списание ${balance + 1}. " +
             "Проверить отказ и остаток $balance." else null

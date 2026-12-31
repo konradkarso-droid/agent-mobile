@@ -137,4 +137,62 @@ class StockReviewTest {
         assertFalse("остаток" in chat.plan("Создай приложение для заметок на компьютере"))
         assertNull(chat.say("10"))
     }
+
+    @Test fun failedAttemptAndCompletedIssueAreDifferentEvents() {
+        val chat = ForgeDialogue()
+        chat.plan(goal)
+        val question = chat.plan("Например, было 9, попытались списать 11, пришло 8, осталось 6")
+        assertTrue(question, "9 − 0 (отказ списать 11) + 8 = 17" in question)
+        assertFalse("Твой пример" in question)
+        val corrected = chat.plan("Осталось 17")
+        assertTrue(corrected, "попытались списать 11, пришло 8, Осталось 17" in corrected)
+        assertFalse(chat.active)
+        val reversed = "Было 9, пришло 8, попытались списать 11, осталось 6"
+        assertEquals(reversed, ApplicationPlan.design(goal, reversed).example)
+        for (total in listOf(6, 17)) {
+            val p = ApplicationPlan.design(goal, "Было 9, списали 11, пришло 8, осталось $total")
+            assertNull(p.example)
+            assertTrue(ChecklistGraph.readyMachine(p.graph).isEmpty())
+            assertTrue("раньше" in p.describe())
+        }
+        val open = goal.replace("запрет ухода в минус", "")
+        assertNull(ApplicationPlan.design(open, "Было 9, попытались списать 11, пришло 8, осталось 17").example)
+    }
+
+    @Test fun repeatedOperationNeedsAnExplicitTransition() {
+        val chat = ForgeDialogue()
+        chat.plan(goal)
+        val sample = "Например, выдали 9, затем пришло 8, затем списали 3, осталось 5"
+        assertTrue("до списания" in chat.plan(sample))
+        val answer = chat.plan("9")
+        assertTrue(answer, "Твой пример" in answer && "выдали 9, затем пришло 8, затем списали 3" in answer)
+        assertFalse(chat.active)
+        for (line in listOf(
+            "Было 9, пришло 3, пришло 3, выдали 2, осталось 13",
+            "Было 9, выдали 2, выдали 2, пришло 3, осталось 8",
+            "Было 9, пришло 3, затем было 3, списали 2, осталось 10",
+            "Было 9, на склад со склада поступило 3, списали 2, осталось 10",
+            "Было 9, со склада пришло 3, списали 2, осталось 10",
+            "Было 9, на склад выдали 2, поступило 3, осталось 10",
+            "Было 9, не выдали 2, поступило 3, осталось 10",
+            "Было 9 кг, поступило 8 кг, затем выдали 1 шт, осталось 16 кг",
+            "Было 9, отказ в списании 9, поступило 3, осталось 12"
+        )) assertNull(line, ApplicationPlan.design(goal, line).example)
+    }
+
+    @Test fun boundaryChecksIncludeEveryIntermediateState() {
+        for (b in 0..5) for (a in 0..5) for (i in 0..5) for (z in 0..5) {
+            val items = MutableList(b) { Unit }
+            if (a <= items.size) repeat(a) { items.removeAt(items.lastIndex) }
+            repeat(i) { items.add(Unit) }
+            if (z <= items.size) repeat(z) { items.removeAt(items.lastIndex) }
+            val prefix = "Было $b, попытка списать $a, на склад поступило $i, потом попытка списать $z, итог "
+            assertEquals(prefix + items.size, ApplicationPlan.design(goal, prefix + items.size).example)
+            assertNull(ApplicationPlan.design(goal, prefix + (items.size + 1)).example)
+        }
+        val lots = "затем пришло 999999999999999999, ".repeat(10)
+        val p = ApplicationPlan.design(goal, "Было 0, пришло 1, ${lots}выдали 1, итог 0")
+        assertNull(p.example)
+        assertTrue("слишком велик" in p.describe())
+    }
 }
