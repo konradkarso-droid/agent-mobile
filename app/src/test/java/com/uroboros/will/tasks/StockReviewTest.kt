@@ -195,4 +195,25 @@ class StockReviewTest {
         assertNull(p.example)
         assertTrue("слишком велик" in p.describe())
     }
+
+    @Test fun movingALabelWithinOneFieldPreservesEventOrder() {
+        val chat = ForgeDialogue()
+        chat.plan(goal)
+        val reversed = "9 шт было, 8 шт получили, 11 шт выдали, остаток 6 шт"
+        assertTrue(" = 17" in chat.plan("Например, в наличии 9 шт, попытались списать 11 шт, 8 шт получили, итог 6 шт"))
+        assertTrue(reversed in chat.plan(reversed))
+        assertFalse(chat.active)
+        val words = "сначала было девять штук, восемь штук привезли, одиннадцать штук списали, итог шесть штук"
+        assertEquals(words, ApplicationPlan.design(goal, words, ProjectWords()).example)
+        for (text in listOf(
+            "8 шт получили, в наличии 9 шт, списали 11 шт, итог 6 шт",
+            "8 шт получили, сначала было 9 шт, списали 11 шт, итог 6 шт",
+            "9 шт было, 8 шт не получили, 11 шт выдали, итог 6 шт",
+            "9 шт было, со склада 8 шт получили, 11 шт выдали, итог 6 шт",
+            "9 шт было, 11 шт выдали, 8 шт получили, итог 6 шт",
+            "9 шт было, 11 шт выдали, 8 шт получили, итог 17 шт",
+            "9 шт было, 8 кг получили, 11 шт выдали, итог 6 шт",
+            "9 шт было, 8 получили, 11 шт выдали, итог 6 шт"
+        )) assertNull(text, ApplicationPlan.design(goal, text).example)
+    }
 }

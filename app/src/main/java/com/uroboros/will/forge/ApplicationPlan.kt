@@ -293,10 +293,13 @@ internal data class ExampleReview(
         // Реплику постороннего разговора не удерживаем. Явный полный
         // пример заменяет спорный целиком, не наследуя его числа.
         if (ExampleFields.formula(text, kind == Calculation.STOCK) != null) return phrase
-        val parts = ExampleFields.parts(text)
+        val parts = ExampleFields.parts(ExampleFields.body(text))
         return phrase.takeIf {
-            parts.size >= 2 && (kind == Calculation.STOCK || parts.size <= 4) &&
-                ExampleFields.field(parts.first(), kind.labels, lexicon) != null
+            parts.size >= 2 && if (kind == Calculation.STOCK) {
+                stockField(parts.first(), initial = true) != null
+            } else {
+                parts.size <= kind.roles.size && productPart(parts.first()) != null
+            }
         }
     }
 
@@ -309,17 +312,73 @@ internal data class ExampleReview(
             else "Нужны целые неотрицательные значения. " + kind.input
         fun unclear() = copy(question = "$format ${kind.ask}")
         if (stock) return readStock(parts, ::unclear)
-        if (parts.size !in kind.roles.size - 1..kind.roles.size) return unclear()
+        if (parts.size > kind.roles.size) return unclear()
         val fields = linkedMapOf<Role, ExampleFields.Field>()
         for (part in parts) {
-            val field = ExampleFields.field(part, kind.labels, lexicon) ?: return unclear()
-            if (fields.put(field.role, field) != null) return unclear()
+            for (field in productPart(part) ?: return unclear()) {
+                if (fields.put(field.role, field) != null) return unclear()
+            }
         }
+        if (fields.size < 2) return unclear()
+        if (fields[Role.PRICE]?.text?.startsWith("по ") == true && Role.COUNT !in fields)
+            return unclear()
         val absent = (kind.roles - fields.keys).singleOrNull()
         if (absent != null) return copy(question = "Какое значение у поля «${absent.title}»?",
             missing = absent, keep = parts)
         return product(kind.roles.map(fields::getValue),
             fields.filterKeys { it != kind.roles.last() }.values.map { it.text })
+    }
+
+    // Отдельная величина или связка двух исходных полей. Итог не участвует
+    // в выборе ролей. В новых формах требуем единицу и проверяем всю подпись.
+    private fun productPart(part: String): List<ExampleFields.Field>? {
+        val purchase = kind == Calculation.PURCHASE
+        fun single(text: String): ExampleFields.Field? {
+            ExampleFields.field(text, kind.labels, lexicon)?.let { return it }
+            fun measured(role: Role, amount: String): ExampleFields.Field? =
+                ExampleFields.field("${role.title} $amount", listOf(role), lexicon)
+                    ?.takeIf { it.unit != null }?.copy(text = text)
+            return if (purchase) when {
+                text.startsWith("по ") -> measured(Role.PRICE, text.removePrefix("по "))
+                text.startsWith("получилось ") -> measured(Role.COST, text.removePrefix("получилось "))
+                text.endsWith(" за штуку") -> measured(Role.PRICE, text.removeSuffix(" за штуку"))
+                text.endsWith(" за единицу") -> measured(Role.PRICE, text.removeSuffix(" за единицу"))
+                text.endsWith(" купили") -> measured(Role.COUNT, text.removeSuffix(" купили"))
+                text.endsWith(" взяли") -> measured(Role.COUNT, text.removeSuffix(" взяли"))
+                else -> measured(Role.COUNT, text)
+            } else when {
+                text.startsWith("со скоростью ") -> measured(Role.SPEED, text.removePrefix("со скоростью "))
+                text.endsWith(" скорость") -> measured(Role.SPEED, text.removeSuffix(" скорость"))
+                text.startsWith("ехали ") -> measured(Role.TIME, text.removePrefix("ехали "))
+                text.startsWith("в пути ") -> measured(Role.TIME, text.removePrefix("в пути "))
+                text.endsWith(" ехали") -> measured(Role.TIME, text.removeSuffix(" ехали"))
+                else -> measured(Role.TIME, text)
+            }
+        }
+        single(part)?.let { return listOf(it) }
+        val link = if (purchase) " по " else " со скоростью "
+        val at = part.indexOf(link)
+        if (at < 0) return null
+        val left = single(part.substring(0, at)) ?: return null
+        val right = single(part.substring(at + 1)) ?: return null
+        if (left.role != kind.roles[1] || left.unit == null || right.role != kind.roles[0]) return null
+        return listOf(left, right)
+    }
+
+    // Переставляем только явную подпись внутри одного поля. Без временной
+    // привязки «в наличии» после движения может означать промежуточный итог.
+    private fun stockField(text: String, initial: Boolean): ExampleFields.Field? {
+        ExampleFields.field(text, kind.labels, lexicon)?.let { return it }
+        val tail = text.substringAfterLast(' ')
+        val canonical = when {
+            initial && text.startsWith("в наличии ") -> "было " + text.removePrefix("в наличии ")
+            initial && text.startsWith("сначала было ") -> text.removePrefix("сначала ")
+            tail in listOf("было", "получили", "привезли", "выдали", "списали") ->
+                "$tail " + text.substringBeforeLast(' ')
+            else -> return null
+        }
+        return ExampleFields.field(canonical, kind.labels, lexicon)
+            ?.takeIf { it.unit != null }?.copy(text = text)
     }
 
     private fun readStock(parts: List<String>, unclear: () -> ExampleReview): ExampleReview {
@@ -335,7 +394,7 @@ internal data class ExampleReview(
                 else -> null
             }
             val label = if (place == null) body else body.substringAfter(' ').substringAfter(' ')
-            val field = ExampleFields.field(label, kind.labels, lexicon) ?: run {
+            val field = stockField(label, initial = index == 0) ?: run {
                 if (next || place != null) return unclear()
                 val hint = ExampleFields.hint(part, lexicon) ?: return unclear()
                 return copy(question = hint, disputed = index, keep = parts)
