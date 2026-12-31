@@ -82,6 +82,43 @@ class ChatAddressTest {
         assertEquals(Ring.TO_AGENT, route(reply.copy(textMentions = listOf(bot)), prior).ring)
     }
 
+    @Test fun explanationClosesOnlyThisExchangeAndCannotWithdrawMemory() = runBlocking {
+        val note = reply.copy(text = "Не тебе 🙂 Вопрос про макет был адресован Лене (@example_peer).",
+            mentions = listOf("example_peer"))
+        val result = route(note, prior)
+        assertEquals(Ring.GENERAL, result.ring)
+        assertEquals(SILENT, AddressSorter.answer(result.ring))
+        assertEquals(AddressSorter.Memory.NONE, AddressSorter.memory(result.ring))
+        assertFalse(ChatAddress.explicitDenial(note.text))
+        val rows = listOf(line(3, author, bot, note.text, result.ring, result.reason)) + prior
+        assertEquals(Ring.GENERAL, route(reply.copy(text = "Да, тебе"), rows).ring)
+        assertEquals(Ring.DOUBTFUL, route(call, rows).ring)
+        assertEquals(Ring.GENERAL, decide("Не тебе 🙂 Это про макет.", prior).ring)
+        for (text in listOf("Не тебе 🙂", "Нет, не к тебе! Я писал Лене.")) {
+            assertEquals(text, Ring.GENERAL, route(reply.copy(text = text), prior).ring)
+            assertEquals(text, Ring.TO_AGENT, route(reply.copy(text = text), prior, id = 21).ring)
+            assertFalse(text, ChatAddress.explicitDenial(text))
+        }
+        for (text in listOf("Всё хорошо. Это было для Лены. От тебя ответа не нужно 🙂", "Тебе отвечать не надо.")) {
+            assertEquals(text, Ring.GENERAL, route(reply.copy(text = text), emptyList()).ring)
+            assertFalse(text, ChatAddress.explicitDenial(text))
+        }
+        assertTrue(ChatAddress.explicitDenial("Нет, не тебе."))
+    }
+
+    @Test fun refusalDoesNotSwallowANewRequestOrQuote() = runBlocking {
+        for (text in listOf("Не тебе решать", "Не тебе одному", "Не тебе ли?", "Не тебе 🙂 А ты как думаешь?",
+            "Не тебе. Покажи время.", "Не тебе, а ты расскажи про макет", "Он сказал «Не тебе 🙂»",
+            "От тебя ответа не нужно?")) {
+            assertEquals(text, Ring.TO_AGENT, route(reply.copy(text = text), prior).ring)
+        }
+        val no = reply.copy(text = "Не тебе 🙂")
+        for (direct in listOf(no.copy(place = Place.DIRECT), no.copy(mentions = listOf("test_bot")),
+            no.copy(textMentions = listOf(bot)), no.copy(commands = listOf("/start@test_bot"))))
+            assertEquals(Ring.TO_AGENT, route(direct, prior).ring)
+        assertEquals(Ring.TO_AGENT, decide(no.text, prior, bot, 20, botSender = true).ring)
+    }
+
     @Test fun confirmationKeepsSourceOnceAcrossRestart() = runBlocking {
         val safe = ChatAddress.pending(original.copy(signature = "Иван", text = "см. https://example.org"), "см.")
         val history = listOf(ask, safe)

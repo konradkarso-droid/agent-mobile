@@ -342,6 +342,11 @@ object ChatFeed {
     fun question(window: Window): String =
         window.lines.takeLastWhile { !it.isAgent }.joinToString("\n") { it.text }
 
+    /** Из всего вопроса только эта строка может вызвать доску по слову.
+     * При подтверждении обращения здесь уже восстановлена исходная реплика. */
+    fun currentText(window: Window, lineId: Long, sender: String): String =
+        window.lines.lastOrNull()?.takeIf { it.id == lineId && !it.isAgent && it.sender == sender }?.text.orEmpty()
+
     /**
      * Окно без ходов [turns] (номера — как у [history]): ответ агента и реплики
      * перед ним уходят из окна. Текущая реплика остаётся всегда.

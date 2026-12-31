@@ -1069,6 +1069,20 @@ class ConversationJournalHiddenTest {
 }
 
 class ReplyBudgetTest {
+    @Test fun telegramRetriesShareTheFirstPassClock() {
+        var now = 90_000L
+        val turn = ReplyBudget.TelegramTurn(300_000L) { now }
+        now += 177_100
+        assertFalse(turn.expired())
+        now += 122_899
+        assertFalse(turn.expired())
+        now++
+        assertEquals(300_000L, turn.elapsedMs)
+        assertTrue(turn.expired())
+        assertTrue(turn.exhausted)
+        assertFalse(ReplyBudget.TelegramTurn(300_000L) { now }.expired())
+    }
+
     private fun sample(prompt: Int? = 7000, count: Int? = 101, start: Long? = 1000, elapsed: Long = 11000,
                        limit: Int = ReplyBudget.SCREEN, end: GenerationEnd = GenerationEnd.COMPLETED,
                        retry: Boolean = false) =

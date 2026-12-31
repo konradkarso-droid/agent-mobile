@@ -546,9 +546,12 @@ class LlmEngine(
      * работу (по сути верно — потолок исчерпан у неё) и запишет обрыв концом
      * своего прогона.
      */
-    private fun barrierStopReason(zone: SafetyZone, heldMs: Long? = null): GenerationEnd? = when {
+    private fun barrierStopReason(
+        zone: SafetyZone, heldMs: Long? = null, turnExpired: (() -> Boolean)? = null,
+    ): GenerationEnd? = when {
         zone == SafetyZone.CRITICAL -> GenerationEnd.WATCHDOG_CRITICAL
         DeviceSafetyWatchdog.shouldForceCooldown(heldMs ?: engine.computeHeldMs()) -> GenerationEnd.WATCHDOG_TIMEOUT
+        turnExpired?.invoke() == true -> GenerationEnd.WATCHDOG_TIMEOUT
         else -> null
     }
 
@@ -2301,11 +2304,14 @@ class LlmEngine(
         stableMessages: Int?,
         /** Текст, против копий которого включается DRY на этот прогон; null — выключен. */
         dryAgainst: String? = null,
+        /** Общий предел хода сохраняется и при смене запроса после доски или перехвата. */
+        turnExpired: () -> Boolean,
     ): Flow<GenerationEvent> {
         require(messages.firstOrNull()?.first != "system") { "ход чата не несёт своего системного первым: стену ставит движок" }
         return guardedFlow(
             conversationMessages(messages), maxTokens, conversation = false, talk = true,
             dryAgainst = dryAgainst, stableMessages = stableMessages, chat = chat, work = HomeEvents.Work.TELEGRAM,
+            turnExpired = turnExpired,
         )
     }
 
@@ -2345,7 +2351,14 @@ class LlmEngine(
         stableMessages: Int? = null,
         /** Ключ чата телеграма, если это ход чата; null — не чата. См. [generateChatFlow]. */
         chat: String? = null,
+        turnExpired: (() -> Boolean)? = null,
     ): Flow<GenerationEvent> = channelFlow {
+        // Лестница может ещё выбрать ранее законченный вариант. Новому
+        // проходу с истёкшим сроком не отдаём движок и не поднимаем снимок.
+        if (turnExpired?.invoke() == true) {
+            generationEnd.set(GenerationEnd.WATCHDOG_TIMEOUT)
+            return@channelFlow
+        }
         // Движок уходит от разговора к чужой работе — сперва точка разговора
         // на диск. Зачем и чего не умеет — у [conversationDisplaced].
         if (!conversation && stateIsConversation && !checkpointFresh) {
@@ -2453,7 +2466,7 @@ class LlmEngine(
                 noteBarrierCheck(tickAtMs)
                 // Даже часовой ждущего запроса видит того, кто уже получил движок.
                 val sample = engine.computeSample()
-                val reason = barrierStopReason(watchdog.zone.value, sample ushr 8)
+                val reason = barrierStopReason(watchdog.zone.value, sample ushr 8, turnExpired)
                 if (reason != null) {
                     recordGenerationEnd(reason, sample)
                     barrierStopAtMs.compareAndSet(0L, tickAtMs)
@@ -2470,6 +2483,13 @@ class LlmEngine(
         // бы модель «занятой» навсегда — агент никогда бы не уснул.
         activity.begin()
         try {
+            // Подготовка снимка и настроек тоже могла израсходовать остаток.
+            if (turnExpired != null) {
+                barrierStopReason(watchdog.zone.value, 0L, turnExpired)?.let {
+                    recordGenerationEnd(it)
+                    return@channelFlow
+                }
+            }
             engine.generateMultiTurnFlow(messagesJson, maxTokens, work?.code ?: 0).collect { event ->
                 // Отрезок без проверки считается ПЕРВЫМ делом и на КАЖДОМ
                 // событии, включая те, что ветка обрыва ниже отбросит:
@@ -2480,7 +2500,7 @@ class LlmEngine(
 
                 val zone = watchdog.zone.value
                 val sample = engine.computeSample()
-                val stopReason = barrierStopReason(zone, sample ushr 8)
+                val stopReason = barrierStopReason(zone, sample ushr 8, turnExpired)
 
                 if (stopReason != null) {
                     recordGenerationEnd(stopReason, sample)

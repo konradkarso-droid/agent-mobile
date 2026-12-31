@@ -2,6 +2,7 @@ package com.uroboros.gate
 
 import com.uroboros.llm.ChatLine
 import com.uroboros.memory.SentenceKind
+import com.uroboros.memory.Sentences
 import com.uroboros.memory.nav.AddressSorter
 import com.uroboros.memory.nav.AddressSorter.Ring
 import com.uroboros.memory.nav.AddressSorter.Sign
@@ -88,6 +89,31 @@ internal object ChatAddress {
         val s = TextFold.fold(phrase)
         return s == "нет" || other.matches(s) ||
             (named.matches(phrase) && " тебе " !in s && " вам " !in s)
+    }
+
+    // Уточнение с пояснением гасит ответ, но не даёт права отзывать записи
+    // из памяти. Для отзыва остаётся строгая проверка explicitDenial.
+    private val smile = Regex("""[\p{So}\p{Sk}\uFE0F\u200D]+""")
+    private val denial = Regex("""^(?:нет[, ]+)?(?:это )?(?:вопрос )?не (?:к )?тебе(?:$|\s*[.!…)]+|,\s*а\s+)""")
+    private val noAnswer = Regex("""(?:^|[.!…\n])\s*(?:от тебя ответа|тебе отвечать) не (?:нужно|надо)$""")
+    private val secondPerson = Regex("""\b(?:ты|тебе|тебя|тобой)\b""")
+
+    private enum class Decline { ADDRESS, ANSWER }
+
+    private fun decline(text: String): Decline? {
+        if (text.any { it in "?？«»\"<>" }) return null
+        val s = smile.replace(TextFold.fold(text), ".").trimStart()
+            .trimEnd { it.isWhitespace() || it in ".!…)" }
+        if (noAnswer.containsMatchIn(s)) return Decline.ANSWER
+        val start = denial.find(s) ?: return null
+        val rest = s.substring(start.range.last + 1).trim()
+        // «Не тебе. А ты скажи…» открывает новый обмен.
+        if (secondPerson.containsMatchIn(rest)) return null
+        for (sentence in Sentences.split(rest)) {
+            val kind = SentenceKind.of(sentence).kind
+            if (kind == SentenceKind.Kind.REQUEST || kind == SentenceKind.Kind.QUESTION) return null
+        }
+        return Decline.ADDRESS
     }
 
     // Пробное окно для короткого продолжения. Дальше действуют только признаки самой реплики.
@@ -182,7 +208,7 @@ internal object ChatAddress {
         fun answer(why: String) = route.copy(ring = Ring.TO_AGENT, reason = why)
         if (mine && last.text == ChatReply.ASK_TEXT && last.reason?.startsWith(ASK) == true) {
             // Отказ без прямого ответа гасит переспрос, но не учит на будущее.
-            if (rejects(text)) return quiet("$CLOSED${last.messageId}")
+            if (rejects(text) || decline(text) != null) return quiet("$CLOSED${last.messageId}")
             if (accepts(text)) {
                 // «Да» в общей ленте может относиться к другой теме. Без ответа
                 // Telegram принимаем только явное «тебе» сразу за переспросом.
@@ -290,13 +316,21 @@ internal object ChatAddress {
     ): AddressSorter.Route {
         val m = w.message
         val recipient = m.replyTo ?: return route
-        if (m.place != Place.GROUP || m.sender == self.key ||
-            m.mentions.isNotEmpty() || m.textMentions.isNotEmpty() || m.commands.isNotEmpty()) return route
-        val clarification = route.channel == listOf(Sign.REPLY_TO_ME) && repliedId != null &&
-            repliedId > 0 && (rejects(m.text) || accepts(m.text))
+        if (m.place != Place.GROUP || m.sender == self.key || m.commands.isNotEmpty()) return route
+        // В пояснении может быть @имя другого участника. Явный вызов
+        // нашей учётной записи остаётся сильнее догадки по тексту.
+        val toMe = route.channel == listOf(Sign.REPLY_TO_ME)
+        val declined = if (toMe && !w.senderIsBot) decline(m.text) else null
+        if (declined == null && (m.mentions.isNotEmpty() || m.textMentions.isNotEmpty())) return route
+        fun quiet(why: String) = route.copy(ring = Ring.GENERAL, reason = why)
+        // «Не тебе» требует привязки к переспросу. Явное «от тебя ответа
+        // не нужно» действует и после заглушки, которой в ленте нет.
+        val fallback = if (declined == Decline.ANSWER) quiet("автор указал, что ответ не нужен") else route
+        val clarification = toMe && repliedId != null && repliedId > 0 &&
+            (declined != null || rejects(m.text) || accepts(m.text))
         val conflict = route.ring == Ring.DOUBTFUL && route.channel == listOf(Sign.REPLY_TO_OTHER) &&
             AddressSorter.Guess.NAME_ADDRESS in route.text
-        if (!clarification && !conflict) return route
+        if (!clarification && !conflict) return fallback
         val address = if (conflict) AddressSorter.singleAddress(m.text, self.names) ?: return route else null
         // Имя проверяется только у получателя с ключом, указанным Telegram.
         val exactReply = repliedId != null && repliedId > 0 && recipient != m.sender
@@ -310,10 +344,9 @@ internal object ChatAddress {
                 it.text == ChatReply.ASK_TEXT && it.reason?.startsWith(ASK) == true
         }
         if (clarification) {
-            fun quiet(why: String) = route.copy(ring = Ring.GENERAL, reason = why)
-            val ask = lines.singleOrNull { it.messageId == repliedId } ?: return route
+            val ask = lines.singleOrNull { it.messageId == repliedId } ?: return fallback
             if (!ask.isAgent || ask.sender != self.key.id || ask.text != ChatReply.ASK_TEXT ||
-                ask.reason?.startsWith(ASK) != true) return route
+                ask.reason?.startsWith(ASK) != true) return fallback
             if (ask.replyTo != m.sender.id) return quiet("переспрос был другому участнику")
             if (w.atMs - ask.at !in -999L..ChatReply.STALE_MS)
                 return quiet("срок переспроса истёк")
@@ -322,6 +355,7 @@ internal object ChatAddress {
                         it.reason == "$CONFIRMED$repliedId") })
                 return quiet("этот переспрос уже закрыт")
             if (rejects(m.text)) return quiet("$CORRECTION$repliedId")
+            if (declined != null) return quiet("$CLOSED$repliedId")
             if (w.messageId <= 0 || original(ask, lines) == null)
                 return quiet("нет исходной реплики в окне уточнения")
             return route.copy(reason = "$CONFIRMED$repliedId")

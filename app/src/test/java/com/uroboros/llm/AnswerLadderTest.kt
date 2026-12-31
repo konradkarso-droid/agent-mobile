@@ -495,6 +495,28 @@ class AnswerLadderTest {
         assertTrue(res.glanced)
     }
 
+    @Test fun timeoutAfterEmptyDeskCannotStartAnotherPass() {
+        val engine = FakeEngine(Reply(""), Reply("", GenerationEnd.WATCHDOG_TIMEOUT))
+        val ribbon = FakeRibbon()
+        val result = run(engine, ribbon, deskFirst = "записей")
+        assertTrue(result.glanceRetried)
+        assertEquals(2, engine.calls.size)
+        assertEquals(GenerationEnd.WATCHDOG_TIMEOUT, result.generationEnd)
+        assertNull(result.kept)
+        assertNull(ribbon.closed)
+    }
+
+    @Test fun timedOutRetryKeepsOnlyTheCheckedCompleteAnswer() {
+        val first = "Я люблю гулять по лесу и собирать грибы осенью."
+        val turns = listOf(ConversationJournal.Turn(userContent = "Что любишь?", agentContent = first, question = "Что любишь?"))
+        val ribbon = FakeRibbon(turns)
+        val engine = FakeEngine(Reply(first), Reply("Спасибо, у меня", GenerationEnd.WATCHDOG_TIMEOUT))
+        val result = run(engine, ribbon)
+        assertEquals(GenerationEnd.WATCHDOG_TIMEOUT, result.intercept?.secondEnd)
+        assertEquals(first, result.kept)
+        assertEquals(2, engine.calls.size)
+    }
+
     @Test fun technicalTermKeepsTheOriginalQuestion() {
         val detector = com.uroboros.memory.nav.TestVerbs.stencil
         val good = "Интересно, какой конфиг собираешь?"

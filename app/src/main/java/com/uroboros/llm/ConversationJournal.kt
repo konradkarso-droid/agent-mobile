@@ -1207,6 +1207,20 @@ internal object ReplyBudget {
     const val SCREEN = 512
     const val TELEGRAM = 300
 
+    /** Одни монотонные часы на все проходы ответа в Telegram. Отмечаем
+     * только срабатывание проверки, а не время уже после готового ответа. */
+    class TelegramTurn(private val limitMs: Long, private val nowMs: () -> Long) {
+        private val start = nowMs()
+        val elapsedMs: Long get() = nowMs() - start
+        @Volatile var exhausted = false
+            private set
+
+        fun expired(): Boolean {
+            if (elapsedMs >= limitMs) exhausted = true
+            return exhausted
+        }
+    }
+
     // Объявленная глубина прибора. Тексты, время суток и адреса чатов не нужны.
     private const val WINDOW = 32
 
