@@ -10,6 +10,7 @@ import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.StockExample
 import com.uroboros.will.forge.ExampleFields
 import com.uroboros.will.forge.ExampleReview
 import com.uroboros.will.forge.ExpenseProject
@@ -37,7 +38,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     enum class ProjectTurn { NONE, START, DETAIL }
     data class Reply(val message: String, val task: String? = null, val selected: String? = null,
                      val question: StagePlan.Question? = null, val project: ExpenseProject? = null,
-                     val originalHash: String? = null)
+                     val originalHash: String? = null, val stockExample: StockExample? = null)
     private data class Draft(val goal: String, val selected: String?, val numbers: Boolean? = null,
                              val example: String? = null, val inquiry: Inquiry? = null, val stagedFile: Boolean = false,
                              val question: StagePlan.Question? = null, val application: Boolean = false,
@@ -288,7 +289,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         draft = if (plan.proposed == null && plan.example == null)
             Draft(plan.goal, null, application = true, review = plan.review) else null
         val project = ExpenseProject.from(plan)
-        return Reply(plan.describe() + (project?.let { "\n\n" + it.summary } ?: ""), project = project)
+        return Reply(plan.describe() + (project?.let { "\n\n" + it.summary } ?: ""), project = project,
+            stockExample = plan.stockExample)
     }
 
     /** Начало уже распознано ChatTaskPlan. Постороннюю реплику возвращаем обычному чату. */

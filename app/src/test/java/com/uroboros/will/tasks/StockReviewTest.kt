@@ -216,4 +216,28 @@ class StockReviewTest {
             "9 шт было, 8 получили, 11 шт выдали, итог 6 шт"
         )) assertNull(text, ApplicationPlan.design(goal, text).example)
     }
+
+    @Test fun onlyCheckedDesktopExampleCarriesOrderedSteps() {
+        val chat = ForgeDialogue()
+        assertNull(chat.say(goal)!!.stockExample)
+        assertNull(chat.say("Например, было 9 шт, попытались списать 11 шт, пришло 8 шт, осталось 6 шт")!!.stockExample)
+        val reply = chat.say("Осталось 17")!!
+        val sample = requireNotNull(reply.stockExample)
+        assertEquals(9L, sample.initial)
+        assertEquals("шт", sample.unit)
+        assertEquals(listOf(11L, 8L), sample.steps.map { it.amount })
+        assertEquals(listOf(false, true), sample.steps.map { it.incoming })
+        assertEquals(listOf(true, false), sample.steps.map { it.refused })
+        assertEquals(listOf(9L, 17L), sample.steps.map { it.balance })
+        assertNull(reply.task)
+        assertNull(reply.project)
+        assertFalse(chat.active)
+        for (request in listOf(goal.replace("на компьютере", "на телефоне"),
+                goal.replace("без сети", "с графиком"), goal + " на Python", goal + " с диаграммой",
+                goal.substringBefore(", сохранение"), goal.replace("запрет ухода в минус,", ""))) {
+            assertNull(request, ApplicationPlan.design(request, right).stockExample)
+        }
+        assertNull(ApplicationPlan.design(goal, wrong).stockExample)
+        assertNull(ApplicationPlan.design(goal, missing).stockExample)
+    }
 }
