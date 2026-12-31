@@ -10,6 +10,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChatFeedTest {
+    @Test fun onlyCurrentMessageCanRequestTheDesk() {
+        val old = ChatFeed.Line(false, "Лена", "Мы работали с моделью.", true, 1, 100, "peer")
+        val latest = old.copy(id = 2, at = 101, sender = "author", text = "А когда встреча?", addressed = true)
+        fun view(last: ChatFeed.Line) = GroupSpeakers(null).window(ChatFeed.window(listOf(old, last), 0))
+        val window = view(latest)
+        assertTrue(ChatFeed.question(window).contains(old.text))
+        assertNull(com.uroboros.llm.Glance.asksInstruments(ChatFeed.currentText(window, 2, "author")))
+        val confirmed = view(latest.copy(text = "Что с моделью?", confirmed = true))
+        assertEquals("моделью", com.uroboros.llm.Glance.asksInstruments(ChatFeed.currentText(confirmed, 2, "author")))
+        assertEquals("", ChatFeed.currentText(confirmed, 1, "peer"))
+        assertEquals("", ChatFeed.currentText(confirmed, 2, "peer"))
+    }
+
     @Test fun twoIvansAndOneAnswerKeepTheirDestinations() {
         val owner = "tg:user:71"
         val peer = "tg:user:72"

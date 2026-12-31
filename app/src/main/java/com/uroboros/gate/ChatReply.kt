@@ -61,14 +61,20 @@ object ChatReply {
         data class Silent(val why: String) : Decision()
     }
 
+    /** Перед выбором ответа и ещё раз после ожидания права на отправку. */
+    fun staleReason(ageMs: Long, newer: Int): String? = when {
+        ageMs > STALE_MS -> "ветка ушла: прошло ${ageMs / 60_000} мин"
+        newer > STALE_NEWER -> "ветка ушла: после него $newer сообщений"
+        else -> null
+    }
+
     fun decide(i: Inputs): Decision {
         if (i.answer == AddressSorter.Answer.SILENT) return Decision.Silent("кольцо велит молчать")
         if (i.emergencyStop) return Decision.Silent("аварийный стоп")
         i.watchdogRefusal?.let { return Decision.Silent("сторож: $it") }
         if (!i.consentValid) return Decision.Silent("нет разрешения отвечать (кнопка «Отвечать» на экране врат)")
         if (i.nightRunning) return Decision.Silent("идёт ночная работа")
-        if (i.ageMs > STALE_MS) return Decision.Silent("ветка ушла: прошло ${i.ageMs / 60_000} мин")
-        if (i.newer > STALE_NEWER) return Decision.Silent("ветка ушла: после него ${i.newer} сообщений")
+        staleReason(i.ageMs, i.newer)?.let { return Decision.Silent(it) }
         if (i.senderIsBot && i.answersSinceHuman >= MAX_BOT_ANSWERS_IN_A_ROW)
             return Decision.Silent("$MAX_BOT_ANSWERS_IN_A_ROW ответа ботам подряд без человека — молчу")
         return if (i.answer == AddressSorter.Answer.ASK) Decision.Ask else Decision.Answer

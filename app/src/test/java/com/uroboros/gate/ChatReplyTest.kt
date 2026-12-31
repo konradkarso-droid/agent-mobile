@@ -39,6 +39,16 @@ class ChatReplyTest {
         assertTrue(silent(inputs(bot = true, since = ChatReply.MAX_BOT_ANSWERS_IN_A_ROW)).contains("ботам подряд"))
     }
 
+    @Test fun branchCanMoveWhileGeneratingOrWaitingToSend() {
+        val age = ChatReply.STALE_MS
+        val newer = ChatReply.STALE_NEWER
+        assertEquals(ChatReply.Decision.Answer, ChatReply.decide(inputs(age = age, newer = newer)))
+        assertEquals(null, ChatReply.staleReason(age, newer))
+        assertEquals(silent(inputs(age = age + 1)), ChatReply.staleReason(age + 1, newer))
+        assertEquals(silent(inputs(newer = newer + 1)), ChatReply.staleReason(age, newer + 1))
+        assertTrue(ChatReply.staleReason(age + 1, newer + 1)!!.contains("мин"))
+    }
+
     @Test
     fun `переспрос проходит те же условия, что ответ`() {
         assertTrue(silent(inputs(answer = AddressSorter.Answer.ASK, consent = false)).contains("нет разрешения"))

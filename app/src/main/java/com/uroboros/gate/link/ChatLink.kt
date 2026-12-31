@@ -4,6 +4,7 @@ import com.uroboros.llm.LlmEngine
 import android.content.Context
 import android.net.Uri
 import android.os.PowerManager
+import android.os.SystemClock
 import com.dark.gguf_lib.models.GenerationEvent
 import com.uroboros.AgentService
 import com.uroboros.ModelPrefs
@@ -1179,7 +1180,7 @@ object ChatLink {
             if (!allowed()) return "ответ о проекте отменён"
             val sent = sendReply(app, job.chatId, message.text,
                 job.messageId, job.thread, ActionProvenance.CODE, disablePreview = true, quoteStart = message.quoteStart,
-                stillAllowed = ::allowed, botId = post.bot)
+                stillAllowed = ::allowed, botId = post.bot, replyJob = job)
             return sent.failure ?: "отправил разбор проекта"
         }
         job.taskTarget?.let { target ->
@@ -1209,6 +1210,7 @@ object ChatLink {
                 // За замком — заново: пока ждали, мог начаться суд, сработать стоп,
                 // нагреться телефон или выгрузиться модель по сигналу памяти (safety.MemoryWatch).
                 haltReason(app)?.let { Generated(null, it) }
+                    ?: staleReason(app, job)?.let { Generated(null, it) }
                     ?: ensureModel(app, objects)?.let { Generated(null, it) }
                     ?: generate(app, job, upTo)
             }
@@ -1219,7 +1221,7 @@ object ChatLink {
         val text = generated.text ?: return "не отвечаю — ответа нет"
         if (generated.stub) {
             val sent = sendReply(app, job.chatId, text, job.messageId, job.thread, ActionProvenance.CODE,
-                stillAllowed = { ChatPrefs.consent(app) != null })
+                stillAllowed = { ChatPrefs.consent(app) != null }, replyJob = job)
             val status = sent.failure?.let { "заглушка не ушла — $it" } ?: "отправил заглушку"
             return status + (generated.ladder?.let { " · $it" } ?: "")
         }
@@ -1480,9 +1482,7 @@ object ChatLink {
             override fun requestedAnswer() = requestedCopy
             override fun prefer(current: String, other: String) = progress?.prefer(current, other) == true
             override fun theirWords() = ForeignSelf.theirWords(recall.message)
-            override fun currentText(question: String) = readRaw.firstOrNull {
-                it.id == job.lineId && !it.isAgent && it.sender == job.sender.id
-            }?.text.orEmpty()
+            override fun currentText(question: String) = ChatFeed.currentText(window, job.lineId, job.sender.id)
             override fun speakerText(question: String) = readRaw.asSequence()
                 .filter { it.id >= window.startId && !it.isAgent && it.sender == job.sender.id }
                 .filter { it.id == job.lineId || it.ring == AddressSorter.Ring.TO_AGENT.name }
@@ -1523,11 +1523,14 @@ object ChatLink {
             points[job.tallyKey] = "Снимок чата ($chatName, $at): перед ответом — ${engine.chatLiftReport ?: "не поднимался"}"
             engine.chatSaveReport?.let { (key, line) -> saves[key] = line }
         }
+        val limitMs = com.uroboros.safety.DeviceSafetyWatchdog.HARD_TIMEOUT_MS
+        val turn = ReplyBudget.TelegramTurn(limitMs, SystemClock::elapsedRealtime)
         val ladder = AnswerLadder(
             object : AnswerLadder.Engine {
                 override fun generate(messages: List<Pair<String, String>>, dryAgainst: String?, stableMessages: Int?, first: Boolean): Flow<GenerationEvent> {
                     if (!first) meterFirst()
-                    return engine.generateChatFlow(messages, ANSWER_TOKENS, job.tallyKey, stableMessages, dryAgainst).onEach { e ->
+                    return engine.generateChatFlow(messages, ANSWER_TOKENS, job.tallyKey, stableMessages,
+                        dryAgainst, turn::expired).onEach { e ->
                         if (first && (e is GenerationEvent.Token || e is GenerationEvent.Metrics)) firstReached = true
                     }
                 }
@@ -1555,7 +1558,6 @@ object ChatLink {
             )
         }
 
-        val startedAt = System.currentTimeMillis()
         // Слово о приборах в вопросе — доска сразу (Glance, «ДОСКА ПО СЛОВУ
         // ВОПРОСА»), но слово — просьба, а не приказ: перед показом код
         // спрашивает gate — сторож, как у долгой работы, и занятость уха и
@@ -1564,7 +1566,7 @@ object ChatLink {
         val ran = ladder.run(
             ribbon, question, desk,
             halt = { haltReason(app) },
-            deskFirst = Glance.asksInstruments(question),
+            deskFirst = Glance.asksInstruments(ribbon.currentText(question)),
             deskGate = {
                 Glance.deskByWordRefusal(
                     watchdogRefusal = watchdogRefusal(app),
@@ -1575,20 +1577,24 @@ object ChatLink {
             },
         )
         meterFirst()
-        val tookMs = System.currentTimeMillis() - startedAt
+        val tookMs = turn.elapsedMs
         // Только в местную диагностику Врат. В текст для отправки не входит.
         val sample = ReplyBudget.sample(ANSWER_TOKENS, ran.metrics?.tokensEvaluated,
             ran.metrics?.tokensPredicted, ran.firstTokenAtMs, tookMs,
-            com.uroboros.safety.DeviceSafetyWatchdog.HARD_TIMEOUT_MS, ran.generationEnd,
+            limitMs, if (turn.exhausted) GenerationEnd.WATCHDOG_TIMEOUT else ran.generationEnd,
             ran.glanced || ran.intercept != null)
+        val timeout = "исчерпано общее время ответа с повторами"
         val said = ChatTurnMeter.ladderNote(ran, sentFirst && ran.rejectedFirstCanBeSent) +
+            (if (turn.exhausted) " · $timeout" else "") +
             "\n" + replyMeter.record(engine.loadFingerprint, sample)
         ran.haltedBy?.let { return Generated(null, "лестница остановлена — $it", tookMs, said) }
         ran.failure?.let { return Generated(null, "движок: ${it.message ?: it.javaClass.simpleName}", tookMs, said) }
         // Первая попытка оборвана (сторож, сбой) — ответа нет: оборванный текст
         // показывает не то, что модель хотела сказать.
-        if (ran.generationEnd != GenerationEnd.COMPLETED) return Generated(null, engine.getGenerationEndReport(), tookMs, said)
+        if (ran.generationEnd != GenerationEnd.COMPLETED) return Generated(null,
+            if (turn.exhausted) "проход прерван" else engine.getGenerationEndReport(), tookMs, said)
         if (ran.hidden && !ran.rejectedFirstCanBeSent) {
+            if (turn.exhausted) return Generated(null, "нет проверенного ответа", tookMs, said)
             return Generated(com.uroboros.llm.ReplyLanguage.stub(ribbon.currentText(question)), null, tookMs, said, stub = true)
         }
         ran.metrics?.let { speeds[job.tallyKey] = String.format(Locale.ROOT, "%.1f", it.tokensPerSecond) }
@@ -1980,7 +1986,7 @@ object ChatLink {
         records: List<String> = emptyList(),
         dreamNote: String? = null,
     ): String? {
-        val sent = sendReply(app, job.chatId, text, job.messageId, job.thread, provenance)
+        val sent = sendReply(app, job.chatId, text, job.messageId, job.thread, provenance, replyJob = job)
         sent.failure?.let { return it }
         val now = System.currentTimeMillis()
         me?.id?.let { meId ->
@@ -2016,6 +2022,7 @@ object ChatLink {
                     thread = job.thread,
                     provenance = ActionProvenance.CODE,
                     botId = job.taskTarget?.botId,
+                    replyJob = job,
                 )
                 notice.failure?.let { GateLink.note("Причина отказа голосового ответа не отправлена: $it") }
             }
@@ -2042,6 +2049,7 @@ object ChatLink {
             stillAllowed = { ChatPrefs.consent(app) != null && ChatPrefs.voiceReplies(app) },
             botId = job.taskTarget?.botId,
             voiceBytes = ogg,
+            replyJob = job,
         )
         sent.failure?.let { return "не отправлен — $it" }
         return if (sent.messageId != null && sent.messageId > 0) "отправлен" else "не отправлен — Telegram не подтвердил отправку голосового"
@@ -2140,11 +2148,18 @@ object ChatLink {
         }
     }
 
+    private suspend fun staleReason(app: Context, job: Job): String? {
+        val dao = ChatDatabase.getInstance(app).chatLineDao()
+        val newer = dao.countAfter(job.chat, job.thread, job.lineId)
+        return ChatReply.staleReason(System.currentTimeMillis() - job.atMs, newer)
+    }
+
     private suspend fun sendReply(
         app: Context, chatId: Long, text: String, messageId: Long, thread: Long?,
         provenance: ActionProvenance, disablePreview: Boolean = false, stillAllowed: () -> Boolean = { true },
         botId: Long? = null, file: Pair<String, ByteArray>? = null, voiceBytes: ByteArray? = null,
         quoteStart: Int? = null,
+        replyJob: Job? = null,
     ): GateLink.TextSent = sendLock.withLock {
         val consent = ChatPrefs.consent(app)
         val verdict = GatedAction.evaluate(
@@ -2162,6 +2177,12 @@ object ChatLink {
         if (verdict.result != GateResult.ALLOW) return@withLock GateLink.TextSent(null, "ворота: " + verdict.reason)
         val since = System.currentTimeMillis() - (lastSent[chatId] ?: 0L)
         if (since < SEND_GAP_MS) delay(SEND_GAP_MS - since)
+        // За время генерации, озвучки или паузы перед отправкой ветка могла уйти.
+        if (replyJob != null) {
+            staleReason(app, replyJob)?.let { return@withLock GateLink.TextSent(null, it) }
+            if (EmergencyStop.isActive() || ChatPrefs.consent(app)?.id != consent?.id)
+                return@withLock GateLink.TextSent(null, "отправка остановлена или разрешение изменилось")
+        }
         if (!stillAllowed()) return@withLock GateLink.TextSent(null, "разрешение изменилось")
         require(file == null || voiceBytes == null) { "document and voice cannot share one send" }
         val sent = when {
