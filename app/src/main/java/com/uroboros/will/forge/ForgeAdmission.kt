@@ -84,6 +84,22 @@ internal object ForgeAdmission {
         val localSteps get() = if (localFirst) stages?.description ?: search?.program?.description ?: spec?.goal?.let(IntChain::parse)?.description else null
         val searchRepair get() = intake.orderId == REPAIR_ORDER &&
             spec?.let { ExampleSearch.requested(it.goal, repair = true) } == true
+        val canAskRepair get() = searchRepair || (intake.orderId == REPAIR_ORDER &&
+            spec is StringExamples.Spec && controlCount > 0 && stageRepair == null)
+
+        // Повторяем развилку до и после уточнения. Произвольный последний
+        // пример не заменяет ответ на вопрос о той же функции.
+        fun resolvedRepair(): Boolean {
+            if (searchRepair) return (search ?: ExampleSearch.from(spec, repair = true))?.program != null
+            val rows = spec as? StringExamples.Spec ?: return false
+            if (!canAskRepair || rows.count < 2) return false
+            val original = FileRepair.read(initialDraft, rows) ?: return false
+            val prior = StringExamples.review(original.function, rows.examples.dropLast(1),
+                rows.controls.mapTo(hashSetOf()) { it.input })
+            if (!prior.disputed || prior.question != rows.examples.last().input) return false
+            val draft = StringExamples.repair(original.function, rows.examples) ?: return false
+            return original.apply(draft, rows) != null
+        }
         val exampleCount get() = spec?.count ?: 0
         val controlCount get() = spec?.controlCount ?: 0
     }

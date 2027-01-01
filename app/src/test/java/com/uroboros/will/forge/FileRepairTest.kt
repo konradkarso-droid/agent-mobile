@@ -295,6 +295,106 @@ class FileRepairTest {
         assertFalse(chat.active)
     }
 
+    private val limited = "fun fold(x: String): String = x.lowercase().replace('А', 'е')" +
+        ".lowercase().replace(\"аб\", \"ее\").lowercase().replace(\"ав\", \"ее\")" +
+        ".lowercase().replace(\"аг\", \"ее\")"
+    private val condition = "Исправь замену букв после перевода в нижний регистр.\n" +
+        "Примеры: «а» → «е», «-А» → «-е»\nКонтроль: «ББ!» → «ее!»"
+
+    @Test fun limitedRepairAsksOnceThenReplaysOnlyTheConfirmedCopy() = runBlocking {
+        val safety = object : SafetyZoneSource { override val zone = MutableStateFlow(SafetyZone.COMFORT) }
+        val compiled = mutableListOf<String>()
+        val wiring = ForgeWiring({ compiled.add(it); ok }, { _, _ -> error("Модель не нужна") })
+        val forge = ForgeTask(this, safety, { true }, assets::getValue) { input, cool, observe ->
+            wiring.runArchived(folder.root, input, cool, observe)
+        }
+        val original = prefix + limited + suffix
+        val order = forge.prepare(id, original, condition)
+        assertTrue(order.canAskRepair && !order.searchRepair)
+        val chat = forge.dialogue
+        val uri = "content://chosen"
+        val watch = requireNotNull(chat.watchRepair(uri))
+        assertTrue(forge.start(order, original, condition, watch))
+        suspend fun completed() = withTimeout(5000) {
+            forge.observation.first { it.phase != ForgeTask.Phase.RUNNING }
+        }
+        val stop = completed()
+        assertEquals(ForgeTask.Phase.STOPPED, stop.phase)
+        val report = requireNotNull(stop.report)
+        assertEquals(3, report.repairCuts)
+        assertNull(report.controlMatches)
+        assertEquals(listOf(original), compiled)
+        assertFalse(ForgeArchive.history(folder.root).single().canExport())
+        val question = requireNotNull(chat.questionFor(requireNotNull(stop.chatId)))
+        assertTrue("Предел разбора" in question)
+        for (hidden in listOf("ББ!", "ее!", "Личное", "fold", "→")) assertFalse(hidden in question)
+        val x = requireNotNull(report.repairProbe).removeSurrounding("«", "»")
+        val expected = x.map { if (it == 'а' || it == 'б') 'е' else it }.joinToString("")
+        val reply = requireNotNull(chat.receive("«$expected»", false))
+        val hash = requireNotNull(reply.originalHash)
+        val task = requireNotNull(reply.task)
+        assertFalse(chat.active)
+        assertEquals(uri, reply.selected)
+        for (invalid in listOf(condition, task.replace("«$expected»", "«!»"),
+                task.replace("«$x»", "«б»").replace("«$expected»", "«е»"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                forge.prepare(id, original, invalid, originalHash = hash)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            forge.prepare(id, original + " ", task, originalHash = hash)
+        }
+        val next = forge.prepare(id, original, task, originalHash = hash)
+        assertEquals(listOf(original), compiled)
+        assertFalse(forge.start(next, original + " ", task))
+        assertTrue(forge.start(next, original, task))
+        val done = completed()
+        assertEquals(ForgeTask.Phase.FINISHED, done.phase)
+        assertEquals(3, done.report?.exampleMatches)
+        assertEquals(1, done.report?.controlMatches)
+        assertEquals(3, compiled.size)
+        assertTrue(compiled.last().startsWith(prefix) && compiled.last().endsWith(suffix))
+        val entry = ForgeArchive.history(folder.root).single { it.canExport() }
+        val archive = zip(entry)
+        assertEquals(compiled.last(), archive.getValue("final.kt"))
+        assertTrue(archive.values.none { "ББ!" in it })
+        assertEquals("CORE", JSONObject(archive.getValue("report.json")).getString("finalOrigin"))
+        val record = File(entry.dir, "report.json")
+        val saved = record.readText()
+        record.writeText(JSONObject(saved).put("repairCuts", 1).toString())
+        assertFalse(entry.canExport())
+        record.writeText(saved)
+        assertTrue(entry.canExport())
+    }
+
+    @Test fun supervisorNeverChoosesFromControlOrIssuesAfterItsFailure() = runBlocking {
+        val wiring = ForgeWiring({ ok }, { _, _ -> error("модель") })
+        suspend fun run(task: String) = wiring.runArchived(folder.root, read(limited, task), { true }) {}
+        val first = run(condition)
+        val probe = requireNotNull(first.repairProbe)
+        val different = run(condition.replace("ее!", "нет"))
+        assertEquals(probe, different.repairProbe)
+        val reserved = run(condition.replace("«ББ!»", probe))
+        assertNotNull(reserved.repairProbe)
+        assertNotEquals(probe, reserved.repairProbe)
+        val chat = ForgeDialogue()
+        val order = read(limited, condition)
+        chat.afterStop(requireNotNull(chat.watchRepair("content://chosen")), "text", order, first)
+        assertNull(chat.receive("отмена", false)?.task)
+        assertFalse(chat.active)
+        val x = probe.removeSurrounding("«", "»")
+        val y = x.map { if (it == 'а' || it == 'б') 'е' else it }.joinToString("")
+        val revised = condition.substringBefore("\nКонтроль") + ", $probe → «$y»"
+        val noControl = run(revised)
+        assertEquals(ForgeRun.Stop.SAMPLES, noControl.stop)
+        assertEquals(1, noControl.attempts)
+        val conflict = run("$revised\nКонтроль: «ББ!» → «нет»")
+        assertEquals(2, conflict.attempts)
+        assertEquals(ForgeRun.Stop.SAMPLES, conflict.stop)
+        assertEquals(0, conflict.controlMatches)
+        assertTrue(ForgeArchive.history(folder.root).none { it.canExport() })
+    }
+
     @Test fun stoppedTextRepairPreservesSpacesAndDoesNotInterpretOrdinaryConversation() = runBlocking {
         val code = "fun fold(raw: String): String = raw.trim()"
         val goal = "Подбери правило по примерам\nПримеры: « ЁЖ » → «еж», «ДОМ» → «дом»\nКонтроль: « ЛЁН и мёд » → «лен_и_мед»"

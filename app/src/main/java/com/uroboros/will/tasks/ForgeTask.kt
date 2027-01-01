@@ -9,7 +9,6 @@ import com.uroboros.will.StepTest
 import com.uroboros.will.ToteEngine
 import com.uroboros.will.ToteResult
 import com.uroboros.will.forge.ForgeAdmission
-import com.uroboros.will.forge.ExampleSearch
 import com.uroboros.will.forge.ForgeChoice
 import com.uroboros.will.forge.Counterexamples
 import com.uroboros.will.forge.LinkedChange
@@ -110,7 +109,7 @@ internal class ForgeTask(
             history?.forDocument(document) else history
         val input = ForgeAdmission.read(id, selected, task, graph, asset, fragments(), order, question)
         if (originalHash != null) {
-            require(input.searchRepair && (input.search ?: ExampleSearch.from(input.spec, repair = true))?.program != null) {
+            require(input.resolvedRepair()) {
                 "Уточнения не хватило для однозначного выбора. Опишите правило словами. Ремонт не запускал."
             }
         }

@@ -306,6 +306,7 @@ internal class ForgeArchive private constructor(val dir: File) {
                 row.put("expressionType", report.expressionType)
                 report.searchComparisons?.let { row.put("searchComparisons", it) }
                 if (report.stringRepair) row.put("stringRepair", true)
+                if (report.repairCuts > 0) row.put("repairCuts", report.repairCuts)
                 if (report.explicitRepair) row.put("explicitRepair", true)
                 if (report.repairChecks > 0) {
                     row.put("repairChecks", report.repairChecks).put("handoffs", report.handoffs)
@@ -523,7 +524,14 @@ internal class ForgeArchive private constructor(val dir: File) {
     // В старых архивах был доступен только одиночный ремонт. Для нового
     // решения воспроизводим выбор на открытых входах без чтения контроля.
     private fun replayRepair(row: JSONObject, spec: StringExamples.Spec, original: String): String? {
-        if (!row.has("repairChecks")) return StringExamples.repair(original, spec.examples)
+        if (row.has("repairCuts")) {
+            if (row.has("repairChecks")) return null
+            val review = StringExamples.review(original, spec.examples)
+            if (review.cuts == 0 || review.cuts != row.getInt("repairCuts")) return null
+            if (review.restored > 0 && spec.controlCount == 0) return null
+            return review.draft
+        }
+        if (!row.has("repairChecks")) return StringExamples.archivedRepair(original, spec.examples)
         val index = spec.check(original, hidden = false)?.firstIndex ?: return null
         val trial = RepairBoards.trial(original, spec.examples, index) ?: return null
         if (trial.spent != row.getInt("repairChecks") || trial.moves.size - 1 != row.getInt("handoffs")) return null

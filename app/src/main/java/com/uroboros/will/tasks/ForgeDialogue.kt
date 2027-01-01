@@ -66,11 +66,14 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         if (waiting !== watch.marker || active) return
         dropWatch()
         val task = order.task ?: return
-        if (!order.searchRepair || order.initialDraft != report.draft) return
+        if (!order.canAskRepair || order.initialDraft != report.draft) return
+        if (!order.searchRepair && report.repairCuts == 0) return
         val probe = ForgeInitiative.clarification(report, task) ?: return
         val target = if (probe.startsWith('«')) "из $probe? Ответь в кавычках, сохрани пробелы."
             else "для числа $probe?"
-        val message = "Ремонт остановлен. Подходят разные правила. Что должно получиться $target " +
+        val why = if (report.repairCuts > 0) "Предел разбора скрыл другие подходящие правки."
+            else "Подходят разные правила."
+        val message = "Ремонт остановлен. $why Что должно получиться $target " +
             "Перед ремонтом покажу обновлённую задачу. Можно ответить «отмена»."
         draft = Draft(task, watch.selected, stopped = Stopped(chatId, probe,
             ForgeIntake.checklistRef(order.initialDraft), message))

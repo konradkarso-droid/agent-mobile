@@ -51,6 +51,8 @@ object ForgeRun {
         val pace: String? = null,
         /** Только вход, отличающий варианты на открытых примерах. */
         internal val repairProbe: String? = null,
+        /** Только отказы разбора из-за длины или числа операций при одиночном ремонте. */
+        internal val repairCuts: Int = 0,
     )
 
     internal data class Prepared(
@@ -352,7 +354,22 @@ object ForgeRun {
                             samples = report.samples + trial.describe())
                         onReport(report)
                     }
-                    val proposed = if (trial == null) StringExamples.repair(function, spec.examples) else trial.draft
+                    val review = if (trial == null) StringExamples.review(function, spec.examples,
+                        spec.controls.mapTo(hashSetOf()) { it.input }) else null
+                    if (review != null && review.cuts > 0) {
+                        report = report.copy(repairCuts = review.cuts,
+                            samples = report.samples + review.evidence())
+                        if (review.disputed) {
+                            if (selected != null && spec.controlCount > 0 && report.attempts == 1) {
+                                report = report.copy(repairProbe = review.question?.let { "«$it»" })
+                            }
+                            return finish(Stop.SAMPLES, "После сверки предела остаются разные правки. " +
+                                "Нужен ещё один открытый пример. Копию не выдаю.")
+                        }
+                        if (review.restored > 0 && spec.controlCount == 0)
+                            return finish(Stop.SAMPLES, "Для проверки сокращённой копии нужен отдельный контроль.")
+                    }
+                    val proposed = review?.draft ?: trial?.draft
                     val local = if (selected == null) proposed else proposed?.let { selected.apply(it, spec) }
                     if (local != null) {
                         report = report.copy(stringRepair = true,
