@@ -24,12 +24,12 @@ internal object FragmentSearch {
     const val LIMIT = 3
 
     fun extend(base: ExampleSearch.Result, parts: List<ForgeFragment>, spec: TaskExamples,
-               first: Int?): ExampleSearch.Result {
+               first: Int?, reserve: Int = 0): ExampleSearch.Result {
         if (base.decision != ForgeCore.Decision.EXHAUSTED || parts.isEmpty()) return base
         return when (spec) {
             is IntExamples.Spec -> combine(base, parts.filterIsInstance<IntFragment>(),
                 spec.examples.map { it.input to it.expected }, first, IntSearch.questions(spec.examples),
-                endings = { library, values, available ->
+                reserve = reserve, endings = { library, values, available ->
                     endings(library, values, spec.examples, first ?: 0, available)
                 },
                 apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
@@ -95,7 +95,7 @@ internal object FragmentSearch {
 
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
-        probes: Sequence<T>, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
+        probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
         apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
@@ -152,9 +152,9 @@ internal object FragmentSearch {
             // Обратный индекс считает все окончания, включая повторы.
             // Отдельное исключение повторов есть только у строк.
             val screen = if (endings == null || idempotent.isNotEmpty()) null else ForgeCore.Screen.prepare(
-                needed, available, parts.size,
+                needed, available, parts.size, reserve,
             ) {
-                endings(parts, prefixes.map { pair(it, 0) }, available - parts.size)
+                endings(parts, prefixes.map { pair(it, 0) }, available - reserve - parts.size)
             }
             ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
                 screen, ::fits, probes, ::predict, ::ask)
