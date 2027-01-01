@@ -89,19 +89,85 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(ForgeArchive.history(folder.root).any { JSONObject(File(it.dir, "report.json").readText()).optInt("controlMatches", -1) == 0 && !it.canExport() })
     }
 
-    @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {
+    @Test fun beforeRunningOutOfProbesCheckWhetherTheLastPartCanProduceTheAnswers() = runBlocking {
+        seed(first)
+        seed(second)
+        val library = load()
+        val rows = "1 → 41, 3 → 73"
+        val chat = ForgeDialogue { library }
+        val ask = chat.receive("$goal: $rows", true)!!
+        assertTrue(ask.message, "окончания троек" in ask.message)
+        val confirmed = chat.receive("-87", false)!!.task!!
+        val request = input(confirmed, library)
+        val search = request.search!!
+        assertEquals(43, search.spent)
+        assertEquals(ForgeCore.Review(8, 6, 2, 4), search.composition!!.review)
+        assertEquals(4, search.resumedPairs)
+        assertNull(input(three, library).search!!.composition!!.review)
+        val built = wiring.runArchived(folder.root, request, { true }) {}
+        assertNull(built.stop)
+        assertEquals(1, built.controlMatches)
+        val original = "fun score(n: Int): Int = n"
+        val repaired = wiring.runArchived(folder.root, input(confirmed, library, original), { true }) {}
+        assertNull(repaired.stop)
+        assertEquals(2, repaired.attempts)
+        val wrong = wiring.runArchived(folder.root, input(confirmed.replace("-87", "-86"), library), { true }) {}
+        assertEquals(built.draft, wrong.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, wrong.stop)
+        val records = ForgeArchive.history(folder.root).filter { File(it.dir, "run.json").readText().contains("\"fragments\"") }
+        assertEquals(2, records.count { it.canExport() && it.exportZip().isNotEmpty() })
+        assertEquals(1, records.count { !it.canExport() })
+    }
+
+    @Test fun edgeQuestionKeepsTheNextAnswerForIndependentControl() = runBlocking {
+        val chat = ForgeDialogue()
+        val ask = chat.receive("$goal: -1 → 0, 19 → 100", true)!!
+        assertTrue(ask.message, "сдвиги у границ" in ask.message && "-10" in ask.message)
+        val control = chat.receive("0", false)!!
+        assertTrue(control.message, "-7" in control.message)
+        val confirmed = chat.receive("0", false)!!.task!!
+        val request = input(confirmed)
+        assertEquals(39, request.search!!.spent)
+        val built = wiring.runArchived(folder.root, request, { true }) {}
+        assertNull(built.stop)
+        val wrong = wiring.runArchived(folder.root, input(confirmed.replace("-7 → 0", "-7 → 7")), { true }) {}
+        assertEquals(built.draft, wrong.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, wrong.stop)
+        assertTrue(ForgeArchive.history(folder.root).single { it.canExport() }.exportZip().isNotEmpty())
+    }
+
+    @Test fun evenAfterCheckingTheEndingsThereMayBeTooManyTriples() {
         val library = parts(first, second)
-        val spec = TaskExamples.parse("$goal\nПримеры: 1 → 41, 3 → 73")!!
+        // Оба окончания допускают эти значения. После проверки незачем
+        // начинать заведомо неполный обход. Решения нет до полной сверки.
+        val spec = TaskExamples.parse("$goal\nПримеры: 1 → 51, 3 → 83")!!
         val result = ExampleSearch.from(spec, fragments = library)!!
         assertEquals(ForgeCore.Decision.BUDGET, result.decision)
-        assertEquals(1, result.composition!!.candidates)
-        assertEquals(43, result.spent)
-        assertEquals(3, result.resumedPairs)
+        assertEquals(0, result.composition!!.candidates)
+        assertEquals(39, result.spent)
+        assertEquals(0, result.resumedPairs)
+        assertEquals(ForgeCore.Review(8, 6, 2, 0), result.composition!!.review)
         assertNull(result.program)
         assertNull(result.stages)
         assertNull(result.question)
         assertEquals(0, ExampleSearch.from(TaskExamples.parse(task), fragments = library)!!.resumedPairs)
         assertEquals(0, ExampleSearch.from(TaskExamples.parse(three))!!.resumedPairs)
+    }
+
+    @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {
+        // Без доказательства на окончании сохраняется обычная остановка
+        // при исчерпании бюджета, даже если встретился один удачный путь.
+        val profile = ForgeCore.Profile.MOBILE
+        val pairs = ForgeCore.distinguish(listOf(2, 2), profile, 13,
+            possible = { it.size < 2 }, inputs = emptySequence<Int>(),
+            predict = { _, x -> x }, required = { null }, stopOnUnknown = true)
+        val prefixes = listOf(listOf(0, 0), listOf(0, 1), listOf(1, 0), listOf(1, 1))
+        val partial = ForgeCore.extendPairs(pairs, prefixes, 2, profile, 13, emptySet(), null,
+            { it == listOf(0, 1, 0) }, emptySequence(), { _, x -> x }, { null })
+        assertEquals(1, partial.candidates)
+        assertEquals(13, partial.selection.nodes)
+        assertEquals(ForgeCore.Decision.BUDGET, partial.selection.decision)
+        assertTrue(partial.selection.picks.isEmpty())
     }
 
     @Test fun sameAffinePrefixesCanShareOneContinuation() {

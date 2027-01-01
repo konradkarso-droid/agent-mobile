@@ -46,8 +46,20 @@ internal object ExampleSearch {
         val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
             (composition?.let { it.selection.nodes + it.evaluations } ?: 0)
+        // Остаток относится к встречам после построения индекса либо к продолжениям
+        // уже оплаченных пар. Не смешиваем отсев целых групп и сравнения выходов.
+        fun reviewNote(): String = listOfNotNull(
+            meeting.trial.review?.let { "Проверил сдвиги у границ" to it },
+            composition?.review?.let { "Проверил возможные окончания троек" to it },
+        ).joinToString(" ") { (why, r) ->
+            "$why. Обычных проб нужно ${r.required}, осталось ${r.available}. " +
+                "На проверку потрачено ${r.cost}, исключено вариантов ${r.excluded}." +
+                if (r.tooMany) " Все оставшиеся варианты проверить не успею." else ""
+        }
+
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
             "отсеяно пар ${meeting.trial.selection.rejected}, бюджет $spent/${ForgeCore.Profile.MOBILE.budget}" +
+            reviewNote().let { if (it.isEmpty()) "" else " · $it" } +
             (if (skipped > 0) " · пропущено по контрпримеру $skipped" else "") +
             (composition?.let {
                 if (resumedPairs > 0) " · пары не подошли, продолжено $resumedPairs · троек подошло ${it.candidates}"

@@ -19,6 +19,40 @@ internal object IntSearch {
     private val probes = listOf(-10, 101, 0, 1, -1, 10, 50, -100, 100, -2, 2, 20)
     fun questions(rows: List<IntExamples.Case>) = probes.asSequence().filter { x -> rows.none { it.input == x } }
 
+    private class Shifts(val low: Int, val high: Int, val plain: Int?) {
+        val count get() = maxOf(0, high - low + 1) + if (plain == null) 0 else 1
+        fun allows(e: End) = if (e.clamp) e.shift in low..high else e.shift == plain
+    }
+
+    /** При одних границах все ключи совпадают. Для каждого множителя
+     * получаем допустимый интервал сдвигов с ограничением и единственный
+     * возможный сдвиг без него. Само умножение уже выполнено в Int. */
+    private fun shifts(rows: List<IntExamples.Case>, factor: Int): Shifts {
+        var low = -SHIFT
+        var high = SHIFT
+        val plain = rows.first().let { it.expected - it.input * factor }
+        var exact = plain in -SHIFT..SHIFT
+        for ((x, y) in rows) {
+            val v = x * factor
+            if (v + plain != y) exact = false
+            val start = v - SHIFT
+            val end = v + SHIFT
+            if (start > end) {
+                // На разрыве Int положительная часть даёт 100, отрицательная
+                // даёт 0. Вычитание в той же разрядности даёт малый сдвиг.
+                if (y == 0) low = maxOf(low, Int.MIN_VALUE - v)
+                else high = minOf(high, Int.MAX_VALUE - v)
+            } else if (y == 0) {
+                if (start > 0) return Shifts(1, 0, null)
+                if (end > 0) high = minOf(high, -v)
+            } else {
+                if (end < 100) return Shifts(1, 0, null)
+                if (start < 100) low = maxOf(low, 100 - v)
+            }
+        }
+        return Shifts(low, high, plain.takeIf { exact })
+    }
+
     data class Result(val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?, val comparisons: Int, val skipped: Int) {
         val decision get() = meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations
@@ -51,8 +85,15 @@ internal object IntSearch {
         val blocked = if (relay && first != null && exact.size < rows.size) BooleanArray(factors.size) else null
         var skipped = 0
         var comparisons = 0
+        val screen = if (exact.isNotEmpty()) null else ForgeCore.Screen.prepare(
+            factors.size * right.size, budget - factors.size - right.size, factors.size,
+        ) {
+            val byFactor = factors.map { shifts(rows, it) }
+            ForgeCore.Remaining(byFactor.sumOf { it.count }) { i, j -> byFactor[i].allows(right[j]) }
+        }
         val meeting = ForgeCore.meet(
             factors.size, right.size, ForgeCore.Profile.MOBILE, budget,
+            screen = screen,
             forward = { i -> exact.map { it.input * factors[i] } },
             backward = { j -> exact.map { it.expected - right[j].shift } },
             accepts = { i, j ->
