@@ -55,11 +55,11 @@ internal object FragmentSearch {
     private fun endings(parts: List<IntFragment>, values: List<Int>, rows: List<IntExamples.Case>,
                         first: Int, available: Int, reserve: Int): ForgeCore.Remaining {
         val affine = parts.map { it.chain.affineAfter() }
+        fun compatible(a: Int, b: Int, y: Int) = ((y - b) and ((a and -a) - 1)) == 0
         val allowed = affine.map { line ->
             if (line == null) true else {
                 val (a, b) = line
-                val mask = (a and -a) - 1
-                rows.all { ((it.expected - b) and mask) == 0 }
+                rows.all { compatible(a, b, it.expected) }
             }
         }
         val count = values.size * allowed.count { it }
@@ -79,7 +79,7 @@ internal object FragmentSearch {
             val shift = a.countTrailingZeroBits()
             val mask = -1 ushr shift
             val diff = target - b
-            if ((diff and ((a and -a) - 1)) != 0) return@mapIndexed emptyList()
+            if (!compatible(a, b, target)) return@mapIndexed emptyList()
             val key = (diff ushr shift) * inverseOdd(a ushr shift) and mask
             val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
             byValue[key].orEmpty()
@@ -145,7 +145,20 @@ internal object FragmentSearch {
         fun candidate(i: Int, j: Int) =
             reachable[j] && !denied(i, j)
         val left = parts.indices.sumOf { j -> values.indices.count { i -> candidate(i, j) } }
-        return ForgeCore.Remaining(left, possible = ::candidate)
+        if (left <= payable) return ForgeCore.Remaining(left, possible = ::candidate)
+
+        // На первой и ближайшей к нулю строках ответ может оказаться
+        // граничным. Для любого внутреннего ответа до ограничения
+        // действуют те же младшие биты, даже при переполнении Int.
+        val interior = parts.map { part ->
+            rows.all { row ->
+                val (a, b) = part.chain.beforeClamp(row.expected) ?: return@all true
+                compatible(a, b, row.expected)
+            }
+        }
+        fun survives(i: Int, j: Int) = interior[j] && candidate(i, j)
+        val viable = parts.indices.sumOf { j -> values.indices.count { i -> survives(i, j) } }
+        return ForgeCore.Remaining(viable, possible = ::survives)
     }
 
     /** Для a*x+b после удаления общих степеней двойки остаётся нечётный

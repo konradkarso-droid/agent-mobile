@@ -491,6 +491,26 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertNull(regions.known(path, Int.MAX_VALUE / 13 + 1))
     }
 
+    @Test fun interiorAnswerStillMattersWhenZeroAndFirstRowAreOnTheBoundary() {
+        val library = listOf(-19 to 33, -32 to -16, -999 to 91).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, i < 2))
+        }
+        val chat = ForgeDialogue { library }
+        val ask = chat.receive("$goal: 57 → 0, -7 → 33", true)!!
+        assertNull(ask.task)
+        assertTrue(ask.message, "для числа 0?" in ask.message)
+        val confirm = chat.receive("0", false)!!
+        assertNull(confirm.task)
+        assertTrue(confirm.message, "для числа -6?" in confirm.message)
+        val spec = TaskExamples.parse(chat.receive("33", false)!!.task!!)!!
+        val result = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(38, result.spent)
+        val plan = result.stages!!
+        assertEquals(3, plan.check(plan.code, spec, false)!!.matched)
+        assertEquals(1, plan.check(plan.code, spec, true)!!.matched)
+    }
+
     @Test fun tighterBoundCannotChangeReceiptsPaidFromTheReserve() {
         val library = listOf(-4 to 1, 2 to 13).mapIndexed { i, (a, b) ->
             IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
