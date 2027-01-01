@@ -32,7 +32,7 @@ internal object FragmentSearch {
                     spec.examples.map { it.input to it.expected }, first, regions.questions(),
                     forecast = regions::predict, known = regions::known,
                     reserve = reserve, endings = { library, values, available ->
-                        endings(library, values, spec.examples, first ?: 0, available)
+                        endings(library, values, spec.examples, first ?: 0, available, reserve)
                     },
                     apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
                     equivalent = { path ->
@@ -48,10 +48,10 @@ internal object FragmentSearch {
     }
 
     /** Одна обратная запись на окончание. На первом проверенном входе
-     * у каждой пары уже есть результат. Если после грубой проверки всё
-     * помещается, сохраняем прежний обход и счёт сравнений старых квитанций. */
+     * у каждой пары уже есть результат. Сохраняем число сравнений старых
+     * квитанций, даже если на вопрос после грубой проверки не хватит проб. */
     private fun endings(parts: List<IntFragment>, values: List<Int>, rows: List<IntExamples.Case>,
-                        first: Int, available: Int): ForgeCore.Remaining {
+                        first: Int, available: Int, reserve: Int): ForgeCore.Remaining {
         val affine = parts.map { it.chain.affineAfter() }
         val allowed = affine.map { line ->
             if (line == null) true else {
@@ -82,21 +82,39 @@ internal object FragmentSearch {
             val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
             byValue[key].orEmpty()
         }
-        // Даже на краю диапазона выход постоянной части известен. Одна
-        // проверка на окончание, независимо от количества пар.
+        val coarse = count <= available
+        val prior = if (coarse) count else matches.sumOf { it.size }
+        fun keep(i: Int, j: Int) = if (coarse) allowed[j] else i in matches[j]
+        // План выбирался без резерва. Для повтора квитанций учитываем
+        // всю сумму, которой прежний план действительно мог располагать.
+        val payable = available + reserve
+        if (prior + 2 <= payable) return ForgeCore.Remaining(prior, possible = ::keep)
+
+        // Даже на краю диапазона выход постоянной части известен.
         val impossible = parts.map { part ->
             val output = part.chain.constantOutput()
             output != null && rows.any { it.expected != output }
         }
-        val coarse = count <= available
-        val prior = if (coarse) count else matches.sumOf { it.size }
-        fun keep(i: Int, j: Int) = if (coarse) allowed[j] else i in matches[j]
         fun exclude(i: Int, j: Int) = impossible[j] || i !in matches[j]
-        if (prior > available) {
-            val remaining = matches.indices.sumOf { j -> if (impossible[j]) 0 else matches[j].size }
-            return ForgeCore.Remaining(remaining) { i, j -> !exclude(i, j) }
+        if (prior <= payable) return ForgeCore.Remaining(prior, ::exclude, ::keep)
+
+        // При нехватке проб уточняем обратный ключ на самом малом входе.
+        // Две общие оценки роста вместо расчёта каждой пары на другой строке.
+        val row = rows.minBy { kotlin.math.abs(it.input.toLong()) }
+        var bound = kotlin.math.abs(row.input.toLong())
+        repeat(2) { bound = parts.maxOf { part -> part.chain.magnitude(bound) } }
+        val reachable = parts.indices.map { j ->
+            val (a, b) = affine[j] ?: parts[j].chain.beforeClamp(row.expected) ?: return@map true
+            val diff = row.expected.toLong() - b
+            val span = kotlin.math.abs(a.toLong()) * bound
+            // Если возможен перенос, обычная делимость ничего не доказывает.
+            span + kotlin.math.abs(b.toLong()) > Int.MAX_VALUE ||
+                (if (a == 0) diff == 0L else kotlin.math.abs(diff) <= span && diff % a == 0L)
         }
-        return ForgeCore.Remaining(prior, if (prior + 2 > available) ::exclude else null, ::keep)
+        val remaining = matches.indices.sumOf { j ->
+            if (impossible[j] || !reachable[j]) 0 else matches[j].size
+        }
+        return ForgeCore.Remaining(remaining) { i, j -> reachable[j] && !exclude(i, j) }
     }
 
     /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
