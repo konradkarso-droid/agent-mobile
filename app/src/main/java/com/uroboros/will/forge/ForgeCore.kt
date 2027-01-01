@@ -346,6 +346,7 @@ internal object ForgeCore {
         idempotent: Set<Int>, screen: Screen?,
         accepts: (List<Int>) -> Boolean, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
         required: (I) -> A?, refuted: ((List<Int>, Int) -> Boolean)? = null,
+        known: ((List<Int>, I) -> A?)? = null,
     ): Trial<I, A> {
         require(pairs.selection.decision == Decision.EXHAUSTED && pairs.evaluations == 0)
         require(width in 1..12 && pairs.selection.nodes == 1 + width + width * width)
@@ -359,7 +360,7 @@ internal object ForgeCore {
         var review = screen?.review
         val deferred = mutableListOf<List<Int>>()
         fun finish(cut: Boolean) = resolve(Pool(options, nodes, rejected, cut), budget,
-            inputs, predict, required, stopOnUnknown = true).copy(review = review)
+            inputs, predict, required, stopOnUnknown = true, known = known).copy(review = review)
         if (screen != null && screen.review.tooMany) {
             rejected += screen.review.excluded
             return finish(true)
@@ -396,7 +397,7 @@ internal object ForgeCore {
 
     private fun <I, A : Any> resolve(
         pool: Pool, budget: Int, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
-        required: (I) -> A?, stopOnUnknown: Boolean,
+        required: (I) -> A?, stopOnUnknown: Boolean, known: ((List<Int>, I) -> A?)? = null,
     ): Trial<I, A> {
         var left = pool.options
         val witnesses = mutableListOf<Witness<I, A>>()
@@ -415,9 +416,13 @@ internal object ForgeCore {
             // нужны все прогнозы, чтобы оставить все подходящие варианты.
             val answers = ArrayList<A>(left.size)
             for (picks in left) {
-                if (pool.nodes + evaluations >= budget) return finish(true)
-                val answer = predict(picks, input)
-                evaluations++
+                // На постоянном участке значение уже получено за прежнюю
+                // пробу. Новый прогноз по-прежнему требует свободного места.
+                val answer = known?.invoke(picks, input) ?: run {
+                    if (pool.nodes + evaluations >= budget) return finish(true)
+                    evaluations++
+                    predict(picks, input)
+                }
                 if (stopOnUnknown && answers.isNotEmpty() && answer != answers.first()) {
                     required(input)
                     return finish(false)

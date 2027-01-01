@@ -30,7 +30,7 @@ internal object FragmentSearch {
             is IntExamples.Spec -> IntRegions(spec.examples).let { regions ->
                 combine(base, parts.filterIsInstance<IntFragment>(),
                     spec.examples.map { it.input to it.expected }, first, regions.questions(),
-                    forecast = regions::predict,
+                    forecast = regions::predict, known = regions::known,
                     reserve = reserve, endings = { library, values, available ->
                         endings(library, values, spec.examples, first ?: 0, available)
                     },
@@ -113,7 +113,7 @@ internal object FragmentSearch {
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
         probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
-        forecast: ((List<F>, T) -> T)? = null,
+        forecast: ((List<F>, T) -> T)? = null, known: ((List<F>, T) -> T?)? = null,
         apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
@@ -189,7 +189,8 @@ internal object FragmentSearch {
                 screen, ::fits, probes, ::predict, ::ask,
                 refuted = if (forecast == null || screen != null) null else { prefix, j ->
                     (pair(prefix, 0) to j) in failures
-                })
+                },
+                known = if (known == null) null else { path, x -> known(path.map(parts::get), x) })
         } else firstPlan
         val result = base.copy(question = question, comparisons = base.comparisons + comparisons,
             composition = trial, resumedPairs = resumed.size)

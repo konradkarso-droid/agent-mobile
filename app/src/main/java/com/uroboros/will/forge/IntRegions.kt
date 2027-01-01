@@ -46,9 +46,19 @@ internal class IntRegions(private val rows: List<IntExamples.Case>) {
 
     private val lines = mutableListOf<Line>()
 
+    private val plateaus = mutableMapOf<List<IntFragment>, MutableList<Line>>()
+
+    fun known(path: List<IntFragment>, x: Int): Int? {
+        val line = plateaus[path]?.firstOrNull { x in it.range } ?: return null
+        lines += line
+        return line.value
+    }
+
     fun predict(path: List<IntFragment>, x: Int): Int {
         val line = Line(x)
         for (part in path) for (step in part.chain.steps) line.apply(step)
+        if (line.slope == 0L && line.range.first != line.range.last)
+            plateaus.getOrPut(path) { mutableListOf() } += line
         lines += line
         return line.value
     }
@@ -65,9 +75,10 @@ internal class IntRegions(private val rows: List<IntExamples.Case>) {
             }
             lines.clear()
             yield(x)
-            if (lines.size > 1 && lines.all { it.slope == lines.first().slope && it.value == lines.first().value }) {
-                covered += lines.maxOf { it.range.first }..lines.minOf { it.range.last }
+            val same = lines.size > 1 && lines.all {
+                it.slope == lines.first().slope && it.value == lines.first().value
             }
+            covered += if (same) lines.maxOf { it.range.first }..lines.minOf { it.range.last } else x..x
         }
         // Прежняя очередь исчерпана. За каждый пропуск можно проверить
         // ещё один вход. Само совпадение не доказывает тождество программ.
