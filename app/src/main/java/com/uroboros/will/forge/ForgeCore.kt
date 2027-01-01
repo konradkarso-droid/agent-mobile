@@ -215,9 +215,11 @@ internal object ForgeCore {
         val tooMany get() = required - excluded > available - cost
     }
 
-    class Remaining(val count: Int, val possible: (Int, Int) -> Boolean)
+    class Remaining(val count: Int, val deferred: ((Int, Int) -> Boolean)? = null,
+                    val possible: (Int, Int) -> Boolean)
 
-    class Screen private constructor(val review: Review, val possible: (Int, Int) -> Boolean) {
+    class Screen private constructor(val review: Review, val possible: (Int, Int) -> Boolean,
+                                     val deferred: ((Int, Int) -> Boolean)?) {
         companion object {
             fun prepare(required: Int, available: Int, cost: Int, reserve: Int = 0, build: () -> Remaining): Screen? {
                 require(required >= 0 && cost > 0 && reserve >= 0)
@@ -226,7 +228,8 @@ internal object ForgeCore {
                 if (required <= available - reserve || cost > available) return null
                 val rest = build()
                 require(rest.count in 0..required)
-                return Screen(Review(required, available, cost, required - rest.count, minOf(available, reserve)), rest.possible)
+                return Screen(Review(required, available, cost, required - rest.count, minOf(available, reserve)),
+                    rest.possible, rest.deferred)
             }
         }
     }
@@ -342,7 +345,8 @@ internal object ForgeCore {
         pairs: Trial<I, A>, prefixes: List<List<Int>>, width: Int, profile: Profile, budget: Int,
         idempotent: Set<Int>, screen: Screen?,
         accepts: (List<Int>) -> Boolean, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
-        required: (I) -> A?,
+        required: (I) -> A?, refuted: ((List<Int>, Int) -> Boolean)? = null,
+        known: ((List<Int>, I) -> A?)? = null,
     ): Trial<I, A> {
         require(pairs.selection.decision == Decision.EXHAUSTED && pairs.evaluations == 0)
         require(width in 1..12 && pairs.selection.nodes == 1 + width + width * width)
@@ -353,8 +357,10 @@ internal object ForgeCore {
         require(nodes <= budget)
         var rejected = pairs.selection.rejected
         val options = mutableListOf<List<Int>>()
+        var review = screen?.review
+        val deferred = mutableListOf<List<Int>>()
         fun finish(cut: Boolean) = resolve(Pool(options, nodes, rejected, cut), budget,
-            inputs, predict, required, stopOnUnknown = true).copy(review = screen?.review)
+            inputs, predict, required, stopOnUnknown = true, known = known).copy(review = review)
         if (screen != null && screen.review.tooMany) {
             rejected += screen.review.excluded
             return finish(true)
@@ -366,9 +372,24 @@ internal object ForgeCore {
                 rejected++
                 continue
             }
+            val path = prefix + i
+            if (screen?.deferred?.invoke(index, i) == true || refuted?.invoke(prefix, i) == true) {
+                deferred += path
+                continue
+            }
             if (nodes == budget) return finish(true)
             nodes++
-            val path = prefix + i
+            if (accepts(path)) options += path else rejected++
+        }
+        // Для отложенных продолжений уже доказано несовпадение.
+        // Когда остался шанс выдачи, сохраняем и сами прежние сравнения
+        // для повтора по архиву. При ничьей пробы остаются на вопрос.
+        if (options.size >= 2 && deferred.isNotEmpty()) {
+            rejected += deferred.size
+            review = review?.let { it.copy(excluded = it.excluded + deferred.size) }
+        } else for (path in deferred) {
+            if (nodes == budget) return finish(true)
+            nodes++
             if (accepts(path)) options += path else rejected++
         }
         return finish(false)
@@ -376,7 +397,7 @@ internal object ForgeCore {
 
     private fun <I, A : Any> resolve(
         pool: Pool, budget: Int, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
-        required: (I) -> A?, stopOnUnknown: Boolean,
+        required: (I) -> A?, stopOnUnknown: Boolean, known: ((List<Int>, I) -> A?)? = null,
     ): Trial<I, A> {
         var left = pool.options
         val witnesses = mutableListOf<Witness<I, A>>()
@@ -395,9 +416,13 @@ internal object ForgeCore {
             // нужны все прогнозы, чтобы оставить все подходящие варианты.
             val answers = ArrayList<A>(left.size)
             for (picks in left) {
-                if (pool.nodes + evaluations >= budget) return finish(true)
-                val answer = predict(picks, input)
-                evaluations++
+                // На постоянном участке значение уже получено за прежнюю
+                // пробу. Новый прогноз по-прежнему требует свободного места.
+                val answer = known?.invoke(picks, input) ?: run {
+                    if (pool.nodes + evaluations >= budget) return finish(true)
+                    evaluations++
+                    predict(picks, input)
+                }
                 if (stopOnUnknown && answers.isNotEmpty() && answer != answers.first()) {
                     required(input)
                     return finish(false)

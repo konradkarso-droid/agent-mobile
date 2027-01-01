@@ -60,6 +60,28 @@ internal class IntChain private constructor(val steps: List<Step>) {
         return a to b
     }
 
+    /** Верхняя граница |выхода| для любого входа по модулю не больше
+     * bound. Перенос в Int не увеличивает модуль, а ограничение может
+     * поднять его до ближайшего к нулю конца отрезка. */
+    fun magnitude(bound: Long): Long = steps.fold(bound) { limit, step ->
+        val n = kotlin.math.abs(step.n.toLong())
+        val next = when (step.op) {
+            Op.MULTIPLY -> limit * n
+            Op.ADD, Op.SUBTRACT -> limit + n
+            Op.CLAMP -> maxOf(limit, kotlin.math.abs(step.apply(0).toLong()))
+        }
+        minOf(next, -Int.MIN_VALUE.toLong())
+    }
+
+    /** После умножения на ноль или сжатия до точки вход больше не влияет
+     * на результат. Остаток вычисляем в Int, включая ограничение на краю. */
+    fun constantOutput(): Int? {
+        val reset = steps.indexOfLast { (it.op == Op.MULTIPLY && it.n == 0) ||
+            (it.op == Op.CLAMP && it.n == it.high) }
+        if (reset < 0) return null
+        return steps.drop(reset).fold(0) { value, step -> step.apply(value) }
+    }
+
     /** Внутри интервала последнее ограничение не могло изменить значение.
      * Равенство верно только на этом выходе, для склейки программ не годится. */
     fun beforeClamp(output: Int): Pair<Int, Int>? {

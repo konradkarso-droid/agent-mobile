@@ -27,16 +27,19 @@ internal object FragmentSearch {
                first: Int?, reserve: Int = 0): ExampleSearch.Result {
         if (base.decision != ForgeCore.Decision.EXHAUSTED || parts.isEmpty()) return base
         return when (spec) {
-            is IntExamples.Spec -> combine(base, parts.filterIsInstance<IntFragment>(),
-                spec.examples.map { it.input to it.expected }, first, IntSearch.questions(spec.examples),
-                reserve = reserve, endings = { library, values, available ->
-                    endings(library, values, spec.examples, first ?: 0, available)
-                },
-                apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
-                equivalent = { path ->
-                    val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
-                    path.last().chain.affineAfter(*prefix)
-                })
+            is IntExamples.Spec -> IntRegions(spec.examples).let { regions ->
+                combine(base, parts.filterIsInstance<IntFragment>(),
+                    spec.examples.map { it.input to it.expected }, first, regions.questions(),
+                    forecast = regions::predict, known = regions::known,
+                    reserve = reserve, endings = { library, values, available ->
+                        endings(library, values, spec.examples, first ?: 0, available, reserve)
+                    },
+                    apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
+                    equivalent = { path ->
+                        val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
+                        path.last().chain.affineAfter(*prefix)
+                    })
+            }
             is StringExamples.Spec -> combine(base, parts.filterIsInstance<TextFragment>(),
                 spec.examples.map { it.input to it.expected }, first, StringSearch.questions(spec.examples),
                 apply = { p, x -> p.operation(x) }, format = { "«$it»" },
@@ -45,10 +48,10 @@ internal object FragmentSearch {
     }
 
     /** Одна обратная запись на окончание. На первом проверенном входе
-     * у каждой пары уже есть результат. Если после грубой проверки всё
-     * помещается, сохраняем прежний обход и счёт сравнений старых квитанций. */
+     * у каждой пары уже есть результат. Сохраняем число сравнений старых
+     * квитанций, даже если на вопрос после грубой проверки не хватит проб. */
     private fun endings(parts: List<IntFragment>, values: List<Int>, rows: List<IntExamples.Case>,
-                        first: Int, available: Int): ForgeCore.Remaining {
+                        first: Int, available: Int, reserve: Int): ForgeCore.Remaining {
         val affine = parts.map { it.chain.affineAfter() }
         val allowed = affine.map { line ->
             if (line == null) true else {
@@ -58,7 +61,7 @@ internal object FragmentSearch {
             }
         }
         val count = values.size * allowed.count { it }
-        if (count <= available) return ForgeCore.Remaining(count) { _, j -> allowed[j] }
+        if (count + 2 <= available) return ForgeCore.Remaining(count) { _, j -> allowed[j] }
 
         val index = mutableMapOf<Int, Map<Int, List<Int>>>()
         val target = rows[first].expected
@@ -79,7 +82,39 @@ internal object FragmentSearch {
             val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
             byValue[key].orEmpty()
         }
-        return ForgeCore.Remaining(matches.sumOf { it.size }) { i, j -> i in matches[j] }
+        val coarse = count <= available
+        val prior = if (coarse) count else matches.sumOf { it.size }
+        fun keep(i: Int, j: Int) = if (coarse) allowed[j] else i in matches[j]
+        // План выбирался без резерва. Для повтора квитанций учитываем
+        // всю сумму, которой прежний план действительно мог располагать.
+        val payable = available + reserve
+        if (prior + 2 <= payable) return ForgeCore.Remaining(prior, possible = ::keep)
+
+        // Даже на краю диапазона выход постоянной части известен.
+        val impossible = parts.map { part ->
+            val output = part.chain.constantOutput()
+            output != null && rows.any { it.expected != output }
+        }
+        fun exclude(i: Int, j: Int) = impossible[j] || i !in matches[j]
+        if (prior <= payable) return ForgeCore.Remaining(prior, ::exclude, ::keep)
+
+        // При нехватке проб уточняем обратный ключ на самом малом входе.
+        // Две общие оценки роста вместо расчёта каждой пары на другой строке.
+        val row = rows.minBy { kotlin.math.abs(it.input.toLong()) }
+        var bound = kotlin.math.abs(row.input.toLong())
+        repeat(2) { bound = parts.maxOf { part -> part.chain.magnitude(bound) } }
+        val reachable = parts.indices.map { j ->
+            val (a, b) = affine[j] ?: parts[j].chain.beforeClamp(row.expected) ?: return@map true
+            val diff = row.expected.toLong() - b
+            val span = kotlin.math.abs(a.toLong()) * bound
+            // Если возможен перенос, обычная делимость ничего не доказывает.
+            span + kotlin.math.abs(b.toLong()) > Int.MAX_VALUE ||
+                (if (a == 0) diff == 0L else kotlin.math.abs(diff) <= span && diff % a == 0L)
+        }
+        val remaining = matches.indices.sumOf { j ->
+            if (impossible[j] || !reachable[j]) 0 else matches[j].size
+        }
+        return ForgeCore.Remaining(remaining) { i, j -> reachable[j] && !exclude(i, j) }
     }
 
     /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
@@ -96,6 +131,7 @@ internal object FragmentSearch {
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
         probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
+        forecast: ((List<F>, T) -> T)? = null, known: ((List<F>, T) -> T?)? = null,
         apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
@@ -118,6 +154,10 @@ internal object FragmentSearch {
         // линейные преобразования Int. Ограничения диапазона не сворачиваем.
         val seen = mutableSetOf<Any>()
         val resumed = mutableSetOf<List<Int>>()
+        // На первой строке выход каждой пары уже оплачен. Если такое же
+        // действие на том же значении её опровергло, повторять отказ для
+        // выбора вопроса не требуется. На другую строку его не переносим.
+        val failures = mutableSetOf<Pair<T, Int>>()
         fun fits(path: List<Int>): Boolean {
             if (path.size < 2) return true
             val prefix = if (path.size == 2) path else path.take(2)
@@ -126,12 +166,19 @@ internal object FragmentSearch {
                 val value = pair(prefix, k)
                 comparisons++
                 val result = if (path.size == 2) value else apply(parts[path.last()], value)
-                if (result != checks[k].second) return false
+                if (result != checks[k].second) {
+                    if (k == 0 && forecast != null) {
+                        val input = if (path.size == 2) middle(path.first(), 0) else value
+                        failures += input to path.last()
+                    }
+                    return false
+                }
             }
             val key = equivalent(path.map(parts::get))
             return key == null || seen.add(key)
         }
-        fun predict(path: List<Int>, x: T): T = path.fold(x) { v, i -> apply(parts[i], v) }
+        fun predict(path: List<Int>, x: T): T = forecast?.invoke(path.map(parts::get), x)
+            ?: path.fold(x) { v, i -> apply(parts[i], v) }
         fun ask(x: T): T? { question = format(x); return null }
 
         val left = profile.budget - base.spent
@@ -157,7 +204,11 @@ internal object FragmentSearch {
                 endings(parts, prefixes.map { pair(it, 0) }, available - reserve - parts.size)
             }
             ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
-                screen, ::fits, probes, ::predict, ::ask)
+                screen, ::fits, probes, ::predict, ::ask,
+                refuted = if (forecast == null || screen != null) null else { prefix, j ->
+                    (pair(prefix, 0) to j) in failures
+                },
+                known = if (known == null) null else { path, x -> known(path.map(parts::get), x) })
         } else firstPlan
         val result = base.copy(question = question, comparisons = base.comparisons + comparisons,
             composition = trial, resumedPairs = resumed.size)

@@ -286,6 +286,113 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertEquals(4, ForgeArchive.history(folder.root).count { it.canExport() })
     }
 
+    @Test fun paidForecastStaysExactOnItsWholeReportedInterval() {
+        val random = kotlin.random.Random(82)
+        val limits = listOf(Int.MIN_VALUE, Int.MIN_VALUE + 1, -101, -1, 0, 1, 101, Int.MAX_VALUE)
+        repeat(3000) { i ->
+            val x = if (i % 3 == 0) random.nextInt() else limits.random(random)
+            val line = IntRegions.Line(x)
+            val path = mutableListOf<IntChain.Step>()
+            repeat(12) {
+                val n = if (random.nextBoolean()) limits.random(random) else random.nextInt(-999, 1000)
+                val step = when (random.nextInt(4)) {
+                    0 -> IntChain.Step(IntChain.Op.ADD, n)
+                    1 -> IntChain.Step(IntChain.Op.SUBTRACT, n)
+                    2 -> IntChain.Step(IntChain.Op.MULTIPLY, n)
+                    else -> IntChain.Step(IntChain.Op.CLAMP, minOf(n, 100), maxOf(n, 100))
+                }
+                line.apply(step)
+                path += step
+                val range = line.range
+                assertTrue(x in range)
+                for (p in listOf(range.first, range.last, x, range.random(random))) {
+                    val actual = path.fold(p) { value, op -> op.apply(value) }
+                    assertEquals(actual.toLong(), line.value + line.slope * (p.toLong() - x))
+                }
+            }
+        }
+    }
+
+    @Test fun plateauOnlyPaysForItsOwnPathAndDoesNotCrossWrap() {
+        val regions = IntRegions(emptyList())
+        val a = IntFragment("a", revision, IntChain.compose(13, -2, true))
+        val b = IntFragment("b", revision, IntChain.compose(13, -1, true))
+        val same = IntFragment("x", revision, IntChain.compose(1, 0, false))
+        val path = listOf(same, same, a)
+        assertEquals(100, regions.predict(path, 101))
+        assertEquals(100, regions.known(path, 50))
+        assertNull(regions.known(listOf(same, same, b), 50))
+        assertNull(regions.known(path, 1))
+        assertNull(regions.known(path, Int.MAX_VALUE / 13 + 1))
+        assertEquals(0, IntChain.compose(0, -7, true).constantOutput())
+        assertNull(a.chain.constantOutput())
+        assertEquals(2147483648L, IntChain.compose(-1, 0, false).magnitude(2147483648L))
+        assertEquals(8L, IntChain.parse("Умножь число на 2 и ограничь результат от -10 до -8")!!.magnitude(0))
+    }
+
+    @Test fun boundaryQuestionSurvivesDialogueControlAndArchive() = runBlocking {
+        seed("Напиши функцию, которая умножает число на 13, вычитает 2 и ограничивает результат от 0 до 100")
+        seed("Напиши функцию, которая умножает число на -3 и прибавляет 37")
+        seed("Напиши функцию, которая умножает число на 5 и прибавляет 6")
+        val library = load()
+        assertEquals(3, library.size)
+        val drafts = mutableSetOf<String>()
+        for (answer in listOf("0", "100")) {
+            val chat = ForgeDialogue { library }
+            val question = chat.receive("$goal: 1 → 50, 3 → 0", true)!!
+            assertNull(question.task)
+            assertTrue(question.message, "для числа 11012738?" in question.message)
+            val check = chat.receive(answer, false)!!
+            assertTrue(check.message, "для числа -7?" in check.message)
+            val confirmed = chat.receive("100", false)!!.task!!
+            val request = input(confirmed, library)
+            assertTrue(request.search!!.spent <= 43)
+            val result = wiring.runArchived(folder.root, request, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.controlMatches)
+            drafts += result.draft
+            val wrong = confirmed.replace("-7 → 100", "-7 → 99")
+            val refused = wiring.runArchived(folder.root, input(wrong, library), { true }) {}
+            assertEquals(result.draft, refused.draft)
+            assertEquals(ForgeRun.Stop.SAMPLES, refused.stop)
+        }
+        assertEquals(2, drafts.size)
+        assertEquals(5, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
+    @Test fun tighterBoundCannotChangeReceiptsPaidFromTheReserve() {
+        val library = listOf(-4 to 1, 2 to 13).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: -3 → 67, 11 → 100")!!
+        val result = ExampleSearch.from(spec, first = 1, fragments = library)!!
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(13, result.comparisons)
+        assertEquals(25, result.spent)
+    }
+
+    @Test fun oneRemainingPredictionIsNotEnoughWithoutReusingAnExactRefutation() {
+        val library = listOf(0 to -7, -2 to 1, -11 to 6).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, i < 2))
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: 11 → 0, -11 → 100")!!
+        for (first in 0..1) {
+            val split = ExampleSearch.from(spec, first = first, fragments = library)!!
+            assertEquals(ForgeCore.Decision.AMBIGUOUS, split.decision)
+            assertEquals("0", split.question)
+            assertNull(split.program)
+            assertTrue(split.spent <= 43)
+        }
+        val other = listOf(13 to -2, -3 to 37, 5 to 6).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, i == 0))
+        }
+        val empty = TaskExamples.parse("$goal\nПримеры: -2147483648 → 100, 0 → 1")!!
+        val stopped = ExampleSearch.from(empty, first = 0, fragments = other)!!
+        assertEquals(ForgeCore.Decision.EXHAUSTED, stopped.decision)
+        assertNull(stopped.program)
+        assertTrue(stopped.spent <= 43)
+    }
+
     @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {
         // Без доказательства на окончании сохраняется обычная остановка
         // при исчерпании бюджета, даже если встретился один удачный путь.
