@@ -27,16 +27,19 @@ internal object FragmentSearch {
                first: Int?, reserve: Int = 0): ExampleSearch.Result {
         if (base.decision != ForgeCore.Decision.EXHAUSTED || parts.isEmpty()) return base
         return when (spec) {
-            is IntExamples.Spec -> combine(base, parts.filterIsInstance<IntFragment>(),
-                spec.examples.map { it.input to it.expected }, first, IntSearch.questions(spec.examples),
-                reserve = reserve, endings = { library, values, available ->
-                    endings(library, values, spec.examples, first ?: 0, available)
-                },
-                apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
-                equivalent = { path ->
-                    val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
-                    path.last().chain.affineAfter(*prefix)
-                })
+            is IntExamples.Spec -> IntRegions(spec.examples).let { regions ->
+                combine(base, parts.filterIsInstance<IntFragment>(),
+                    spec.examples.map { it.input to it.expected }, first, regions.questions(),
+                    forecast = regions::predict,
+                    reserve = reserve, endings = { library, values, available ->
+                        endings(library, values, spec.examples, first ?: 0, available)
+                    },
+                    apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
+                    equivalent = { path ->
+                        val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
+                        path.last().chain.affineAfter(*prefix)
+                    })
+            }
             is StringExamples.Spec -> combine(base, parts.filterIsInstance<TextFragment>(),
                 spec.examples.map { it.input to it.expected }, first, StringSearch.questions(spec.examples),
                 apply = { p, x -> p.operation(x) }, format = { "«$it»" },
@@ -96,6 +99,7 @@ internal object FragmentSearch {
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
         probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
+        forecast: ((List<F>, T) -> T)? = null,
         apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
@@ -131,7 +135,8 @@ internal object FragmentSearch {
             val key = equivalent(path.map(parts::get))
             return key == null || seen.add(key)
         }
-        fun predict(path: List<Int>, x: T): T = path.fold(x) { v, i -> apply(parts[i], v) }
+        fun predict(path: List<Int>, x: T): T = forecast?.invoke(path.map(parts::get), x)
+            ?: path.fold(x) { v, i -> apply(parts[i], v) }
         fun ask(x: T): T? { question = format(x); return null }
 
         val left = profile.budget - base.spent

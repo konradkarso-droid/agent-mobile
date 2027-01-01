@@ -355,6 +355,7 @@ will/forge/FragmentSearch.kt
 will/forge/FunctionGraph.kt
 will/forge/IntChain.kt
 will/forge/IntExamples.kt
+will/forge/IntRegions.kt
 will/forge/IntSearch.kt
 will/forge/KotlinModule.kt
 will/forge/LessonBook.kt
