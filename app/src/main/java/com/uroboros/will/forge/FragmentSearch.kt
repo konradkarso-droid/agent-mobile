@@ -60,24 +60,37 @@ internal object FragmentSearch {
         val count = values.size * allowed.count { it }
         if (count <= available) return ForgeCore.Remaining(count) { _, j -> allowed[j] }
 
-        val byValue = values.indices.groupBy { values[it] }
-        val low = values.min()
-        val high = values.max()
-        val target = rows[first].expected.toLong()
+        val index = mutableMapOf<Int, Map<Int, List<Int>>>()
+        val target = rows[first].expected
         val all = values.indices.toList()
         val matches = affine.mapIndexed { j, line ->
             if (!allowed[j]) return@mapIndexed emptyList()
-            if (line == null) return@mapIndexed all
-            val (a, b) = line
-            // Делить можно лишь когда на всём отрезке a*x+b укладывается
-            // в Int. Иначе допустимы и другие прообразы из-за переполнения.
-            fun fits(x: Int) = a.toLong() * x + b in Int.MIN_VALUE..Int.MAX_VALUE
-            if (a == 0 || !fits(low) || !fits(high)) return@mapIndexed all
-            val n = target - b
-            val x = n / a
-            if (n % a != 0L || x !in low..high) emptyList() else byValue[x.toInt()].orEmpty()
+            val chain = parts[j].chain
+            val last = chain.steps.last()
+            if (last.op == IntChain.Op.CLAMP && rows.any { it.expected !in last.n..last.high })
+                return@mapIndexed emptyList()
+            val (a, b) = line ?: chain.beforeClamp(target) ?: return@mapIndexed all
+            if (a == 0) return@mapIndexed if (target == b) all else emptyList()
+            val shift = a.countTrailingZeroBits()
+            val mask = -1 ushr shift
+            val diff = target - b
+            if ((diff and ((a and -a) - 1)) != 0) return@mapIndexed emptyList()
+            val key = (diff ushr shift) * inverseOdd(a ushr shift) and mask
+            val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
+            byValue[key].orEmpty()
         }
         return ForgeCore.Remaining(matches.sumOf { it.size }) { i, j -> i in matches[j] }
+    }
+
+    /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
+     * множитель. Находим обратный в арифметике Int. При каждом уточнении
+     * ошибка 1−a*x возводится в квадрат. Из одного верного младшего бита
+     * за пять шагов получаем 32. Старшие разряды, потерянные при умножении
+     * на степень двойки, не участвуют в ключе, сохраняем все их варианты. */
+    private fun inverseOdd(a: Int): Int {
+        var x = 1
+        repeat(5) { x *= 2 - a * x }
+        return x
     }
 
     private fun <T : Any, F : ForgeFragment> combine(

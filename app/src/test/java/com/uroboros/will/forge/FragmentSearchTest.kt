@@ -185,9 +185,14 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val library = listOf(2 to 3, 4 to -1).mapIndexed { i, (a, b) ->
             IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
         }
-        // Ограничение диапазона исключает обращение по линейным коэффициентам.
+        // Внутренний ответ точно задаёт значение до ограничения.
         val spec = TaskExamples.parse("$goal\nПримеры: 1 → 51, 3 → 83")!!
-        val result = ExampleSearch.from(spec, fragments = library)!!
+        val inside = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.UNIQUE, inside.decision)
+        assertEquals(40, inside.spent)
+        // На краю возможны многие прообразы. Нельзя принять первое совпадение.
+        val edge = TaskExamples.parse("$goal\nПримеры: 1 → 0, 3 → 83")!!
+        val result = ExampleSearch.from(edge, fragments = library)!!
         assertEquals(ForgeCore.Decision.BUDGET, result.decision)
         assertEquals(0, result.composition!!.candidates)
         assertEquals(39, result.spent)
@@ -198,6 +203,21 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertNull(result.question)
         assertEquals(0, ExampleSearch.from(TaskExamples.parse(task), fragments = library)!!.resumedPairs)
         assertEquals(0, ExampleSearch.from(TaskExamples.parse(three))!!.resumedPairs)
+    }
+
+    @Test fun reverseKeyPreservesWrappedProductsAndNegativeFactors() {
+        val library = listOf(-7 to 11, 9 to -17, 12 to 4).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, false))
+        }
+        val open = listOf(IntExamples.Case(Int.MAX_VALUE, -2147482832), IntExamples.Case(-1, 816))
+        val spec = IntExamples.Spec(goal, "", open, emptyList())
+        val search = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.UNIQUE, search.decision)
+        assertEquals(36, search.spent)
+        val plan = search.stages!!
+        assertEquals(2, plan.check(plan.code, spec, false)?.matched)
+        val other = ExampleSearch.from(spec, fragments = library, first = 1)!!
+        assertEquals(plan.code, other.stages!!.code)
     }
 
     @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {
