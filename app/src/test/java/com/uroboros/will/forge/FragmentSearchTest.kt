@@ -203,7 +203,7 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertNotNull(simple.question)
     }
 
-    @Test fun clampedEndingsMayStillLeaveTooManyTriples() {
+    @Test fun clampedEndingsCanRefuteAllTriplesEvenWithOnlyFourChecksLeft() {
         val library = listOf(2 to 3, 4 to -1).mapIndexed { i, (a, b) ->
             IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
         }
@@ -217,18 +217,65 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val restored = ExampleSearch.from(edge, fragments = library)!!
         assertEquals(ForgeCore.Decision.EXHAUSTED, restored.decision)
         assertNull(restored.program)
-        // При полном расходе на исходный индекс прежняя остановка обязательна.
+        // При входе 1 обе первые операции дают положительные числа,
+        // после второй они не меньше 9. Ни одно окончание не вернёт 0.
         val result = FragmentSearch.extend(ExampleSearch.from(edge)!!, library, edge, null)
-        assertEquals(ForgeCore.Decision.BUDGET, result.decision)
+        assertEquals(ForgeCore.Decision.EXHAUSTED, result.decision)
         assertEquals(0, result.composition!!.candidates)
         assertEquals(39, result.spent)
         assertEquals(0, result.resumedPairs)
-        assertEquals(ForgeCore.Review(8, 6, 2, 0), result.composition!!.review)
+        assertEquals(ForgeCore.Review(8, 6, 2, 8), result.composition!!.review)
         assertNull(result.program)
         assertNull(result.stages)
         assertNull(result.question)
         assertEquals(0, ExampleSearch.from(TaskExamples.parse(task), fragments = library)!!.resumedPairs)
         assertEquals(0, ExampleSearch.from(TaskExamples.parse(three))!!.resumedPairs)
+    }
+
+    @Test fun boundaryExclusionsNeverDiscardWrappedOrMatchingValues() {
+        val inputs = listOf(Int.MIN_VALUE, Int.MIN_VALUE + 1, -101, -5, -1, 0, 1, 5, 101, Int.MAX_VALUE)
+        for (m in listOf(-999, -11, -1, 0, 1, 6, 255)) for (b in listOf(-29, 0, 95, 111)) {
+            val part = IntChain.compose(m, b, true)
+            assertTrue(part.excludedAtBoundary(4).isEmpty())
+            for (edge in listOf(0, 100)) {
+                val denied = part.excludedAtBoundary(edge)
+                val nearby = listOf(denied.first, denied.last).flatMap { x -> listOf(x - 1, x, x + 1) }
+                for (x in inputs + nearby.map { it.toInt() }) {
+                    val raw = x.toLong() * m + b
+                    val fits = raw in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()
+                    assertEquals(m != 0 && fits && part.apply(x) != edge, x.toLong() in denied)
+                }
+            }
+        }
+        val nested = IntChain.parse("Умножь число на 2 и ограничь результат от 0 до 10 и ограничь результат от 0 до 5")!!
+        assertTrue(nested.excludedAtBoundary(0).isEmpty())
+    }
+
+    @Test fun finalClampCanRecoverOneTripleButPartialIndexCannotPickIt() {
+        fun find(parts: List<Triple<Int, Int, Boolean>>, outputs: List<Int>): ExampleSearch.Result {
+            val library = parts.mapIndexed { i, (a, b, clip) ->
+                IntFragment(i.toString(), revision, IntChain.compose(a, b, clip))
+            }
+            val xs = listOf(0, 1 shl 28, -78, Int.MAX_VALUE)
+            val rows = xs.zip(outputs).map { (x, y) -> IntExamples.Case(x, y) }
+            val spec = IntExamples.Spec(goal, "", rows, emptyList())
+            return ExampleSearch.from(spec, first = 0, fragments = library)!!
+        }
+        val bounded = listOf(Triple(-1, -29, true), Triple(255, 30, true), Triple(-11, 95, true))
+        val solved = find(bounded, listOf(0, 0, 95, 95))
+        assertEquals(35, solved.spent)
+        val plan = requireNotNull(solved.stages)
+        val control = IntExamples.Spec(goal, "", emptyList(), listOf(IntExamples.Case(-80, 95)))
+        assertEquals(1, plan.check(plan.code, control, true)?.matched)
+        val mixed = listOf(Triple(5, -7, true), Triple(1, -72, true), Triple(6, 54, false))
+        val full = find(mixed, listOf(0, 28, 0, 0))
+        assertEquals(43, full.spent)
+        assertEquals(ForgeCore.Decision.UNIQUE, full.decision)
+        val partial = find(mixed, listOf(0, 100, 0, 1))
+        assertEquals(ForgeCore.Decision.BUDGET, partial.decision)
+        assertTrue(partial.composition!!.review!!.tooMany)
+        assertNull(partial.program)
+        assertNull(partial.question)
     }
 
     @Test fun reverseKeyPreservesWrappedProductsAndNegativeFactors() {
