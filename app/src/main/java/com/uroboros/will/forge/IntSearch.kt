@@ -53,6 +53,38 @@ internal object IntSearch {
         return Shifts(low, high, plain.takeIf { exact })
     }
 
+    // На одних границах shifts доказал точный состав, а оба ключа
+    // встречи пусты. На ±(2*SHIFT+1) диапазоны разных множителей не
+    // пересекаются. Выбираем знак, при котором первое правило даёт
+    // внутренний ответ. Две формы одной прямой различаются на другом знаке.
+    private fun edgeQuestion(
+        screen: ForgeCore.Screen?, ends: List<End>, rows: List<IntExamples.Case>, budget: Int,
+        accepts: (Int, Int) -> Boolean, predict: (Int, Int, Int) -> Int,
+    ): ForgeCore.Meeting<Int, Int>? {
+        val review = screen?.review ?: return null
+        val live = review.required - review.excluded
+        if (live < 2 || review.cost + 4 > budget) return null
+        val fromInput = factors.size <= ends.size
+        val options = buildList {
+            if (fromInput) {
+                for (j in ends.indices) for (i in factors.indices)
+                    if (screen.possible(i, j)) add(listOf(i, j))
+            } else {
+                for (i in factors.indices) for (j in ends.indices)
+                    if (screen.possible(i, j)) add(listOf(i, j))
+            }
+        }
+        if (options.size != live) return null
+        val (i, j) = options.first()
+        val (k, l) = options.last()
+        val sameLine = i == k && ends[j].shift == ends[l].shift
+        val distance = 2 * SHIFT + 1
+        val x = if ((factors[i] > 0) != sameLine) distance else -distance
+        if (rows.any { it.input == x }) return null
+        return ForgeCore.confirmedQuestion(options, review, fromInput, budget, accepts,
+            questions(rows), x, predict)
+    }
+
     data class Result(
         val meeting: ForgeCore.Meeting<Int, Int>, val chain: IntChain?,
         val comparisons: Int, val skipped: Int, val reserve: Int,
@@ -65,6 +97,7 @@ internal object IntSearch {
         rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget, first: Int? = null, relay: Boolean = true,
         pairCost: Int = 0,
     ): Result {
+        require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         require(rows.size in 2..12 && rows.distinctBy { it.input }.size == rows.size)
         // Ноль сразу ограничивает окончания. За пределами диапазона отсекается
         // вся группа с ограничением. После этого выбираем, кому начинать.
@@ -97,58 +130,76 @@ internal object IntSearch {
         }
         // Из оплаченных прямых ключей собираем допустимые сдвиги. На
         // одних границах точного ключа нет. Вычитание намеренно в Int.
-        val possibleShifts = if (pairCost > 0 && exact.isNotEmpty() && factors.size <= right.size)
-            mutableSetOf<Int>() else null
+        val possibleShifts = if (exact.isNotEmpty() && factors.size <= right.size)
+            mutableMapOf<Int, List<Int>>() else null
         val tight = factors.size + right.size + pairCost >= budget
+        var matchingStarts = 0
+        var viable = false
         fun forward(i: Int): List<Int> {
             val key = exact.map { it.input * factors[i] }
             if (possibleShifts != null) {
                 val delta = exact[0].expected - key[0]
-                if (delta in -SHIFT..SHIFT && exact.indices.all { exact[it].expected - key[it] == delta } &&
-                    (!tight || exact.size == rows.size || rows.all { (x, y) ->
+                if (delta in -SHIFT..SHIFT && exact.indices.all { exact[it].expected - key[it] == delta }) {
+                    possibleShifts[delta] = key
+                    matchingStarts++
+                    // При выходе за диапазон уже все строки вошли в ключ.
+                    if (!viable) viable = exact.size == rows.size || rows.all { (x, y) ->
                         y in 1..99 || (x * factors[i] + delta).coerceIn(0, 100) == y
-                    })) possibleShifts.add(delta)
+                    }
+                }
             }
             return key
         }
-        val meeting = ForgeCore.meet(
+        // При нескольких началах с одним сдвигом (в том числе после
+        // переполнения) ключ общий, но в индексе остаются все множители.
+        // Отказ на границе одного начала не исключает другое.
+        fun grouped() = viable && bounded && matchingStarts > 1
+        val accepts: (Int, Int) -> Boolean = { i, j ->
+            if (blocked != null && blocked[i]) {
+                skipped++
+                false
+            } else checks.all { row ->
+                comparisons++
+                val v = row.input * factors[i]
+                val end = right[j]
+                val passed = end.apply(v) == row.expected
+                if (!passed && blocked != null) {
+                    // На внутреннем входе равенство в ключе уже фиксирует
+                    // сдвиг (в том числе при переполнении Int). Остаются
+                    // две формы одного ответа, с ограничением и без него.
+                    blocked[i] = if (exact.isNotEmpty()) {
+                        val raw = v + end.shift
+                        (row.expected == 0 && raw > 0) || (row.expected == 100 && raw < 100)
+                    } else {
+                        // На одних границах проверяем весь диапазон сдвигов.
+                        // Если возможно переполнение, этот вывод недопустим.
+                        v in (Int.MIN_VALUE + SHIFT)..(Int.MAX_VALUE - SHIFT) &&
+                            ((row.expected == 0 && v > SHIFT) || (row.expected == 100 && v < 100 - SHIFT))
+                    }
+                }
+                passed
+            }
+        }
+        val predict = { i: Int, j: Int, x: Int -> right[j].apply(x * factors[i]) }
+        val meeting = edgeQuestion(screen, right, rows, budget, accepts, predict) ?: ForgeCore.meet(
             factors.size, right.size, ForgeCore.Profile.MOBILE, budget,
             screen = screen,
             // Когда места на пары уже нет, достаточно доказать общий
             // отказ. Иначе сохраняем сверки и порядок прежних квитанций.
-            keepEnd = if (possibleShifts == null) null else { j ->
-                if (tight) possibleShifts.isNotEmpty() else right[j].shift in possibleShifts
-            },
-            forward = ::forward,
-            backward = { j -> exact.map { it.expected - right[j].shift } },
-            accepts = { i, j ->
-                if (blocked != null && blocked[i]) {
-                    skipped++
-                    false
-                } else checks.all { row ->
-                    comparisons++
-                    val v = row.input * factors[i]
-                    val end = right[j]
-                    val passed = end.apply(v) == row.expected
-                    if (!passed && blocked != null) {
-                        // На внутреннем входе равенство в ключе уже фиксирует
-                        // сдвиг (в том числе при переполнении Int). Остаются
-                        // две формы одного ответа, с ограничением и без него.
-                        blocked[i] = if (exact.isNotEmpty()) {
-                            val raw = v + end.shift
-                            (row.expected == 0 && raw > 0) || (row.expected == 100 && raw < 100)
-                        } else {
-                            // На одних границах проверяем весь диапазон сдвигов.
-                            // Если возможно переполнение, этот вывод недопустим.
-                            v in (Int.MIN_VALUE + SHIFT)..(Int.MAX_VALUE - SHIFT) &&
-                                ((row.expected == 0 && v > SHIFT) || (row.expected == 100 && v < 100 - SHIFT))
-                        }
-                    }
-                    passed
+            keepEnd = { j ->
+                when {
+                    possibleShifts == null -> true
+                    pairCost > 0 && tight && !viable -> false
+                    grouped() || pairCost > 0 && !tight -> right[j].shift in possibleShifts
+                    else -> true
                 }
             },
+            endKey = { j -> if (grouped()) possibleShifts?.get(right[j].shift) else null },
+            forward = ::forward,
+            backward = { j -> exact.map { it.expected - right[j].shift } },
+            accepts = accepts,
             inputs = questions(rows),
-            predict = { i, j, x -> right[j].apply(x * factors[i]) },
+            predict = predict,
         )
         val pick = meeting.trial.selection
         val chain = if (pick.decision == ForgeCore.Decision.UNIQUE) {
@@ -158,7 +209,7 @@ internal object IntSearch {
         // Если пары и так помещались, экономия на втором индексе не
         // должна отменять более узкий план продолжений. У него сохраняем
         // прежнюю цену до выбора плана, затем остаток доступен полностью.
-        val reserve = if (!tight && possibleShifts != null && pick.decision == ForgeCore.Decision.EXHAUSTED)
+        val reserve = if (pairCost > 0 && !tight && possibleShifts != null && pick.decision == ForgeCore.Decision.EXHAUSTED)
             right.size - meeting.backward else 0
         return Result(meeting, chain, comparisons, skipped, reserve)
     }

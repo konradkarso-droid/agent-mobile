@@ -90,6 +90,25 @@ internal class IntChain private constructor(val steps: List<Step>) {
         return IntChain(steps.dropLast(1)).affineAfter()
     }
 
+    /** Заведомо невозможные входы последнего ограничения. Для нижней
+     * границы исключаем только n < a*x+b <= MAX, для верхней только
+     * MIN <= a*x+b < high. При возможном переносе Int вывод не делаем. */
+    fun excludedAtBoundary(output: Int): LongRange {
+        val last = steps.last()
+        if (last.op != Op.CLAMP || last.n == last.high) return LongRange.EMPTY
+        val low = if (output == last.n) output + 1L else Int.MIN_VALUE.toLong()
+        val high = if (output == last.high) output - 1L else Int.MAX_VALUE.toLong()
+        if (output != last.n && output != last.high) return LongRange.EMPTY
+        val (factor, shift) = IntChain(steps.dropLast(1)).affineAfter() ?: return LongRange.EMPTY
+        if (factor == 0) return LongRange.EMPTY // constantOutput уже проверен
+        // ceil(u / d) = -floor(-u / d), d > 0. При отрицательном
+        // множителе меняются знак и порядок концов отрезка.
+        val d = kotlin.math.abs(factor.toLong())
+        val left = if (factor > 0) low - shift else shift - high
+        val right = if (factor > 0) high - shift else shift - low
+        return -((-left).floorDiv(d))..right.floorDiv(d)
+    }
+
     fun examples(): FirstDraft.Preset {
         fun example(x: Int) = "$x → " + apply(x)
         val inputs = if (steps.any { it.op == Op.CLAMP }) listOf(3, 0, -1000, 1000) else listOf(3, 0)

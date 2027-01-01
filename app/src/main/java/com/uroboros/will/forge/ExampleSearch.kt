@@ -55,7 +55,12 @@ internal object ExampleSearch {
             "$why. Обычных проб нужно ${r.required}, осталось ${r.available}. " +
                 (if (r.reserve > 0) "Из них сберёг ${r.reserve} на продолжение и вопрос. " else "") +
                 "На проверку потрачено ${r.cost}, исключено вариантов ${r.excluded}." +
-                if (r.tooMany) " Все оставшиеся варианты проверить не успею." else ""
+                when {
+                    r == meeting.trial.review && meeting.question != null && meeting.forward == 0 ->
+                        " Для вопроса подтверждены два разных прогноза."
+                    r.tooMany -> " Все оставшиеся варианты проверить не успею."
+                    else -> ""
+                }
         }
 
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +

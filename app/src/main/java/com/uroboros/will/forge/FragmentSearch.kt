@@ -114,7 +114,32 @@ internal object FragmentSearch {
         val remaining = matches.indices.sumOf { j ->
             if (impossible[j] || !reachable[j]) 0 else matches[j].size
         }
-        return ForgeCore.Remaining(remaining) { i, j -> reachable[j] && !exclude(i, j) }
+        fun possible(i: Int, j: Int) = reachable[j] && !exclude(i, j)
+        if (remaining <= payable) return ForgeCore.Remaining(remaining, possible = ::possible)
+
+        // При нехватке проб на все тройки обратная запись для граничного
+        // выхода задаёт отрезок отказа. Выходы пар на этой строке уже оплачены.
+        val excluded = parts.map { it.chain.excludedAtBoundary(target) }
+        // Если каждая вторая часть заканчивается ограничением, на любой
+        // строке вход последнего действия лежит между общими границами.
+        // Для внутреннего ответа проверяем достижимость на всём отрезке.
+        val limits = parts.map { it.chain.steps.last() }
+        val allowedRange = if (limits.all { it.op == IntChain.Op.CLAMP })
+            limits.minOf { it.n }..limits.maxOf { it.high } else null
+        val attainable = parts.indices.map { j ->
+            allowedRange == null || rows.all { row ->
+                val (a, b) = affine[j] ?: parts[j].chain.beforeClamp(row.expected) ?: return@all true
+                val u = a.toLong() * allowedRange.first + b
+                val v = a.toLong() * allowedRange.last + b
+                val range = minOf(u, v)..maxOf(u, v)
+                range.first < Int.MIN_VALUE || range.last > Int.MAX_VALUE ||
+                    (row.expected.toLong() in range && (a == 0 || (row.expected.toLong() - b) % a == 0L))
+            }
+        }
+        fun candidate(i: Int, j: Int) =
+            attainable[j] && possible(i, j) && values[i].toLong() !in excluded[j]
+        val left = parts.indices.sumOf { j -> values.indices.count { i -> candidate(i, j) } }
+        return ForgeCore.Remaining(left, possible = ::candidate)
     }
 
     /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
