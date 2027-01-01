@@ -60,6 +60,15 @@ internal class IntChain private constructor(val steps: List<Step>) {
         return a to b
     }
 
+    /** После умножения на ноль или сжатия до точки вход больше не влияет
+     * на результат. Остаток вычисляем в Int, включая ограничение на краю. */
+    fun constantOutput(): Int? {
+        val reset = steps.indexOfLast { (it.op == Op.MULTIPLY && it.n == 0) ||
+            (it.op == Op.CLAMP && it.n == it.high) }
+        if (reset < 0) return null
+        return steps.drop(reset).fold(0) { value, step -> step.apply(value) }
+    }
+
     /** Внутри интервала последнее ограничение не могло изменить значение.
      * Равенство верно только на этом выходе, для склейки программ не годится. */
     fun beforeClamp(output: Int): Pair<Int, Int>? {

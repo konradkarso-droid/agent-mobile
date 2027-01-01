@@ -61,7 +61,7 @@ internal object FragmentSearch {
             }
         }
         val count = values.size * allowed.count { it }
-        if (count <= available) return ForgeCore.Remaining(count) { _, j -> allowed[j] }
+        if (count + 2 <= available) return ForgeCore.Remaining(count) { _, j -> allowed[j] }
 
         val index = mutableMapOf<Int, Map<Int, List<Int>>>()
         val target = rows[first].expected
@@ -82,7 +82,21 @@ internal object FragmentSearch {
             val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
             byValue[key].orEmpty()
         }
-        return ForgeCore.Remaining(matches.sumOf { it.size }) { i, j -> i in matches[j] }
+        // Даже на краю диапазона выход постоянной части известен. Одна
+        // проверка на окончание, независимо от количества пар.
+        val impossible = parts.map { part ->
+            val output = part.chain.constantOutput()
+            output != null && rows.any { it.expected != output }
+        }
+        val coarse = count <= available
+        val prior = if (coarse) count else matches.sumOf { it.size }
+        fun keep(i: Int, j: Int) = if (coarse) allowed[j] else i in matches[j]
+        fun exclude(i: Int, j: Int) = impossible[j] || i !in matches[j]
+        if (prior > available) {
+            val remaining = matches.indices.sumOf { j -> if (impossible[j]) 0 else matches[j].size }
+            return ForgeCore.Remaining(remaining) { i, j -> !exclude(i, j) }
+        }
+        return ForgeCore.Remaining(prior, if (prior + 2 > available) ::exclude else null, ::keep)
     }
 
     /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
@@ -122,6 +136,10 @@ internal object FragmentSearch {
         // линейные преобразования Int. Ограничения диапазона не сворачиваем.
         val seen = mutableSetOf<Any>()
         val resumed = mutableSetOf<List<Int>>()
+        // На первой строке выход каждой пары уже оплачен. Если такое же
+        // действие на том же значении её опровергло, повторять отказ для
+        // выбора вопроса не требуется. На другую строку его не переносим.
+        val failures = mutableSetOf<Pair<T, Int>>()
         fun fits(path: List<Int>): Boolean {
             if (path.size < 2) return true
             val prefix = if (path.size == 2) path else path.take(2)
@@ -130,7 +148,13 @@ internal object FragmentSearch {
                 val value = pair(prefix, k)
                 comparisons++
                 val result = if (path.size == 2) value else apply(parts[path.last()], value)
-                if (result != checks[k].second) return false
+                if (result != checks[k].second) {
+                    if (k == 0 && forecast != null) {
+                        val input = if (path.size == 2) middle(path.first(), 0) else value
+                        failures += input to path.last()
+                    }
+                    return false
+                }
             }
             val key = equivalent(path.map(parts::get))
             return key == null || seen.add(key)
@@ -162,7 +186,10 @@ internal object FragmentSearch {
                 endings(parts, prefixes.map { pair(it, 0) }, available - reserve - parts.size)
             }
             ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
-                screen, ::fits, probes, ::predict, ::ask)
+                screen, ::fits, probes, ::predict, ::ask,
+                refuted = if (forecast == null || screen != null) null else { prefix, j ->
+                    (pair(prefix, 0) to j) in failures
+                })
         } else firstPlan
         val result = base.copy(question = question, comparisons = base.comparisons + comparisons,
             composition = trial, resumedPairs = resumed.size)
