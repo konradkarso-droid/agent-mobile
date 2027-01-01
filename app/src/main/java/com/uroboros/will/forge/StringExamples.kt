@@ -87,20 +87,18 @@ internal object StringExamples {
         return listOf(a.groups[2]!!.range.first, b.groups[2]!!.range.first)
     }
 
-    /** Проверяем максимум одну правку на операцию. Скрытые входы сюда не передаются.
-     * Если примеры допускают разные правки, выбор остаётся за моделью. */
-    fun repair(code: String, examples: List<Case>): String? {
-        val options = mutableListOf<String>()
-        val original = read(code, options) ?: return null
-        if (examples.none { original(it.input) != it.expected }) return null
-        return options.distinct().singleOrNull { candidate ->
-            val op = parse(candidate) ?: return@singleOrNull false
-            examples.all { op(it.input) == it.expected }
-        }
-    }
+    const val MAX_OPS = 8
+    const val MAX_LENGTH = 2048
+    enum class Limit { LENGTH, OPERATIONS }
 
-    private fun read(code: String, options: MutableList<String>?): ((String) -> String)? {
-        if (code.length > 2048) return null
+    // Поиску правок нужны только буквальные замены вслед за lowercase.
+    // Данные о них применимы лишь после успешного разбора всего объявления.
+    fun read(code: String, afterLower: ((MatchResult) -> Unit)?,
+             onLimit: (Limit) -> Unit = {}): ((String) -> String)? {
+        if (code.length > MAX_LENGTH) {
+            onLimit(Limit.LENGTH)
+            return null
+        }
         val source = code.trim()
         val head = header.matchAt(source, 0) ?: return null
         if (head.groupValues[2] != head.groupValues[3]) return null
@@ -112,7 +110,10 @@ internal object StringExamples {
         var pos = head.range.last + 1
         var lower = false
         while (pos < body.length) {
-            if (ops.size >= 8) return null
+            if (ops.size >= MAX_OPS) {
+                onLimit(Limit.OPERATIONS)
+                return null
+            }
             val simple = unary.matchAt(body, pos)
             if (simple != null) {
                 lower = simple.groupValues[1] == "lowercase"
@@ -130,16 +131,7 @@ internal object StringExamples {
                 if (from.length != to.length || from.any { it.isSurrogate() } || to.any { it.isSurrogate() } ||
                     (change.groupValues[1] == "'" && from.length != 1)) return null
                 ops.add { it.replace(from, to) }
-                if (options != null && lower) {
-                    // После lowercase прописная буква не встречается. Две разные
-                    // буквы с одной целью модель иногда объединяет в подстроку.
-                    if (from.length == 1 && from.lowercase().length == 1 && from != from.lowercase()) {
-                        options.add(source.replaceRange(change.groups[2]!!.range, from.lowercase()))
-                    } else if (from.length == 2 && from[0] != from[1] && to[0] == to[1] && to[0] !in from) {
-                        val split = from.map { ".replace('$it', '${to[0]}')" }.joinToString("")
-                        options.add(source.replaceRange(change.range, split))
-                    }
-                }
+                if (lower) afterLower?.invoke(change)
                 lower = false
                 pos = change.range.last + 1
             }

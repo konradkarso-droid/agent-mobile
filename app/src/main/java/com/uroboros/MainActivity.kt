@@ -4893,7 +4893,7 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Отмена", null)
                 .setPositiveButton(if (repairing) "Подтвердить ремонт" else "Собрать") { _, _ ->
                     lifecycleScope.launch {
-                        val watch = if (input.searchRepair && selected != null && originalHash == null && !blocked())
+                        val watch = if (input.canAskRepair && selected != null && originalHash == null && !blocked())
                             forge.dialogue.watchRepair(selected.toString()) else null
                         val reread = try {
                             if (selected != null && !blocked()) withContext(Dispatchers.IO) { readSelected() } else null

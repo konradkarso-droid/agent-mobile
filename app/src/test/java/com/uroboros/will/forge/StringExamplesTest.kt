@@ -137,6 +137,51 @@ class StringExamplesTest {
         assertNull(StringExamples.repair(ambiguous, listOf(StringExamples.Case("Ё", "е"))))
     }
 
+    @Test fun supervisorDistinguishesLimitsFromRealUniquenessAndUnsupportedSyntax() {
+        val open = listOf(StringExamples.Case("А", "е"), StringExamples.Case("А!", "е!"))
+        val idle = ".lowercase().replace('А','е')"
+        val pair = """.lowercase().replace("аб","ее")"""
+        val eight = head + idle + ".trim()".repeat(6)
+        val ordinary = StringExamples.review(eight, open)
+        assertEquals(0, ordinary.cuts)
+        assertEquals(eight.replace("'А'", "'а'"), ordinary.draft)
+        assertNull(ordinary.question)
+        assertNull(StringExamples.repair("$eight.trim()", open))
+        val unchanged = StringExamples.review(eight, listOf(StringExamples.Case("А", "а")))
+        assertNull(unchanged.draft)
+        assertEquals(0, unchanged.cuts)
+        val lost = StringExamples.review(head + ".trim()".repeat(6) + pair, open)
+        assertEquals(1, lost.cuts)
+        assertEquals(0, lost.restored)
+        assertNull(lost.draft)
+        assertNull(lost.question)
+
+        // Одна и та же потеря при разных причинах. Одиночная замена
+        // проверяется и до пары, и после неё, по индексам оригинала.
+        for (extra in listOf(0, 4)) for (suffix in listOf(idle + pair, pair + idle)) {
+            val end = suffix + ".trim()".repeat(extra)
+            val long = head.padEnd(2048 - end.length) + end
+            val review = StringExamples.review(long, open)
+            assertTrue(review.disputed)
+            assertEquals(1, review.lengthCuts)
+            assertTrue("2048 знаков" in review.evidence())
+            assertNull(review.draft)
+            assertNotNull(StringExamples.archivedRepair(long, open))
+            assertNull(StringExamples.parse(long + " "))
+            val fresh = requireNotNull(review.question)
+            val expected = fresh.map { if (it == 'а' || it == 'б') 'е' else it }.joinToString("")
+            val selected = StringExamples.review(long, open + StringExamples.Case(fresh, expected))
+            assertEquals(1, selected.restored)
+            assertEquals("ее", StringExamples.parse(requireNotNull(selected.draft))?.invoke("ББ"))
+        }
+        // Нельзя считать вторым открытием раннюю замену, которая уже проходила.
+        val redundant = head + idle + ".lowercase().replace('Д','ж')" + pair + ".trim().trim()"
+        val unique = StringExamples.review(redundant, open + StringExamples.Case("Б", "б"))
+        assertEquals(1, unique.cuts)
+        assertEquals(0, unique.restored)
+        assertEquals(StringExamples.archivedRepair(redundant, open + StringExamples.Case("Б", "б")), unique.draft)
+    }
+
     @Test fun noLocalCandidateAllowsOneModelRepair() = runBlocking {
         val result = play(task, "$head.lowercase()", good)
         assertEquals(2, calls)
