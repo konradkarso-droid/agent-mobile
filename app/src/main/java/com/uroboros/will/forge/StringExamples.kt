@@ -87,6 +87,13 @@ internal object StringExamples {
         return listOf(a.groups[2]!!.range.first, b.groups[2]!!.range.first)
     }
 
+    // Пробелы внутри и снаружи, буква ё и смешанный регистр различают все 24 варианта.
+    val probes = listOf(" Ёж и ёж ", " ЛЁН и мёд ", " Ёлка и лёд ", " Ёмкий объём ")
+
+    fun questions(rows: List<Case>) =
+        (listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж") + probes)
+            .asSequence().filter { x -> rows.none { it.input == x } }
+
     private const val MAX_OPS = 8
     private const val MAX_LENGTH = 2048
     private enum class Limit { LENGTH, OPERATIONS }
@@ -171,7 +178,7 @@ internal object StringExamples {
                 val all = letters.joinToString("")
                 both(all)
                 for (i in all.indices) both(all.removeRange(i, i + 1))
-                addAll(StringSearch.questions(examples).toList())
+                addAll(questions(examples).toList())
             }
             ForgeQuestions.separate(live.values.toList(), probes, reserved + examples.map { it.input },
                 ForgeCore.Profile.MOBILE.budget) { op, x -> op(x) }

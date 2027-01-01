@@ -42,12 +42,7 @@ internal object StringSearch {
 
     private val starts = Case.entries.flatMap { listOf(Start(false, it), Start(true, it)) }
     private val ends = listOf(End(false, false), End(true, false), End(false, true), End(true, true))
-    // Пробелы внутри и снаружи, буква ё и смешанный регистр различают все 24 варианта.
-    private val probes = listOf(" Ёж и ёж ", " ЛЁН и мёд ", " Ёлка и лёд ", " Ёмкий объём ")
-
-    fun questions(rows: List<StringExamples.Case>) =
-        (listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж") + probes)
-            .asSequence().filter { x -> rows.none { it.input == x } }
+    fun questions(rows: List<StringExamples.Case>) = StringExamples.questions(rows)
 
     private fun program(a: Start, b: End): ExampleSearch.Program {
         val steps = mutableListOf<String>()
@@ -90,7 +85,7 @@ internal object StringSearch {
                     right[j].apply(starts[i].apply(row.input)) == row.expected
                 }
             },
-            inputs = probes.asSequence().filter { x -> rows.none { it.input == x } },
+            inputs = StringExamples.probes.asSequence().filter { x -> rows.none { it.input == x } },
             predict = { i, j, x -> right[j].apply(starts[i].apply(x)) },
         )
         val pick = meeting.trial.selection
