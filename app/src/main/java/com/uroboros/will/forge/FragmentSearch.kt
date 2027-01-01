@@ -29,16 +29,8 @@ internal object FragmentSearch {
         return when (spec) {
             is IntExamples.Spec -> combine(base, parts.filterIsInstance<IntFragment>(),
                 spec.examples.map { it.input to it.expected }, first, IntSearch.questions(spec.examples),
-                ending = { part ->
-                    // Последняя часть a*x+b сохраняет младшие нулевые биты
-                    // множителя в разности y-b даже при переполнении Int.
-                    // При ограничении диапазона такого доказательства нет.
-                    val affine = part.chain.affineAfter()
-                    if (affine == null) true else {
-                        val (a, b) = affine
-                        val mask = (a and -a) - 1
-                        spec.examples.all { ((it.expected - b) and mask) == 0 }
-                    }
+                endings = { library, values, available ->
+                    endings(library, values, spec.examples, first ?: 0, available)
                 },
                 apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
                 equivalent = { path ->
@@ -52,9 +44,59 @@ internal object FragmentSearch {
         }
     }
 
+    /** Одна обратная запись на окончание. На первом проверенном входе
+     * у каждой пары уже есть результат. Если после грубой проверки всё
+     * помещается, сохраняем прежний обход и счёт сравнений старых квитанций. */
+    private fun endings(parts: List<IntFragment>, values: List<Int>, rows: List<IntExamples.Case>,
+                        first: Int, available: Int): ForgeCore.Remaining {
+        val affine = parts.map { it.chain.affineAfter() }
+        val allowed = affine.map { line ->
+            if (line == null) true else {
+                val (a, b) = line
+                val mask = (a and -a) - 1
+                rows.all { ((it.expected - b) and mask) == 0 }
+            }
+        }
+        val count = values.size * allowed.count { it }
+        if (count <= available) return ForgeCore.Remaining(count) { _, j -> allowed[j] }
+
+        val index = mutableMapOf<Int, Map<Int, List<Int>>>()
+        val target = rows[first].expected
+        val all = values.indices.toList()
+        val matches = affine.mapIndexed { j, line ->
+            if (!allowed[j]) return@mapIndexed emptyList()
+            val chain = parts[j].chain
+            val last = chain.steps.last()
+            if (last.op == IntChain.Op.CLAMP && rows.any { it.expected !in last.n..last.high })
+                return@mapIndexed emptyList()
+            val (a, b) = line ?: chain.beforeClamp(target) ?: return@mapIndexed all
+            if (a == 0) return@mapIndexed if (target == b) all else emptyList()
+            val shift = a.countTrailingZeroBits()
+            val mask = -1 ushr shift
+            val diff = target - b
+            if ((diff and ((a and -a) - 1)) != 0) return@mapIndexed emptyList()
+            val key = (diff ushr shift) * inverseOdd(a ushr shift) and mask
+            val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
+            byValue[key].orEmpty()
+        }
+        return ForgeCore.Remaining(matches.sumOf { it.size }) { i, j -> i in matches[j] }
+    }
+
+    /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
+     * множитель. Находим обратный в арифметике Int. При каждом уточнении
+     * ошибка 1−a*x возводится в квадрат. Из одного верного младшего бита
+     * за пять шагов получаем 32. Старшие разряды, потерянные при умножении
+     * на степень двойки, не участвуют в ключе, сохраняем все их варианты. */
+    private fun inverseOdd(a: Int): Int {
+        var x = 1
+        repeat(5) { x *= 2 - a * x }
+        return x
+    }
+
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
-        probes: Sequence<T>, ending: ((F) -> Boolean)? = null, apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
+        probes: Sequence<T>, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
+        apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
         require(parts.size <= LIMIT)
@@ -106,13 +148,13 @@ internal object FragmentSearch {
                 key == null || prefixKeys.add(key)
             }
             val needed = prefixes.sumOf { parts.size - if (it.last() in idempotent) 1 else 0 }
-            val screen = if (ending == null) null else ForgeCore.Screen.prepare(
-                needed, left - firstPlan.selection.nodes, parts.size,
+            val available = left - firstPlan.selection.nodes
+            // Обратный индекс считает все окончания, включая повторы.
+            // Отдельное исключение повторов есть только у строк.
+            val screen = if (endings == null || idempotent.isNotEmpty()) null else ForgeCore.Screen.prepare(
+                needed, available, parts.size,
             ) {
-                val possible = parts.map(ending)
-                val width = possible.count { it }
-                val count = prefixes.sumOf { width - if (it.last() in idempotent && possible[it.last()]) 1 else 0 }
-                ForgeCore.Remaining(count) { _, j -> possible[j] }
+                endings(parts, prefixes.map { pair(it, 0) }, available - parts.size)
             }
             ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
                 screen, ::fits, probes, ::predict, ::ask)

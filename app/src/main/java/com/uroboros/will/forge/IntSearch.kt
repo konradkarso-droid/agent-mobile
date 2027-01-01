@@ -60,6 +60,7 @@ internal object IntSearch {
 
     fun find(
         rows: List<IntExamples.Case>, budget: Int = ForgeCore.Profile.MOBILE.budget, first: Int? = null, relay: Boolean = true,
+        pairCost: Int = 0,
     ): Result {
         require(rows.size in 2..12 && rows.distinctBy { it.input }.size == rows.size)
         // Ноль сразу ограничивает окончания. За пределами диапазона отсекается
@@ -91,9 +92,17 @@ internal object IntSearch {
             val byFactor = factors.map { shifts(rows, it) }
             ForgeCore.Remaining(byFactor.sumOf { it.count }) { i, j -> byFactor[i].allows(right[j]) }
         }
+        // Если после обычного индекса и пар не останется проб на продолжение,
+        // проверяем прямо в ключе единый сдвиг. Вычитание в Int намеренно
+        // сохраняет переполнение. На одних границах точного ключа нет.
+        val tight = pairCost > 0 && factors.size + right.size + pairCost >= budget
+        val keep: ((List<Int>) -> Boolean)? = if (!tight || exact.isEmpty()) null else { key ->
+            val delta = exact[0].expected - key[0]
+            delta in -SHIFT..SHIFT && exact.indices.all { exact[it].expected - key[it] == delta }
+        }
         val meeting = ForgeCore.meet(
             factors.size, right.size, ForgeCore.Profile.MOBILE, budget,
-            screen = screen,
+            screen = screen, keepStart = keep,
             forward = { i -> exact.map { it.input * factors[i] } },
             backward = { j -> exact.map { it.expected - right[j].shift } },
             accepts = { i, j ->

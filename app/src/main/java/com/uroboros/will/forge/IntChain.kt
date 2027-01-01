@@ -60,6 +60,14 @@ internal class IntChain private constructor(val steps: List<Step>) {
         return a to b
     }
 
+    /** Внутри интервала последнее ограничение не могло изменить значение.
+     * Равенство верно только на этом выходе, для склейки программ не годится. */
+    fun beforeClamp(output: Int): Pair<Int, Int>? {
+        val last = steps.last()
+        if (last.op != Op.CLAMP || output <= last.n || output >= last.high) return null
+        return IntChain(steps.dropLast(1)).affineAfter()
+    }
+
     fun examples(): FirstDraft.Preset {
         fun example(x: Int) = "$x → " + apply(x)
         val inputs = if (steps.any { it.op == Op.CLAMP }) listOf(3, 0, -1000, 1000) else listOf(3, 0)
