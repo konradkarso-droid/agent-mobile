@@ -53,6 +53,7 @@ internal object ExampleSearch {
             composition?.review?.let { "Проверил возможные окончания троек" to it },
         ).joinToString(" ") { (why, r) ->
             "$why. Обычных проб нужно ${r.required}, осталось ${r.available}. " +
+                (if (r.reserve > 0) "Из них сберёг ${r.reserve} на продолжение и вопрос. " else "") +
                 "На проверку потрачено ${r.cost}, исключено вариантов ${r.excluded}." +
                 if (r.tooMany) " Все оставшиеся варианты проверить не успею." else ""
         }
@@ -71,6 +72,7 @@ internal object ExampleSearch {
              fragments: List<ForgeFragment> = emptyList(), relay: Boolean = true): Result? {
         if (spec == null || spec.count < 2 || !requested(spec.goal, spec is StringExamples.Spec, repair)) return null
         // При ремонте можно менять порядок и пропускать доказанные отказы. Лимит общий.
+        var reserve = 0
         val base = when (spec) {
             is StringExamples.Spec -> {
                 val rows = if (first == null || first == 0) spec.examples
@@ -81,10 +83,11 @@ internal object ExampleSearch {
                 val width = fragments.count { it is IntFragment }
                 val r = IntSearch.find(spec.examples, first = first, relay = relay,
                     pairCost = if (width == 0) 0 else 1 + width + width * width)
+                reserve = r.reserve
                 Result(r.meeting, r.chain?.program(),
                     r.meeting.question?.toString(), r.comparisons, skipped = r.skipped)
             }
         }
-        return FragmentSearch.extend(base, fragments, spec, first)
+        return FragmentSearch.extend(base, fragments, spec, first, reserve)
     }
 }

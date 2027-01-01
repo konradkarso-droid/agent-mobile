@@ -100,8 +100,9 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val confirmed = chat.receive("-87", false)!!.task!!
         val request = input(confirmed, library)
         val search = request.search!!
-        assertEquals(43, search.spent)
-        assertEquals(ForgeCore.Review(8, 6, 2, 4), search.composition!!.review)
+        assertEquals(21, search.spent)
+        assertEquals(ForgeCore.Review(8, 28, 2, 4, 22), search.composition!!.review)
+        assertTrue("сберёг 22" in search.reviewNote())
         assertEquals(4, search.resumedPairs)
         assertNull(input(three, library).search!!.composition!!.review)
         val built = wiring.runArchived(folder.root, request, { true }) {}
@@ -145,9 +146,9 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val request = input(task, library)
         val result = request.search!!
         assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
-        assertEquals(40, result.spent)
+        assertEquals(18, result.spent)
         assertEquals(1, result.resumedPairs)
-        assertEquals(ForgeCore.Review(8, 6, 2, 7), result.composition!!.review)
+        assertEquals(ForgeCore.Review(8, 28, 2, 7, 22), result.composition!!.review)
         val built = wiring.runArchived(folder.root, request, { true }) {}
         assertNull(built.stop)
         assertEquals(1, built.controlMatches)
@@ -189,10 +190,14 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val spec = TaskExamples.parse("$goal\nПримеры: 1 → 51, 3 → 83")!!
         val inside = ExampleSearch.from(spec, fragments = library)!!
         assertEquals(ForgeCore.Decision.UNIQUE, inside.decision)
-        assertEquals(40, inside.spent)
+        assertEquals(18, inside.spent)
         // На краю возможны многие прообразы. Нельзя принять первое совпадение.
         val edge = TaskExamples.parse("$goal\nПримеры: 1 → 0, 3 → 83")!!
-        val result = ExampleSearch.from(edge, fragments = library)!!
+        val restored = ExampleSearch.from(edge, fragments = library)!!
+        assertEquals(ForgeCore.Decision.EXHAUSTED, restored.decision)
+        assertNull(restored.program)
+        // При полном расходе на исходный индекс прежняя остановка обязательна.
+        val result = FragmentSearch.extend(ExampleSearch.from(edge)!!, library, edge, null)
         assertEquals(ForgeCore.Decision.BUDGET, result.decision)
         assertEquals(0, result.composition!!.candidates)
         assertEquals(39, result.spent)
@@ -213,11 +218,72 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val spec = IntExamples.Spec(goal, "", open, emptyList())
         val search = ExampleSearch.from(spec, fragments = library)!!
         assertEquals(ForgeCore.Decision.UNIQUE, search.decision)
-        assertEquals(36, search.spent)
+        assertEquals(25, search.spent)
         val plan = search.stages!!
         assertEquals(2, plan.check(plan.code, spec, false)?.matched)
         val other = ExampleSearch.from(spec, fragments = library, first = 1)!!
         assertEquals(plan.code, other.stages!!.code)
+    }
+
+    @Test fun completeBoundaryRejectionNeedsNoFurtherIndexOrSecondBudget() {
+        val library = listOf(13 to -2, -3 to 37, 5 to 6).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, i == 0))
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: -6 → 0, 8 → 0")!!
+        val result = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Review(176, 13, 8, 176), result.meeting.trial.review)
+        assertEquals(8, result.meeting.trial.selection.nodes)
+        assertEquals(0, result.meeting.forward + result.meeting.backward)
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(3, result.stages!!.count)
+        assertTrue(result.spent <= 43)
+    }
+
+    @Test fun savedEndingsPayForAQuestionAfterCheckingAllCandidates() {
+        val library = listOf(2 to 3, 4 to -1).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: -6 → 3, 8 → 100")!!
+        val prior = FragmentSearch.extend(ExampleSearch.from(spec)!!, library, spec, null)
+        assertEquals(ForgeCore.Decision.BUDGET, prior.decision)
+        assertNull(prior.program)
+        val now = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, now.decision)
+        assertEquals("0", now.question)
+        assertNull(now.program)
+        assertEquals(2, now.meeting.backward)
+        assertTrue(now.spent <= 43)
+    }
+
+    @Test fun savedQuestionLeadsToEitherDraftAndStillRequiresIndependentControl() = runBlocking {
+        seed("Напиши функцию, которая удваивает число, прибавляет 3 и ограничивает результат от 0 до 100")
+        seed("Напиши функцию, которая умножает число на 4, вычитает 1 и ограничивает результат от 0 до 100")
+        val library = load()
+        assertEquals(2, library.size)
+        val drafts = mutableSetOf<String>()
+        // Два порядка различаются на нуле, но совпадают на контрольном входе −7.
+        for ((answer, value) in listOf("25" to 41, "3" to 25)) {
+            val chat = ForgeDialogue { library }
+            val question = chat.receive("$goal: -6 → 3, 8 → 100", true)!!
+            assertTrue(question.message, "для числа 0?" in question.message)
+            val check = chat.receive(answer, false)!!
+            assertTrue(check.message, "для числа -7?" in check.message)
+            val confirmed = chat.receive("3", false)!!.task!!
+            val request = input(confirmed, library)
+            val result = wiring.runArchived(folder.root, request, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.controlMatches)
+            val plan = request.search!!.stages!!
+            val extra = IntExamples.Spec(goal, "", emptyList(), listOf(IntExamples.Case(1, value)))
+            assertEquals(1, plan.check(plan.code, extra, true)!!.matched)
+            drafts.add(result.draft)
+            val wrong = confirmed.replace("-7 → 3", "-7 → 4")
+            val refused = wiring.runArchived(folder.root, input(wrong, library), { true }) {}
+            assertEquals(result.draft, refused.draft)
+            assertEquals(ForgeRun.Stop.SAMPLES, refused.stop)
+        }
+        assertEquals(2, drafts.size)
+        assertEquals(4, ForgeArchive.history(folder.root).count { it.canExport() })
     }
 
     @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {

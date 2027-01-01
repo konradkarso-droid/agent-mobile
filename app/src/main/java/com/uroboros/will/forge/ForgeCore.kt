@@ -209,7 +209,9 @@ internal object ForgeCore {
     /** Оценка относится к оставшейся части обхода. Только когда все встречи
      * обязательны и им заведомо тесно, оплачиваем дополнительные условия
      * из того же остатка. Отказ условия должен доказывать невозможность. */
-    data class Review(val required: Int, val available: Int, val cost: Int, val excluded: Int) {
+    data class Review(
+        val required: Int, val available: Int, val cost: Int, val excluded: Int, val reserve: Int = 0,
+    ) {
         val tooMany get() = required - excluded > available - cost
     }
 
@@ -217,12 +219,14 @@ internal object ForgeCore {
 
     class Screen private constructor(val review: Review, val possible: (Int, Int) -> Boolean) {
         companion object {
-            fun prepare(required: Int, available: Int, cost: Int, build: () -> Remaining): Screen? {
-                require(required >= 0 && cost > 0)
-                if (required <= available || cost > available) return null
+            fun prepare(required: Int, available: Int, cost: Int, reserve: Int = 0, build: () -> Remaining): Screen? {
+                require(required >= 0 && cost > 0 && reserve >= 0)
+                // Резерв влияет на выбор способа, но не вычитается из оплаты
+                // реальных действий и не увеличивает общий предел.
+                if (required <= available - reserve || cost > available) return null
                 val rest = build()
                 require(rest.count in 0..required)
-                return Screen(Review(required, available, cost, required - rest.count), rest.possible)
+                return Screen(Review(required, available, cost, required - rest.count, minOf(available, reserve)), rest.possible)
             }
         }
     }
@@ -246,7 +250,7 @@ internal object ForgeCore {
      */
     fun <K, I : Any, A : Any> meet(
         starts: Int, ends: Int, profile: Profile, budget: Int = profile.budget,
-        screen: Screen? = null, keepStart: ((K) -> Boolean)? = null,
+        screen: Screen? = null, keepEnd: ((Int) -> Boolean)? = null,
         forward: (Int) -> K, backward: (Int) -> K, accepts: (Int, Int) -> Boolean,
         inputs: Sequence<I>, predict: (Int, Int, I) -> A,
     ): Meeting<I, A> {
@@ -261,6 +265,11 @@ internal object ForgeCore {
         var rejected = 0
         fun collect(): Boolean {
             if (starts == 0 || ends == 0) return true
+            // Отсев уже оплачен. Пустое множество встреч не требует двух индексов.
+            if (screen?.review?.excluded == starts * ends) {
+                rejected = starts * ends
+                return true
+            }
             if (screen != null && screen.review.tooMany) {
                 rejected = screen.review.excluded
                 return false
@@ -268,13 +277,16 @@ internal object ForgeCore {
             for (building in listOf(true, false)) {
                 val front = building == fromInput
                 for (i in 0 until (if (front) starts else ends)) {
+                    // Прямой индекс уже полон. Платим только за окончания,
+                    // для которых ещё возможна встреча с этим индексом.
+                    if (!building && !front && keepEnd?.invoke(i) == false) {
+                        rejected += starts
+                        continue
+                    }
                     if (nodes >= budget) return false
                     nodes++
                     val key = if (front) { left++; forward(i) } else { right++; backward(i) }
                     if (building) {
-                        // На уже оплаченном прямом ключе можно доказать,
-                        // что ему не подходит ни одно окончание.
-                        if (front && keepStart?.invoke(key) == false) continue
                         index.getOrPut(key) { mutableListOf() }.add(i)
                         continue
                     }
@@ -291,10 +303,6 @@ internal object ForgeCore {
                         nodes++
                         if (accepts(a, b)) pairs.add(listOf(a, b)) else rejected++
                     }
-                }
-                if (building && index.isEmpty()) {
-                    rejected = starts * ends
-                    return true
                 }
             }
             return true
