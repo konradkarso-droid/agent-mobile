@@ -187,6 +187,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
             return ask(input, hint)
         }
         val result = requireNotNull(ExampleSearch.from(spec, repair, fragments = fragments()))
+        val note = result.reviewNote().let { if (it.isEmpty()) "" else "$it " }
         if (result.program != null) {
             val input = when (spec) {
                 is IntExamples.Spec -> (-7..5).first { x -> spec.examples.none { it.input == x } }.toString()
@@ -201,11 +202,11 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
                 result.composition != null -> "Подошла одна связка двух проверенных фрагментов."
                 else -> "Нашёл один вариант среди проверенных."
             }
-            return ask(input, "$found Оставлю ещё один ответ для отдельной проверки.", true)
+            return ask(input, "$note$found Оставлю ещё один ответ для отдельной проверки.", true)
         }
         if (result.question != null && spec.count < 11)
-            return ask(result.question, "Подходят разные правила. На следующем примере они дают разные ответы.")
-        return Reply(when (result.decision) {
+            return ask(result.question, "${note}Подходят разные правила. На следующем примере они дают разные ответы.")
+        return Reply(note + when (result.decision) {
             ForgeCore.Decision.BUDGET -> "Достигнут предел поиска на телефоне."
             ForgeCore.Decision.EXHAUSTED -> "Ни одно из доступных правил не подошло."
             else -> "Осталось несколько вариантов."

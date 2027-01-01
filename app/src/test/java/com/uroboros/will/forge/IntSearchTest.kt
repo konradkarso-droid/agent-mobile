@@ -103,6 +103,61 @@ class IntSearchTest {
         assertEquals(0, costlier)
     }
 
+    @Test fun onlyEdgesCanGiveOneRuleOrAnHonestQuestion() {
+        val both = search("-1 → 0, 19 → 100")
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, both.decision)
+        assertEquals(-10, both.meeting.question)
+        assertEquals(42, both.spent)
+        assertEquals(ForgeCore.Review(176, 13, 8, 174), both.meeting.trial.review)
+        val rows = IntExamples.rows("-1 → 0, 19 → 100, -10 → 0")!!
+        val solved = IntSearch.find(rows)
+        assertEquals(39, solved.spent)
+        assertEquals(5, solved.chain!!.apply(0))
+        assertEquals(100, solved.chain!!.apply(Int.MAX_VALUE / 6))
+        assertEquals(0, solved.chain!!.apply(-100))
+        for (limit in 0 until solved.spent) {
+            val result = IntSearch.find(rows, limit)
+            assertEquals(ForgeCore.Decision.BUDGET, result.decision)
+            assertTrue(result.spent <= limit)
+            assertNull(result.chain)
+            assertNull(result.meeting.question)
+        }
+        assertNull(search("1 → 5, 3 → 9").meeting.trial.review)
+        val partial = search("101 → 100, 102 → 100")
+        assertEquals(ForgeCore.Decision.BUDGET, partial.decision)
+        assertNull(partial.chain)
+        assertNull(partial.meeting.question)
+        assertEquals(8, partial.spent)
+        assertTrue(partial.meeting.trial.review!!.tooMany)
+        assertEquals(0, partial.comparisons)
+    }
+
+    @Test fun boundaryChecksKeepAllPossibleShiftsIncludingWraparound() {
+        val inputs = listOf(Int.MIN_VALUE, Int.MIN_VALUE + 1, Int.MIN_VALUE + 5, -1073741824,
+            -21, -1, 0, 1, 19, 20, 100, 1073741823, Int.MAX_VALUE - 4, Int.MAX_VALUE)
+        for (a in inputs) for (b in inputs) if (a < b) {
+            for (p in listOf(0, 100)) for (q in listOf(0, 100)) {
+                val rows = listOf(IntExamples.Case(a, p), IntExamples.Case(b, q))
+                val result = IntSearch.find(rows)
+                var live = 0
+                for (m in -3..5) if (m != 0) for (s in -5..5) for (clamp in listOf(false, true)) {
+                    if (rows.all { (x, y) ->
+                        val raw = (x.toLong() * m + s).toInt()
+                        y == if (clamp) raw.coerceIn(0, 100) else raw
+                    }) live++
+                }
+                val trial = result.meeting.trial
+                assertTrue(result.spent <= 43)
+                trial.review?.let { assertEquals(live, it.required - it.excluded) }
+                if (result.decision == ForgeCore.Decision.BUDGET) {
+                    assertNull(result.chain)
+                    assertTrue(trial.candidates <= live)
+                } else assertEquals(live, trial.candidates)
+                if (live == 1) assertNotNull(result.chain) else assertNull(result.chain)
+            }
+        }
+    }
+
     @Test fun noTransferAcrossOverflowOrBetweenIndependentSearches() {
         val inputs = listOf(Int.MIN_VALUE, Int.MIN_VALUE + 3, -95, 0, 5, 95, 100, Int.MAX_VALUE - 4, Int.MAX_VALUE)
         for (x in inputs) for (shift in -5..5) for (scale in listOf(-3, 1, 5)) {

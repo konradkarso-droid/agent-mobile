@@ -29,6 +29,17 @@ internal object FragmentSearch {
         return when (spec) {
             is IntExamples.Spec -> combine(base, parts.filterIsInstance<IntFragment>(),
                 spec.examples.map { it.input to it.expected }, first, IntSearch.questions(spec.examples),
+                ending = { part ->
+                    // Последняя часть a*x+b сохраняет младшие нулевые биты
+                    // множителя в разности y-b даже при переполнении Int.
+                    // При ограничении диапазона такого доказательства нет.
+                    val affine = part.chain.affineAfter()
+                    if (affine == null) true else {
+                        val (a, b) = affine
+                        val mask = (a and -a) - 1
+                        spec.examples.all { ((it.expected - b) and mask) == 0 }
+                    }
+                },
                 apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
                 equivalent = { path ->
                     val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
@@ -43,7 +54,7 @@ internal object FragmentSearch {
 
     private fun <T : Any, F : ForgeFragment> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
-        probes: Sequence<T>, apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
+        probes: Sequence<T>, ending: ((F) -> Boolean)? = null, apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
         require(parts.size <= LIMIT)
@@ -94,8 +105,17 @@ internal object FragmentSearch {
                 val key = equivalent(path.map(parts::get))
                 key == null || prefixKeys.add(key)
             }
+            val needed = prefixes.sumOf { parts.size - if (it.last() in idempotent) 1 else 0 }
+            val screen = if (ending == null) null else ForgeCore.Screen.prepare(
+                needed, left - firstPlan.selection.nodes, parts.size,
+            ) {
+                val possible = parts.map(ending)
+                val width = possible.count { it }
+                val count = prefixes.sumOf { width - if (it.last() in idempotent && possible[it.last()]) 1 else 0 }
+                ForgeCore.Remaining(count) { _, j -> possible[j] }
+            }
             ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
-                ::fits, probes, ::predict, ::ask)
+                screen, ::fits, probes, ::predict, ::ask)
         } else firstPlan
         val result = base.copy(question = question, comparisons = base.comparisons + comparisons,
             composition = trial, resumedPairs = resumed.size)

@@ -206,10 +206,31 @@ internal object ForgeCore {
         return Pool(options, nodes, rejected, cut)
     }
 
+    /** Оценка относится к оставшейся части обхода. Только когда все встречи
+     * обязательны и им заведомо тесно, оплачиваем дополнительные условия
+     * из того же остатка. Отказ условия должен доказывать невозможность. */
+    data class Review(val required: Int, val available: Int, val cost: Int, val excluded: Int) {
+        val tooMany get() = required - excluded > available - cost
+    }
+
+    class Remaining(val count: Int, val possible: (Int, Int) -> Boolean)
+
+    class Screen private constructor(val review: Review, val possible: (Int, Int) -> Boolean) {
+        companion object {
+            fun prepare(required: Int, available: Int, cost: Int, build: () -> Remaining): Screen? {
+                require(required >= 0 && cost > 0)
+                if (required <= available || cost > available) return null
+                val rest = build()
+                require(rest.count in 0..required)
+                return Screen(Review(required, available, cost, required - rest.count), rest.possible)
+            }
+        }
+    }
+
     data class Witness<I, A>(val input: I, val answers: List<A>, val required: A, val left: Int)
     data class Trial<I, A>(
         val selection: Selection, val candidates: Int, val probes: Int, val evaluations: Int,
-        val witnesses: List<Witness<I, A>>,
+        val witnesses: List<Witness<I, A>>, val review: Review? = null,
     )
 
     data class Meeting<I, A>(
@@ -225,6 +246,7 @@ internal object ForgeCore {
      */
     fun <K, I : Any, A : Any> meet(
         starts: Int, ends: Int, profile: Profile, budget: Int = profile.budget,
+        screen: Screen? = null,
         forward: (Int) -> K, backward: (Int) -> K, accepts: (Int, Int) -> Boolean,
         inputs: Sequence<I>, predict: (Int, Int, I) -> A,
     ): Meeting<I, A> {
@@ -234,10 +256,15 @@ internal object ForgeCore {
         val pairs = mutableListOf<List<Int>>()
         var left = 0
         var right = 0
-        var nodes = 0
+        var nodes = screen?.review?.cost ?: 0
+        require(nodes <= budget)
         var rejected = 0
         fun collect(): Boolean {
             if (starts == 0 || ends == 0) return true
+            if (screen != null && screen.review.tooMany) {
+                rejected = screen.review.excluded
+                return false
+            }
             for (building in listOf(true, false)) {
                 val front = building == fromInput
                 for (i in 0 until (if (front) starts else ends)) {
@@ -251,10 +278,14 @@ internal object ForgeCore {
                     val hits = index[key].orEmpty()
                     rejected += (if (front) ends else starts) - hits.size
                     for (j in hits) {
-                        if (nodes >= budget) return false
-                        nodes++
                         val a = if (front) i else j
                         val b = if (front) j else i
+                        if (screen != null && !screen.possible(a, b)) {
+                            rejected++
+                            continue
+                        }
+                        if (nodes >= budget) return false
+                        nodes++
                         if (accepts(a, b)) pairs.add(listOf(a, b)) else rejected++
                     }
                 }
@@ -266,7 +297,7 @@ internal object ForgeCore {
         val trial = resolve(Pool(pairs, nodes, rejected, !complete), budget, inputs,
             { picks, x -> predict(picks[0], picks[1], x) },
             { x -> question = x; null }, stopOnUnknown = true)
-        return Meeting(trial, left, right, fromInput, question)
+        return Meeting(trial.copy(review = screen?.review), left, right, fromInput, question)
     }
 
     /**
@@ -294,7 +325,7 @@ internal object ForgeCore {
      */
     internal fun <I, A : Any> extendPairs(
         pairs: Trial<I, A>, prefixes: List<List<Int>>, width: Int, profile: Profile, budget: Int,
-        idempotent: Set<Int>,
+        idempotent: Set<Int>, screen: Screen?,
         accepts: (List<Int>) -> Boolean, inputs: Sequence<I>, predict: (List<Int>, I) -> A,
         required: (I) -> A?,
     ): Trial<I, A> {
@@ -303,19 +334,29 @@ internal object ForgeCore {
         require(budget in pairs.selection.nodes..profile.budget)
         require(prefixes.size <= width * width && prefixes.distinct().size == prefixes.size &&
             prefixes.all { it.size == 2 && it.all { index -> index in 0 until width } })
-        var nodes = pairs.selection.nodes
+        var nodes = pairs.selection.nodes + (screen?.review?.cost ?: 0)
+        require(nodes <= budget)
         var rejected = pairs.selection.rejected
         val options = mutableListOf<List<Int>>()
-        for (prefix in prefixes) for (i in 0 until width) {
+        fun finish(cut: Boolean) = resolve(Pool(options, nodes, rejected, cut), budget,
+            inputs, predict, required, stopOnUnknown = true).copy(review = screen?.review)
+        if (screen != null && screen.review.tooMany) {
+            rejected += screen.review.excluded
+            return finish(true)
+        }
+        for ((index, prefix) in prefixes.withIndex()) for (i in 0 until width) {
             // Такая тройка в точности равна уже отвергнутой паре.
             if (i == prefix.last() && i in idempotent) continue
-            if (nodes == budget) return resolve(Pool(options, nodes, rejected, true), budget,
-                inputs, predict, required, stopOnUnknown = true)
+            if (screen != null && !screen.possible(index, i)) {
+                rejected++
+                continue
+            }
+            if (nodes == budget) return finish(true)
             nodes++
             val path = prefix + i
             if (accepts(path)) options += path else rejected++
         }
-        return resolve(Pool(options, nodes, rejected, false), budget, inputs, predict, required, stopOnUnknown = true)
+        return finish(false)
     }
 
     private fun <I, A : Any> resolve(
