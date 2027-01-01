@@ -97,28 +97,40 @@ internal object IntSearch {
         }
         // Из оплаченных прямых ключей собираем допустимые сдвиги. На
         // одних границах точного ключа нет. Вычитание намеренно в Int.
-        val possibleShifts = if (pairCost > 0 && exact.isNotEmpty() && factors.size <= right.size)
-            mutableSetOf<Int>() else null
+        val possibleShifts = if (exact.isNotEmpty() && factors.size <= right.size)
+            mutableMapOf<Int, List<Int>>() else null
         val tight = factors.size + right.size + pairCost >= budget
+        var viable = false
         fun forward(i: Int): List<Int> {
             val key = exact.map { it.input * factors[i] }
             if (possibleShifts != null) {
                 val delta = exact[0].expected - key[0]
-                if (delta in -SHIFT..SHIFT && exact.indices.all { exact[it].expected - key[it] == delta } &&
-                    (!tight || exact.size == rows.size || rows.all { (x, y) ->
+                if (delta in -SHIFT..SHIFT && exact.indices.all { exact[it].expected - key[it] == delta }) {
+                    possibleShifts[delta] = key
+                    if (!viable) viable = rows.all { (x, y) ->
                         y in 1..99 || (x * factors[i] + delta).coerceIn(0, 100) == y
-                    })) possibleShifts.add(delta)
+                    }
+                }
             }
             return key
         }
+        // В нескольких группах сдвигов встречаются два окончания с одним
+        // ключом. Удаляем лишь отсутствующие ключи, в том числе при тесном
+        // плане. Отказ на границе одного начала не исключает другое.
+        fun grouped() = viable && bounded && (possibleShifts?.size ?: 0) > 1
         val meeting = ForgeCore.meet(
             factors.size, right.size, ForgeCore.Profile.MOBILE, budget,
             screen = screen,
             // Когда места на пары уже нет, достаточно доказать общий
             // отказ. Иначе сохраняем сверки и порядок прежних квитанций.
             keepEnd = if (possibleShifts == null) null else { j ->
-                if (tight) possibleShifts.isNotEmpty() else right[j].shift in possibleShifts
+                when {
+                    pairCost > 0 && tight && !viable -> false
+                    grouped() || pairCost > 0 && !tight -> right[j].shift in possibleShifts
+                    else -> true
+                }
             },
+            endKey = { j -> if (grouped()) possibleShifts?.get(right[j].shift) else null },
             forward = ::forward,
             backward = { j -> exact.map { it.expected - right[j].shift } },
             accepts = { i, j ->
@@ -158,7 +170,7 @@ internal object IntSearch {
         // Если пары и так помещались, экономия на втором индексе не
         // должна отменять более узкий план продолжений. У него сохраняем
         // прежнюю цену до выбора плана, затем остаток доступен полностью.
-        val reserve = if (!tight && possibleShifts != null && pick.decision == ForgeCore.Decision.EXHAUSTED)
+        val reserve = if (pairCost > 0 && !tight && possibleShifts != null && pick.decision == ForgeCore.Decision.EXHAUSTED)
             right.size - meeting.backward else 0
         return Result(meeting, chain, comparisons, skipped, reserve)
     }

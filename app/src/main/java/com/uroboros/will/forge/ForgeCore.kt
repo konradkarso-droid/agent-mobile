@@ -254,6 +254,7 @@ internal object ForgeCore {
     fun <K, I : Any, A : Any> meet(
         starts: Int, ends: Int, profile: Profile, budget: Int = profile.budget,
         screen: Screen? = null, keepEnd: ((Int) -> Boolean)? = null,
+        endKey: ((Int) -> K?)? = null,
         forward: (Int) -> K, backward: (Int) -> K, accepts: (Int, Int) -> Boolean,
         inputs: Sequence<I>, predict: (Int, Int, I) -> A,
     ): Meeting<I, A> {
@@ -286,9 +287,14 @@ internal object ForgeCore {
                         rejected += starts
                         continue
                     }
-                    if (nodes >= budget) return false
-                    nodes++
-                    val key = if (front) { left++; forward(i) } else { right++; backward(i) }
+                    // Прямой проход иногда уже получил точный ключ окончания.
+                    // Каждую встречу по-прежнему оплачиваем и проверяем отдельно.
+                    val ready = if (!building && !front) endKey?.invoke(i) else null
+                    val key = ready ?: run {
+                        if (nodes >= budget) return false
+                        nodes++
+                        if (front) { left++; forward(i) } else { right++; backward(i) }
+                    }
                     if (building) {
                         index.getOrPut(key) { mutableListOf() }.add(i)
                         continue
