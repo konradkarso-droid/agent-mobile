@@ -255,6 +255,37 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(now.spent <= 43)
     }
 
+    @Test fun savedQuestionLeadsToEitherDraftAndStillRequiresIndependentControl() = runBlocking {
+        seed("Напиши функцию, которая удваивает число, прибавляет 3 и ограничивает результат от 0 до 100")
+        seed("Напиши функцию, которая умножает число на 4, вычитает 1 и ограничивает результат от 0 до 100")
+        val library = load()
+        assertEquals(2, library.size)
+        val drafts = mutableSetOf<String>()
+        // Два порядка различаются на нуле, но совпадают на контрольном входе −7.
+        for ((answer, value) in listOf("25" to 41, "3" to 25)) {
+            val chat = ForgeDialogue { library }
+            val question = chat.receive("$goal: -6 → 3, 8 → 100", true)!!
+            assertTrue(question.message, "для числа 0?" in question.message)
+            val check = chat.receive(answer, false)!!
+            assertTrue(check.message, "для числа -7?" in check.message)
+            val confirmed = chat.receive("3", false)!!.task!!
+            val request = input(confirmed, library)
+            val result = wiring.runArchived(folder.root, request, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.controlMatches)
+            val plan = request.search!!.stages!!
+            val extra = IntExamples.Spec(goal, "", emptyList(), listOf(IntExamples.Case(1, value)))
+            assertEquals(1, plan.check(plan.code, extra, true)!!.matched)
+            drafts.add(result.draft)
+            val wrong = confirmed.replace("-7 → 3", "-7 → 4")
+            val refused = wiring.runArchived(folder.root, input(wrong, library), { true }) {}
+            assertEquals(result.draft, refused.draft)
+            assertEquals(ForgeRun.Stop.SAMPLES, refused.stop)
+        }
+        assertEquals(2, drafts.size)
+        assertEquals(4, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
     @Test fun partialTripleSearchCannotPickTheOnlySolutionSeenSoFar() {
         // Без доказательства на окончании сохраняется обычная остановка
         // при исчерпании бюджета, даже если встретился один удачный путь.
