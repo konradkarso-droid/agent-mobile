@@ -136,10 +136,56 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(ForgeArchive.history(folder.root).single { it.canExport() }.exportZip().isNotEmpty())
     }
 
-    @Test fun evenAfterCheckingTheEndingsThereMayBeTooManyTriples() {
-        val library = parts(first, second)
-        // Оба окончания допускают эти значения. После проверки незачем
-        // начинать заведомо неполный обход. Решения нет до полной сверки.
+    @Test fun indexOfCheckedPairsLeavesRoomForTheOnlyMatchingTriple() = runBlocking {
+        seed(first)
+        seed(second)
+        val library = load()
+        val open = "1 → 51, 3 → 83"
+        val task = "$goal\nПримеры: $open\nКонтроль: -7 → -77"
+        val request = input(task, library)
+        val result = request.search!!
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(40, result.spent)
+        assertEquals(1, result.resumedPairs)
+        assertEquals(ForgeCore.Review(8, 6, 2, 7), result.composition!!.review)
+        val built = wiring.runArchived(folder.root, request, { true }) {}
+        assertNull(built.stop)
+        assertEquals(1, built.controlMatches)
+        val wrong = wiring.runArchived(folder.root, input(task.replace("-77", "-78"), library), { true }) {}
+        assertEquals(built.draft, wrong.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, wrong.stop)
+        val copy = input(task, library, "fun score(n: Int): Int = n")
+        val repaired = wiring.runArchived(folder.root, copy, { true }) {}
+        assertNull(repaired.stop)
+        assertEquals(2, repaired.attempts)
+        assertTrue(ForgeArchive.history(folder.root).count { it.canExport() } >= 4)
+    }
+
+    @Test fun emptyForwardIndexReleasesTheBudgetButCannotEliminateARealHit() {
+        val library = parts(first, second, "Умножь число на 6 и прибавь 5")
+        fun search(text: String, first: Int? = null) =
+            ExampleSearch.from(TaskExamples.parse("$goal\nПримеры: $text"), first = first, fragments = library)!!
+        val result = search("1 → 51, 3 → 83")
+        assertEquals(8, result.meeting.forward)
+        assertEquals(0, result.meeting.backward)
+        assertEquals(176, result.meeting.trial.selection.rejected)
+        assertEquals(25, result.spent)
+        assertEquals(ForgeCore.Review(27, 22, 3, 26), result.composition!!.review)
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(result.program!!.code, search("1 → 51, 3 → 83", 1).program!!.code)
+        assertEquals(ForgeCore.Decision.EXHAUSTED, search("1 → 51, 3 → 84").decision)
+        val simple = search("1 → 5, 3 → 9")
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, simple.decision)
+        assertEquals(22, simple.meeting.backward)
+        assertNull(simple.composition)
+        assertNotNull(simple.question)
+    }
+
+    @Test fun clampedEndingsMayStillLeaveTooManyTriples() {
+        val library = listOf(2 to 3, 4 to -1).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
+        }
+        // Ограничение диапазона исключает обращение по линейным коэффициентам.
         val spec = TaskExamples.parse("$goal\nПримеры: 1 → 51, 3 → 83")!!
         val result = ExampleSearch.from(spec, fragments = library)!!
         assertEquals(ForgeCore.Decision.BUDGET, result.decision)
@@ -314,7 +360,17 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertEquals("-10", split.question)
         assertNull(split.program)
         assertNotNull(search("0 → 2, 3 → 38, -10 → 0").program)
-        val cut = search("1 → 14, 3 → 38")
+        // Если не тратить пробы на пустую встречу, хватает и на вопрос.
+        val next = search("1 → 14, 3 → 38")
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, next.decision)
+        assertEquals("-10", next.question)
+        assertNull(next.program)
+        assertNotNull(search("1 → 14, 3 → 38, -10 → 0").program)
+        // Без этого запаса ни одного прогноза оплатить нельзя.
+        val spec = TaskExamples.parse("$goal\nПримеры: 1 → 14, 3 → 38")!!
+        val base = ExampleSearch.from(spec)!!
+        assertEquals(30, base.spent)
+        val cut = FragmentSearch.extend(base, pool, spec, null)
         assertEquals(ForgeCore.Decision.BUDGET, cut.decision)
         assertEquals(ForgeCore.Profile.MOBILE.budget, cut.spent)
         assertNull(cut.program)

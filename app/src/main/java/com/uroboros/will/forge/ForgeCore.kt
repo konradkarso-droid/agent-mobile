@@ -246,7 +246,7 @@ internal object ForgeCore {
      */
     fun <K, I : Any, A : Any> meet(
         starts: Int, ends: Int, profile: Profile, budget: Int = profile.budget,
-        screen: Screen? = null,
+        screen: Screen? = null, keepStart: ((K) -> Boolean)? = null,
         forward: (Int) -> K, backward: (Int) -> K, accepts: (Int, Int) -> Boolean,
         inputs: Sequence<I>, predict: (Int, Int, I) -> A,
     ): Meeting<I, A> {
@@ -272,6 +272,9 @@ internal object ForgeCore {
                     nodes++
                     val key = if (front) { left++; forward(i) } else { right++; backward(i) }
                     if (building) {
+                        // На уже оплаченном прямом ключе можно доказать,
+                        // что ему не подходит ни одно окончание.
+                        if (front && keepStart?.invoke(key) == false) continue
                         index.getOrPut(key) { mutableListOf() }.add(i)
                         continue
                     }
@@ -288,6 +291,10 @@ internal object ForgeCore {
                         nodes++
                         if (accepts(a, b)) pairs.add(listOf(a, b)) else rejected++
                     }
+                }
+                if (building && index.isEmpty()) {
+                    rejected = starts * ends
+                    return true
                 }
             }
             return true

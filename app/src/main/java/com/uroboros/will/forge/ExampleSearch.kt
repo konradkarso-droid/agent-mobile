@@ -78,7 +78,9 @@ internal object ExampleSearch {
                 StringSearch.find(rows)
             }
             is IntExamples.Spec -> {
-                val r = IntSearch.find(spec.examples, first = first, relay = relay)
+                val width = fragments.count { it is IntFragment }
+                val r = IntSearch.find(spec.examples, first = first, relay = relay,
+                    pairCost = if (width == 0) 0 else 1 + width + width * width)
                 Result(r.meeting, r.chain?.program(),
                     r.meeting.question?.toString(), r.comparisons, skipped = r.skipped)
             }
