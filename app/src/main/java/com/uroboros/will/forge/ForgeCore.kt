@@ -325,6 +325,42 @@ internal object ForgeCore {
     }
 
     /**
+     * Когда оплаченный индекс точно задал все совпадения, для вопроса
+     * достаточно независимо сверить два из них. Выбор программы здесь
+     * запрещён. Прежним вопросам оставляем ровно прежний срок, включая
+     * возможное расхождение посреди неполной последней пробы.
+     */
+    internal fun <I : Any, A : Any> confirmedQuestion(
+        options: List<List<Int>>, review: Review, fromInput: Boolean, budget: Int,
+        accepts: (Int, Int) -> Boolean, inputs: Sequence<I>, extra: I,
+        predict: (Int, Int, I) -> A,
+    ): Meeting<I, A> {
+        require(options.size >= 2 && options.size == review.required - review.excluded)
+        val room = review.available - review.cost - options.size
+        val witnesses = listOf(options.first(), options.last())
+        val verify = if (room >= 2) options else witnesses
+        val nodes = review.cost + verify.size
+        require(nodes + maxOf(0, room) + 2 <= budget)
+        fun finish(decision: Decision, probes: Int, evaluations: Int, question: I?) =
+            Meeting(Trial<I, A>(Selection(decision, emptyList(), nodes, review.excluded),
+                options.size, probes, evaluations, emptyList(), review), 0, 0, fromInput, question)
+        if (!verify.all { accepts(it[0], it[1]) }) return finish(Decision.BUDGET, 0, 0, null)
+        var used = 0
+        var probes = 0
+        fun answer(p: List<Int>, x: I) = predict(p[0], p[1], x)
+        if (room >= 2) {
+            var question: I? = null
+            val prior = resolve(Pool(options, nodes, review.excluded, false), nodes + room, inputs,
+                ::answer, { x -> question = x; null }, stopOnUnknown = true)
+            if (question != null) return Meeting(prior.copy(review = review), 0, 0, fromInput, question)
+            used = prior.evaluations
+            probes = prior.probes
+        }
+        val ask = extra.takeIf { answer(options.first(), it) != answer(options.last(), it) }
+        return finish(Decision.AMBIGUOUS, probes + 1, used + 2, ask)
+    }
+
+    /**
      * Проверяющая сторона получает только варианты, прошедшие первичный отсев.
      * Один узел, один прогноз одного варианта и один запрос к правилу стоят по
      * единице общего бюджета. Правило запрашиваем только при расхождении.

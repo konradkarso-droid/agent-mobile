@@ -137,6 +137,27 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertTrue(ForgeArchive.history(folder.root).single { it.canExport() }.exportZip().isNotEmpty())
     }
 
+    @Test fun twoForecastsAreEnoughToAskButNeverToExport() = runBlocking {
+        val chat = ForgeDialogue()
+        val ask = chat.receive("$goal: 0 → 0, -23 → 0", true)!!
+        assertNull(ask.task)
+        assertTrue(ask.message, "для числа 11?" in ask.message)
+        val control = chat.receive("20", false)!!
+        assertNull(control.task)
+        assertTrue(control.message, "для числа -7?" in control.message)
+        val confirmed = chat.receive("0", false)!!.task!!
+        val built = wiring.runArchived(folder.root, input(confirmed), { true }) {}
+        assertNull(built.stop)
+        assertEquals(1, built.controlMatches)
+        val wrong = confirmed.replace("-7 → 0", "-7 → 7")
+        val refused = wiring.runArchived(folder.root, input(wrong), { true }) {}
+        assertEquals(built.draft, refused.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, refused.stop)
+        val records = ForgeArchive.history(folder.root)
+        assertTrue(records.single { it.canExport() }.exportZip().isNotEmpty())
+        assertEquals(1, records.count { !it.canExport() })
+    }
+
     @Test fun indexOfCheckedPairsLeavesRoomForTheOnlyMatchingTriple() = runBlocking {
         seed(first)
         seed(second)

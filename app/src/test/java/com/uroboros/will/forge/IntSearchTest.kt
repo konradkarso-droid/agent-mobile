@@ -107,7 +107,7 @@ class IntSearchTest {
         val both = search("-1 → 0, 19 → 100")
         assertEquals(ForgeCore.Decision.AMBIGUOUS, both.decision)
         assertEquals(-10, both.meeting.question)
-        assertEquals(42, both.spent)
+        assertEquals(12, both.spent) // Не строим два индекса пустых ключей.
         assertEquals(ForgeCore.Review(176, 13, 8, 174), both.meeting.trial.review)
         val rows = IntExamples.rows("-1 → 0, 19 → 100, -10 → 0")!!
         val solved = IntSearch.find(rows)
@@ -123,13 +123,62 @@ class IntSearchTest {
             assertNull(result.meeting.question)
         }
         assertNull(search("1 → 5, 3 → 9").meeting.trial.review)
-        val partial = search("101 → 100, 102 → 100")
+        val many = search("101 → 100, 102 → 100")
+        assertTrue(many.meeting.trial.review!!.tooMany)
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, many.decision)
+        assertNull(many.chain)
+        assertEquals(11, many.meeting.question)
+        assertEquals(12, many.spent)
+        assertEquals(4, many.comparisons)
+        val partial = IntSearch.find(IntExamples.rows("101 → 100, 102 → 100")!!, budget = 10)
         assertEquals(ForgeCore.Decision.BUDGET, partial.decision)
         assertNull(partial.chain)
         assertNull(partial.meeting.question)
-        assertEquals(8, partial.spent)
-        assertTrue(partial.meeting.trial.review!!.tooMany)
-        assertEquals(0, partial.comparisons)
+        assertTrue(partial.spent <= 10)
+    }
+
+    @Test fun oneQuestionSeparatesAllThirtyRulesWithoutPickingOneEarly() {
+        val rows = IntExamples.rows("0 → 0, -23 → 0")!!
+        val result = IntSearch.find(rows)
+        assertEquals(30, result.meeting.trial.candidates)
+        assertNull(result.chain)
+        assertEquals(11, result.meeting.question)
+        assertEquals(12, result.spent)
+        for (m in 1..5) for (shift in -5..0) {
+            val answer = IntExamples.Case(11, 11 * m + shift)
+            val solved = IntSearch.find(rows + answer)
+            val rule = requireNotNull(solved.chain)
+            for (x in listOf(-7, 9, 100, Int.MAX_VALUE)) {
+                assertEquals((m * x + shift).coerceIn(0, 100), rule.apply(x))
+            }
+        }
+    }
+
+    @Test fun reuseOfExactShiftsRespectsIntOverflowAndUnboundedAnswers() {
+        val rows = listOf(IntExamples.Case(Int.MIN_VALUE + 3, 0),
+            IntExamples.Case(Int.MAX_VALUE - 3, 0), IntExamples.Case(1, 2))
+        for (cost in listOf(0, 7, 13)) {
+            val result = IntSearch.find(rows, pairCost = cost)
+            assertEquals(24, result.spent)
+            assertEquals(0, result.meeting.backward)
+            val chain = requireNotNull(result.chain)
+            assertEquals(10, chain.apply(-7))
+            assertEquals(0, chain.apply(Int.MIN_VALUE + 3))
+        }
+        // У двух подходящих множителей один и тот же сдвиг.
+        val tied = listOf(IntExamples.Case(Int.MIN_VALUE, 2), IntExamples.Case(56, 100))
+        for (price in listOf(0, 7, 13)) {
+            val result = IntSearch.find(tied, pairCost = price)
+            assertEquals(2, result.meeting.trial.candidates)
+            assertEquals(1, result.meeting.question)
+            assertNull(result.chain)
+        }
+        // Все строки вошли в ключ. Ограничение исказило бы отрицательный выход.
+        val plain = IntExamples.rows("99 → -97, 13 → -11")!!
+        val short = IntSearch.find(plain, budget = 8, pairCost = 7)
+        assertEquals(ForgeCore.Decision.BUDGET, short.decision)
+        assertNull(short.chain)
+        assertEquals(-97, IntSearch.find(plain, pairCost = 7).chain!!.apply(99))
     }
 
     @Test fun boundaryChecksKeepAllPossibleShiftsIncludingWraparound() {
