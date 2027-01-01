@@ -42,7 +42,12 @@ internal object StringSearch {
 
     private val starts = Case.entries.flatMap { listOf(Start(false, it), Start(true, it)) }
     private val ends = listOf(End(false, false), End(true, false), End(false, true), End(true, true))
-    fun questions(rows: List<StringExamples.Case>) = StringExamples.questions(rows)
+    // Пробелы внутри и снаружи, буква ё и смешанный регистр различают все 24 варианта.
+    private val probes = listOf(" Ёж и ёж ", " ЛЁН и мёд ", " Ёлка и лёд ", " Ёмкий объём ")
+
+    fun questions(rows: List<StringExamples.Case>) =
+        (listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж") + probes)
+            .asSequence().filter { x -> rows.none { it.input == x } }
 
     private fun program(a: Start, b: End): ExampleSearch.Program {
         val steps = mutableListOf<String>()
@@ -85,7 +90,7 @@ internal object StringSearch {
                     right[j].apply(starts[i].apply(row.input)) == row.expected
                 }
             },
-            inputs = StringExamples.probes.asSequence().filter { x -> rows.none { it.input == x } },
+            inputs = probes.asSequence().filter { x -> rows.none { it.input == x } },
             predict = { i, j, x -> right[j].apply(starts[i].apply(x)) },
         )
         val pick = meeting.trial.selection
@@ -93,4 +98,109 @@ internal object StringSearch {
             program(starts[pick.picks[0]], right[pick.picks[1]]) else null
         return ExampleSearch.Result(meeting, chosen, meeting.question?.let { "«$it»" }, comparisons)
     }
+}
+
+// Только точные позиции из полного разбора. Содержимое строковых
+// литералов нельзя принять за вызов или вырезать по совпадению текста.
+private class StringEdit(val span: IntRange, val replacement: String) {
+    fun apply(source: String, remove: IntRange? = null): String {
+        // Индексы принадлежат исходнику. Делаем правую замену первой.
+        if (remove == null) return source.replaceRange(span, replacement)
+        if (remove.first > span.last) return source.removeRange(remove).replaceRange(span, replacement)
+        check(remove.last < span.first)
+        return source.replaceRange(span, replacement).removeRange(remove)
+    }
+}
+
+private class StringEdits {
+    val drafts = mutableListOf<StringEdit>()
+    val letters = linkedSetOf<Char>()
+    var redundant: IntRange? = null
+
+    fun collect(change: MatchResult) {
+        val from = change.groupValues[2]
+        val to = change.groupValues[3]
+        // После lowercase прописная буква не встречается. Две разные
+        // буквы с одной целью модель иногда объединяет в подстроку.
+        if (from.length == 1 && from.lowercase().length == 1 && from != from.lowercase()) {
+            drafts.add(StringEdit(change.groups[2]!!.range, from.lowercase()))
+            if (redundant == null && from.single().isUpperCase())
+                redundant = change.range
+            letters.add(from.lowercase().single())
+        } else if (from.length == 2 && from[0] != from[1] && to[0] == to[1] && to[0] !in from) {
+            val split = from.map { ".replace('$it', '${to[0]}')" }.joinToString("")
+            drafts.add(StringEdit(change.range, split))
+            letters.addAll(from.toList())
+        }
+    }
+}
+
+internal class StringReview(
+    val draft: String? = null, val cuts: Int = 0, val restored: Int = 0,
+    val choices: Int = 0, val question: String? = null, val lengthCuts: Int = 0,
+) {
+    val disputed get() = restored > 0 && choices > 1
+    fun evidence(): String {
+        val limit = if (lengthCuts > 0) "${StringExamples.MAX_LENGTH} знаков" else "${StringExamples.MAX_OPS} операций"
+        return "Предел разбора ($limit) отсёк правок — $cuts. " +
+            "Дополнительно подошло после сокращения — $restored. Всего подходит — $choices."
+    }
+}
+
+internal fun StringExamples.repair(code: String, examples: List<StringExamples.Case>): String? = review(code, examples).draft
+
+/** Воспроизводим старый одиночный выбор только при чтении его квитанции. */
+internal fun StringExamples.archivedRepair(code: String, examples: List<StringExamples.Case>): String? =
+    search(code, examples, emptySet(), recover = false).draft
+
+internal fun StringExamples.review(code: String, examples: List<StringExamples.Case>, reserved: Set<String> = emptySet()): StringReview =
+    search(code, examples, reserved, recover = true)
+
+private fun StringExamples.search(code: String, examples: List<StringExamples.Case>, reserved: Set<String>, recover: Boolean): StringReview {
+    val edits = StringEdits()
+    val original = read(code, edits::collect) ?: return StringReview()
+    if (examples.all { original(it.input) == it.expected }) return StringReview()
+    val live = linkedMapOf<String, (String) -> String>()
+    val source = code.trim()
+    val cut = mutableListOf<StringEdit>()
+    var lengthCuts = 0
+    fun test(edit: StringEdit, remove: IntRange? = null) {
+        val draft = edit.apply(source, remove)
+        val op = read(draft, null) { limit ->
+            if (remove == null) {
+                cut.add(edit)
+                if (limit == StringExamples.Limit.LENGTH) lengthCuts++
+            }
+        } ?: return
+        if (examples.all { op(it.input) == it.expected }) live[draft] = op
+    }
+    for (edit in edits.drafts) test(edit)
+    val before = live.size
+    val redundant = edits.redundant
+    if (recover && cut.isNotEmpty() && redundant != null) {
+        // После lowercase эта прописная буква не встречается. Освобождаем
+        // одну операцию в копии. Возвращаем только отсечённые правки.
+        val same = parse(source.removeRange(redundant))
+        if (same != null && examples.all { same(it.input) == original(it.input) }) {
+            for (edit in cut) test(edit, redundant)
+        }
+    }
+    val added = live.size - before
+    val question = if (added > 0 && live.size > 1) {
+        // Сначала проверяем сочетание букв из самих замен. При занятом
+        // входе пробуем обратный порядок и подмножества. Ответы закрыты.
+        val letters = edits.letters.filter { it.isLetter() }
+        val probes = buildList {
+            fun both(s: String) {
+                if (s.isNotEmpty()) { add(s); add(s.reversed()) }
+            }
+            val all = letters.joinToString("")
+            both(all)
+            for (i in all.indices) both(all.removeRange(i, i + 1))
+            addAll(StringSearch.questions(examples).toList())
+        }
+        ForgeQuestions.separate(live.values.toList(), probes, reserved + examples.map { it.input },
+            ForgeCore.Profile.MOBILE.budget) { op, x -> op(x) }
+    } else null
+    return StringReview(live.keys.singleOrNull(), cut.size, added, live.size, question, lengthCuts)
 }

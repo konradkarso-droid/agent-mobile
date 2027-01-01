@@ -164,6 +164,7 @@ class StringExamplesTest {
             val review = StringExamples.review(long, open)
             assertTrue(review.disputed)
             assertEquals(1, review.lengthCuts)
+            assertTrue("2048 знаков" in review.evidence())
             assertNull(review.draft)
             assertNotNull(StringExamples.archivedRepair(long, open))
             assertNull(StringExamples.parse(long + " "))

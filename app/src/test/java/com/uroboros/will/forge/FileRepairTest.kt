@@ -322,6 +322,7 @@ class FileRepairTest {
         assertEquals(ForgeTask.Phase.STOPPED, stop.phase)
         val report = requireNotNull(stop.report)
         assertEquals(3, report.repairCuts)
+        assertTrue(report.samples.any { "8 операций" in it })
         assertNull(report.controlMatches)
         assertEquals(listOf(original), compiled)
         assertFalse(ForgeArchive.history(folder.root).single().canExport())

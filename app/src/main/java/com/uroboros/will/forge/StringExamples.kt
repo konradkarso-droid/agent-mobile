@@ -87,106 +87,14 @@ internal object StringExamples {
         return listOf(a.groups[2]!!.range.first, b.groups[2]!!.range.first)
     }
 
-    // Пробелы внутри и снаружи, буква ё и смешанный регистр различают все 24 варианта.
-    val probes = listOf(" Ёж и ёж ", " ЛЁН и мёд ", " Ёлка и лёд ", " Ёмкий объём ")
+    const val MAX_OPS = 8
+    const val MAX_LENGTH = 2048
+    enum class Limit { LENGTH, OPERATIONS }
 
-    fun questions(rows: List<Case>) =
-        (listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж") + probes)
-            .asSequence().filter { x -> rows.none { it.input == x } }
-
-    private const val MAX_OPS = 8
-    private const val MAX_LENGTH = 2048
-    private enum class Limit { LENGTH, OPERATIONS }
-
-    // Только точные позиции из полного разбора. Содержимое строковых
-    // литералов нельзя принять за вызов или вырезать по совпадению текста.
-    private class Edit(val span: IntRange, val replacement: String) {
-        fun apply(source: String, remove: IntRange? = null): String {
-            // Индексы принадлежат исходнику. Делаем правую замену первой.
-            if (remove == null) return source.replaceRange(span, replacement)
-            if (remove.first > span.last) return source.removeRange(remove).replaceRange(span, replacement)
-            check(remove.last < span.first)
-            return source.replaceRange(span, replacement).removeRange(remove)
-        }
-    }
-
-    private class Edits {
-        val drafts = mutableListOf<Edit>()
-        val letters = linkedSetOf<Char>()
-        var redundant: IntRange? = null
-    }
-
-    class Review(
-        val draft: String? = null, val cuts: Int = 0, val restored: Int = 0,
-        val choices: Int = 0, val question: String? = null, val lengthCuts: Int = 0,
-    ) {
-        val disputed get() = restored > 0 && choices > 1
-        fun evidence(): String {
-            val limit = if (lengthCuts > 0) "$MAX_LENGTH знаков" else "$MAX_OPS операций"
-            return "Предел разбора ($limit) отсёк правок — $cuts. " +
-                "Дополнительно подошло после сокращения — $restored. Всего подходит — $choices."
-        }
-    }
-
-    fun repair(code: String, examples: List<Case>): String? = review(code, examples).draft
-
-    /** Воспроизводим старый одиночный выбор только при чтении его квитанции. */
-    fun archivedRepair(code: String, examples: List<Case>): String? =
-        search(code, examples, emptySet(), recover = false).draft
-
-    fun review(code: String, examples: List<Case>, reserved: Set<String> = emptySet()): Review =
-        search(code, examples, reserved, recover = true)
-
-    private fun search(code: String, examples: List<Case>, reserved: Set<String>, recover: Boolean): Review {
-        val edits = Edits()
-        val original = read(code, edits) ?: return Review()
-        if (examples.all { original(it.input) == it.expected }) return Review()
-        val live = linkedMapOf<String, (String) -> String>()
-        val source = code.trim()
-        val cut = mutableListOf<Edit>()
-        var lengthCuts = 0
-        fun test(edit: Edit, remove: IntRange? = null) {
-            val draft = edit.apply(source, remove)
-            val op = read(draft, null) { limit ->
-                if (remove == null) {
-                    cut.add(edit)
-                    if (limit == Limit.LENGTH) lengthCuts++
-                }
-            } ?: return
-            if (examples.all { op(it.input) == it.expected }) live[draft] = op
-        }
-        for (edit in edits.drafts) test(edit)
-        val before = live.size
-        val redundant = edits.redundant
-        if (recover && cut.isNotEmpty() && redundant != null) {
-            // После lowercase эта прописная буква не встречается. Освобождаем
-            // одну операцию в копии. Возвращаем только отсечённые правки.
-            val same = parse(source.removeRange(redundant))
-            if (same != null && examples.all { same(it.input) == original(it.input) }) {
-                for (edit in cut) test(edit, redundant)
-            }
-        }
-        val added = live.size - before
-        val question = if (added > 0 && live.size > 1) {
-            // Сначала проверяем сочетание букв из самих замен. При занятом
-            // входе пробуем обратный порядок и подмножества. Ответы закрыты.
-            val letters = edits.letters.filter { it.isLetter() }
-            val probes = buildList {
-                fun both(s: String) {
-                    if (s.isNotEmpty()) { add(s); add(s.reversed()) }
-                }
-                val all = letters.joinToString("")
-                both(all)
-                for (i in all.indices) both(all.removeRange(i, i + 1))
-                addAll(questions(examples).toList())
-            }
-            ForgeQuestions.separate(live.values.toList(), probes, reserved + examples.map { it.input },
-                ForgeCore.Profile.MOBILE.budget) { op, x -> op(x) }
-        } else null
-        return Review(live.keys.singleOrNull(), cut.size, added, live.size, question, lengthCuts)
-    }
-
-    private fun read(code: String, options: Edits?, onLimit: (Limit) -> Unit = {}): ((String) -> String)? {
+    // Поиску правок нужны только буквальные замены вслед за lowercase.
+    // Данные о них применимы лишь после успешного разбора всего объявления.
+    fun read(code: String, afterLower: ((MatchResult) -> Unit)?,
+             onLimit: (Limit) -> Unit = {}): ((String) -> String)? {
         if (code.length > MAX_LENGTH) {
             onLimit(Limit.LENGTH)
             return null
@@ -223,20 +131,7 @@ internal object StringExamples {
                 if (from.length != to.length || from.any { it.isSurrogate() } || to.any { it.isSurrogate() } ||
                     (change.groupValues[1] == "'" && from.length != 1)) return null
                 ops.add { it.replace(from, to) }
-                if (options != null && lower) {
-                    // После lowercase прописная буква не встречается. Две разные
-                    // буквы с одной целью модель иногда объединяет в подстроку.
-                    if (from.length == 1 && from.lowercase().length == 1 && from != from.lowercase()) {
-                        options.drafts.add(Edit(change.groups[2]!!.range, from.lowercase()))
-                        if (options.redundant == null && from.single().isUpperCase())
-                            options.redundant = change.range
-                        options.letters.add(from.lowercase().single())
-                    } else if (from.length == 2 && from[0] != from[1] && to[0] == to[1] && to[0] !in from) {
-                        val split = from.map { ".replace('$it', '${to[0]}')" }.joinToString("")
-                        options.drafts.add(Edit(change.range, split))
-                        options.letters.addAll(from.toList())
-                    }
-                }
+                if (lower) afterLower?.invoke(change)
                 lower = false
                 pos = change.range.last + 1
             }
