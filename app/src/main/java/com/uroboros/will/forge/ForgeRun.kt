@@ -369,6 +369,24 @@ object ForgeRun {
                         if (review.restored > 0 && spec.controlCount == 0)
                             return finish(Stop.SAMPLES, "Для проверки сокращённой копии нужен отдельный контроль.")
                     }
+                    val inquiry = review?.inquiry
+                    if (inquiry != null && selected != null && report.attempts == 1) {
+                        val note = "Подходящих правок — ${review.choices}. Прогнозов — ${inquiry.spent}."
+                        val reason = when {
+                            spec.controlCount == 0 -> "Нет отдельного контроля."
+                            inquiry.input == null -> "Не нашёл одного вопроса, различающего все правки."
+                            else -> {
+                                val probe = "«${inquiry.input}»"
+                                val empty = ForgeInitiative.addAnswer(requireNotNull(task), probe, "«»")
+                                if (empty != null && ForgeRepair.validTask(empty + "x".repeat(inquiry.answerBytes))) {
+                                    report = report.copy(repairProbe = probe, samples = report.samples + note)
+                                    return finish(Stop.SAMPLES, "Нужен ответ на ещё один пример. Копию не выдаю.")
+                                }
+                                "Для ответа не хватит места в задаче."
+                            }
+                        }
+                        report = report.copy(samples = report.samples + "$note $reason")
+                    }
                     val proposed = review?.draft ?: trial?.draft
                     val local = if (selected == null) proposed else proposed?.let { selected.apply(it, spec) }
                     if (local != null) {

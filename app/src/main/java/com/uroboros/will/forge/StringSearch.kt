@@ -138,8 +138,9 @@ private class StringEdits {
 internal class StringReview(
     val draft: String? = null, val cuts: Int = 0, val restored: Int = 0,
     val choices: Int = 0, val question: String? = null, val lengthCuts: Int = 0,
+    val inquiry: RepairQuestion.Result? = null,
 ) {
-    val disputed get() = restored > 0 && choices > 1
+    val disputed get() = choices > 1 && (restored > 0 || question != null)
     fun evidence(): String {
         val limit = if (lengthCuts > 0) "${StringExamples.MAX_LENGTH} знаков" else "${StringExamples.MAX_OPS} операций"
         return "Предел разбора ($limit) отсёк правок — $cuts. " +
@@ -147,7 +148,8 @@ internal class StringReview(
     }
 }
 
-internal fun StringExamples.repair(code: String, examples: List<StringExamples.Case>): String? = review(code, examples).draft
+internal fun StringExamples.repair(code: String, examples: List<StringExamples.Case>): String? =
+    search(code, examples, emptySet(), recover = true, infer = false).draft
 
 /** Воспроизводим старый одиночный выбор только при чтении его квитанции. */
 internal fun StringExamples.archivedRepair(code: String, examples: List<StringExamples.Case>): String? =
@@ -156,7 +158,8 @@ internal fun StringExamples.archivedRepair(code: String, examples: List<StringEx
 internal fun StringExamples.review(code: String, examples: List<StringExamples.Case>, reserved: Set<String> = emptySet()): StringReview =
     search(code, examples, reserved, recover = true)
 
-private fun StringExamples.search(code: String, examples: List<StringExamples.Case>, reserved: Set<String>, recover: Boolean): StringReview {
+private fun StringExamples.search(code: String, examples: List<StringExamples.Case>, reserved: Set<String>,
+                                  recover: Boolean, infer: Boolean = recover): StringReview {
     val edits = StringEdits()
     val original = read(code, edits::collect) ?: return StringReview()
     if (examples.all { original(it.input) == it.expected }) return StringReview()
@@ -202,5 +205,16 @@ private fun StringExamples.search(code: String, examples: List<StringExamples.Ca
         ForgeQuestions.separate(live.values.toList(), probes, reserved + examples.map { it.input },
             ForgeCore.Profile.MOBILE.budget) { op, x -> op(x) }
     } else null
-    return StringReview(live.keys.singleOrNull(), cut.size, added, live.size, question, lengthCuts)
+    // При полном разборе все подходящие правки уже здесь. Не нужно
+    // заново получать их перебором выдуманных ответов.
+    val inquiry = if (infer && cut.isEmpty() && live.size in 2..4 && examples.size >= 2 &&
+        examples.size + reserved.size < 12) {
+        // Сначала проверяем буквы, о которых в открытых входах ещё нет
+        // сведений. Порядок не исключает остальные из поиска.
+        val seen = examples.flatMapTo(hashSetOf()) { it.input.lowercase().toList() }
+        val letters = edits.letters.sortedBy { it in seen }.toSet()
+        RepairQuestion.infer(live.values.toList(), letters, reserved + examples.map { it.input })
+    } else null
+    return StringReview(live.keys.singleOrNull(), cut.size, added, live.size, question ?: inquiry?.input,
+        lengthCuts, inquiry)
 }
