@@ -368,6 +368,7 @@ will/forge/ProbeOrder.kt
 will/forge/ProbePlan.kt
 will/forge/PrototypeBook.kt
 will/forge/PythonExpression.kt
+will/forge/RepairQuestion.kt
 will/forge/RepairBoards.kt
 will/forge/RepairMirror.kt
 will/forge/ShortlistStudy.kt

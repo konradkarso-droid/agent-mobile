@@ -49,7 +49,30 @@ internal object ForkRequest {
         }
     }
 
+    // В свободном разборе выводим только различающий вход. Для ответа
+    // нужен повтор с дополненными примерами. Заказ и допуск не создаются.
+    private fun inspectExamples(code: String): Result {
+        val spec = TaskExamples.parse(code) as? StringExamples.Spec
+            ?: return Result("Не смог разобрать примеры строк. Код не запускал.")
+        val function = spec.goal.removeSuffix(".")
+        val original = StringExamples.parse(function)
+            ?: return Result("Не смог разобрать выражение String. Код не запускал.")
+        if (spec.count < 2) return Result("Для сравнения нужны два открытых примера.")
+        if (spec.examples.all { original(it.input) == it.expected })
+            return Result("Исходное выражение уже подходит под открытые примеры. Код не запускал.")
+        val review = StringExamples.review(function, spec.examples, spec.controls.mapTo(hashSetOf()) { it.input })
+        val note = when {
+            review.question != null -> "Подходящих правок — ${review.choices}. Они дают разные ответы для «${review.question}». " +
+                "Повтори разбор, добавив ожидаемый результат для этой строки."
+            review.draft != null -> "Под открытые примеры подходит одна из проверенных правок."
+            review.choices > 1 -> "Несколько правок. Не нашёл входа, различающего их все."
+            else -> "Не нашёл подходящей одиночной правки."
+        }
+        return Result("Разбор без запуска. $note")
+    }
+
     private fun inspect(code: String): Result {
+        if (TaskExamples.marked(code)) return inspectExamples(code)
         SequenceReview.text(code)?.let { return Result(it) }
         val eval = IntExamples.operation(code)
         val observations = listOf(-1, 0, 1).map { x ->
