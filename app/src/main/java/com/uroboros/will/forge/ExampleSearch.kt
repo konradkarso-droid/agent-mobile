@@ -42,6 +42,7 @@ internal object ExampleSearch {
         /** Сколько разных пар продолжили, когда готового решения из двух частей не было. */
         val resumedPairs: Int = 0,
         val skipped: Int = 0,
+        val equivalentOrders: Int = 0,
     ) {
         val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
@@ -61,6 +62,9 @@ internal object ExampleSearch {
                     r.tooMany -> " Все оставшиеся варианты проверить не успею."
                     else -> ""
                 }
+        }.let { note ->
+            if (equivalentOrders == 0) note else
+                (note + " Объединил равнозначные цепочки замен. Повторов — $equivalentOrders.").trim()
         }
 
         fun evidence() = "Встречный поиск · от входа ${meeting.forward}, от результата ${meeting.backward}, " +
@@ -93,6 +97,6 @@ internal object ExampleSearch {
                     r.meeting.question?.toString(), r.comparisons, skipped = r.skipped)
             }
         }
-        return FragmentSearch.extend(base, fragments, spec, first, reserve)
+        return FragmentSearch.extend(base, fragments, spec, first, reserve, repair)
     }
 }

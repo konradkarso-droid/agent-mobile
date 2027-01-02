@@ -70,6 +70,89 @@ internal object ForkReview {
         else -> "Не нашёл двух слагаемых в пределах трёх цифр с такими условиями."
     }
 
+    /** Условия заданы двумя полными программами. Сравнение не восстанавливает
+     * предпочтения автора и не разрешает менять выбранный файл. */
+    fun chains(mode: Mode, left: IntChain, right: IntChain, selected: Boolean): Result {
+        var allowed = false
+        var proof: IntChain.Comparison = IntChain.Comparison.Unknown
+        var message = ""
+        var chosen: IntChain? = null
+        val first = run(Start.FORK) { point ->
+            when (point) {
+                1 -> {
+                    allowed = !selected && (mode == Mode.CREATE || mode == Mode.BEHAVIOUR)
+                    if (allowed) "Только предложение до подтверждения" else "Создание отключено"
+                }
+                2 -> "Сохраняю шаги предложенных вариантов"
+                3 -> {
+                    proof = left.compareResult(right)
+                    message = when (val result = proof) {
+                        IntChain.Comparison.Equal -> "Оба варианта дают один результат для каждого Int."
+                        IntChain.Comparison.Unknown -> "Не удалось проверить весь диапазон Int за " +
+                            ForgeCore.Profile.MOBILE.budget + " участков. Какой вариант сохранить?"
+                        is IntChain.Comparison.Different -> "При входе " + result.input + " первый даёт " +
+                            result.left + ", второй " + result.right + ". Какой результат нужен?"
+                    }
+                    message
+                }
+                4 -> "Проверка Int с переполнением и ограничениями диапазона"
+                5 -> {
+                    if (allowed && proof == IntChain.Comparison.Equal)
+                        chosen = minOf(left, right, compareBy({ it.steps.size }, { it.description }))
+                    chosen?.description ?: "Нет предложения"
+                }
+                6 -> {
+                    if (chosen != null) message += if (left.steps.size == right.steps.size)
+                        " При равной длине сравнил описания по алфавиту." else " Выбрал меньше шагов."
+                    message
+                }
+                7 -> {
+                    message = when (mode) {
+                        Mode.ORIGINAL -> "Для точного восстановления нужен исходник или проверенная копия."
+                        Mode.UNKNOWN -> "Восстановить поведение или точный текст функции?"
+                        Mode.ANALYSE -> "Разбор без запуска. $message"
+                        else -> when {
+                            selected -> "Выбран файл. Для новой функции начни отдельно, файл оставил без изменений."
+                            mode == Mode.BEHAVIOUR -> "$message Исходный текст неизвестен."
+                            else -> message
+                        }
+                    }
+                    message
+                }
+                8 -> "Сравнение результата не устанавливает равенство промежуточных шагов"
+                9 -> "Только два полностью разобранных варианта"
+                else -> error("Нет такого пункта")
+            }
+        }
+        val choice = chosen ?: return Result(message, passes = listOf(first))
+        val raw = choice.steps.joinToString(", затем ") { it.describe() }
+        val parsed = IntChain.parse(raw)
+        var verified = false
+        val second = run(Start.TASK) { point ->
+            when (point) {
+                1 -> "Повторная проверка плана до подтверждения"
+                2 -> "Без изменения шагов"
+                3 -> if (parsed?.steps == choice.steps) "Выбранная цепочка сохранена" else "Шаги изменились"
+                4 -> "Сверка с записью Kotlin"
+                5 -> parsed?.description ?: "Нет предложения"
+                6 -> message
+                7 -> "Проверка записи не даёт разрешения на запуск"
+                8 -> {
+                    val code = FirstDraft.preset(raw)?.code
+                    val evaluate = code?.let(IntExamples::operation)
+                    verified = parsed?.steps == choice.steps && code == choice.code && evaluate != null &&
+                        listOf(Int.MIN_VALUE, -1, 0, 1, Int.MAX_VALUE).all { evaluate(it) == choice.apply(it) }
+                    if (verified) "Проверены шаги и запись Kotlin" else "Проверка записи не прошла"
+                }
+                9 -> if (verified) "Предложение готово" else "Выдачи кода нет"
+                else -> error("Нет такого пункта")
+            }
+        }
+        val passes = listOf(first, second)
+        if (!verified) return Result("Проверка записи не прошла. Сборку не предлагаю.", passes = passes)
+        return Result("$message Предлагаю " + choice.description + ".", parsed, passes)
+    }
+
     fun decide(goal: Goal, offered: List<IntChain>, history: List<StepPreference.Choice> = emptyList(),
                selected: Boolean = false): Result {
         if (offered.size !in 1..2 || goal.amount !in -999..999)
