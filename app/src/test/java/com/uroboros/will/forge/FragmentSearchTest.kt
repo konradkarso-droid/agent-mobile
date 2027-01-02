@@ -62,6 +62,27 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         verifyInference("4 → 64", "(y₂ − y₁) / (x₂ − x₁)")
     }
 
+    @Test fun aHiddenBoundaryStopsDeliveryWithoutChangingTheDraft() = runBlocking {
+        val trained = SequenceReview.Library().also { checkNotNull(it.snapshot { true }) }
+        SequenceReview.install(trained)
+        try {
+            val chat = ForgeDialogue()
+            val offer = checkNotNull(chat.receive("$goal: 2 → 50, 4 → 64, 12 → 120", true))
+            assertTrue("10000, -10000" in offer.message)
+            val task = checkNotNull(chat.receive("-7 → -13, 10000 → 70036, -10000 → -69964", false)?.task)
+            val stop = wiring.runArchived(folder.root, input(task.replace("70036", "500")), { true }) {}
+            assertEquals(ForgeRun.Stop.SAMPLES, stop.stop)
+            assertTrue(load().isEmpty())
+            val good = wiring.runArchived(folder.root, input(task), { true }) {}
+            assertNull(good.stop)
+            assertEquals(3, good.controlMatches)
+            assertEquals(stop.draft, good.draft)
+            assertEquals(good.draft, load().single().program.code)
+        } finally {
+            SequenceReview.install(SequenceReview.Library())
+        }
+    }
+
     private suspend fun verifyInference(middle: String, note: String) {
         val trained = SequenceReview.Library().also { checkNotNull(it.snapshot { true }) }
         SequenceReview.install(trained)

@@ -18,9 +18,9 @@ class ProbeTransferTest {
         for (lib in listOf(learned, restored)) {
             assertEquals(RepairQuestion.Join.SPLIT, lib.repairJoin())
             assertEquals(ExampleSearch.Strategy.NEIGHBOURS, lib.construction())
-            assertEquals(11, lib.describe().lines().count { "2 из 2" in it })
+            assertEquals(12, lib.describe().lines().count { "2 из 2" in it })
         }
-        // Четыре разных обзора с теми же размерами. При исчезновении
+        // Пять разных обзоров с теми же размерами. При исчезновении
         // оснований прежние записи самих способов не дают права на перенос.
         val blank = SequenceReview.Library(records.mapValues { (_, v) ->
             if (v.stop == ProbeResearch.Stop.SURVEY && v.bits.length == 3) v.copy(bits = "000") else v
@@ -29,6 +29,7 @@ class ProbeTransferTest {
         assertNull(blank.repairJoin())
         assertNull(blank.construction())
         assertNull(blank.formula())
+        assertNull(blank.controlRule())
         val pending = SequenceReview.Library(records)
         var calls = 0
         assertNull(pending.snapshot { ++calls < 24 })
