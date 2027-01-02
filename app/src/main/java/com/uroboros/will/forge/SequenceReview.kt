@@ -45,7 +45,7 @@ internal object SequenceReview {
         }
     }.toList()
 
-    private data class Prediction<I>(val input: I, val difference: Boolean?, val index: Int = 0)
+    data class Prediction<I>(val input: I, val difference: Boolean?, val index: Int = 0)
 
     /** Сначала обычные пробы. Дополнительная получает лишь остаток
      * бюджета и проверяется на исходных действиях со своим повтором. */
@@ -95,6 +95,7 @@ internal object SequenceReview {
             it.kind != Change.REPEAT || steps[it.index].literal?.length != 1
         }, observe = ::transform)
         return extend(report, steps, inputs, {
+            if (steps.size > 2) return@extend library.extendedText(steps)
             if (steps.size != 2 || steps.none { it.lower }) return@extend null
             val change = steps.singleOrNull { it.literal != null } ?: return@extend null
             val from = change.literal?.singleOrNull() ?: return@extend null
@@ -200,6 +201,26 @@ internal object SequenceReview {
 
     // Короткий опыт на текущей платформе. Состав пар задаёт порядок замеров.
     private val replacements = listOf('.' to ',', '-' to ' ', ',' to '_', '_' to ' ', ',' to '-')
+
+    /** У пары из библиотеки появился соседний trim. Ищем, какой
+     * разделитель поместить в уже найденное окружение слова. */
+    private data class TextCase(val from: Char, val to: Char, val trimFirst: Boolean) {
+        fun steps(): List<StringExamples.Operation> {
+            val pair = ".lowercase().replace('$from','$to')"
+            val code = if (trimFirst) ".trim()$pair" else "$pair.trim()"
+            return checkNotNull(StringExamples.operations("fun f(x: String) = x$code"))
+        }
+    }
+
+    private enum class Symbol(val label: String) {
+        SOURCE("проверить исходный разделитель"), TARGET("проверить результат замены"), BOTH("проверить стык");
+
+        fun input(from: Char, to: Char, frame: String) = frame.replace("#", when (this) {
+            SOURCE -> from.toString()
+            TARGET -> to.toString()
+            BOTH -> "$from$to"
+        })
+    }
 
     /** Библиотека возможных способов одна для разных движений. Какой из них
      * работает, проверяем отдельно. На входе только положительные величины. */
@@ -406,8 +427,34 @@ internal object SequenceReview {
             }
         }
 
+        private fun textStudy(series: ProbeCuriosity.Series): ProbeCuriosity.Finding<Symbol>? {
+            val frame = letters.method ?: return ProbeCuriosity.Finding(null)
+            return series.run("Строки с обрезкой. Где проверить замену?",
+                listOf('-', '_', '.').map { ch -> listOf(false, true).map { TextCase(ch, ',', it) } },
+                listOf(TextCase(',', '-', true), TextCase(',', '_', false)), Symbol.entries,
+                { "А" + it.from }, { row, h -> h.input(row.from, row.to, frame) }, { it.label }) { row, x, left ->
+                SequenceProbe.inspect(row.steps(), listOf(x), swap, left,
+                    relevant = { it.index == if (row.trimFirst) 1 else 0 }, observe = ::transform).measurement()
+            }
+        }
+
+        fun extendedText(steps: List<StringExamples.Operation>): Prediction<String>? {
+            val method = exploration?.text ?: return null
+            val index = steps.indexOfFirst { !it.trim }
+            if (index < 0 || steps.drop(index + 2).any { !it.trim }) return null
+            val pair = steps.drop(index).take(2)
+            if (pair.size != 2 || pair.none { it.lower }) return null
+            val change = pair.singleOrNull { it.literal != null } ?: return null
+            val from = change.literal?.singleOrNull() ?: return null
+            val to = change.replacement?.singleOrNull() ?: return null
+            if (from == to || from.isWhitespace() || to.isWhitespace() || difference(from, to) != true) return null
+            return Prediction(method.input(from, to, letters.method ?: return null), true, index)
+        }
+
         private data class Discovery(val report: ProbeCuriosity.Survey<Topic, Trial>,
-                                     val books: Map<Topic, ProbeResearch.Book<Positions>>)
+                                     val books: Map<Topic, ProbeResearch.Book<Positions>>,
+                                     val text: Symbol?, val join: RepairQuestion.Join?,
+                                     val strategy: ExampleSearch.Strategy?, val summary: String)
         @Volatile private var exploration: Discovery? = null
 
         @Synchronized private fun explore(allowed: () -> Boolean): Discovery? {
@@ -420,7 +467,15 @@ internal object SequenceReview {
                 question.topic to resolve(question)
             }
             if (!allowed()) return null
-            return Discovery(report, books).also { exploration = it }
+            val series = ProbeCuriosity.Series(past, allowed) { key, trace ->
+                synchronized(records) { records[key] = trace }
+            }
+            val text = textStudy(series) ?: return null
+            val repair = RepairQuestion.study(series) ?: return null
+            val create = ExampleSearch.study(series) ?: return null
+            if (!allowed()) return null
+            return Discovery(report, books, text.method, repair.method, create.method, series.toString())
+                .also { exploration = it }
         }
 
         fun discovered(steps: List<StockExample.Step>, prefix: Long): Long? {
@@ -456,6 +511,9 @@ internal object SequenceReview {
             return correction?.method?.adjusted(target, prefix)
         }
 
+        fun repairJoin() = exploration?.join
+        fun construction() = exploration?.strategy
+
         fun summary() = buildString {
             val result = exploration
             if (result == null) {
@@ -472,6 +530,7 @@ internal object SequenceReview {
                 book.method?.let { append("По движениям ${it.left + 1} и ${it.right + 1}, ") }
                 append(book.describe())
             }
+            append(result.summary)
         }
 
         fun frame(symbol: Char) = letters.method?.replace('#', symbol)
@@ -509,6 +568,8 @@ internal object SequenceReview {
     @Volatile private var library = Library()
     fun install(value: Library) { library = value }
     fun frame(symbol: Char) = library.frame(symbol)
+    fun repairJoin() = library.repairJoin()
+    fun construction() = library.construction()
     fun research() = library.run { describe() + note }
     fun curiosity() = library.run { summary() + note }
 

@@ -275,4 +275,58 @@ internal object ProbeCuriosity {
         val status = if (tasks.isEmpty()) "нет повторяющегося пропуска" else "есть повторяющиеся пропуски"
         return Survey(tasks, spent, status, true, if (prior == null) 0 else trace.length)
     }
+
+    /** Одна и та же постановка вопроса для разных предметных областей.
+     * Группы и словарь известны заранее. Отложенные примеры не участвуют
+     * ни в выборе продолжения, ни в отсеве способов. */
+    class Series(
+        private val past: Map<String, ProbeResearch.Trace>, private val allowed: () -> Boolean,
+        private val save: (String, ProbeResearch.Trace) -> Unit,
+    ) {
+        private val log = StringBuilder()
+        override fun toString() = log.toString()
+
+        fun <C : Any, H : Any, I : Any> run(
+            name: String, sources: List<List<C>>, fresh: List<C>, ideas: List<H>,
+            ordinary: (C) -> I, make: (C, H) -> I, label: (H) -> String,
+            observe: (C, I, Int) -> ProbeResearch.Measurement,
+        ): Finding<H>? {
+            if (!allowed()) return null
+            val key = ForgeIntake.checklistRef("survey|$name|$sources|$ideas")
+            val survey = survey(sources, ideas, { name }, { h, row -> make(row, h) },
+                allowed = allowed, prior = past[key], save = { save(key, it) }) { row, left ->
+                var spent = 0
+                val base = ordinary(row)
+                val inputs = (listOf(base) + ideas.map { make(row, it) }).distinct()
+                for (input in inputs) {
+                    if (!allowed() || spent == left) return@survey ProbeResearch.Measurement(null, spent, true)
+                    val result = observe(row, input, left - spent)
+                    require(result.spent in 1..left - spent || result.cut && result.spent == 0)
+                    spent += result.spent
+                    if (result.hit == null || result.cut) return@survey result.copy(spent = spent)
+                    if (result.hit) return@survey ProbeResearch.Measurement(input != base, spent)
+                }
+                ProbeResearch.Measurement(false, spent)
+            }
+            if (!survey.complete || !allowed()) return null
+            val misses = survey.questions.singleOrNull()?.misses.orEmpty()
+            log.append("\n$name · ").append(survey.status)
+            if (survey.restored > 0) log.append(". Из памяти — ").append(survey.restored)
+            log.append(". Проверок с повторами — ").append(survey.spent).append(".")
+            if (misses.isEmpty()) return Finding(null)
+            val trial = ForgeIntake.checklistRef("study|$name|$misses|$fresh|$ideas")
+            val book = ProbeResearch.study(misses, fresh, ideas, ordinary, make, prior = past[trial],
+                save = { save(trial, it) }) { row, input, left ->
+                if (!allowed()) ProbeResearch.Measurement(null, 0, true) else observe(row, input, left)
+            }
+            if (!allowed() || !book.stop.recordable) return null
+            log.append(" Пропусков — ${misses.size}. ")
+            book.method?.let { log.append(label(it)).append(", ") }
+            log.append(book.describe())
+            return Finding(book.method)
+        }
+    }
+
+    /** Пустой метод означает завершённый опыт без права переноса. */
+    data class Finding<H>(val method: H?)
 }

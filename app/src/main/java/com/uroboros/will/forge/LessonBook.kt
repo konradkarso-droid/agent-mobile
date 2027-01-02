@@ -86,6 +86,8 @@ internal class LessonBook private constructor(
             return LessonBook(dir, list("accepted", false), list("rejected", true))
         }
 
+        // Отдельно от восьми принятых и отклонённых правок чисел.
+        private const val RESEARCH_LIMIT = 14
         const val RESEARCH = "probe-lessons-v1.json"
 
         /** Общая с ремонтами публикация. Незавершённая запись никогда не
@@ -109,7 +111,7 @@ internal class LessonBook private constructor(
         // В отличие от правки числа у неё нет исходника, номера заказа
         // или места замены. Обе части опыта попадают на диск вместе.
         private fun encode(revision: String, records: Map<String, ProbeResearch.Trace>): ByteArray {
-            require(records.size in 1..LIMIT)
+            require(records.size in 1..RESEARCH_LIMIT)
             val rows = JSONArray()
             records.toSortedMap().forEach { (key, value) ->
                 rows.put(JSONArray().put(key).put(value.bits).put(value.stop.name))
@@ -131,7 +133,7 @@ internal class LessonBook private constructor(
             val origin = parts.getString(1)
             require(origin.matches(Regex("[a-f0-9]{40}")))
             val rows = parts.getJSONArray(2)
-            require(rows.length() in 1..LIMIT)
+            require(rows.length() in 1..RESEARCH_LIMIT)
             val records = mutableMapOf<String, ProbeResearch.Trace>()
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONArray(i)

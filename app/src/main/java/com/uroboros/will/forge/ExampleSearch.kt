@@ -33,6 +33,55 @@ internal object ExampleSearch {
         val code = "fun transform($parameter: $type): $type = " + expression(parameter)
     }
 
+    /** На соседних целых разность выходов даёт множитель. Остаток
+     * восстанавливает сдвиг. Только узкая гипотеза для создания функции. */
+    enum class Strategy(val label: String) {
+        OFFSET("только сдвиг"), SCALE("только множитель"), NEIGHBOURS("разность соседних выходов и сдвиг");
+
+        fun propose(rows: List<IntExamples.Case>): IntChain? {
+            val sorted = rows.sortedBy { it.input }
+            val (x, y) = sorted.first()
+            val factor = when (this) {
+                OFFSET -> 1L
+                SCALE -> if (x == 0) return null else y.toLong() / x
+                NEIGHBOURS -> {
+                    val (a, b) = sorted.zipWithNext().firstOrNull { (a, b) ->
+                        b.input.toLong() - a.input == 1L
+                    } ?: return null
+                    b.expected.toLong() - a.expected
+                }
+            }
+            if (factor !in -999L..999L) return null
+            val offset = if (this == SCALE) 0L else y - factor * x
+            if (offset !in -999L..999L) return null
+            return IntChain.compose(factor.toInt(), offset.toInt(), false)
+        }
+    }
+
+    fun study(series: ProbeCuriosity.Series): ProbeCuriosity.Finding<Strategy>? {
+        fun sample(a: Int, b: Int, start: Int) = listOf(start, start + 1, -20, 0).map {
+            IntExamples.Case(it, a * it + b)
+        }
+        return series.run("Конструирование. Как вывести правило за пределами перебора?",
+            listOf(7 to 36, -8 to 17, 11 to -29).map { (a, b) -> listOf(4, 8).map { sample(a, b, it) } },
+            listOf(sample(13, 51, 10), sample(-19, -31, 7)), Strategy.entries,
+            { "" }, { rows, method -> method.propose(rows)?.code ?: "нет гипотезы" },
+            { it.label }) { rows, code, left ->
+            if (code.isEmpty()) {
+                val old = IntSearch.find(rows, left)
+                return@run ProbeResearch.Measurement(old.decision != ForgeCore.Decision.EXHAUSTED,
+                    maxOf(1, old.spent), old.decision == ForgeCore.Decision.BUDGET)
+            }
+            if (left < 2) return@run ProbeResearch.Measurement(null, 0, true)
+            // Две независимые проверки полного выражения на открытых парах.
+            val op = IntExamples.operation(code)
+            val ok = op != null && rows.all { op(it.input) == it.expected }
+            val repeat = IntExamples.operation(code)
+            val again = repeat != null && rows.all { repeat(it.input) == it.expected }
+            ProbeResearch.Measurement(ok.takeIf { ok == again }, 2)
+        }
+    }
+
     data class Result(
         val meeting: ForgeCore.Meeting<*, *>, val program: Program?, val question: String?,
         /** Сравнения полных выходов после встречи. Отдельно от числа узлов поиска. */
@@ -43,10 +92,13 @@ internal object ExampleSearch {
         val resumedPairs: Int = 0,
         val skipped: Int = 0,
         val equivalentOrders: Int = 0,
+        val construction: IntChain? = null,
+        val extraCost: Int = 0,
     ) {
-        val decision get() = composition?.selection?.decision ?: meeting.trial.selection.decision
+        val decision get() = if (construction != null) ForgeCore.Decision.UNIQUE
+            else composition?.selection?.decision ?: meeting.trial.selection.decision
         val spent get() = meeting.trial.selection.nodes + meeting.trial.evaluations +
-            (composition?.let { it.selection.nodes + it.evaluations } ?: 0)
+            (composition?.let { it.selection.nodes + it.evaluations } ?: 0) + extraCost
         // Остаток относится к встречам после построения индекса либо к продолжениям
         // уже оплаченных пар. Не смешиваем отсев целых групп и сравнения выходов.
         fun reviewNote(): String = listOfNotNull(
@@ -66,7 +118,8 @@ internal object ExampleSearch {
                     else -> ""
                 }
         }.let { note ->
-            if (equivalentOrders == 0) note else
+            if (construction != null) "По соседним входам вывел правило «${construction.description}». Сверил все открытые пары."
+            else if (equivalentOrders == 0) note else
                 (note + " Объединил равнозначные цепочки замен. Повторов — $equivalentOrders.").trim()
         }
 
@@ -100,6 +153,24 @@ internal object ExampleSearch {
                     r.meeting.question?.toString(), r.comparisons, skipped = r.skipped)
             }
         }
-        return FragmentSearch.extend(base, fragments, spec, first, reserve, repair)
+        val result = FragmentSearch.extend(base, fragments, spec, first, reserve, repair)
+        if (repair || spec !is IntExamples.Spec || first != null || result.composition != null ||
+            result.decision != ForgeCore.Decision.EXHAUSTED || result.spent + 3 > ForgeCore.Profile.MOBILE.budget)
+            return result
+        val strategy = SequenceReview.construction() ?: return result
+        if (spec.count < 3 || spec.examples.all { it.expected in 0..100 }) return result
+        val candidate = construct(spec.examples, strategy) ?: return result.copy(extraCost = 3)
+        return result.copy(program = candidate.program(), construction = candidate, extraCost = 3)
+    }
+
+    /** Выводим один черновик только там, где хотя бы один открытый
+     * выход исключил ограничение 0…100. Проверяем шаги и запись Kotlin.
+     * Для архива тот же приём можно повторить без чтения опыта. */
+    fun construct(rows: List<IntExamples.Case>, strategy: Strategy): IntChain? {
+        if (rows.size < 3 || rows.all { it.expected in 0..100 }) return null
+        val candidate = strategy.propose(rows) ?: return null
+        if (!rows.all { candidate.apply(it.input) == it.expected }) return null
+        val run = IntExamples.operation(candidate.code) ?: return null
+        return candidate.takeIf { rows.all { run(it.input) == it.expected } }
     }
 }
