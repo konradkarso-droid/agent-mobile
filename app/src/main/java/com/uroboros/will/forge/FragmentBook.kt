@@ -57,7 +57,8 @@ internal class FragmentBook {
             val part = when (spec) {
                 is IntExamples.Spec -> {
                     val chain = if (ExampleSearch.requested(spec.goal, false))
-                        requireNotNull(IntSearch.find(spec.examples).chain) else requireNotNull(IntChain.parse(spec.goal))
+                        requireNotNull(ExampleSearch.archived(spec.examples))
+                    else requireNotNull(IntChain.parse(spec.goal))
                     IntFragment(name, revision, chain)
                 }
                 is StringExamples.Spec -> TextFragment(name, revision, requireNotNull(FirstDraft.textProgram(spec)))

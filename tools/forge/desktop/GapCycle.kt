@@ -1,6 +1,7 @@
 package com.uroboros.will
 
 import com.uroboros.safety.SafetyZone
+import com.uroboros.will.forge.ForgeQuestions
 import com.uroboros.safety.SafetyZoneSource
 
 /** Один опыт на фиксированной карте версий. Числа в прогнозе кодируют
@@ -37,15 +38,9 @@ internal object GapCycle {
             return MapView(rows.mapIndexed { i, row -> row + column[i] }, entries)
         }
 
-        fun best(left: List<Int>, indices: Iterable<Int>): Probe? {
-            var best: Probe? = null
-            for (i in indices) {
-                val counts = left.groupingBy { rows[it][i] }.eachCount()
-                val pairs = (left.size * left.size - counts.values.sumOf { it * it }) / 2
-                if (pairs > (best?.pairs ?: 0)) best = Probe(i, pairs)
-            }
-            return best
-        }
+        fun best(left: List<Int>, indices: Iterable<Int>): Probe? =
+            ForgeQuestions.byCoverage(left, indices) { row, column -> rows[row][column] }
+                ?.let { Probe(it.input, it.pairs) }
 
         fun compatible(left: List<Int>, index: Int, answer: Int) = left.filter { rows[it][index] == answer }
     }

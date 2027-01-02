@@ -43,6 +43,17 @@ class ChatTasksTest {
         judge, { _, material -> generate(material) },
     )
     private suspend fun until(test: () -> Boolean) = withTimeout(5000) { while (!test()) delay(5) }
+    // commit записывает поручение и публикует его под одним замком.
+    // Дожидаемся конца перехода, а статус и номер берём из одной записи.
+    private suspend fun ChatTasks.untilApp(status: String, matches: (JSONObject) -> Boolean = { true }) {
+        until {
+            synchronized(this) {
+                val row = store.read("app")?.let(::JSONObject)
+                row != null && row.optString("state") == status && matches(row)
+            }
+        }
+    }
+
     private fun state(key: String = "app") = store.read(key)?.let(::JSONObject)?.optString("state")
 
     private fun loadDictionary() {
@@ -89,7 +100,7 @@ class ChatTasksTest {
             else { plans.incrementAndGet(); plan }
         }
         worker.recover()
-        until { state() == "done" && stored().getString("id") == next.getString("id") }
+        worker.untilApp("done") { it.getString("id") == next.getString("id") }
         assertEquals(0, plans.get())
         assertEquals(1, recalls.get())
         assertEquals(2, answers.get())
@@ -248,7 +259,7 @@ class ChatTasksTest {
         store.write("app", saved.toString())
         resumed.recover()
         resumed.recover()
-        until { state() == "done" && stored().getString("id") == next.getString("id") }
+        resumed.untilApp("done") { it.getString("id") == next.getString("id") }
         assertEquals(1, recalls.get())
         assertEquals("Итог", requireNotNull(resumed.appStatus.value).unseen.single().answer)
     }
@@ -313,12 +324,12 @@ class ChatTasksTest {
             { _, _, _ -> error("Отправка") }, { "1" },
             { _, material -> if (material.contains("материалы")) "Итог" else plan })
         worker.recover()
-        until { state() == "paused" }
+        worker.untilApp("paused")
         assertEquals(0, recalls.get())
         assertEquals(1, stored().getJSONArray("pending").length())
         ready.set(true)
         worker.recover()
-        until { state() == "done" && stored().optString("context") == "второе" }
+        worker.untilApp("done") { it.optString("context") == "второе" }
         assertEquals(2, recalls.get())
     }
 
@@ -433,7 +444,7 @@ class ChatTasksTest {
     @Test fun freshPauseRemainsVisibleAcrossRecovery() = runBlocking {
         val worker = tasks(this) { "план не разобран" }
         worker.submit(request, "")
-        until { state() == "paused" }
+        worker.untilApp("paused")
         worker.recover()
         val fresh = requireNotNull(worker.appStatus.value)
         assertTrue(fresh.answer.contains("Пауза"))
@@ -504,14 +515,14 @@ class ChatTasksTest {
             assertEquals("Составляю короткий план…", accepted)
             assertEquals(accepted, worker.appStatus.value!!.answer)
         } finally { proceed.complete(Unit) }
-        until { state() == "done" }
+        worker.untilApp("done")
         assertEquals("Итог", worker.appStatus.value?.answer)
     }
 
     @Test fun ordinaryPauseShowsOnlyTheActualReason() = runBlocking {
         val worker = tasks(this) { "план не получился" }
         worker.submit(request, "")
-        until { state() == "paused" }
+        worker.untilApp("paused")
         assertEquals("Пауза. Не получился проверяемый короткий план. Выполнено пунктов: 0.",
             worker.appStatus.value!!.answer)
         assertTrue(JSONObject(requireNotNull(store.read("app"))).getJSONArray("intakeMissing").length() > 0)
@@ -531,7 +542,7 @@ class ChatTasksTest {
         assertTrue(agent.accepts(task))
         agent.submit(task, "", appDocument = ChatDocuments.Attachment("Срок.docx", "docx", "Срок завтра"),
             newAppAttachment = true)
-        until { state() == "done" }
+        agent.untilApp("done")
         assertTrue(JSONObject(requireNotNull(store.read("app"))).getJSONArray("intakeMissing").length() > 0)
         val file = requireNotNull(agent.appFile())
         assertEquals("result.docx", file.first)
@@ -565,7 +576,7 @@ class ChatTasksTest {
             { error("суд") }, { _, material -> materials.add(material); "Пересказ" })
         agent.submit("Прочти документ и сохрани краткий пересказ в TXT", "",
             appDocument = ChatDocuments.Attachment("Длинный.txt", "txt", "а".repeat(3000)))
-        until { state() == "done" }
+        agent.untilApp("done")
         val source = JSONObject(materials.single()).getString("источник")
         assertTrue("источник срезан до 2200 знаков с отметкой",
             source.startsWith("а".repeat(2200)) && source.endsWith("\n[...обрезано до 2200 знаков]"))
@@ -625,7 +636,7 @@ class ChatTasksTest {
             if (it.contains("материалы")) "Черновик ${drafts.incrementAndGet()}" else plan
         }
         worker.submit(request, "")
-        until { state() == "done" }
+        worker.untilApp("done")
         assertEquals("Черновик 2", worker.appStatus.value?.answer)
         assertEquals(1, recalls.get())
         assertEquals(2, verdicts.get())
@@ -665,7 +676,7 @@ class ChatTasksTest {
         val inputs = java.util.concurrent.CopyOnWriteArrayList<String>()
         val next = tasks(this) { inputs.add(it); "Исправленный текст" }
         next.recover()
-        until { state() == "done" }
+        next.untilApp("done")
         val input = JSONObject(inputs.single())
         assertEquals(request, input.getString("поручение"))
         assertEquals("Первый текст", input.getString("черновик"))
@@ -695,7 +706,7 @@ class ChatTasksTest {
         first.coroutineContext.job.cancelAndJoin()
         val next = tasks(this) { error("Черновик уже сохранён") }
         next.recover()
-        until { state() == "done" }
+        next.untilApp("done")
         assertEquals("Сохранённый ответ", next.appStatus.value?.answer)
         assertFalse(requireNotNull(next.appStatus.value).updateOnly)
     }
@@ -752,7 +763,7 @@ class ChatTasksTest {
         guard.zone.value = SafetyZone.COMFORT
         val resumed = worker(this)
         resumed.recover()
-        until { state() == "done" }
+        resumed.untilApp("done")
         assertEquals("Сравнение двух вариантов", resumed.appStatus.value?.answer)
         assertEquals(1, recalls.get())
         assertEquals(1, searches.get())
