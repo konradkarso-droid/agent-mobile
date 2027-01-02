@@ -893,8 +893,71 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertEquals(4, questions)
     }
 
+    @Test fun trimMovesOnlyWhenTheSameCharactersAreRemoved() = runBlocking {
+        seed("Напиши функцию, которая заменяет точки на дефисы")
+        seed("Напиши функцию, которая убирает пробелы по краям")
+        val library = load()
+        val open = "« А.Б » → «А-Б», « Ё.Ж » → «Ё-Ж»"
+        val chat = ForgeDialogue { library }
+        val ask = chat.receive("$goal: $open", true)!!
+        assertTrue(ask.message, "равнозначные цепочки" in ask.message)
+        val task = chat.receive("«-ЛЁН-и_мёд,А-Б-»", false)!!.task!!
+        val spec = TaskExamples.parse(task)!!
+        assertNull(ExampleSearch.from(spec, repair = true, fragments = library)!!.program)
+        val run = wiring.runArchived(folder.root, input(task, library), { true }) {}
+        assertNull(run.stop)
+        assertEquals(1, run.controlMatches)
+        val saved = ForgeArchive.history(folder.root).single { File(it.dir, "run.json").readText().contains("\"fragments\"") }
+        assertTrue(saved.canExport() && saved.exportZip().isNotEmpty())
+    }
+
+    @Test fun outputAtTheEdgeCanSeparateOrdersEvenIfTheUsualProbesMissIt() {
+        val trim = "Убери пробелы по краям"
+        for ((name, symbol) in listOf("точки" to '.', "дефисы" to '-', "запятые" to ',', "подчёркивания" to '_')) {
+            val library = listOf("Замени $name на пробелы", trim).mapIndexed { i, text ->
+                TextFragment(i.toString(), revision, FirstDraft.preset(text)!!.text!!)
+            }
+            val open = "$goal\nПримеры: « А${symbol}Б » → «А Б», « В${symbol}Г » → «В Г»"
+            val question = "«${symbol}А$symbol»"
+            for (pool in listOf(library, library.reversed())) {
+                fun find(text: String) = ExampleSearch.from(TaskExamples.parse(text), fragments = pool)!!
+                val before = find(open)
+                assertEquals(ForgeCore.Decision.AMBIGUOUS, before.decision)
+                assertNull(before.program)
+                assertEquals(question, before.question)
+                val solved = listOf(" А ", "А").map { answer ->
+                    val result = find("$open, $question → «$answer»")
+                    assertTrue(result.spent <= ForgeCore.Profile.MOBILE.budget)
+                    val op = StringExamples.parse(result.program!!.code)!!
+                    assertEquals(answer, op("${symbol}А$symbol"))
+                    op("${symbol}В$symbol")
+                }
+                assertEquals(listOf(" В ", "В"), solved)
+            }
+        }
+    }
+
+    @Test fun trimHistorySurvivesLaterChangesToTheSameSymbol() {
+        fun form(suffix: String) = StringExamples.textForm("fun f(x: String): String = x$suffix")
+        val toSpace = ".replace('.', ' ')"
+        val toDash = ".replace(' ', '-')"
+        val trim = ".trim()"
+        val early = form(trim + toSpace + toDash)!!
+        val late = form(toSpace + trim + toDash)!!
+        assertEquals(early.mapping, late.mapping)
+        assertNotEquals(early, late)
+        assertEquals(listOf(emptySet<Char>()), early.trims)
+        assertEquals(listOf(setOf('.')), late.trims)
+        assertEquals(form(trim), form(trim + trim))
+        assertEquals(form(trim + ".replace('.', '-')"), form(".replace('.', '-')" + trim))
+        assertNotEquals(form(toSpace + trim), form(trim + toSpace))
+        for (blocked in listOf(".uppercase()", ".lowercase()", ".replace(\".-\", \"__\")"))
+            assertNull(form(trim + blocked))
+    }
+
     @Test fun replacementTablesPreserveCascadesAndRejectUnknownOperations() {
-        fun table(suffix: String) = StringExamples.replacementTable("fun f(x: String): String = x$suffix")
+        fun table(suffix: String) = StringExamples.textForm("fun f(x: String): String = x$suffix")
+            ?.takeIf { it.trims.isEmpty() }?.mapping
         val a = ".replace('.', '-')"
         val b = ".replace('-', '_')"
         assertEquals(mapOf('.' to '_', '-' to '_'), table(a + b))

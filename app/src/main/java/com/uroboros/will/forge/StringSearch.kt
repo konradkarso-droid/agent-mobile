@@ -100,19 +100,30 @@ internal object StringSearch {
     }
 }
 
-/** Все замены по одному символу действуют независимо в каждой позиции.
- * Вне множества исходных символов первая замена невозможна. Для остальных
- * сохраняем конечное действие всей цепочки, включая зависимые замены. */
-internal fun StringExamples.replacementTable(code: String): Map<Char, Char>? {
+/** Итог для каждого символа и последовательность условий обрезки краёв.
+ * Каждый набор хранит отклонения от isWhitespace на исходных символах.
+ * Для отсутствующих в таблице знаков все замены тождественны. */
+internal data class TextForm(val mapping: Map<Char, Char>, val trims: List<Set<Char>>)
+
+internal fun StringExamples.textForm(code: String): TextForm? {
     val steps = operations(code) ?: return null
-    val changes = steps.map { step ->
-        val from = step.literal?.singleOrNull() ?: return null
-        val target = step.replacement?.singleOrNull() ?: return null
-        from to target
+    val mapping = mutableMapOf<Char, Char>()
+    val trims = mutableListOf<Set<Char>>()
+    for (step in steps) {
+        if (step.trim) {
+            // Рассматриваем исходную строку. Уже отброшенные края не
+            // возвращаются, следующая обрезка работает по уцелевшей части.
+            val changed = mapping.filter { (source, now) -> source.isWhitespace() != now.isWhitespace() }.keys
+            if (changed != trims.lastOrNull()) trims.add(changed)
+        } else {
+            // Регистр и подстроки не считаем посимвольными действиями.
+            val from = step.literal?.singleOrNull() ?: return null
+            val target = step.replacement?.singleOrNull() ?: return null
+            mapping.putIfAbsent(from, from)
+            for (entry in mapping.entries) if (entry.value == from) entry.setValue(target)
+        }
     }
-    return changes.associate { (source, _) ->
-        source to changes.fold(source) { current, (from, target) -> if (current == from) target else current }
-    }.filter { (source, result) -> source != result }
+    return TextForm(mapping.filter { (source, result) -> source != result }, trims)
 }
 
 // Только точные позиции из полного разбора. Содержимое строковых

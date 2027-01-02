@@ -100,7 +100,8 @@ internal object StringExamples {
     }
 
     // Данные для проб берём из того же полного разбора, что и при проверке кода.
-    class Operation(val apply: (String) -> String, val literal: String? = null, val replacement: String? = null)
+    class Operation(val apply: (String) -> String, val literal: String? = null, val replacement: String? = null,
+                    val trim: Boolean = false)
 
     fun operations(code: String, afterLower: ((MatchResult) -> Unit)? = null,
                    onLimit: (Limit) -> Unit = {}): List<Operation>? {
@@ -129,7 +130,7 @@ internal object StringExamples {
                 when (simple.groupValues[1]) {
                     "lowercase" -> ops.add(Operation({ it.lowercase() }))
                     "uppercase" -> ops.add(Operation({ it.uppercase() }))
-                    "trim" -> ops.add(Operation({ it.trim() }))
+                    "trim" -> ops.add(Operation({ it.trim() }, trim = true))
                     else -> return null
                 }
                 pos = simple.range.last + 1

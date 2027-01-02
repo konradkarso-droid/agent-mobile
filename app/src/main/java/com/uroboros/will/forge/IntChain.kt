@@ -60,6 +60,44 @@ internal class IntChain private constructor(val steps: List<Step>) {
         return a to b
     }
 
+    /** На каждом шаге храним границы, включающие все возможные значения.
+     * Если на отрезке возможен перенос Int, возвращаем полный диапазон.
+     * Совпадение двух широких диапазонов ещё не означает равенства функций.
+     * Доказательство даёт только сжатие до единственного значения. */
+    fun fixedResult(): Int? {
+        var low = Int.MIN_VALUE
+        var high = Int.MAX_VALUE
+        for (step in steps) {
+            if (low != high && step.op != Op.CLAMP) {
+                val line = IntRegions.Line(low).also { it.apply(step) }
+                if (line.range.last < high) {
+                    low = Int.MIN_VALUE
+                    high = Int.MAX_VALUE
+                    continue
+                }
+            }
+            val a = step.apply(low)
+            val b = step.apply(high)
+            low = minOf(a, b)
+            high = maxOf(a, b)
+        }
+        return low.takeIf { it == high }
+    }
+
+    // Между двумя ограничениями весь участок имеет вид a*x+b. Сохраняем
+    // каждую границу и порядок участков. Шаги выбранного плана не меняются.
+    private data class Block(val scale: Int, val offset: Int, val clamp: Step?)
+    private fun blocks(): List<Block> = buildList {
+        var start = 0
+        for (i in 0..steps.size) {
+            val step = steps.getOrNull(i)
+            if (step != null && step.op != Op.CLAMP) continue
+            val (scale, offset) = checkNotNull(IntChain(steps.subList(start, i)).affineAfter())
+            add(Block(scale, offset, step))
+            start = i + 1
+        }
+    }
+
     sealed class Comparison {
         object Equal : Comparison()
         data class Different(val input: Int, val left: Int, val right: Int) : Comparison()
@@ -69,12 +107,13 @@ internal class IntChain private constructor(val steps: List<Step>) {
     /** Каждый участок Line учитывает перенос Int и границы coerceIn.
      * Равенство на всём пересечении следует из равенства значения и наклона.
      * На единственной точке наклон не важен. Пропускать промежутки нельзя. */
-    fun compareResult(other: IntChain): Comparison {
+    fun compareResult(other: IntChain, budget: Int = ForgeCore.Profile.MOBILE.budget): Comparison {
+        require(budget in 1..ForgeCore.Profile.MOBILE.budget)
         if (steps == other.steps) return Comparison.Equal
         val affine = affineAfter()
         if (affine != null && affine == other.affineAfter()) return Comparison.Equal
-        val constant = constantOutput()
-        if (constant != null && constant == other.constantOutput()) return Comparison.Equal
+        val constant = fixedResult()
+        if (constant != null && constant == other.fixedResult()) return Comparison.Equal
 
         fun difference(x: Int): Comparison.Different? {
             val left = apply(x)
@@ -84,36 +123,36 @@ internal class IntChain private constructor(val steps: List<Step>) {
         // Сначала ищем простой пример для уточнения. Совпадение на пробах
         // само по себе никогда не считается доказательством.
         for (x in listOf(0, 1, -1, Int.MAX_VALUE, Int.MIN_VALUE)) difference(x)?.let { return it }
-        // Вынесем общий множитель до первого ограничения, оставив сдвиги
-        // и возможную смену знака внутри цепочек. При нечётном a достижимы
-        // все y=a*x, при чётном — все кратные младшей единице a. Смену
-        // знака выполняем именно в Int, включая случай -MIN_VALUE.
-        fun prefix(chain: IntChain) = chain.steps.takeWhile { it.op != Op.CLAMP }
-        val l = prefix(this)
-        val r = prefix(other)
-        val (a, b) = checkNotNull(IntChain(l).affineAfter())
-        val (c, d) = checkNotNull(IntChain(r).affineAfter())
-        val common = a == c || a == -c
-        // Единая ориентация оси сохраняет различающий вход при перестановке.
-        val factor = if (common) maxOf(a, c) else 1
+        val l = blocks()
+        val r = other.blocks()
+        if (l == r) return Comparison.Equal
+        // y = factor*x. Выбираем множитель с меньшим числом нулей
+        // на конце двоичной записи. Тогда любой из двух коэффициентов
+        // делится на ту же степень двойки. Порядок вариантов не влияет на y.
+        val factor = minOf(l.first().scale, r.first().scale,
+            compareBy<Int>({ it.countTrailingZeroBits() }, { kotlin.math.abs(it.toLong()) }, { it }))
         if (factor == 0) return Comparison.Equal // оба постоянны, вход 0 уже проверен
         val shift = factor.countTrailingZeroBits()
         val stride = 1L shl shift
         val inverse = inverseOdd(factor ushr shift)
         fun witness(y: Int) = difference((y ushr shift) * inverse) ?: Comparison.Unknown
-        fun suffix(chain: IntChain, count: Int, scale: Int, shift: Int): List<Step> {
-            if (!common) return chain.steps
-            return buildList {
-                if (scale != factor) add(Step(Op.MULTIPLY, -1))
-                add(Step(Op.ADD, shift))
-                addAll(chain.steps.drop(count))
+        // Для первого блока нужен множитель k, дающий k*y = scale*x.
+        // Умножение на обратную нечётную часть оставляет точное кратное
+        // шага. Знаковый сдвиг выбирает малый коэффициент без лишних
+        // переносов. Остальные блоки уже работают на собственных входах.
+        fun project(parts: List<Block>) = buildList {
+            for ((i, part) in parts.withIndex()) {
+                val k = if (i == 0) (part.scale * inverse) shr shift else part.scale
+                if (k != 1) add(Step(Op.MULTIPLY, k))
+                if (part.offset != 0) add(Step(Op.ADD, part.offset))
+                if (part.clamp != null) add(part.clamp)
             }
         }
-        val lhs = suffix(this, l.size, a, b)
-        val rhs = suffix(other, r.size, c, d)
+        val lhs = project(l)
+        val rhs = project(r)
         fun line(ops: List<Step>, y: Int) = IntRegions.Line(y).also { row -> ops.forEach(row::apply) }
         var y = Int.MIN_VALUE
-        repeat(ForgeCore.Profile.MOBILE.budget) {
+        repeat(budget) {
             val left = line(lhs, y)
             val right = line(rhs, y)
             if (left.value != right.value) return witness(y)

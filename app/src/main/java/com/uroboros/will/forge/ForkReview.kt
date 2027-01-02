@@ -87,7 +87,9 @@ internal object ForkReview {
                 3 -> {
                     proof = left.compareResult(right)
                     message = when (val result = proof) {
-                        IntChain.Comparison.Equal -> "Оба варианта дают один результат для каждого Int."
+                        IntChain.Comparison.Equal -> (left.fixedResult() ?: right.fixedResult())?.let {
+                            "Обе цепочки всегда дают $it, независимо от входа."
+                        } ?: "Оба варианта дают один результат для каждого Int."
                         IntChain.Comparison.Unknown -> "Не удалось проверить весь диапазон Int за " +
                             ForgeCore.Profile.MOBILE.budget + " участков. Какой вариант сохранить?"
                         is IntChain.Comparison.Different -> "При входе " + result.input + " первый даёт " +
