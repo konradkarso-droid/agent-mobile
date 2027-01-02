@@ -11,7 +11,10 @@ internal object StringExamples {
     class Spec(goal: String, prompt: String, val examples: List<Case>, val controls: List<Case>) :
         TaskExamples(goal, prompt, examples.size, controls.size, "String") {
         override fun check(code: String, hidden: Boolean): TaskExamples.Result? {
-            val operation = StringExamples.parse(code) ?: return null
+            return check(hidden, StringExamples.parse(code) ?: return null)
+        }
+
+        fun check(hidden: Boolean, operation: (String) -> String): TaskExamples.Result {
             val cases = if (hidden) controls else examples
             var matched = 0
             var first: String? = null
@@ -101,7 +104,7 @@ internal object StringExamples {
 
     // Данные для проб берём из того же полного разбора, что и при проверке кода.
     class Operation(val apply: (String) -> String, val literal: String? = null, val replacement: String? = null,
-                    val trim: Boolean = false)
+                    val trim: Boolean = false, val lower: Boolean = false)
 
     fun operations(code: String, afterLower: ((MatchResult) -> Unit)? = null,
                    onLimit: (Limit) -> Unit = {}): List<Operation>? {
@@ -128,7 +131,7 @@ internal object StringExamples {
             if (simple != null) {
                 lower = simple.groupValues[1] == "lowercase"
                 when (simple.groupValues[1]) {
-                    "lowercase" -> ops.add(Operation({ it.lowercase() }))
+                    "lowercase" -> ops.add(Operation({ it.lowercase() }, lower = true))
                     "uppercase" -> ops.add(Operation({ it.uppercase() }))
                     "trim" -> ops.add(Operation({ it.trim() }, trim = true))
                     else -> return null

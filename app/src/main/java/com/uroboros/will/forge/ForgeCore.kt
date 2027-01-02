@@ -211,6 +211,7 @@ internal object ForgeCore {
      * из того же остатка. Отказ условия должен доказывать невозможность. */
     data class Review(
         val required: Int, val available: Int, val cost: Int, val excluded: Int, val reserve: Int = 0,
+        val observed: Boolean = false,
     ) {
         val tooMany get() = required - excluded > available - cost
     }
@@ -221,6 +222,15 @@ internal object ForgeCore {
     class Screen private constructor(val review: Review, val possible: (Int, Int) -> Boolean,
                                      val deferred: ((Int, Int) -> Boolean)?) {
         companion object {
+            /** Для повторных переходов число исключений известно заранее.
+             * Меняем способ проверки только при строгой экономии узлов. */
+            fun observed(required: Int, available: Int, cost: Int, excluded: Int,
+                         possible: (Int, Int) -> Boolean): Screen? {
+                require(required >= 0 && available >= 0 && cost >= 0 && excluded in 0..required)
+                if (excluded <= cost || cost > available) return null
+                return Screen(Review(required, available, cost, excluded, observed = true), possible, null)
+            }
+
             fun prepare(required: Int, available: Int, cost: Int, reserve: Int = 0, build: () -> Remaining): Screen? {
                 require(required >= 0 && cost > 0 && reserve >= 0)
                 // Резерв влияет на выбор способа, но не вычитается из оплаты

@@ -51,7 +51,10 @@ internal object ExampleSearch {
         // уже оплаченных пар. Не смешиваем отсев целых групп и сравнения выходов.
         fun reviewNote(): String = listOfNotNull(
             meeting.trial.review?.let { "Проверил сдвиги у границ" to it },
-            composition?.review?.let { "Проверил возможные окончания троек" to it },
+            composition?.review?.let {
+                (if (it.observed) "Сверил промежуточные значения с уже проверенными парами"
+                else "Проверил возможные окончания троек") to it
+            },
         ).joinToString(" ") { (why, r) ->
             "$why. Обычных проб нужно ${r.required}, осталось ${r.available}. " +
                 (if (r.reserve > 0) "Из них сберёг ${r.reserve} на продолжение и вопрос. " else "") +

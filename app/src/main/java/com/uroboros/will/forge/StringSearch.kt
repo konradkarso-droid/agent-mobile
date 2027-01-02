@@ -45,9 +45,53 @@ internal object StringSearch {
     // Пробелы внутри и снаружи, буква ё и смешанный регистр различают все 24 варианта.
     private val probes = listOf(" Ёж и ёж ", " ЛЁН и мёд ", " Ёлка и лёд ", " Ёмкий объём ")
 
-    fun questions(rows: List<StringExamples.Case>) =
-        (listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж") + probes)
-            .asSequence().filter { x -> rows.none { it.input == x } }
+    fun questions(rows: List<StringExamples.Case>, context: String? = null) = sequence {
+        fun fresh(x: String) = rows.none { it.input == x }
+        val standard = listOf(" -Ёж-ёж- ", "А_Б-В.Г,Д", " А-Б ", "Страße и Ёж")
+        if (fresh(standard.first())) yield(standard.first())
+        val extra = context?.takeIf(::fresh)
+        if (extra != null) yield(extra)
+        yieldAll(standard.drop(1).filter(::fresh))
+        // Сохраняем хотя бы одну пробу с ё. Остальные имеют одинаковый
+        // состав признаков, одну из них может заменить новый вопрос.
+        val rest = probes.filter(::fresh)
+        yieldAll(if (extra != null && rest.size > 1) rest.dropLast(1) else rest)
+    }
+
+    // Короткое окружение из опыта с перестановками. На разных JVM
+    // граница слова может различаться. Только прогноз обоих вариантов
+    // на текущем устройстве даёт право задать вопрос.
+    class Context(private val library: List<TextFragment>) {
+        private val before = mutableSetOf<Char>()
+        private val after = mutableSetOf<Char>()
+
+        fun observe(steps: List<StringExamples.Operation>) {
+            val first = steps.indexOfFirst { it.lower }
+            if (first < 0) return
+            val last = steps.indexOfLast { it.lower }
+            for ((i, step) in steps.withIndex()) {
+                val ch = step.literal?.singleOrNull() ?: continue
+                if (ch.isLetterOrDigit()) continue
+                if (i < last) before += ch
+                if (i > first) after += ch
+            }
+        }
+
+        fun question(): String? {
+            val changed = before.intersect(after)
+            if (changed.isEmpty()) return null
+            fun sample(chars: Set<Char>) = chars.sorted().joinToString(" ") { "А${it}Σ" }
+            if (library.size < 3) return sample(changed)
+            val steps = library.flatMap { StringExamples.operations(it.program.code).orEmpty() }
+            // Третий фрагмент может создать разделитель для следующего
+            // шага. Проверяем весь алфавит разрешённых замен, в том числе
+            // стыки. Широкий пробел отличает trim от замены обычного пробела.
+            val symbols = FirstDraft.separatorSymbols
+            val edge = steps.filter { it.replacement == " " }.mapNotNull { it.literal }.minOrNull() ?: "\u2003"
+            val tail = symbols.filterNot { it.isWhitespace() }.joinToString("")
+            return ("\u2003Ёß " + sample(symbols) + " " + tail + edge).takeIf { it.length <= 80 }
+        }
+    }
 
     private fun program(a: Start, b: End): ExampleSearch.Program {
         val steps = mutableListOf<String>()
@@ -105,8 +149,9 @@ internal object StringSearch {
  * Для отсутствующих в таблице знаков все замены тождественны. */
 internal data class TextForm(val mapping: Map<Char, Char>, val trims: List<Set<Char>>)
 
-internal fun StringExamples.textForm(code: String): TextForm? {
+internal fun StringExamples.textForm(code: String, context: StringSearch.Context? = null): TextForm? {
     val steps = operations(code) ?: return null
+    context?.observe(steps)
     val mapping = mutableMapOf<Char, Char>()
     val trims = mutableListOf<Set<Char>>()
     for (step in steps) {

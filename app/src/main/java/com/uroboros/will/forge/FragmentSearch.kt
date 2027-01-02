@@ -47,20 +47,22 @@ internal object FragmentSearch {
                 // Ставим на край символ, у которого изменилась роль пробела.
                 // Различие обязательно проверит обычный поиск в своём бюджете.
                 val edges = mutableSetOf<Char>()
+                val library = parts.filterIsInstance<TextFragment>()
+                val context = StringSearch.Context(library)
                 val probes = sequence {
                     for (ch in edges.sorted()) {
                         val input = ch + "А" + ch
                         if (spec.examples.none { it.input == input }) yield(input)
                     }
-                    yieldAll(StringSearch.questions(spec.examples))
+                    yieldAll(StringSearch.questions(spec.examples, context.question()))
                 }
-                combine(base, parts.filterIsInstance<TextFragment>(),
+                combine(base, library,
                     spec.examples.map { it.input to it.expected }, first, probes,
                     start = { it }, value = { it }, apply = { p, x -> p.operation(x) }, format = { "«$it»" },
                     equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } },
                     textForm = if (repair) null else { path ->
                         val expression = path.fold("text") { x, part -> part.program.expression(x) }
-                        StringExamples.textForm("fun transform(text: String): String = $expression")?.also { form ->
+                        StringExamples.textForm("fun transform(text: String): String = $expression", context)?.also { form ->
                             form.trims.forEach { edges.addAll(it) }
                         }
                     })
@@ -180,6 +182,49 @@ internal object FragmentSearch {
         return ForgeCore.Remaining(viable, possible = ::survives)
     }
 
+    /** В таблицу попадают только фактические переходы уже проверенных пар.
+     * Для каждого открытого примера узнаём, какие продолжения опровергнет
+     * повтор того же перехода. Представление строим заново для каждой задачи.
+     * Один бит соответствует пути, всего до LIMIT³ = 27. */
+    private fun <T : Any, V : Any> observations(
+        prefixes: List<List<Int>>, width: Int, idempotent: Set<Int>,
+        rows: List<Pair<T, T>>, starts: List<List<V?>>, pairs: Map<List<Int>, List<V?>>,
+        value: (V) -> T, needed: Int, available: Int,
+    ): ForgeCore.Screen? {
+        if (available == 0 || needed < 2) return null
+        val known = List(width) { mutableMapOf<T, T>() }
+        for ((path, outputs) in pairs) for ((k, result) in outputs.withIndex()) {
+            if (result != null) known[path.last()][value(checkNotNull(starts[path.first()][k]))] = value(result)
+        }
+        fun bit(i: Int, j: Int) = 1 shl (i * width + j)
+        val masks = IntArray(rows.size)
+        for ((i, prefix) in prefixes.withIndex()) {
+            val outputs = pairs.getValue(prefix)
+            for ((k, input) in outputs.withIndex()) {
+                if (input == null) continue
+                for (j in known.indices) {
+                    if (j == prefix.last() && j in idempotent) continue
+                    val result = known[j][value(input)] ?: continue
+                    if (result != rows[k].second) masks[k] = masks[k] or bit(i, j)
+                }
+            }
+        }
+        // Добавляем наблюдение только при строгом выигрыше после оплаты.
+        // Один узел за выбранную строку. Совпадение ничего не подтверждает.
+        var excluded = 0
+        var cost = 0
+        while (cost < available) {
+            val best = masks.maxBy { (it and excluded.inv()).countOneBits() }
+            if ((best and excluded.inv()).countOneBits() <= 1) break
+            excluded = excluded or best
+            cost++
+        }
+        if (cost == 0) return null
+        return ForgeCore.Screen.observed(needed, available, cost, excluded.countOneBits()) { i, j ->
+            (excluded and bit(i, j)) == 0
+        }
+    }
+
     private fun <T : Any, F : ForgeFragment, V : Any> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
         probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
@@ -263,7 +308,9 @@ internal object FragmentSearch {
             val available = left - firstPlan.selection.nodes
             // Обратный индекс считает все окончания, включая повторы.
             // Отдельное исключение повторов есть только у строк.
-            val screen = if (endings == null || idempotent.isNotEmpty()) null else ForgeCore.Screen.prepare(
+            val screen = if (textForm != null) observations(prefixes, parts.size, idempotent,
+                checks, starts, pairs, value, needed, available)
+            else if (endings == null || idempotent.isNotEmpty()) null else ForgeCore.Screen.prepare(
                 needed, available, parts.size, reserve,
             ) {
                 endings(parts, prefixes.map { value(pair(it, 0)) }, available - reserve - parts.size)

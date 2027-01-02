@@ -52,6 +52,7 @@ internal object FirstDraft {
 
     private val separators = mapOf("пробелы" to ' ', "дефисы" to '-', "подчеркивания" to '_',
         "точки" to '.', "запятые" to ',')
+    internal val separatorSymbols get() = separators.values.toSet()
     private val replace = setOf("замени", "заменяет", "заменить", "меняет", "поменяй", "заменяла")
 
     // В Kotlin допускаются только символы из словаря. Произвольные литералы

@@ -578,9 +578,18 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         val task = "$goal\nПримеры: «.ДОМ.» → «дом», «СИНЕ.ЗЕЛЁНЫЙ» → «сине зелёный»\nКонтроль: «-К.И-» → «к и»"
         val request = input(task, library)
         val search = request.search!!
-        assertEquals(7, search.resumedPairs)
-        // Встреча 6 + 1, поиск пар 1 + 3 + 9, продолжения 7 * 3 - 4.
-        assertEquals(37, search.spent)
+        // Прежний поиск пропускал повтор одной замены. Новый также
+        // исключает продолжения с уже проверенным промежуточным значением.
+        val ordinary = ExampleSearch.from(TaskExamples.parse(task), repair = true, fragments = library)!!
+        assertEquals(7, ordinary.resumedPairs)
+        assertEquals(37, ordinary.spent)
+        assertEquals(ordinary.program!!.code, search.program!!.code)
+        val review = search.composition!!.review!!
+        assertTrue(review.observed)
+        assertEquals(17, review.required)
+        assertEquals(3, search.resumedPairs)
+        assertEquals(ordinary.spent - review.excluded + review.cost, search.spent)
+        assertTrue(search.spent < ordinary.spent)
         assertEquals(ForgeCore.Decision.UNIQUE, search.decision)
         val run = wiring.runArchived(folder.root, request, { true }) {}
         assertNull(run.stop)
@@ -934,6 +943,37 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
                 }
                 assertEquals(listOf(" В ", "В"), solved)
             }
+        }
+    }
+
+    @Test fun aQuestionAboutCaseReachesBothDraftsAndTheArchive() = runBlocking {
+        seed(normalize)
+        seed("Замени точки на запятые")
+        val pool = load()
+        assertEquals(2, pool.size)
+        val probe = "А.Σ"
+        val open = "$goal: «А.Б» → «а,б», «Е.Ё» → «е,ё»"
+        fun answer(x: String, first: Boolean) = if (first) x.trim().lowercase().replace('.', ',')
+            else x.replace('.', ',').trim().lowercase()
+        val sensitive = answer(probe, true) != answer(probe, false)
+        for (lowerFirst in listOf(true, false)) {
+            val chat = ForgeDialogue { pool }
+            val question = chat.receive(open, true)!!
+            assertNull(question.task)
+            if (!sensitive) {
+                assertFalse(probe in question.message)
+                continue
+            }
+            assertTrue(question.message, probe in question.message)
+            val control = chat.receive("«${answer(probe, lowerFirst)}»", false)!!
+            assertTrue(control.message, "отдельной" in control.message)
+            val held = " -ЛЁН-и_мёд,А.Б- "
+            val ready = chat.receive("«${answer(held, lowerFirst)}»", false)!!
+            val approved = input(ready.task!!, pool)
+            val report = wiring.runArchived(folder.root, approved, { true }) {}
+            assertNull(report.stop)
+            assertEquals(1, report.controlMatches)
+            assertTrue(ForgeArchive.history(folder.root).first().canExport())
         }
     }
 
