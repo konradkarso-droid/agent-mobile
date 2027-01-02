@@ -34,7 +34,9 @@ internal object FragmentSearch {
                     reserve = reserve, endings = { library, values, available ->
                         endings(library, values, spec.examples, first ?: 0, available, reserve)
                     },
-                    apply = { p, x -> p.chain.apply(x) }, format = { it.toString() },
+                    start = IntRegions::Line, value = { it.value },
+                    apply = { p, line -> line.then(p) }, record = regions::record,
+                    format = { it.toString() },
                     equivalent = { path ->
                         val prefix = path.dropLast(1).map { it.chain }.toTypedArray()
                         path.last().chain.affineAfter(*prefix)
@@ -42,7 +44,7 @@ internal object FragmentSearch {
             }
             is StringExamples.Spec -> combine(base, parts.filterIsInstance<TextFragment>(),
                 spec.examples.map { it.input to it.expected }, first, StringSearch.questions(spec.examples),
-                apply = { p, x -> p.operation(x) }, format = { "«$it»" },
+                start = { it }, value = { it }, apply = { p, x -> p.operation(x) }, format = { "«$it»" },
                 equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } })
         }
     }
@@ -53,11 +55,11 @@ internal object FragmentSearch {
     private fun endings(parts: List<IntFragment>, values: List<Int>, rows: List<IntExamples.Case>,
                         first: Int, available: Int, reserve: Int): ForgeCore.Remaining {
         val affine = parts.map { it.chain.affineAfter() }
+        fun compatible(a: Int, b: Int, y: Int) = ((y - b) and ((a and -a) - 1)) == 0
         val allowed = affine.map { line ->
             if (line == null) true else {
                 val (a, b) = line
-                val mask = (a and -a) - 1
-                rows.all { ((it.expected - b) and mask) == 0 }
+                rows.all { compatible(a, b, it.expected) }
             }
         }
         val count = values.size * allowed.count { it }
@@ -77,7 +79,7 @@ internal object FragmentSearch {
             val shift = a.countTrailingZeroBits()
             val mask = -1 ushr shift
             val diff = target - b
-            if ((diff and ((a and -a) - 1)) != 0) return@mapIndexed emptyList()
+            if (!compatible(a, b, target)) return@mapIndexed emptyList()
             val key = (diff ushr shift) * inverseOdd(a ushr shift) and mask
             val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
             byValue[key].orEmpty()
@@ -95,8 +97,29 @@ internal object FragmentSearch {
             val output = part.chain.constantOutput()
             output != null && rows.any { it.expected != output }
         }
+        // Даже когда все тройки помещаются, отложенный отказ может
+        // освободить пробу для вопроса. Перед выдачей проверим его как обычно.
         fun exclude(i: Int, j: Int) = impossible[j] || i !in matches[j]
-        if (prior <= payable) return ForgeCore.Remaining(prior, ::exclude, ::keep)
+        val excluded = parts.map { it.chain.excludedAtBoundary(target) }
+        // Если каждая вторая часть заканчивается ограничением, на любой
+        // строке вход последнего действия лежит между общими границами.
+        // Для внутреннего ответа проверяем достижимость на всём отрезке.
+        val limits = parts.map { it.chain.steps.last() }
+        val allowedRange = if (limits.all { it.op == IntChain.Op.CLAMP })
+            limits.minOf { it.n }..limits.maxOf { it.high } else null
+        val attainable = parts.indices.map { j ->
+            allowedRange == null || rows.all { row ->
+                val (a, b) = affine[j] ?: parts[j].chain.beforeClamp(row.expected) ?: return@all true
+                val u = a.toLong() * allowedRange.first + b
+                val v = a.toLong() * allowedRange.last + b
+                val range = minOf(u, v)..maxOf(u, v)
+                range.first < Int.MIN_VALUE || range.last > Int.MAX_VALUE ||
+                    (row.expected.toLong() in range && (a == 0 || (row.expected.toLong() - b) % a == 0L))
+            }
+        }
+        fun denied(i: Int, j: Int) =
+            exclude(i, j) || !attainable[j] || values[i].toLong() in excluded[j]
+        if (prior <= payable) return ForgeCore.Remaining(prior, ::denied, ::keep)
 
         // При нехватке проб уточняем обратный ключ на самом малом входе.
         // Две общие оценки роста вместо расчёта каждой пары на другой строке.
@@ -115,31 +138,27 @@ internal object FragmentSearch {
             if (impossible[j] || !reachable[j]) 0 else matches[j].size
         }
         fun possible(i: Int, j: Int) = reachable[j] && !exclude(i, j)
-        if (remaining <= payable) return ForgeCore.Remaining(remaining, possible = ::possible)
+        if (remaining <= payable) return ForgeCore.Remaining(remaining, ::denied, ::possible)
 
         // При нехватке проб на все тройки обратная запись для граничного
         // выхода задаёт отрезок отказа. Выходы пар на этой строке уже оплачены.
-        val excluded = parts.map { it.chain.excludedAtBoundary(target) }
-        // Если каждая вторая часть заканчивается ограничением, на любой
-        // строке вход последнего действия лежит между общими границами.
-        // Для внутреннего ответа проверяем достижимость на всём отрезке.
-        val limits = parts.map { it.chain.steps.last() }
-        val allowedRange = if (limits.all { it.op == IntChain.Op.CLAMP })
-            limits.minOf { it.n }..limits.maxOf { it.high } else null
-        val attainable = parts.indices.map { j ->
-            allowedRange == null || rows.all { row ->
-                val (a, b) = affine[j] ?: parts[j].chain.beforeClamp(row.expected) ?: return@all true
-                val u = a.toLong() * allowedRange.first + b
-                val v = a.toLong() * allowedRange.last + b
-                val range = minOf(u, v)..maxOf(u, v)
-                range.first < Int.MIN_VALUE || range.last > Int.MAX_VALUE ||
-                    (row.expected.toLong() in range && (a == 0 || (row.expected.toLong() - b) % a == 0L))
+        fun candidate(i: Int, j: Int) =
+            reachable[j] && !denied(i, j)
+        val left = parts.indices.sumOf { j -> values.indices.count { i -> candidate(i, j) } }
+        if (left <= payable) return ForgeCore.Remaining(left, possible = ::candidate)
+
+        // На первой и ближайшей к нулю строках ответ может оказаться
+        // граничным. Для любого внутреннего ответа до ограничения
+        // действуют те же младшие биты, даже при переполнении Int.
+        val interior = parts.map { part ->
+            rows.all { row ->
+                val (a, b) = part.chain.beforeClamp(row.expected) ?: return@all true
+                compatible(a, b, row.expected)
             }
         }
-        fun candidate(i: Int, j: Int) =
-            attainable[j] && possible(i, j) && values[i].toLong() !in excluded[j]
-        val left = parts.indices.sumOf { j -> values.indices.count { i -> candidate(i, j) } }
-        return ForgeCore.Remaining(left, possible = ::candidate)
+        fun survives(i: Int, j: Int) = interior[j] && candidate(i, j)
+        val viable = parts.indices.sumOf { j -> values.indices.count { i -> survives(i, j) } }
+        return ForgeCore.Remaining(viable, possible = ::survives)
     }
 
     /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
@@ -153,11 +172,12 @@ internal object FragmentSearch {
         return x
     }
 
-    private fun <T : Any, F : ForgeFragment> combine(
+    private fun <T : Any, F : ForgeFragment, V : Any> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
         probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
         forecast: ((List<F>, T) -> T)? = null, known: ((List<F>, T) -> T?)? = null,
-        apply: (F, T) -> T, format: (T) -> String, equivalent: (List<F>) -> Any?,
+        start: (T) -> V, value: (V) -> T, apply: (F, V) -> V, record: ((List<F>, V) -> Unit)? = null,
+        format: (T) -> String, equivalent: (List<F>) -> Any?,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
         require(parts.size <= LIMIT)
@@ -165,12 +185,13 @@ internal object FragmentSearch {
         val checks = if (first == null || first == 0) rows else rows.toMutableList().apply { add(0, removeAt(first)) }
         var comparisons = 0
         var question: String? = null
-        // Храним только промежуточные значения на открытых входах. После первого
-        // опровержения остаток строки вычислится лишь при запросе продолжения.
-        val starts = List(parts.size) { MutableList<T?>(checks.size) { null } }
-        val pairs = linkedMapOf<List<Int>, MutableList<T?>>()
-        fun middle(i: Int, k: Int): T = starts[i][k] ?: apply(parts[i], checks[k].first).also { starts[i][k] = it }
-        fun pair(prefix: List<Int>, k: Int): T {
+        // В числовом поиске вместе со значением храним границы участка.
+        // Остаток строки вычислится лишь при запросе продолжения.
+        val starts = List(parts.size) { MutableList<V?>(checks.size) { null } }
+        val pairs = linkedMapOf<List<Int>, MutableList<V?>>()
+        fun middle(i: Int, k: Int): V = starts[i][k]
+            ?: apply(parts[i], start(checks[k].first)).also { starts[i][k] = it }
+        fun pair(prefix: List<Int>, k: Int): V {
             val row = pairs.getOrPut(prefix) { MutableList(checks.size) { null } }
             return row[k] ?: apply(parts[prefix[1]], middle(prefix[0], k)).also { row[k] = it }
         }
@@ -186,24 +207,26 @@ internal object FragmentSearch {
         fun fits(path: List<Int>): Boolean {
             if (path.size < 2) return true
             val prefix = if (path.size == 2) path else path.take(2)
+            val fragments = path.map(parts::get)
             if (path.size == 3) resumed.add(prefix)
             for (k in checks.indices) {
-                val value = pair(prefix, k)
+                val output = pair(prefix, k)
                 comparisons++
-                val result = if (path.size == 2) value else apply(parts[path.last()], value)
-                if (result != checks[k].second) {
+                val result = if (path.size == 2) output else apply(parts[path.last()], output)
+                if (value(result) != checks[k].second) {
                     if (k == 0 && forecast != null) {
-                        val input = if (path.size == 2) middle(path.first(), 0) else value
-                        failures += input to path.last()
+                        val input = if (path.size == 2) middle(path.first(), 0) else output
+                        failures += value(input) to path.last()
                     }
                     return false
                 }
+                if (path.size == 3) record?.invoke(fragments, result)
             }
-            val key = equivalent(path.map(parts::get))
+            val key = equivalent(fragments)
             return key == null || seen.add(key)
         }
         fun predict(path: List<Int>, x: T): T = forecast?.invoke(path.map(parts::get), x)
-            ?: path.fold(x) { v, i -> apply(parts[i], v) }
+            ?: value(path.fold(start(x)) { v, i -> apply(parts[i], v) })
         fun ask(x: T): T? { question = format(x); return null }
 
         val left = profile.budget - base.spent
@@ -226,12 +249,12 @@ internal object FragmentSearch {
             val screen = if (endings == null || idempotent.isNotEmpty()) null else ForgeCore.Screen.prepare(
                 needed, available, parts.size, reserve,
             ) {
-                endings(parts, prefixes.map { pair(it, 0) }, available - reserve - parts.size)
+                endings(parts, prefixes.map { value(pair(it, 0)) }, available - reserve - parts.size)
             }
             ForgeCore.extendPairs(firstPlan, prefixes, parts.size, profile, left, idempotent,
                 screen, ::fits, probes, ::predict, ::ask,
-                refuted = if (forecast == null || screen != null) null else { prefix, j ->
-                    (pair(prefix, 0) to j) in failures
+                refuted = if (forecast == null) null else { prefix, j ->
+                    (value(pair(prefix, 0)) to j) in failures
                 },
                 known = if (known == null) null else { path, x -> known(path.map(parts::get), x) })
         } else firstPlan

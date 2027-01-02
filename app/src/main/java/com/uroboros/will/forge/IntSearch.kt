@@ -240,6 +240,16 @@ internal class IntRegions(private val rows: List<IntExamples.Case>) {
             if (left == 0L && right == 0L) slope = 0L
         }
 
+        // Пара может участвовать в нескольких тройках. Уточняем только
+        // копию, не сужая участок для соседних продолжений.
+        fun then(part: IntFragment) = Line(x).also {
+            it.left = left
+            it.right = right
+            it.value = value
+            it.slope = slope
+            for (step in part.chain.steps) it.apply(step)
+        }
+
         fun apply(step: IntChain.Step) {
             if (step.op == IntChain.Op.CLAMP) {
                 when {
@@ -268,6 +278,14 @@ internal class IntRegions(private val rows: List<IntExamples.Case>) {
     private val lines = mutableListOf<Line>()
     private val plateaus = mutableMapOf<List<IntFragment>, MutableList<Line>>()
 
+    // Значение на открытом примере вычислено в ходе проверки тройки.
+    // Для следующего входа годится только тот же путь и его постоянный
+    // участок. Вопросом эта проверка не была, поэтому lines не меняем.
+    fun record(path: List<IntFragment>, line: Line) {
+        if (path.size == 3 && line.slope == 0L && line.range.first != line.range.last)
+            plateaus.getOrPut(path) { mutableListOf() } += line
+    }
+
     fun known(path: List<IntFragment>, x: Int): Int? {
         val line = plateaus[path]?.firstOrNull { x in it.range } ?: return null
         lines += line
@@ -277,8 +295,7 @@ internal class IntRegions(private val rows: List<IntExamples.Case>) {
     fun predict(path: List<IntFragment>, x: Int): Int {
         val line = Line(x)
         for (part in path) for (step in part.chain.steps) line.apply(step)
-        if (path.size == 3 && line.slope == 0L && line.range.first != line.range.last)
-            plateaus.getOrPut(path) { mutableListOf() } += line
+        record(path, line)
         lines += line
         return line.value
     }

@@ -428,6 +428,89 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
         assertEquals(5, ForgeArchive.history(folder.root).count { it.canExport() })
     }
 
+    @Test fun screenedRefutationsLeaveAQuestionAndBothAnswersSurviveArchive() = runBlocking {
+        seed("Напиши функцию, которая умножает число на 6 и ограничивает результат от 0 до 100")
+        seed("Напиши функцию, которая умножает число на 997, прибавляет 94 и ограничивает результат от 0 до 100")
+        seed("Напиши функцию, которая умножает число на -7 и вычитает 42")
+        val library = load()
+        assertEquals(3, library.size)
+        val drafts = mutableSetOf<String>()
+        for (answer in listOf("100", "94")) {
+            val chat = ForgeDialogue { library }
+            val question = chat.receive("$goal: -45 → 100, 99 → 94", true)!!
+            assertNull(question.task)
+            assertTrue(question.message, "для числа -307713?" in question.message)
+            val check = chat.receive(answer, false)!!
+            assertNull(check.task)
+            assertTrue(check.message, "для числа -7?" in check.message)
+            val confirmed = chat.receive("100", false)!!.task!!
+            val request = input(confirmed, library)
+            assertEquals(42, request.search!!.spent)
+            val result = wiring.runArchived(folder.root, request, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.controlMatches)
+            drafts += result.draft
+            val wrong = confirmed.replace("-7 → 100", "-7 → 99")
+            val refused = wiring.runArchived(folder.root, input(wrong, library), { true }) {}
+            assertEquals(result.draft, refused.draft)
+            assertEquals(ForgeRun.Stop.SAMPLES, refused.stop)
+        }
+        assertEquals(2, drafts.size)
+        assertEquals(5, ForgeArchive.history(folder.root).count { it.canExport() })
+    }
+
+    @Test fun alreadyCheckedRowsCanPayForAQuestionButNotForAChoice() {
+        val library = listOf(82, 54, 75).mapIndexed { i, b ->
+            IntFragment(i.toString(), revision, IntChain.compose(-11, b, i != 1))
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: 0 → 82, -23 → 82")!!
+        for (first in 0..1) {
+            val result = ExampleSearch.from(spec, first = first, fragments = library)!!
+            assertEquals(ForgeCore.Decision.AMBIGUOUS, result.decision)
+            assertEquals("17747803", result.question)
+            assertTrue(result.spent <= 43)
+            assertNull(result.program)
+            assertNull(result.stages)
+        }
+    }
+
+    @Test fun siblingsKeepTheirOwnIntervalAndRespectWrap() {
+        val regions = IntRegions(emptyList())
+        val same = IntFragment("x", revision, IntChain.compose(1, 0, false))
+        val clamp = IntFragment("a", revision, IntChain.compose(13, -2, true))
+        val prefix = IntRegions.Line(101).then(same).then(same)
+        val path = listOf(same, same, clamp)
+        regions.record(path, prefix.then(clamp))
+        val other = listOf(same, same, same)
+        regions.record(other, prefix.then(same))
+        assertEquals(101, prefix.value)
+        assertEquals(1L, prefix.slope)
+        assertEquals(100, regions.known(path, 50))
+        assertNull(regions.known(other, 50))
+        assertNull(regions.known(path, 1))
+        assertNull(regions.known(path, Int.MAX_VALUE / 13 + 1))
+    }
+
+    @Test fun interiorAnswerStillMattersWhenZeroAndFirstRowAreOnTheBoundary() {
+        val library = listOf(-19 to 33, -32 to -16, -999 to 91).mapIndexed { i, (a, b) ->
+            IntFragment(i.toString(), revision, IntChain.compose(a, b, i < 2))
+        }
+        val chat = ForgeDialogue { library }
+        val ask = chat.receive("$goal: 57 → 0, -7 → 33", true)!!
+        assertNull(ask.task)
+        assertTrue(ask.message, "для числа 0?" in ask.message)
+        val confirm = chat.receive("0", false)!!
+        assertNull(confirm.task)
+        assertTrue(confirm.message, "для числа -6?" in confirm.message)
+        val spec = TaskExamples.parse(chat.receive("33", false)!!.task!!)!!
+        val result = ExampleSearch.from(spec, fragments = library)!!
+        assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+        assertEquals(38, result.spent)
+        val plan = result.stages!!
+        assertEquals(3, plan.check(plan.code, spec, false)!!.matched)
+        assertEquals(1, plan.check(plan.code, spec, true)!!.matched)
+    }
+
     @Test fun tighterBoundCannotChangeReceiptsPaidFromTheReserve() {
         val library = listOf(-4 to 1, 2 to 13).mapIndexed { i, (a, b) ->
             IntFragment(i.toString(), revision, IntChain.compose(a, b, true))
