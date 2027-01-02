@@ -87,7 +87,7 @@ internal class LessonBook private constructor(
         }
 
         // Отдельно от восьми принятых и отклонённых правок чисел.
-        private const val RESEARCH_LIMIT = 14
+        private const val RESEARCH_LIMIT = 16
         const val RESEARCH = "probe-lessons-v1.json"
 
         /** Общая с ремонтами публикация. Незавершённая запись никогда не

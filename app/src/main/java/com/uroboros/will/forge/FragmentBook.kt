@@ -57,8 +57,7 @@ internal class FragmentBook {
             val part = when (spec) {
                 is IntExamples.Spec -> {
                     val chain = if (ExampleSearch.requested(spec.goal, false))
-                        requireNotNull(IntSearch.find(spec.examples).chain
-                            ?: ExampleSearch.construct(spec.examples, ExampleSearch.Strategy.NEIGHBOURS))
+                        requireNotNull(ExampleSearch.archived(spec.examples))
                     else requireNotNull(IntChain.parse(spec.goal))
                     IntFragment(name, revision, chain)
                 }

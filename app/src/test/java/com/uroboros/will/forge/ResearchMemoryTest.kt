@@ -68,7 +68,7 @@ class ResearchMemoryTest {
         val second = load()
         assertTrue("опыт восстановлен" in second.note)
         assertEquals(first.snapshot { true }, second.snapshot { true })
-        assertEquals(14, second.snapshot { true }?.size)
+        assertEquals(16, second.snapshot { true }?.size)
         assertArrayEquals(bytes, archive.readBytes())
         assertEquals(4L, second.stockInput(listOf(
             StockExample.Step(true, 7, false, 0), StockExample.Step(true, 4, false, 0),
@@ -79,7 +79,7 @@ class ResearchMemoryTest {
         assertFalse(bytes.contentEquals(archive.readBytes()))
         assertArrayEquals(unchanged, integers.readBytes())
         assertTrue(LessonBook.read(run).blocked(edit))
-        println("Четыре обзора и десять серий, байтов на диске " + bytes.size)
+        println("Пять обзоров и одиннадцать серий, байтов на диске " + bytes.size)
     }
 
     @Test fun corruptionCancellationAndSymlinksLeaveExistingDataAlone() {

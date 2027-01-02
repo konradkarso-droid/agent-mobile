@@ -55,13 +55,21 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
     private val three = "$goal\nПримеры: 0 → 25, 3 → 73\nКонтроль: -7 → -87"
 
     @Test fun inferredRuleNeedsControlAndCanReturnAsAnArchivedFragment() = runBlocking {
+        verifyInference("3 → 57", "соседним входам")
+    }
+
+    @Test fun synthesizedMethodNeedsControlAndCanReturnAsAnArchivedFragment() = runBlocking {
+        verifyInference("4 → 64", "(y₂ − y₁) / (x₂ − x₁)")
+    }
+
+    private suspend fun verifyInference(middle: String, note: String) {
         val trained = SequenceReview.Library().also { checkNotNull(it.snapshot { true }) }
         SequenceReview.install(trained)
         try {
             val chat = ForgeDialogue()
-            val offer = checkNotNull(chat.receive("$goal: 2 → 50, 3 → 57, 12 → 120", true))
+            val offer = checkNotNull(chat.receive("$goal: 2 → 50, $middle, 12 → 120", true))
             assertNull(offer.task)
-            assertTrue(offer.message, "соседним входам" in offer.message && "числа -7" in offer.message)
+            assertTrue(offer.message, note in offer.message && "числа -7" in offer.message)
             val confirmed = checkNotNull(chat.receive("-13", false)?.task)
             val order = input(confirmed)
             assertTrue(order.localFirst)
