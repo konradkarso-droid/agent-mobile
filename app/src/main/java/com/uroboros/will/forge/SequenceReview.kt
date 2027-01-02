@@ -11,22 +11,44 @@ internal object SequenceReview {
 
     private fun safe(s: String) = s.length <= 80 && s.none { it.isISOControl() || it.category == CharCategory.FORMAT }
 
-    // Замена может собрать собственный вход на стыке с соседним символом.
-    // Длина литералов ограничена парой символов в StringExamples.
-    private fun overlaps(op: StringExamples.Operation): List<String> {
-        val from = op.literal ?: return emptyList()
-        val to = op.replacement ?: return emptyList()
-        if (from.length != 2 || from == to) return emptyList()
-        return buildList {
-            if (to.last() == from.first()) add(from + from.last())
-            if (to.first() == from.last()) add(from.first() + from)
+    // Перестановка может разрушить совпадение или создать его на стыке.
+    // Проверяем вход и выход каждой замены против её собственного входа
+    // (повтор) и против входов соседей (перестановка в обе стороны).
+    private fun overlaps(steps: List<StringExamples.Operation>): List<String> = buildSet {
+        for ((i, op) in steps.withIndex()) {
+            val from = op.literal ?: continue
+            val to = op.replacement ?: continue
+            if (from == to) continue
+            for (j in i - 1..i + 1) {
+                val next = steps.getOrNull(j)?.literal ?: continue
+                if (next.length != 2) continue
+                if (to.last() == next.first() || (j != i && from.last() == next.first()))
+                    add(from + next.last())
+                if (to.first() == next.last() || (j != i && from.first() == next.last()))
+                    add(next.first() + from)
+            }
         }
-    }
+    }.toList()
+
+    // Два соседних совпадения могут создать третье между ними.
+    // Например, aa → ba на aaaa даёт baba, посередине возникает ab.
+    private fun joins(steps: List<StringExamples.Operation>): List<String> = buildSet {
+        for ((left, right) in steps.zipWithNext()) {
+            val a = left.literal ?: continue
+            val b = right.literal ?: continue
+            if (a.length == 2 && b.length == 2 && a != b) {
+                add(a + a)
+                add(b + b)
+                add(a + b)
+                add(b + a)
+            }
+        }
+    }.toList()
 
     fun strings(steps: List<StringExamples.Operation>): SequenceProbe.Report<String, String> {
         val literals = steps.mapNotNull { it.literal }
         // Включаем входы конкретных замен, в том числе буквы совсем другого алфавита.
-        val boundaries = steps.flatMap(::overlaps).distinct()
+        val boundaries = overlaps(steps)
         val sample = (boundaries + literals).distinct().joinToString(" ")
         // Ранняя замена может поглотить все образцы до смены регистра.
         // Вместе даём исходную форму и ту, которую раскроет следующий шаг.
@@ -35,8 +57,14 @@ internal object SequenceReview {
         val combined = " " + variants.joinToString(" ") + " а Б "
         // Для одной замены сразу показываем короткий пример на стыке.
         val first = if (steps.size == 1) boundaries else emptyList()
-        val inputs = (first + listOf(combined).filter(::safe) + boundaries + variants +
-            literals + listOf(" Ёж и ёж ", "")).distinct()
+        // Если ни одна из замен не трогает пробел, он разделяет
+        // образцы без влияния на соседнюю замену. До 16 слов по 4 символа.
+        val pairs = joins(steps)
+        val joined = if (steps.all { op -> op.literal?.contains(' ') == false &&
+                op.replacement?.contains(' ') == false })
+            pairs.chunked(16).map { it.joinToString(" ") } else pairs
+        val inputs = (first + listOf(combined).filter(::safe) + boundaries + joined +
+            variants + literals + listOf(" Ёж и ёж ", "")).distinct()
         // Как в FirstDraft.substitution, повтор замены одного символа
         // на один заведомо ничего не меняет. На пары этот вывод не переносится.
         return SequenceProbe.inspect(steps, inputs, Change.entries.toSet(), relevant = {

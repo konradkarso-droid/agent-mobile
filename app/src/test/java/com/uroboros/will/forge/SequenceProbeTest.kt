@@ -172,6 +172,33 @@ class SequenceProbeTest {
         }
     }
 
+    /** Две разные замены могут бороться за одни и те же буквы.
+     * Контроль ищет перестановку на 121 строке для каждой из 72 × 72 пар. */
+    @Test fun adjacentReplacementsAreCheckedAcrossTheirBoundary() {
+        fun words(n: Int): List<String> = if (n == 0) listOf("")
+            else words(n - 1).flatMap { prefix -> "abc".map { prefix + it } }
+        val data = (0..4).flatMap(::words)
+        val pairs = words(2)
+        val replacements = pairs.flatMap { a -> pairs.filter { it != a }.map { a to it } }
+        var changes = 0
+        for ((a, b) in replacements) for ((c, d) in replacements) {
+            val code = source + """.replace("$a","$b").replace("$c","$d")"""
+            val report = SequenceReview.strings(checkNotNull(StringExamples.operations(code)))
+            assertTrue(report.spent <= ForgeCore.Profile.MOBILE.budget)
+            fun before(s: String) = s.replace(a, b).replace(c, d)
+            fun after(s: String) = s.replace(c, d).replace(a, b)
+            val hit = report.found.singleOrNull { it.edit.kind == Change.SWAP }
+            assertEquals(code, data.any { before(it) != after(it) }, hit != null)
+            if (hit != null) {
+                assertEquals(hit.before, before(hit.input))
+                assertEquals(hit.after, after(hit.input))
+                assertNotEquals(hit.before, hit.after)
+                changes++
+            }
+        }
+        assertEquals(4842, changes)
+    }
+
     @Test fun eightStepsStillExposeTheMissingFinalOperation() {
         val code = source + ".uppercase()".repeat(3) + ".lowercase().trim().trim().lowercase().replace(' ', '_')"
         val report = SequenceReview.strings(checkNotNull(StringExamples.operations(code)))
