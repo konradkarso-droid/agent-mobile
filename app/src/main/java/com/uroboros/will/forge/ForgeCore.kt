@@ -541,6 +541,28 @@ internal object ForgeCore {
  * null, если его нет или цена ответа неприемлема. Ответ владельца,
  * правильное решение и контрольные числа сюда не передаются. */
 internal object ForgeQuestions {
+    data class Coverage<I>(val input: I, val pairs: Int)
+
+    /** Любопытство из GapCycle. Вопрос может отделить лишь часть версий.
+     * Равный охват сохраняет порядок. Нет прогноза — нет основания
+     * приписывать этому входу различие. Скрытого ответа здесь нет. */
+    fun <R, I : Any, A : Any> byCoverage(
+        live: List<R>, inputs: Iterable<I>, predict: (R, I) -> A?,
+    ): Coverage<I>? {
+        if (live.size < 2) return null
+        var best: Coverage<I>? = null
+        next@ for (x in inputs) {
+            val counts = mutableMapOf<A, Int>()
+            for (rule in live) {
+                val answer = predict(rule, x) ?: continue@next
+                counts[answer] = (counts[answer] ?: 0) + 1
+            }
+            val pairs = (live.size * live.size - counts.values.sumOf { it * it }) / 2
+            if (pairs > (best?.pairs ?: 0)) best = Coverage(x, pairs)
+        }
+        return best
+    }
+
     fun <Rule, Input : Any, Answer : Any> separate(
         live: List<Rule>, inputs: List<Input>, occupied: Set<Input> = emptySet(),
         budget: Int = Int.MAX_VALUE, predict: (Rule, Input) -> Answer?
