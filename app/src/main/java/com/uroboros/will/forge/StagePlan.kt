@@ -42,8 +42,12 @@ internal class StagePlan private constructor(
                 val operations = helpers.map { IntExamples.operation(it) ?: return null }
                 spec.check(hidden) { x -> applyAll(operations, x) }
             }
-            is StringExamples.Spec -> spec.check(signature +
-                parts.fold(parts.first().parameter) { value, part -> part.expression(value) }, hidden)
+            is StringExamples.Spec -> {
+                // Проверяем каждую функцию в её прежних пределах. При склейке
+                // трёх корректных тел общий текст мог превысить лимит одного.
+                val operations = helpers.map { StringExamples.parse(it) ?: return null }
+                spec.check(hidden) { x -> operations.fold(x) { text, op -> op(text) } }
+            }
         }
     }
 
