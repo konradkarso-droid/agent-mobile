@@ -80,7 +80,8 @@ internal object StringSearch {
         fun question(): String? {
             val changed = before.intersect(after)
             if (changed.isEmpty()) return null
-            fun sample(chars: Set<Char>) = chars.sorted().joinToString(" ") { "А${it}Σ" }
+            // При неудаче местной серии остаётся короткий образец стенда.
+            fun sample(chars: Set<Char>) = chars.sorted().joinToString(" ") { SequenceReview.frame(it) ?: "А${it}Σ" }
             if (library.size < 3) return sample(changed)
             val steps = library.flatMap { StringExamples.operations(it.program.code).orEmpty() }
             // Третий фрагмент может создать разделитель для следующего

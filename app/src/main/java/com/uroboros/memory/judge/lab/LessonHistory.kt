@@ -1,5 +1,7 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.will.forge.ForgeCore.LessonPriority
+
 /** Один автор, разговор и тема. Порядок открытия пар и порядок прихода
  * проверок могут различаться. Пересчёт меняет только будущую подсказку. */
 internal class LessonHistory<T : Any>(
@@ -18,8 +20,8 @@ internal class LessonHistory<T : Any>(
     private var state = State()
 
     private inner class State {
-        private val priority = ForgeReview.Priority(teachable)
-        private val turns = mutableMapOf<Long, ForgeReview.Priority<T>.Turn>()
+        private val priority = LessonPriority<StreamKey, T>(teachable)
+        private val turns = mutableMapOf<Long, LessonPriority<StreamKey, T>.Turn>()
         private val comparable = mutableSetOf<Long>()
         var source: Event.Result? = null
         val first = mutableMapOf<Long, Int>()

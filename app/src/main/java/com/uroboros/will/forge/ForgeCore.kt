@@ -155,6 +155,50 @@ internal object ForgeCore {
         }
     }
 
+    /** Опыт живёт в одном сеансе. Сравнение запоминает предложение до
+     * поступления ответа, даже если его пока нельзя применять. Вызывающий
+     * код отвечает за независимость и однократность свидетельств. */
+    class LessonPriority<K : Any, T : Any>(private val teachable: Set<T>) {
+        private val experience = mutableMapOf<K, T>()
+        private data class Comparison<K, T>(val key: K, val axes: List<T>, val suggested: T)
+        private val wins = mutableMapOf<Comparison<K, T>, Int>()
+        // Два выигрыша — условие опыта по образцу библиотеки каскадов P05.
+        private val requiredWins = 2
+
+        inner class Turn(private val key: K, private val axes: List<T>) {
+            private val comparison: Comparison<K, T>?
+            val order: List<Int>
+            init {
+                // Один ранний ход при равном отсеве. Сам вопрос подсказку
+                // не продлевает. На другой теме опыт не расходуется.
+                val hint = experience[key]?.takeIf { axes.size > 1 && it in axes }
+                if (hint != null) experience.remove(key)
+                comparison = hint?.takeIf { it != axes.first() }?.let { Comparison(key, axes, it) }
+                val first = comparison?.takeIf { wins.getOrDefault(it, 0) >= requiredWins }?.suggested
+                order = axes.indices.sortedBy { axes[it] != first }
+            }
+
+            fun verified(cause: T?, startedEmpty: Boolean): Boolean {
+                // Если к первому вопросу уже были ответы, сравнение нечестное.
+                comparison?.takeIf { startedEmpty }?.let { choice ->
+                    when (cause) {
+                        axes.first() -> wins.remove(choice)
+                        choice.suggested -> wins[choice] = (wins.getOrDefault(choice, 0) + 1).coerceAtMost(requiredWins)
+                        else -> Unit
+                    }
+                }
+                if (cause !in teachable) return false
+                experience[key] = checkNotNull(cause)
+                return true
+            }
+
+            fun veto() {
+                experience.remove(key)
+                comparison?.let { wins.remove(it) }
+            }
+        }
+    }
+
     enum class Decision { UNIQUE, AMBIGUOUS, EXHAUSTED, BUDGET }
     data class Selection(val decision: Decision, val picks: List<Int>, val nodes: Int, val rejected: Int)
 
