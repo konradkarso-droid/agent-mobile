@@ -454,7 +454,9 @@ internal object SequenceReview {
         private data class Discovery(val report: ProbeCuriosity.Survey<Topic, Trial>,
                                      val books: Map<Topic, ProbeResearch.Book<Positions>>,
                                      val text: Symbol?, val join: RepairQuestion.Join?,
-                                     val strategy: ExampleSearch.Strategy?, val summary: String)
+                                     val strategy: ExampleSearch.Strategy?, val formula: ProbeFormula?,
+                                     val control: BoundaryProbe.Rule?,
+                                     val summary: String)
         @Volatile private var exploration: Discovery? = null
 
         @Synchronized private fun explore(allowed: () -> Boolean): Discovery? {
@@ -473,8 +475,11 @@ internal object SequenceReview {
             val text = textStudy(series) ?: return null
             val repair = RepairQuestion.study(series) ?: return null
             val create = ExampleSearch.study(series) ?: return null
+            val gaps = ExampleSearch.studyGaps(series, create.method) ?: return null
+            val control = BoundaryProbe.study(series) ?: return null
             if (!allowed()) return null
-            return Discovery(report, books, text.method, repair.method, create.method, series.toString())
+            return Discovery(report, books, text.method, repair.method, create.method, gaps.method,
+                control.method, series.toString())
                 .also { exploration = it }
         }
 
@@ -513,6 +518,8 @@ internal object SequenceReview {
 
         fun repairJoin() = exploration?.join
         fun construction() = exploration?.strategy
+        fun formula() = exploration?.formula
+        fun controlRule() = exploration?.control
 
         fun summary() = buildString {
             val result = exploration
@@ -570,6 +577,8 @@ internal object SequenceReview {
     fun frame(symbol: Char) = library.frame(symbol)
     fun repairJoin() = library.repairJoin()
     fun construction() = library.construction()
+    fun formula() = library.formula()
+    fun controlRule() = library.controlRule()
     fun research() = library.run { describe() + note }
     fun curiosity() = library.run { summary() + note }
 

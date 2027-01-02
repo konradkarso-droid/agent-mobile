@@ -55,13 +55,42 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
     private val three = "$goal\nПримеры: 0 → 25, 3 → 73\nКонтроль: -7 → -87"
 
     @Test fun inferredRuleNeedsControlAndCanReturnAsAnArchivedFragment() = runBlocking {
+        verifyInference("3 → 57", "соседним входам")
+    }
+
+    @Test fun synthesizedMethodNeedsControlAndCanReturnAsAnArchivedFragment() = runBlocking {
+        verifyInference("4 → 64", "(y₂ − y₁) / (x₂ − x₁)")
+    }
+
+    @Test fun aHiddenBoundaryStopsDeliveryWithoutChangingTheDraft() = runBlocking {
         val trained = SequenceReview.Library().also { checkNotNull(it.snapshot { true }) }
         SequenceReview.install(trained)
         try {
             val chat = ForgeDialogue()
-            val offer = checkNotNull(chat.receive("$goal: 2 → 50, 3 → 57, 12 → 120", true))
+            val offer = checkNotNull(chat.receive("$goal: 2 → 50, 4 → 64, 12 → 120", true))
+            assertTrue("10000, -10000" in offer.message)
+            val task = checkNotNull(chat.receive("-7 → -13, 10000 → 70036, -10000 → -69964", false)?.task)
+            val stop = wiring.runArchived(folder.root, input(task.replace("70036", "500")), { true }) {}
+            assertEquals(ForgeRun.Stop.SAMPLES, stop.stop)
+            assertTrue(load().isEmpty())
+            val good = wiring.runArchived(folder.root, input(task), { true }) {}
+            assertNull(good.stop)
+            assertEquals(3, good.controlMatches)
+            assertEquals(stop.draft, good.draft)
+            assertEquals(good.draft, load().single().program.code)
+        } finally {
+            SequenceReview.install(SequenceReview.Library())
+        }
+    }
+
+    private suspend fun verifyInference(middle: String, note: String) {
+        val trained = SequenceReview.Library().also { checkNotNull(it.snapshot { true }) }
+        SequenceReview.install(trained)
+        try {
+            val chat = ForgeDialogue()
+            val offer = checkNotNull(chat.receive("$goal: 2 → 50, $middle, 12 → 120", true))
             assertNull(offer.task)
-            assertTrue(offer.message, "соседним входам" in offer.message && "числа -7" in offer.message)
+            assertTrue(offer.message, note in offer.message && "числа -7" in offer.message)
             val confirmed = checkNotNull(chat.receive("-13", false)?.task)
             val order = input(confirmed)
             assertTrue(order.localFirst)

@@ -10,6 +10,7 @@ import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.BoundaryProbe
 import com.uroboros.will.forge.ForkRequest
 import com.uroboros.will.forge.SequenceReview
 import com.uroboros.will.forge.StockExample
@@ -156,7 +157,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         return Reply(question)
     }
 
-    private data class Inquiry(val shown: String, val input: String, val control: Boolean, val question: String)
+    private data class Inquiry(val shown: String, val input: String, val control: Boolean, val question: String,
+                               val extraInputs: List<Int>)
 
     private fun inquire(goal: String, shown: String, selected: String?): Reply {
         clear()
@@ -170,11 +172,13 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         val repair = selected != null
         val strings = spec is StringExamples.Spec || (spec == null && !ExampleSearch.requested(goal, false, repair))
         if (!ExampleSearch.requested(goal, strings, repair)) return Reply("Тип примеров не совпадает с задачей.")
-        fun ask(input: String, reason: String, control: Boolean = false): Reply {
+        fun ask(input: String, reason: String, control: Boolean = false, extra: List<Int> = emptyList()): Reply {
             val query = if (strings) "Что должно получиться из $input? Ответь в кавычках, сохрани пробелы."
                 else "Что должно получиться для числа $input?"
-            val text = "$reason $query"
-            draft = Draft(goal, selected, inquiry = Inquiry(shown, input, control, text))
+            val hint = if (extra.isEmpty()) "" else " Достаточно одного числа. Чтобы проверить и границы, " +
+                "можно прислать пары «вход → ответ» через запятую для $input и ещё для " + extra.joinToString(", ") + "."
+            val text = "$reason $query$hint"
+            draft = Draft(goal, selected, inquiry = Inquiry(shown, input, control, text, extra))
             return Reply(text)
         }
         if (spec == null || spec.count < 2) {
@@ -194,7 +198,7 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         val note = result.reviewNote().let { if (it.isEmpty()) "" else "$it " }
         if (result.program != null) {
             val input = when (spec) {
-                is IntExamples.Spec -> (-7..5).first { x -> spec.examples.none { it.input == x } }.toString()
+                is IntExamples.Spec -> BoundaryProbe.first(spec.examples).toString()
                 is StringExamples.Spec -> {
                     val probe = if (result.composition != null) " -ЛЁН-и_мёд,А.Б- " else " ЛЁН и мёд "
                     (1..12).map { if (it == 1) probe else probe + it }
@@ -206,7 +210,9 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
                 result.composition != null -> "Подошла одна связка двух проверенных фрагментов."
                 else -> "Нашёл один вариант среди проверенных."
             }
-            return ask(input, "$note$found Оставлю ещё один ответ для отдельной проверки.", true)
+            val extra = if (spec is IntExamples.Spec && !repair)
+                BoundaryProbe.extra(result, spec.examples, input.toInt()) else emptyList()
+            return ask(input, "$note$found Оставлю ответ для отдельной проверки.", true, extra)
         }
         if (result.question != null && spec.count < 11)
             return ask(result.question, "${note}Подходят разные правила. На следующем примере они дают разные ответы.")
@@ -220,6 +226,19 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
     private fun answerInquiry(previous: Draft, pending: Inquiry, phrase: String, folded: String): Reply? {
         val goal = previous.goal
         val pairs = !pending.control && (StringExamples.rows(phrase) != null || IntExamples.rows(phrase) != null)
+        // Все дополнительные ответы остаются в закрытой части задачи.
+        // Первая точка обязательна даже при передаче нескольких пар.
+        if (pending.control && pending.extraInputs.isNotEmpty() &&
+            listOf("→", "->", "=>").any { it in phrase }) {
+            val rows = IntExamples.rows(phrase)
+            val first = pending.input.toInt()
+            if (rows == null || rows.none { it.input == first } ||
+                rows.any { it.input != first && it.input !in pending.extraInputs }) {
+                return Reply("Нужен ответ для числа $first. Дополнительные пары можно дать только для предложенных входов без повторов.")
+            }
+            val controls = rows.joinToString(", ") { "${it.input} → ${it.expected}" }
+            return confirmControls(previous, pending, controls, rows.size)
+        }
         val extra = if (pairs) phrase.removeSuffix(".").trimEnd() else {
             val answer = if (pending.input.startsWith('«')) stringAnswer(phrase) else number(folded)
             if (answer == null) {
@@ -230,11 +249,16 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         }
         if (!pending.control) return inquire(goal,
             listOf(pending.shown, extra).filter { it.isNotEmpty() }.joinToString(", "), previous.selected)
+        return confirmControls(previous, pending, extra, 1)
+    }
+
+    private fun confirmControls(previous: Draft, pending: Inquiry, extra: String, count: Int): Reply {
         clear()
-        val task = "$goal\nПримеры: ${pending.shown}\nКонтроль: $extra"
-        if (!ForgeRepair.validTask(task) || TaskExamples.parse(task)?.controlCount != 1)
+        val task = "${previous.goal}\nПримеры: ${pending.shown}\nКонтроль: $extra"
+        if (!ForgeRepair.validTask(task) || TaskExamples.parse(task)?.controlCount != count)
             return Reply("Не удалось записать отдельный пример. Проверь длину и формат ответа.")
-        return Reply("Сверю отдельный пример после компиляции. Перед сборкой проверь порядок действий.", task, previous.selected)
+        val checks = if (count == 1) "отдельный пример" else "все отдельные примеры ($count)"
+        return Reply("Сверю $checks после компиляции. Перед сборкой проверь порядок действий.", task, previous.selected)
     }
 
     private fun goal(text: String, selected: String?): Reply {

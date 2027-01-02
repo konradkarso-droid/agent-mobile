@@ -66,7 +66,7 @@ class ProbeCuriosityTest {
         assertNull(library.snapshot { ++calls < 10 })
         assertNull(SequenceReview.stock(data, library).forecast)
         val records = checkNotNull(library.snapshot { true })
-        assertEquals(4, records.values.count { it.stop == ProbeResearch.Stop.SURVEY })
+        assertEquals(6, records.values.count { it.stop == ProbeResearch.Stop.SURVEY })
         val next = SequenceReview.Library(records)
         assertEquals(records, next.snapshot { true })
         assertTrue("Из памяти — 6" in next.describe())

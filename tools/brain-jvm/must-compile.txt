@@ -357,6 +357,8 @@ will/forge/IntChain.kt
 will/forge/StepPreference.kt
 will/forge/ForkReview.kt
 will/forge/SequenceProbe.kt
+will/forge/ProbeFormula.kt
+will/forge/BoundaryProbe.kt
 will/forge/SequenceReview.kt
 will/forge/ForkRequest.kt
 will/forge/IntExamples.kt
