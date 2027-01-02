@@ -120,7 +120,7 @@ class ProbeCuriosityTest {
         val before = SequenceReview.Library()
         val after = SequenceReview.Library()
         checkNotNull(after.snapshot { true })
-        for ((size, limit) in listOf(3 to 16, 4 to 8)) {
+        for ((size, limit) in listOf(3 to 16, 4 to 8, 5 to 4, 6 to 4)) {
             var old = 0
             var gain = 0
             var shifted = 0
@@ -165,7 +165,7 @@ class ProbeCuriosityTest {
             }
             println("Движений $size. Было $old, дополнительно $gain, со сдвигом $shifted, без различия $quiet")
             assertTrue(gain > 0 && quiet > 0)
-            if (size == 4) assertTrue(shifted > 0)
+            if (size >= 4) assertTrue(shifted > 0)
         }
     }
 }

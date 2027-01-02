@@ -147,17 +147,22 @@ internal object SequenceReview {
         return Effect(balance, refused)
     }
 
-    /** До первого списания все приходы складываются независимо от порядка.
-     * Сдвигаем изученную пару через этот участок, только если два опыта
-     * указывают один и тот же остаток на входе в пару. */
+    /** Участок, прошедший без отказов даже при нулевом остатке,
+     * сдвигает вход в следующую пару на его чистый итог. После отказа
+     * эта поправка уже зависит от начального остатка. Там останавливаемся. */
     private fun shift(steps: List<StockExample.Step>, current: Library): Prediction<Long>? {
-        val debit = steps.indexOfFirst { !it.incoming }
-        if (debit < 0) return null
-        val index = maxOf(0, debit - 1)
-        val local = current.discovered(steps.drop(index)) ?: return null
-        if (index == 0) return Prediction(local, true)
-        if (current.stockInput(steps.subList(index, index + 2)) != local) return null
-        return current.stockInput(steps.take(index + 2))?.let { Prediction(it, true, index) }
+        var prefix = 0L
+        for (i in 0 until steps.lastIndex) {
+            val step = steps[i]
+            if (!step.incoming || !steps[i + 1].incoming) {
+                val input = current.discovered(steps.subList(i, steps.size), prefix)
+                if (input != null) return Prediction(input, true, i)
+            }
+            // Обычная проба с нуля уже проверила величины и переполнение.
+            if (!step.incoming && step.amount > prefix) break
+            prefix += if (step.incoming) step.amount else -step.amount
+        }
+        return null
     }
 
     fun stock(sample: StockExample, current: Library = library): SequenceProbe.Report<Long, Effect> {
@@ -187,7 +192,7 @@ internal object SequenceReview {
         val effect = if (hit.before.balance != hit.after.balance)
             "остаток меняется с " + hit.before.balance + " на " + hit.after.balance
         else "остаток совпадает, но отказ относится к другой операции"
-        val origin = if (report.forecast != null && n < sample.steps.lastIndex)
+        val origin = if (n < sample.steps.lastIndex || sample.steps.take(n - 1).any { !it.incoming })
             " Любопытство Кузницы · " else " Проба из библиотеки Кузницы · "
         return "$prefix при обмене движений $n и " + (n + 1) + " местами $effect." +
             report.forecast?.let { origin + it.describe() + library.note }.orEmpty()
@@ -220,7 +225,10 @@ internal object SequenceReview {
                 if (n <= 0L || prefix > Long.MAX_VALUE - n) return null
                 prefix += n
             }
-            val target = base.amount(numbers.takeLast(2))
+            return adjusted(base.amount(numbers.takeLast(2)), prefix)
+        }
+
+        fun adjusted(target: Long, prefix: Long): Long? {
             // Когда приход уже покрыл цель пробы, эта поправка неприменима.
             if (prefix >= target) return null
             return adjust.amount(listOf(target, prefix))
@@ -415,8 +423,8 @@ internal object SequenceReview {
             return Discovery(report, books).also { exploration = it }
         }
 
-        fun discovered(steps: List<StockExample.Step>): Long? {
-            if (steps.size < 3) return null
+        fun discovered(steps: List<StockExample.Step>, prefix: Long): Long? {
+            if (steps.size < 2) return null
             // Чтение заказа не начинает исследование. Для обратного порядка
             // та же пара сравнивается с другой стороны. Последующие действия
             // не стирают номера уже отклонённых запросов. Само различие
@@ -428,8 +436,24 @@ internal object SequenceReview {
                 (a.incoming == k.first && b.incoming == k.second) ||
                     (a.incoming == k.second && b.incoming == k.first)
             } ?: return null
+            val positions = entry.value.method ?: return null
             val pair = if (a.incoming == entry.key.first) listOf(a, b) else listOf(b, a)
-            return entry.value.method?.input(entry.key.method, (pair + steps[2]).map { it.amount })
+            val amounts = pair.map { it.amount }
+            val base = entry.key.method.amount(amounts)
+            val target = if (positions == Positions.FIRST) base else {
+                val third = steps.getOrNull(2) ?: return null
+                positions.input(entry.key.method, amounts + third.amount)
+            }
+            if (prefix == 0L) return target
+            // Поправка проверена только для той же цели на входе в пару.
+            if (target != base) return null
+            val correction = if (a.incoming || b.incoming) {
+                val receipt = if (a.incoming) a else b
+                val debit = if (a.incoming) b else a
+                if (receipt.amount >= debit.amount) return null
+                beforeExchange
+            } else beforeWithdrawals
+            return correction?.method?.adjusted(target, prefix)
         }
 
         fun summary() = buildString {
