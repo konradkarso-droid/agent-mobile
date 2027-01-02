@@ -24,7 +24,7 @@ internal object FragmentSearch {
     const val LIMIT = 3
 
     fun extend(base: ExampleSearch.Result, parts: List<ForgeFragment>, spec: TaskExamples,
-               first: Int?, reserve: Int = 0): ExampleSearch.Result {
+               first: Int?, reserve: Int = 0, repair: Boolean = false): ExampleSearch.Result {
         if (base.decision != ForgeCore.Decision.EXHAUSTED || parts.isEmpty()) return base
         return when (spec) {
             is IntExamples.Spec -> IntRegions(spec.examples).let { regions ->
@@ -45,7 +45,11 @@ internal object FragmentSearch {
             is StringExamples.Spec -> combine(base, parts.filterIsInstance<TextFragment>(),
                 spec.examples.map { it.input to it.expected }, first, StringSearch.questions(spec.examples),
                 start = { it }, value = { it }, apply = { p, x -> p.operation(x) }, format = { "«$it»" },
-                equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } })
+                equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } },
+                replacementTable = if (repair) null else { path ->
+                    val expression = path.fold("text") { x, part -> part.program.expression(x) }
+                    StringExamples.replacementTable("fun transform(text: String): String = $expression")
+                })
         }
     }
 
@@ -80,7 +84,7 @@ internal object FragmentSearch {
             val mask = -1 ushr shift
             val diff = target - b
             if (!compatible(a, b, target)) return@mapIndexed emptyList()
-            val key = (diff ushr shift) * inverseOdd(a ushr shift) and mask
+            val key = (diff ushr shift) * IntChain.inverseOdd(a ushr shift) and mask
             val byValue = index.getOrPut(mask) { values.indices.groupBy { values[it] and mask } }
             byValue[key].orEmpty()
         }
@@ -161,23 +165,13 @@ internal object FragmentSearch {
         return ForgeCore.Remaining(viable, possible = ::survives)
     }
 
-    /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
-     * множитель. Находим обратный в арифметике Int. При каждом уточнении
-     * ошибка 1−a*x возводится в квадрат. Из одного верного младшего бита
-     * за пять шагов получаем 32. Старшие разряды, потерянные при умножении
-     * на степень двойки, не участвуют в ключе, сохраняем все их варианты. */
-    private fun inverseOdd(a: Int): Int {
-        var x = 1
-        repeat(5) { x *= 2 - a * x }
-        return x
-    }
-
     private fun <T : Any, F : ForgeFragment, V : Any> combine(
         base: ExampleSearch.Result, parts: List<F>, rows: List<Pair<T, T>>, first: Int?,
         probes: Sequence<T>, reserve: Int = 0, endings: ((List<F>, List<T>, Int) -> ForgeCore.Remaining)? = null,
         forecast: ((List<F>, T) -> T)? = null, known: ((List<F>, T) -> T?)? = null,
         start: (T) -> V, value: (V) -> T, apply: (F, V) -> V, record: ((List<F>, V) -> Unit)? = null,
         format: (T) -> String, equivalent: (List<F>) -> Any?,
+        replacementTable: ((List<F>) -> Map<Char, Char>?)? = null,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
         require(parts.size <= LIMIT)
@@ -196,9 +190,11 @@ internal object FragmentSearch {
             return row[k] ?: apply(parts[prefix[1]], middle(prefix[0], k)).also { row[k] = it }
         }
         // Совпадения на конечной выборке недостаточно для равенства правил.
-        // Можно объединить лишь одинаковый текст операций или доказанно равные
-        // линейные преобразования Int. Ограничения диапазона не сворачиваем.
+        // Дополнительное сравнение замен касается только готового результата.
+        // В ремонте и при продлении пары важны границы и порядок частей.
         val seen = mutableSetOf<Any>()
+        val tables = mutableSetOf<Map<Char, Char>>()
+        var merged = 0
         val resumed = mutableSetOf<List<Int>>()
         // На первой строке выход каждой пары уже оплачен. Если такое же
         // действие на том же значении её опровергло, повторять отказ для
@@ -223,7 +219,13 @@ internal object FragmentSearch {
                 if (path.size == 3) record?.invoke(fragments, result)
             }
             val key = equivalent(fragments)
-            return key == null || seen.add(key)
+            if (key != null && !seen.add(key)) return false
+            val table = replacementTable?.invoke(fragments)
+            if (table != null && !tables.add(table)) {
+                merged++
+                return false
+            }
+            return true
         }
         fun predict(path: List<Int>, x: T): T = forecast?.invoke(path.map(parts::get), x)
             ?: value(path.fold(start(x)) { v, i -> apply(parts[i], v) })
@@ -259,7 +261,7 @@ internal object FragmentSearch {
                 known = if (known == null) null else { path, x -> known(path.map(parts::get), x) })
         } else firstPlan
         val result = base.copy(question = question, comparisons = base.comparisons + comparisons,
-            composition = trial, resumedPairs = resumed.size)
+            composition = trial, resumedPairs = resumed.size, equivalentOrders = merged)
         if (trial.selection.decision != ForgeCore.Decision.UNIQUE) return result
         val chosen = trial.selection.picks.map { parts[it].program }
         val a = chosen.first()

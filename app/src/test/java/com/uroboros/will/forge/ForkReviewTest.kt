@@ -26,6 +26,117 @@ class ForkReviewTest {
         pass.items.zipWithNext { a, b -> assertEquals(listOf(a.id), b.depends) }
     }
 
+    @Test fun equivalentProgramsReachTheSameDraftInBothOrders() {
+        val short = "удвой число, затем прибавь 6"
+        val long = "прибавь 1, затем умножь на 2, затем прибавь 4"
+        val tie = "прибавь 3, затем удвой"
+        for (lead in listOf("Создай функцию.", "Восстанови поведение функции,")) {
+            for (alternative in listOf(long, tie)) {
+                val plans = listOf("$short или $alternative", "$alternative или $short").map { pair ->
+                    val text = "$lead Варианты: $pair"
+                    val review = checkNotNull(ForkRequest.review(text))
+                    ordered(review.passes.first(), listOf(3, 1, 2, 4, 5, 6, 7, 8, 9))
+                    ordered(review.passes.last(), normal)
+                    val reply = chat(text)
+                    val spec = checkNotNull(TaskExamples.parse(checkNotNull(reply.task) { reply.message }))
+                    val code = checkNotNull(FirstDraft.create(spec))
+                    assertEquals(review.proposal!!.code, code)
+                    assertEquals(1, spec.check(code, hidden = true)?.matched)
+                    assertEquals(2, review.proposal.steps.size)
+                    assertEquals(2 to 6, review.proposal.affineAfter())
+                    code
+                }
+                assertEquals(plans.first(), plans.last())
+                if (alternative == long) assertEquals(IntChain.parse(short)!!.code, plans.first())
+            }
+        }
+    }
+
+    @Test fun fullCoverageIncludesPlateausSingletonsAndWraparound() {
+        fun chain(text: String) = checkNotNull(IntChain.parse(text))
+        val bounded = "ограничь от 0 до 10"
+        val a = chain("$bounded, затем удвой")
+        val b = chain("ограничь от -5 до 15, затем $bounded, затем умножь на 2")
+        assertNull(a.affineAfter())
+        assertSame(IntChain.Comparison.Equal, a.compareResult(b))
+        val shifted = chain("прибавь 1, затем $bounded")
+        val moved = chain("ограничь от -1 до 9, затем прибавь 1")
+        assertEquals(IntChain.Comparison.Different(Int.MAX_VALUE, 0, 10), shifted.compareResult(moved))
+        val zero = chain("умножь на 0, затем прибавь 0")
+        val spike = chain("ограничь от 4 до 5, затем вычти 4, затем ограничь от 0 до 1")
+        val sooner = chain("ограничь от 3 до 4, затем вычти 3")
+        assertEquals(IntChain.Comparison.Different(4, 0, 1), spike.compareResult(sooner))
+        assertSame(IntChain.Comparison.Equal, zero.compareResult(chain("$bounded, затем умножь на 0")))
+        val folded = chain("умножь на 999, затем умножь на 998, затем умножь на 997, затем умножь на 996")
+        val reversed = chain("умножь на 996, затем умножь на 997, затем умножь на 998, затем умножь на 999")
+        assertSame(IntChain.Comparison.Equal, folded.compareResult(reversed))
+    }
+
+    @Test fun onlyReachableValuesAfterMultiplicationMatter() {
+        for (m in listOf(-999, -998, -512, -4, -2, 2, 4, 512, 998, 999)) {
+            val start = "умножь на $m, затем "
+            val simple = IntChain.parse(start + "ограничь от 0 до 1")!!
+            val same = IntChain.parse(start + "ограничь от -5 до 10, затем ограничь от 0 до 1")!!
+            assertSame(IntChain.Comparison.Equal, simple.compareResult(same))
+            val evenOnly = IntChain.parse(start + "ограничь от 0 до 2")!!
+            val step = IntChain.parse(start + "ограничь от 0 до 1, затем удвой")!!
+            val result = evenOnly.compareResult(step)
+            if (m % 2 == 0) assertSame(IntChain.Comparison.Equal, result)
+            else {
+                val x = (result as IntChain.Comparison.Different).input
+                assertEquals(1, x * m)
+                assertNotEquals(evenOnly.apply(x), step.apply(x))
+            }
+        }
+    }
+
+    @Test fun reversingMirroredChainsKeepsTheCounterexample() {
+        for (m in 1..999) {
+            val left = IntChain.parse("умножь на $m, затем ограничь от 0 до 1")!!
+            val right = IntChain.parse("умножь на -$m, затем ограничь от -1 до 0, затем умножь на -1")!!
+            val result = left.compareResult(right) as IntChain.Comparison.Different
+            assertEquals(Int.MIN_VALUE, m * result.input)
+            assertEquals(0, left.apply(result.input))
+            assertEquals(1, right.apply(result.input))
+            assertEquals(IntChain.Comparison.Different(result.input, 1, 0), right.compareResult(left))
+        }
+    }
+
+    @Test fun limitIsNotProofAndUnknownConditionsAreNotOptional() {
+        val prefix = "Создай функцию. Варианты: "
+        val late = "умножь на 998, затем ограничь от 0 до 1"
+        val other = "умножь на 998, затем вычти 1, затем ограничь от 0 до 1"
+        val a = IntChain.parse(late)!!
+        val b = IntChain.parse(other)!!
+        assertNotEquals(a.apply(1 shl 30), b.apply(1 shl 30))
+        val witness = a.compareResult(b) as IntChain.Comparison.Different
+        assertNotEquals(a.apply(witness.input), b.apply(witness.input))
+        val opposite = "умножь на -998, затем ограничь от -1 до 0, затем умножь на -1"
+        val c = IntChain.parse(opposite)!!
+        assertNotEquals(a.apply(1 shl 30), c.apply(1 shl 30))
+        val mirrored = a.compareResult(c) as IntChain.Comparison.Different
+        assertNotEquals(a.apply(mirrored.input), c.apply(mirrored.input))
+        val tail = ", затем ограничь от 0 до 10, затем ограничь от 11 до 12"
+        val first = "умножь на 998$tail"
+        val second = "умножь на 997$tail"
+        assertSame(IntChain.Comparison.Unknown, IntChain.parse(first)!!.compareResult(IntChain.parse(second)!!))
+        val exhausted = chat("$prefix$first или $second")
+        assertNull(exhausted.task)
+        assertTrue(exhausted.message, "весь диапазон" in exhausted.message)
+        val unequal = chat(prefix + "прибавь 1, затем ограничь от 0 до 10 или ограничь от -1 до 9, затем прибавь 1")
+        assertNull(unequal.task)
+        assertTrue(unequal.message, "2147483647" in unequal.message)
+        val pair = "удвой число и прибавь 6 или прибавь 3 и удвой"
+        for (suffix in listOf(", но не больше 8", " или удвой", ". Прежний выбор: 4+8 вместо 5+7", ", затем отправь"))
+            assertNull(suffix, chat(prefix + pair + suffix).task)
+        for (lead in listOf("Разбери код", "Восстанови функцию", "Восстанови исходник функции"))
+            assertNull(chat("$lead. Варианты: $pair").task)
+        val dialogue = ForgeDialogue()
+        dialogue.askGoal("content://chosen")
+        assertNull(chat(prefix + pair, dialogue).task)
+        assertFalse(dialogue.active)
+    }
+
     @Test fun orderAndRecheckOfActualProposal() {
         val both = checkNotNull(ForkRequest.review(request + choices))
         assertEquals(2, both.passes.size)

@@ -826,6 +826,91 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
     private val shown = "«-ДОМ-» → «дом», «СИНЕ-ЗЕЛЁНЫЙ» → «сине зелёный»"
     private val answer = "«лён и_мёд,а.б»"
 
+    @Test fun independentReplacementsShareOneResultOnlyDuringCreation() = runBlocking {
+        seed("Напиши функцию, которая заменяет точки на дефисы")
+        seed("Напиши функцию, которая заменяет запятые на подчёркивания")
+        val library = load()
+        val rows = "«А.Б,В» → «А-Б_В», «Ё,Ж.» → «Ё_Ж-»"
+        val chat = ForgeDialogue { library }
+        val question = chat.receive("$goal: $rows", true)!!
+        assertTrue(question.message, "равнозначные цепочки" in question.message)
+        val task = chat.receive("« -ЛЁН-и_мёд_А-Б- »", false)!!.task!!
+        val spec = TaskExamples.parse(task)!!
+        for (pool in listOf(library, library.reversed())) {
+            val result = ExampleSearch.from(spec, fragments = pool)!!
+            assertEquals(ForgeCore.Decision.UNIQUE, result.decision)
+            assertEquals(1, result.equivalentOrders)
+            assertEquals(1, spec.check(result.program!!.code, hidden = true)?.matched)
+            assertTrue(result.spent <= ForgeCore.Profile.MOBILE.budget)
+            val repair = ExampleSearch.from(spec, repair = true, fragments = pool)!!
+            assertNull(repair.program)
+            assertEquals(0, repair.equivalentOrders)
+        }
+        val r = wiring.runArchived(folder.root, input(task, library), { true }) {}
+        assertNull(r.stop)
+        assertEquals(1, r.controlMatches)
+        val saved = ForgeArchive.history(folder.root).single { File(it.dir, "run.json").readText().contains("\"fragments\"") }
+        assertTrue(saved.canExport() && saved.exportZip().isNotEmpty())
+        val bad = wiring.runArchived(folder.root, input(task.replace("мёд_А-Б", "мёд_А.Б"), library), { true }) {}
+        assertEquals(r.draft, bad.draft)
+        assertEquals(ForgeRun.Stop.SAMPLES, bad.stop)
+    }
+
+    @Test fun allOrderedPairsOfDifferentSeparatorRules() {
+        val names = listOf("точки", "дефисы", "запятые", "подчёркивания", "пробелы")
+        val letters = ".-,_ "
+        val rules = names.indices.flatMap { i -> names.indices.filter { it != i }.map { j -> i to j } }
+        val library = rules.associateWith { (i, j) ->
+            TextFragment("$i-$j", revision, FirstDraft.preset("Замени " + names[i] + " на " + names[j])!!.text!!)
+        }
+        var unique = 0
+        var questions = 0
+        for (a in rules) for (b in rules) {
+            if (a == b) continue
+            val parts = listOf(library.getValue(a), library.getValue(b))
+            fun row(x: String): String {
+                val y = x.replace(letters[a.first], letters[a.second]).replace(letters[b.first], letters[b.second])
+                return "«$x» → «$y»"
+            }
+            val open = "$goal\nПримеры: " + row(letters) + ", " + row("Ё" + letters.reversed())
+            val control = "\nКонтроль: " + row("🐾а- б.Ю,_")
+            fun solve(prompt: String): ExampleSearch.Result {
+                val spec = TaskExamples.parse(prompt + control)!!
+                val result = ExampleSearch.from(spec, fragments = parts)!!
+                assertTrue(result.spent <= ForgeCore.Profile.MOBILE.budget)
+                result.program?.let { assertEquals(1, spec.check(it.code, hidden = true)?.matched) }
+                return result
+            }
+            val result = solve(open)
+            if (result.program != null) unique++ else {
+                assertEquals(ForgeCore.Decision.AMBIGUOUS, result.decision)
+                assertEquals("« Ёж и ёж »", result.question)
+                assertNotNull(solve(open + ", " + row(" Ёж и ёж ")).program)
+                questions++
+            }
+        }
+        assertEquals(376, unique)
+        assertEquals(4, questions)
+    }
+
+    @Test fun replacementTablesPreserveCascadesAndRejectUnknownOperations() {
+        fun table(suffix: String) = StringExamples.replacementTable("fun f(x: String): String = x$suffix")
+        val a = ".replace('.', '-')"
+        val b = ".replace('-', '_')"
+        assertEquals(mapOf('.' to '_', '-' to '_'), table(a + b))
+        assertNotEquals(table(a + b), table(b + a))
+        assertEquals(table(a), table(a + a))
+        for (suffix in listOf(".trim()", ".lowercase()", ".uppercase()", ".replace(\".-\", \"__\")", ".unknown()"))
+            assertNull(suffix, table(a + suffix))
+        val library = listOf("Замени точки на дефисы", "Замени дефисы на подчёркивания").mapIndexed { i, text ->
+            TextFragment(i.toString(), revision, FirstDraft.preset(text)!!.text!!)
+        }
+        val spec = TaskExamples.parse("$goal\nПримеры: «А-Б» → «А_Б», «В-Г» → «В_Г»")
+        val ambiguous = ExampleSearch.from(spec, fragments = library)!!
+        assertNull(ambiguous.program)
+        assertEquals(ForgeCore.Decision.AMBIGUOUS, ambiguous.decision)
+    }
+
     @Test fun stringAssemblyUsesOnlyItsOwnTypeAndKeepsTheOriginalFile() = runBlocking {
         seed(spaces)
         seed(first)

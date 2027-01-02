@@ -60,6 +60,72 @@ internal class IntChain private constructor(val steps: List<Step>) {
         return a to b
     }
 
+    sealed class Comparison {
+        object Equal : Comparison()
+        data class Different(val input: Int, val left: Int, val right: Int) : Comparison()
+        object Unknown : Comparison()
+    }
+
+    /** Каждый участок Line учитывает перенос Int и границы coerceIn.
+     * Равенство на всём пересечении следует из равенства значения и наклона.
+     * На единственной точке наклон не важен. Пропускать промежутки нельзя. */
+    fun compareResult(other: IntChain): Comparison {
+        if (steps == other.steps) return Comparison.Equal
+        val affine = affineAfter()
+        if (affine != null && affine == other.affineAfter()) return Comparison.Equal
+        val constant = constantOutput()
+        if (constant != null && constant == other.constantOutput()) return Comparison.Equal
+
+        fun difference(x: Int): Comparison.Different? {
+            val left = apply(x)
+            val right = other.apply(x)
+            return if (left == right) null else Comparison.Different(x, left, right)
+        }
+        // Сначала ищем простой пример для уточнения. Совпадение на пробах
+        // само по себе никогда не считается доказательством.
+        for (x in listOf(0, 1, -1, Int.MAX_VALUE, Int.MIN_VALUE)) difference(x)?.let { return it }
+        // Вынесем общий множитель до первого ограничения, оставив сдвиги
+        // и возможную смену знака внутри цепочек. При нечётном a достижимы
+        // все y=a*x, при чётном — все кратные младшей единице a. Смену
+        // знака выполняем именно в Int, включая случай -MIN_VALUE.
+        fun prefix(chain: IntChain) = chain.steps.takeWhile { it.op != Op.CLAMP }
+        val l = prefix(this)
+        val r = prefix(other)
+        val (a, b) = checkNotNull(IntChain(l).affineAfter())
+        val (c, d) = checkNotNull(IntChain(r).affineAfter())
+        val common = a == c || a == -c
+        // Единая ориентация оси сохраняет различающий вход при перестановке.
+        val factor = if (common) maxOf(a, c) else 1
+        if (factor == 0) return Comparison.Equal // оба постоянны, вход 0 уже проверен
+        val shift = factor.countTrailingZeroBits()
+        val stride = 1L shl shift
+        val inverse = inverseOdd(factor ushr shift)
+        fun witness(y: Int) = difference((y ushr shift) * inverse) ?: Comparison.Unknown
+        fun suffix(chain: IntChain, count: Int, scale: Int, shift: Int): List<Step> {
+            if (!common) return chain.steps
+            return buildList {
+                if (scale != factor) add(Step(Op.MULTIPLY, -1))
+                add(Step(Op.ADD, shift))
+                addAll(chain.steps.drop(count))
+            }
+        }
+        val lhs = suffix(this, l.size, a, b)
+        val rhs = suffix(other, r.size, c, d)
+        fun line(ops: List<Step>, y: Int) = IntRegions.Line(y).also { row -> ops.forEach(row::apply) }
+        var y = Int.MIN_VALUE
+        repeat(ForgeCore.Profile.MOBILE.budget) {
+            val left = line(lhs, y)
+            val right = line(rhs, y)
+            if (left.value != right.value) return witness(y)
+            val end = minOf(left.range.last, right.range.last).toLong()
+            if (y + stride <= end && left.slope != right.slope) return witness((y + stride).toInt())
+            val next = y + ((end - y) / stride + 1) * stride
+            if (next > Int.MAX_VALUE) return Comparison.Equal
+            y = next.toInt()
+        }
+        return Comparison.Unknown
+    }
+
     /** Верхняя граница |выхода| для любого входа по модулю не больше
      * bound. Перенос в Int не увеличивает модуль, а ограничение может
      * поднять его до ближайшего к нулю конца отрезка. */
@@ -116,6 +182,17 @@ internal class IntChain private constructor(val steps: List<Step>) {
     }
 
     companion object {
+        /** Для a*x+b после удаления общих степеней двойки остаётся нечётный
+         * множитель. Находим обратный в арифметике Int. При каждом уточнении
+         * ошибка 1−a*x возводится в квадрат. Из одного верного младшего бита
+         * за пять шагов получаем 32. Старшие разряды, потерянные при умножении
+         * на степень двойки, не участвуют в ключе, сохраняем все их варианты. */
+        fun inverseOdd(a: Int): Int {
+            var x = 1
+            repeat(5) { x *= 2 - a * x }
+            return x
+        }
+
         const val CONTROL_INPUT = -7
         private val lead = setOf("в", "кузнице", "кузница", "мне", "бы", "такую", "такая", "я", "хочу",
             "нужна", "напиши", "создай", "сделай", "функция", "функцию", "которая", "чтобы", "пожалуйста",

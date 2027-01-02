@@ -100,6 +100,21 @@ internal object StringSearch {
     }
 }
 
+/** Все замены по одному символу действуют независимо в каждой позиции.
+ * Вне множества исходных символов первая замена невозможна. Для остальных
+ * сохраняем конечное действие всей цепочки, включая зависимые замены. */
+internal fun StringExamples.replacementTable(code: String): Map<Char, Char>? {
+    val steps = operations(code) ?: return null
+    val changes = steps.map { step ->
+        val from = step.literal?.singleOrNull() ?: return null
+        val target = step.replacement?.singleOrNull() ?: return null
+        from to target
+    }
+    return changes.associate { (source, _) ->
+        source to changes.fold(source) { current, (from, target) -> if (current == from) target else current }
+    }.filter { (source, result) -> source != result }
+}
+
 // Только точные позиции из полного разбора. Содержимое строковых
 // литералов нельзя принять за вызов или вырезать по совпадению текста.
 private class StringEdit(val span: IntRange, val replacement: String) {

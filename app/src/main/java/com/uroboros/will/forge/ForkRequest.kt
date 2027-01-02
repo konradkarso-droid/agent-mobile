@@ -8,8 +8,9 @@ import com.uroboros.will.forge.ForkReview.Result
 internal object ForkRequest {
     private val request = Regex(
         """(?:кузница,? )?(разбери (?:функцию|код)|восстанови (?:исходник функции|функцию дословно|""" +
-            """поведение функции|функционал функции|функцию)|(?:создай|сделай|напиши) функцию|кузница(?=[:,]? (?:прибавь|добавь) ))[:,]? (.*)""",
+            """поведение функции|функционал функции|функцию)|(?:создай|сделай|напиши) функцию|кузница(?=[:,]? (?:прибавь|добавь) ))[.,:]? (.*)""",
         RegexOption.IGNORE_CASE)
+    private const val options = "варианты: "
     private const val number = """-?(?:0|[1-9][0-9]{0,2})"""
     private val goal = Regex(
         """(?:которая |должна )?(?:прибавь|прибавить|прибавляет|добавь|добавить) ($number) """ +
@@ -31,7 +32,8 @@ internal object ForkRequest {
     /** Не перехватываем обсуждение кода и другие типы заказов. */
     fun requested(text: String): Boolean {
         val (_, lead, body) = read(text)?.groupValues ?: return false
-        return two.containsMatchIn(body.lowercase()) || mode(lead) == Mode.ANALYSE && body.startsWith("fun ")
+        return body.startsWith(options, ignoreCase = true) || two.containsMatchIn(body.lowercase()) ||
+            mode(lead) == Mode.ANALYSE && body.startsWith("fun ")
     }
 
     private fun chain(text: String): IntChain? {
@@ -87,8 +89,16 @@ internal object ForkRequest {
         val (_, lead, body) = read(text)?.groupValues ?: return null
         val mode = mode(lead)
         if (mode == Mode.ANALYSE && body.startsWith("fun ")) return inspect(body)
-        if (!two.containsMatchIn(body.lowercase())) return null
         val raw = body.lowercase().trimEnd('.', '!').replace('−', '-')
+        if (raw.startsWith(options)) {
+            val pair = raw.removePrefix(options).split(" или ", limit = 3)
+            if (pair.size != 2) return Result("Укажи два варианта через «или».")
+            val (left, right) = pair.map { variant ->
+                IntChain.parse(variant) ?: return Result("Нужны два полных варианта по 2–4 действия над Int без дополнительных условий.")
+            }
+            return ForkReview.chains(mode, left, right, selected)
+        }
+        if (!two.containsMatchIn(raw)) return null
         val before = raw.substringBefore(". прежний выбор: ")
         val history = if (before == raw) emptyList() else choices(raw.substringAfter(". прежний выбор: "))
             ?: return Result("Укажи от 3 до 12 прошлых выборов парами «4+8 вместо 5+7» через запятую.")
