@@ -1,5 +1,6 @@
 package com.uroboros.memory.judge.lab
 
+import com.uroboros.will.forge.ForgeCore.LessonPriority
 import com.uroboros.memory.Sticker
 import com.uroboros.memory.judge.lab.ContextReview.Axis
 import com.uroboros.memory.judge.lab.CourtBoards.Fact
@@ -97,51 +98,7 @@ internal class ForgeReview(private val court: ShadowCourt) {
     private val asked = mutableSetOf<Origin>()
     private val anchors = mutableMapOf<Origin, Long>()
     private val used = mutableSetOf<Long>()
-    private val priority = Priority(setOf(Check.WHO, Check.WHEN, Check.WHAT))
-
-    /** Опыт живёт в одном сеансе. Сравнение запоминает предложение до
-     * поступления ответа, даже если его пока нельзя применять. Вызывающий
-     * код отвечает за независимость и однократность свидетельств. */
-    class Priority<T : Any>(private val teachable: Set<T>) {
-        private val experience = mutableMapOf<StreamKey, T>()
-        private data class Comparison<T>(val key: StreamKey, val axes: List<T>, val suggested: T)
-        private val wins = mutableMapOf<Comparison<T>, Int>()
-        // Два выигрыша — условие опыта по образцу библиотеки каскадов P05.
-        private val requiredWins = 2
-
-        inner class Turn(private val key: StreamKey, private val axes: List<T>) {
-            private val comparison: Comparison<T>?
-            val order: List<Int>
-            init {
-                // Один ранний ход при равном отсеве. Сам вопрос подсказку
-                // не продлевает. На другой теме опыт не расходуется.
-                val hint = experience[key]?.takeIf { axes.size > 1 && it in axes }
-                if (hint != null) experience.remove(key)
-                comparison = hint?.takeIf { it != axes.first() }?.let { Comparison(key, axes, it) }
-                val first = comparison?.takeIf { wins.getOrDefault(it, 0) >= requiredWins }?.suggested
-                order = axes.indices.sortedBy { axes[it] != first }
-            }
-
-            fun verified(cause: T?, startedEmpty: Boolean): Boolean {
-                // Если к первому вопросу уже были ответы, сравнение нечестное.
-                comparison?.takeIf { startedEmpty }?.let { choice ->
-                    when (cause) {
-                        axes.first() -> wins.remove(choice)
-                        choice.suggested -> wins[choice] = (wins.getOrDefault(choice, 0) + 1).coerceAtMost(requiredWins)
-                        else -> Unit
-                    }
-                }
-                if (cause !in teachable) return false
-                experience[key] = checkNotNull(cause)
-                return true
-            }
-
-            fun veto() {
-                experience.remove(key)
-                comparison?.let { wins.remove(it) }
-            }
-        }
-    }
+    private val priority = LessonPriority<StreamKey, Check>(setOf(Check.WHO, Check.WHEN, Check.WHAT))
 
     /** Для каждой оси возможны оба ответа, в том числе несколько различий
      * сразу или ни одного. Вторая половина вектора отведена независимой
@@ -165,7 +122,7 @@ internal class ForgeReview(private val court: ShadowCourt) {
         }
 
         val statementId: Long? get() = root?.let { anchors[it] }
-        private val turn: Priority<Check>.Turn
+        private val turn: LessonPriority<StreamKey, Check>.Turn
         private var startedEmpty = false
         private var done: Report? = null
         private val versions: List<CourtBoards.Version>

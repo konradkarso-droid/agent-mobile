@@ -149,9 +149,17 @@ class SequenceProbeTest {
                         inputs.any { evaluate(order, it) != evaluate(other, it) }
                     }
                     val hit = report.found.singleOrNull { it.edit.kind == kind }
-                    assertEquals("$code $kind", different, hit != null)
+                    // В исходном алфавите нет сигмы. Для пары с изменением
+                    // регистра отдельно проверяем границу слова, не меняя
+                    // состав и счётчики прежней серии из 156 входов.
+                    val boundary = kind == Change.SWAP && order.size == 2 && 1 in order && 3 in order &&
+                        alphabet.filter { it.isLetter() }.any {
+                            val x = it.toString() + " Σ"
+                            evaluate(order, x) != evaluate(edit(0), x)
+                        }
+                    assertEquals("$code $kind", different || boundary, hit != null)
                     if (hit != null) {
-                        hits[kind.ordinal]++
+                        if (different) hits[kind.ordinal]++ else assertEquals("MATCH", report.forecast?.verdict)
                         assertEquals(hit.before, evaluate(order, hit.input))
                         assertEquals(hit.after, evaluate(edit(hit.edit.index), hit.input))
                         assertNotEquals(hit.before, hit.after)

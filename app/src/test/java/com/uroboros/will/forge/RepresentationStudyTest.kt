@@ -3,8 +3,8 @@ package com.uroboros.will.forge
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Опыт для выбора представления вопроса. Поиск шаблонов идёт только здесь.
- * Приложение получает короткую пробу и заново проверяет расхождение. */
+/** Широкий поиск по 558 шаблонам остаётся на стенде.
+ * Короткую серию в приложении проверяет ProbeResearchTest. */
 class RepresentationStudyTest {
     private val ordinary = StringSearch.questions(emptyList()).toList()
     private val frames = buildList {

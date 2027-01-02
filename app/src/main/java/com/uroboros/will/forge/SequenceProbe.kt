@@ -18,7 +18,13 @@ internal object SequenceProbe {
     }
 
     data class Witness<I, O>(val edit: Edit, val input: I, val before: O, val after: O)
-    data class Report<I, O>(val found: List<Witness<I, O>>, val spent: Int, val cut: Boolean, val unknown: Int)
+    data class Report<I, O>(
+        val found: List<Witness<I, O>>, val spent: Int, val cut: Boolean, val unknown: Int,
+        val forecast: RepairMirror.Check? = null,
+    ) {
+        fun measurement() = ProbeResearch.Measurement(
+            found.isNotEmpty().takeIf { unknown == 0 && !cut }, spent, cut)
+    }
 
     /** Не более одного свидетельства на вид изменения. Одинаковые ответы
      * на выбранных входах никогда не дают права выкинуть или переставить шаг. */
@@ -66,5 +72,107 @@ internal object SequenceProbe {
             }
         }
         return finish(false)
+    }
+}
+
+/**
+ * Ищем дополнительную пробу на серии пропусков. C — независимый учебный случай,
+ * H — способ построить пробу, I — её вход. Измеритель работает только на модели
+ * и учитывает повтор. Ни входы заказа, ни его контроль сюда не передаются.
+ * Результат пригоден для той же задачи наблюдения в этой версии процесса.
+ */
+internal object ProbeResearch {
+    enum class Stop(val note: String) {
+        VERIFIED("прогноз подтвердился"), DUPLICATE("примеры повторяются"),
+        LIMIT("не хватило проб"), UNKNOWN("неполное измерение"),
+        NO_GAIN("нет устойчивого выигрыша"), TIE("осталось несколько способов"),
+        EARLY("мало подтверждений"), MISS("прогноз опровергнут")
+    }
+
+    data class Measurement(val hit: Boolean?, val spent: Int, val cut: Boolean = false)
+    data class Book<H : Any>(
+        val method: H?, val rejected: Set<H>, val checks: List<RepairMirror.Check>,
+        val spent: Int, val stop: Stop,
+    ) {
+        fun describe() = stop.note + ". Замеров с повторами — " + spent +
+            ", отклонено способов — " + rejected.size + "." +
+            if (checks.isEmpty()) " До сверки не дошло." else " Сверка на новых примерах — " +
+                checks.count { it.verdict == "MATCH" } + " из " + checks.size + "."
+    }
+
+    /** Случаи сравниваем по содержимому. Один вход для нескольких гипотез
+     * на одной задаче измеряем один раз. Он не даёт ещё одного голоса.
+     * Предел относится ко всей серии, включая обычную пробу и сверку. */
+    fun <C : Any, H : Any, I : Any> study(
+        train: List<C>, fresh: List<C>, ideas: List<H>, standard: (C) -> I, make: (C, H) -> I,
+        budget: Int = ForgeCore.Profile.MOBILE.budget,
+        measure: (C, I, Int) -> Measurement,
+    ): Book<H> {
+        require(budget in 0..ForgeCore.Profile.MOBILE.budget)
+        var spent = 0
+        val rejected = linkedSetOf<H>()
+        val checks = mutableListOf<RepairMirror.Check>()
+        fun finish(stop: Stop, method: H? = null) =
+            Book(method, rejected.toSet(), checks.toList(), spent, stop)
+        if (ideas.size > budget || train.size > budget || fresh.size > budget) return finish(Stop.LIMIT)
+        if (train.isEmpty() || fresh.isEmpty()) return finish(Stop.EARLY)
+        if (ideas.isEmpty()) return finish(Stop.NO_GAIN)
+        if ((train + fresh).distinct().size != train.size + fresh.size) return finish(Stop.DUPLICATE)
+        val active = ideas.distinct().toMutableList()
+        val priority = ForgeCore.LessonPriority<H, Boolean>(setOf(true))
+        val choices = listOf(false, true)
+        var failure = Stop.UNKNOWN
+        fun read(row: C, x: I): Boolean? {
+            val left = budget - spent
+            if (left == 0) { failure = Stop.LIMIT; return null }
+            val result = measure(row, x, left)
+            require(result.spent in 0..left && (result.spent > 0 || result.cut))
+            spent += result.spent
+            if (result.cut) { failure = Stop.LIMIT; return null }
+            return result.hit
+        }
+
+        for (row in train) {
+            val base = standard(row)
+            val known = read(row, base) ?: return finish(failure)
+            if (known) continue
+            val seen = mutableMapOf(base to false)
+            val it = active.iterator()
+            while (it.hasNext()) {
+                val method = it.next()
+                val turn = priority.Turn(method, choices)
+                val x = make(row, method)
+                val hit = seen.getOrPut(x) { read(row, x) ?: return finish(failure) }
+                turn.verified(hit, startedEmpty = true)
+                if (!hit) {
+                    rejected.add(method)
+                    it.remove()
+                }
+            }
+            if (active.isEmpty()) return finish(Stop.NO_GAIN)
+        }
+        // Закрываем выбор до первого нового наблюдения. При промахе
+        // не подбираем другую гипотезу на той же проверочной серии.
+        val winner = active.singleOrNull() ?: return finish(Stop.TIE)
+        for (row in fresh) {
+            val turn = priority.Turn(winner, choices)
+            val forecast = choices[turn.order.first()]
+            if (!forecast) return finish(Stop.EARLY)
+            val base = standard(row)
+            val old = read(row, base)
+            val actual = when (old) {
+                null -> null
+                true -> false
+                false -> make(row, winner).let { if (it == base) false else read(row, it) }
+            }
+            checks += RepairMirror.Check(forecast, actual)
+            if (actual == null) { turn.veto(); return finish(failure) }
+            turn.verified(actual, startedEmpty = true)
+            if (!actual) {
+                rejected.add(winner)
+                return finish(Stop.MISS)
+            }
+        }
+        return finish(Stop.VERIFIED, winner)
     }
 }
