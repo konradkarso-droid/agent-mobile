@@ -66,7 +66,7 @@ class ProbeCuriosityTest {
         assertNull(library.snapshot { ++calls < 10 })
         assertNull(SequenceReview.stock(data, library).forecast)
         val records = checkNotNull(library.snapshot { true })
-        assertEquals(1, records.values.count { it.stop == ProbeResearch.Stop.SURVEY })
+        assertEquals(4, records.values.count { it.stop == ProbeResearch.Stop.SURVEY })
         val next = SequenceReview.Library(records)
         assertEquals(records, next.snapshot { true })
         assertTrue("Из памяти — 6" in next.describe())
@@ -83,7 +83,7 @@ class ProbeCuriosityTest {
                 StockExample(Long.MAX_VALUE, null, it.steps + StockExample.Step(true, Long.MAX_VALUE, false, 0))
             }, book).forecast)
         }
-        val survey = records.entries.single { it.value.stop == ProbeResearch.Stop.SURVEY }
+        val survey = records.entries.single { it.value.stop == ProbeResearch.Stop.SURVEY && it.value.bits.length == 6 }
         val noGaps = SequenceReview.Library(mapOf(survey.key to survey.value.copy(bits = "000000")))
         assertNotNull(noGaps.snapshot { true })
         assertTrue("нет повторяющегося пропуска" in noGaps.describe())

@@ -9,9 +9,55 @@ package com.uroboros.will.forge
 internal object RepairQuestion {
     data class Result(val input: String?, val spent: Int, val answerBytes: Int = 0)
 
+    enum class Join(val label: String) {
+        FIRST("повторить первую букву"), LAST("повторить последнюю букву"), SPLIT("разделить буквы дефисом");
+
+        fun input(letters: List<Char>) = when (this) {
+            FIRST -> letters.first().toString().repeat(3)
+            LAST -> letters.last().toString().repeat(3)
+            SPLIT -> letters.joinToString("-")
+        }
+    }
+
+    // Две одиночные правки одной программы. Слитная запись может
+    // запустить замену подстроки и скрыть различие между ними.
+    private data class Case(val symbols: String, val reversed: Boolean) {
+        val letters get() = symbols.take(2).let { if (reversed) it.reversed() else it }.toList()
+        fun versions(): List<(String) -> String> {
+            val (a, b, z) = symbols.toList()
+            val source = "fun f(x: String) = x.lowercase()"
+            return listOf(
+                "$source.replace('$a','$z').lowercase().replace(\"$a$b\",\"$z$z\")",
+                "$source.replace('${a.uppercaseChar()}','$z').lowercase().replace('$a','$z').replace('$b','$z')",
+            ).map { checkNotNull(StringExamples.parse(it)) }
+        }
+    }
+
+    fun study(series: ProbeCuriosity.Series) = series.run(
+        "Ремонт. Как разделить правки при занятых коротких входах?",
+        listOf("abe", "кву", "frz").mapIndexed { i, abc -> listOf(Case(abc, i % 2 == 1), Case(abc, i % 2 == 0)) },
+        listOf(Case("πηδ", true), Case("żło", false)), Join.entries, { "" },
+        { row, method -> method.input(row.letters) }, { it.label }) { row, x, left ->
+        // Открытые и отложенные входы заняты. Предсказывать для них нельзя.
+        val letters = row.letters
+        val occupied = letters.flatMap { a -> listOf(a.toString()) + letters.map { b -> "$a$b" } }.toSet()
+        if (x.isEmpty()) {
+            val old = infer(row.versions(), letters.toSet(), occupied, left, join = null)
+            return@run ProbeResearch.Measurement(old.input != null, maxOf(1, old.spent))
+        }
+        if (x in occupied) return@run ProbeResearch.Measurement(false, 1)
+        if (left < 2) return@run ProbeResearch.Measurement(null, 0, true)
+        val rules = row.versions()
+        val outputs = rules.map { it(x) }
+        if (outputs.distinct().size < rules.size) return@run ProbeResearch.Measurement(false, 2)
+        if (left < 4) return@run ProbeResearch.Measurement(null, 2, true)
+        val again = rules.map { it(x) }
+        ProbeResearch.Measurement(true.takeIf { outputs == again }, 4)
+    }
+
     fun infer(
         live: List<(String) -> String>, letters: Set<Char>, occupied: Set<String>,
-        budget: Int = ForgeCore.Profile.MOBILE.budget
+        budget: Int = ForgeCore.Profile.MOBILE.budget, join: Join? = SequenceReview.repairJoin(),
     ): Result {
         require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         if (live.size !in 2..4) return Result(null, 0)
@@ -63,6 +109,10 @@ internal object RepairQuestion {
             if (budget - spent < 2 * live.size) return Result(null, spent)
             refine(word + a + b)?.let { return it }
         }
+        // Если все короткие входы заняты, используем только остаток
+        // бюджета. Ответы контроля сюда не передаются. Перепроверка та же.
+        if (join != null && alphabet.size in 2..8)
+            refine(join.input(alphabet))?.let { return it }
         return Result(null, spent)
     }
 }

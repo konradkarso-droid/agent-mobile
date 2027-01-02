@@ -54,6 +54,32 @@ private fun finish(n: Int): Int = ((n * 4) - 1)"""
     // a(x) = 2x+3, b(x) = 4x-1. Только a(b(a(x))) даёт 16x+25.
     private val three = "$goal\nПримеры: 0 → 25, 3 → 73\nКонтроль: -7 → -87"
 
+    @Test fun inferredRuleNeedsControlAndCanReturnAsAnArchivedFragment() = runBlocking {
+        val trained = SequenceReview.Library().also { checkNotNull(it.snapshot { true }) }
+        SequenceReview.install(trained)
+        try {
+            val chat = ForgeDialogue()
+            val offer = checkNotNull(chat.receive("$goal: 2 → 50, 3 → 57, 12 → 120", true))
+            assertNull(offer.task)
+            assertTrue(offer.message, "соседним входам" in offer.message && "числа -7" in offer.message)
+            val confirmed = checkNotNull(chat.receive("-13", false)?.task)
+            val order = input(confirmed)
+            assertTrue(order.localFirst)
+            val result = wiring.runArchived(folder.root, order, { true }) {}
+            assertNull(result.stop)
+            assertEquals(1, result.controlMatches)
+            val bad = wiring.runArchived(folder.root, input(confirmed.replace("-7 → -13", "-7 → -12")), { true }) {}
+            assertEquals(ForgeRun.Stop.SAMPLES, bad.stop)
+            assertEquals(result.draft, bad.draft)
+            SequenceReview.install(SequenceReview.Library())
+            val fragment = load().single() as IntFragment
+            assertEquals(43, fragment.chain.apply(1))
+            assertEquals(result.draft, fragment.program.code)
+        } finally {
+            SequenceReview.install(SequenceReview.Library())
+        }
+    }
+
     @Test fun failedPairsBecomePrefixesForAThreeStageDraftAndFileRepair() = runBlocking {
         seed(first)
         seed(second)
