@@ -42,14 +42,29 @@ internal object FragmentSearch {
                         path.last().chain.affineAfter(*prefix)
                     })
             }
-            is StringExamples.Spec -> combine(base, parts.filterIsInstance<TextFragment>(),
-                spec.examples.map { it.input to it.expected }, first, StringSearch.questions(spec.examples),
-                start = { it }, value = { it }, apply = { p, x -> p.operation(x) }, format = { "«$it»" },
-                equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } },
-                replacementTable = if (repair) null else { path ->
-                    val expression = path.fold("text") { x, part -> part.program.expression(x) }
-                    StringExamples.replacementTable("fun transform(text: String): String = $expression")
-                })
+            is StringExamples.Spec -> {
+                // Проверка путей заполнит набор до первого запроса пробы.
+                // Ставим на край символ, у которого изменилась роль пробела.
+                // Различие обязательно проверит обычный поиск в своём бюджете.
+                val edges = mutableSetOf<Char>()
+                val probes = sequence {
+                    for (ch in edges.sorted()) {
+                        val input = ch + "А" + ch
+                        if (spec.examples.none { it.input == input }) yield(input)
+                    }
+                    yieldAll(StringSearch.questions(spec.examples))
+                }
+                combine(base, parts.filterIsInstance<TextFragment>(),
+                    spec.examples.map { it.input to it.expected }, first, probes,
+                    start = { it }, value = { it }, apply = { p, x -> p.operation(x) }, format = { "«$it»" },
+                    equivalent = { path -> path.fold("text") { x, part -> part.program.expression(x) } },
+                    textForm = if (repair) null else { path ->
+                        val expression = path.fold("text") { x, part -> part.program.expression(x) }
+                        StringExamples.textForm("fun transform(text: String): String = $expression")?.also { form ->
+                            form.trims.forEach { edges.addAll(it) }
+                        }
+                    })
+            }
         }
     }
 
@@ -171,7 +186,7 @@ internal object FragmentSearch {
         forecast: ((List<F>, T) -> T)? = null, known: ((List<F>, T) -> T?)? = null,
         start: (T) -> V, value: (V) -> T, apply: (F, V) -> V, record: ((List<F>, V) -> Unit)? = null,
         format: (T) -> String, equivalent: (List<F>) -> Any?,
-        replacementTable: ((List<F>) -> Map<Char, Char>?)? = null,
+        textForm: ((List<F>) -> TextForm?)? = null,
     ): ExampleSearch.Result {
         if (parts.isEmpty()) return base
         require(parts.size <= LIMIT)
@@ -193,7 +208,7 @@ internal object FragmentSearch {
         // Дополнительное сравнение замен касается только готового результата.
         // В ремонте и при продлении пары важны границы и порядок частей.
         val seen = mutableSetOf<Any>()
-        val tables = mutableSetOf<Map<Char, Char>>()
+        val forms = mutableSetOf<TextForm>()
         var merged = 0
         val resumed = mutableSetOf<List<Int>>()
         // На первой строке выход каждой пары уже оплачен. Если такое же
@@ -220,8 +235,8 @@ internal object FragmentSearch {
             }
             val key = equivalent(fragments)
             if (key != null && !seen.add(key)) return false
-            val table = replacementTable?.invoke(fragments)
-            if (table != null && !tables.add(table)) {
+            val form = textForm?.invoke(fragments)
+            if (form != null && !forms.add(form)) {
                 merged++
                 return false
             }

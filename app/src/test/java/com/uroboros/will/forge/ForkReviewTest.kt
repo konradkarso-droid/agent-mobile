@@ -102,7 +102,52 @@ class ForkReviewTest {
         }
     }
 
-    @Test fun limitIsNotProofAndUnknownConditionsAreNotOptional() {
+    @Test fun compareDifferentScalesOnTheSameReachableInput() {
+        fun scale(a: Int, b: Int, c: Int) =
+            "умножь на $a, затем умножь на $b, затем умножь на $c, затем ограничь от 0 до 1"
+        val first = scale(950, 950, 950)
+        val left = IntChain.parse(first)!!
+        var checked = 0
+        for (n in 900..999) for (k in 900..999) {
+            val p = 950 * 950 * 950 / (n * k)
+            if (p > 999 || n * k * p == 950 * 950 * 950 || n * k * p % 2 != 0) continue
+            val right = IntChain.parse(scale(n, k, p))!!
+            val diff = left.compareResult(right) as IntChain.Comparison.Different
+            assertEquals(left.apply(diff.input), diff.left)
+            assertEquals(right.apply(diff.input), diff.right)
+            assertNotEquals(diff.left, diff.right)
+            assertEquals(IntChain.Comparison.Different(diff.input, diff.right, diff.left), right.compareResult(left))
+            checked++
+        }
+        assertEquals(7615, checked)
+        val reply = chat("Создай функцию. Варианты: $first или " + scale(901, 968, 983))
+        assertNull(reply.task)
+        assertTrue(reply.message, "первый даёт" in reply.message)
+    }
+
+    @Test fun normalizationNeverDropsRealOperationsOrAssumesAWideRangeIsConstant() {
+        fun chain(text: String) = IntChain.parse(text)!!
+        val head = "ограничь от 0 до 999, затем "
+        val left = head + "умножь на 999, затем умножь на 998, затем умножь на 997"
+        val right = head + "умножь на 997, затем умножь на 998, затем умножь на 999"
+        assertSame(IntChain.Comparison.Equal, chain(left).compareResult(chain(right)))
+        val reply = chat("Создай функцию. Варианты: $left или $right")
+        val code = FirstDraft.create(TaskExamples.parse(reply.task!!)!!)
+        assertEquals(chain(right).code, code)
+        assertNull(chain("умножь на 998, затем ограничь от 0 до 10").fixedResult())
+        val wrap = chain("прибавь 1, затем ограничь от -1 до 0")
+        assertNull(wrap.fixedResult())
+        assertNotEquals(wrap.apply(0), wrap.apply(Int.MAX_VALUE))
+        assertEquals(11, chain("умножь на 997, затем ограничь от 0 до 10, затем ограничь от 11 до 12").fixedResult())
+        assertEquals(-8, chain("ограничь от 1 до 3, затем умножь на -2, затем ограничь от -10 до -8").fixedResult())
+        val a = chain("ограничь от 0 до 10, затем удвой")
+        val b = chain("ограничь от -5 до 15, затем ограничь от 0 до 10, затем удвой")
+        assertSame(IntChain.Comparison.Unknown, a.compareResult(b, budget = 1))
+        assertSame(IntChain.Comparison.Equal, a.compareResult(b))
+        assertTrue(runCatching { a.compareResult(b, budget = 44) }.isFailure)
+    }
+
+    @Test fun fixedOutputAndUnrecognizedConstraints() {
         val prefix = "Создай функцию. Варианты: "
         val late = "умножь на 998, затем ограничь от 0 до 1"
         val other = "умножь на 998, затем вычти 1, затем ограничь от 0 до 1"
@@ -119,10 +164,10 @@ class ForkReviewTest {
         val tail = ", затем ограничь от 0 до 10, затем ограничь от 11 до 12"
         val first = "умножь на 998$tail"
         val second = "умножь на 997$tail"
-        assertSame(IntChain.Comparison.Unknown, IntChain.parse(first)!!.compareResult(IntChain.parse(second)!!))
-        val exhausted = chat("$prefix$first или $second")
-        assertNull(exhausted.task)
-        assertTrue(exhausted.message, "весь диапазон" in exhausted.message)
+        assertSame(IntChain.Comparison.Equal, IntChain.parse(first)!!.compareResult(IntChain.parse(second)!!))
+        val constant = chat("$prefix$first или $second")
+        assertNotNull(constant.task)
+        assertTrue(constant.message, "всегда дают 11" in constant.message)
         val unequal = chat(prefix + "прибавь 1, затем ограничь от 0 до 10 или ограничь от -1 до 9, затем прибавь 1")
         assertNull(unequal.task)
         assertTrue(unequal.message, "2147483647" in unequal.message)
