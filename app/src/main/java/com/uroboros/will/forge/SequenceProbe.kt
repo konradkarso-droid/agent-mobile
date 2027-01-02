@@ -86,7 +86,8 @@ internal object ProbeResearch {
         VERIFIED("прогноз подтвердился"), DUPLICATE("примеры повторяются"),
         LIMIT("не хватило проб"), UNKNOWN("неполное измерение"),
         NO_GAIN("нет устойчивого выигрыша"), TIE("осталось несколько способов"),
-        EARLY("мало подтверждений"), MISS("прогноз опровергнут");
+        EARLY("мало подтверждений"), MISS("прогноз опровергнут"),
+        SURVEY("проверены основания для вопроса");
 
         val recordable get() = this == VERIFIED || this == NO_GAIN || this == TIE || this == MISS
     }
@@ -97,7 +98,7 @@ internal object ProbeResearch {
     data class Trace(val bits: String, val stop: Stop) {
         init {
             require(bits.length in 1..ForgeCore.Profile.MOBILE.budget && bits.all { it == '0' || it == '1' })
-            require(stop.recordable)
+            require(stop.recordable || stop == Stop.SURVEY)
         }
     }
 
@@ -212,5 +213,66 @@ internal object ProbeResearch {
             }
         }
         return finish(Stop.VERIFIED, winner)
+    }
+}
+
+/**
+ * Контрпример к достаточности обычной пробы. Один исходный пример
+ * предлагает несколько продолжений, но может дать не более одного голоса.
+ * Обычное совпадение само по себе ничего не доказывает. Нужен также
+ * перепроверенный свидетель различия на тех же действиях.
+ */
+internal object ProbeCuriosity {
+    data class Question<K, C>(val topic: K, val misses: List<C>)
+    data class Survey<K, C>(
+        val questions: List<Question<K, C>>, val spent: Int, val status: String,
+        val complete: Boolean, val restored: Int = 0,
+    )
+
+    fun <K : Any, C : Any, H : Any, I : Any> survey(
+        sources: List<List<C>>, ideas: List<H>, topic: (C) -> K,
+        predict: (H, C) -> I?, budget: Int = ForgeCore.Profile.MOBILE.budget,
+        allowed: () -> Boolean = { true }, prior: ProbeResearch.Trace? = null,
+        save: (ProbeResearch.Trace) -> Unit = {},
+        observe: (C, Int) -> ProbeResearch.Measurement,
+    ): Survey<K, C> {
+        require(budget in 0..ForgeCore.Profile.MOBILE.budget)
+        require(prior == null || prior.stop == ProbeResearch.Stop.SURVEY)
+        var spent = 0
+        fun stop(reason: String) = Survey<K, C>(emptyList(), spent, reason, false)
+        if (budget == 0) return stop("исчерпан запас проб")
+        val live = ideas.distinct()
+        val evidence = linkedMapOf<K, MutableList<C>>()
+        val used = mutableSetOf<C>()
+        val trace = StringBuilder()
+        for (variants in sources.distinctBy { it.toSet() }) {
+            if (!allowed()) return stop("исследование остановлено")
+            val offer = ForgeQuestions.byCoverage(live, variants, predict) ?: continue
+            val row = offer.input
+            if (!used.add(row)) continue
+            val left = budget - spent
+            if (left == 0 || trace.length >= budget) return stop("исчерпан запас проб")
+            val hit = if (prior != null) {
+                requireNotNull(prior.bits.getOrNull(trace.length)) == '1'
+            } else {
+                if (!allowed()) return stop("исследование остановлено")
+                val check = observe(row, left)
+                require(check.spent in 0..left && (check.spent > 0 || check.cut))
+                spent += check.spent
+                if (check.cut) return stop("исчерпан запас проб")
+                check.hit ?: return stop("неполное измерение")
+            }
+            trace.append(if (hit) '1' else '0')
+            if (hit) evidence.getOrPut(topic(row)) { mutableListOf() }.add(row)
+        }
+        if (!allowed()) return stop("исследование остановлено")
+        if (prior != null) require(prior.bits == trace.toString())
+        if (trace.isNotEmpty()) save(ProbeResearch.Trace(trace.toString(), ProbeResearch.Stop.SURVEY))
+        // Три разных промаха, как три разных основания в LessonPriority.
+        val tasks = evidence.mapNotNull { (key, rows) ->
+            if (rows.size < 3) null else Question(key, rows.toList())
+        }
+        val status = if (tasks.isEmpty()) "нет повторяющегося пропуска" else "есть повторяющиеся пропуски"
+        return Survey(tasks, spent, status, true, if (prior == null) 0 else trace.length)
     }
 }
