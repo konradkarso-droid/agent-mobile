@@ -60,7 +60,13 @@ internal object StepPreference {
             return (fields(a) ?: return null) to (fields(b) ?: return null)
         }
         val test = pair(options[0], options[1]) ?: return null
+        // При смене направления сдвига прежняя поправка может сменить
+        // знак, а предпочтение автора — измениться независимо от неё.
+        // Сначала проверяем всю историю, включая повторы и чужие итоги.
+        fun direction(row: Pair<List<Int>, List<Int>>) = row.first.sum().compareTo(0)
         val rows = history.map { pair(it.kept, it.declined) ?: return null }
+            .filter { direction(it) == direction(test) }
+        if (rows.size !in size) return null
         var votes = 0
         var first: String? = null
         var count = 0

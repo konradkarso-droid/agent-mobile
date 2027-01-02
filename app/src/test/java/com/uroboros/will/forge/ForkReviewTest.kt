@@ -167,4 +167,23 @@ class ForkReviewTest {
         assertEquals(20, eligible)
         assertEquals(20, advised)
     }
+
+    @Test fun changingSignMayReverseThePreferenceWithoutChangingTheArithmetic() {
+        val history = listOf(4, 6, 8, 9).zip(listOf(5, 9, 7, 16)).map { (a, b) ->
+            StepPreference.Choice(sum(a, a * 2), sum(b, a * 3 - b))
+        }
+        val switched = history.map { row ->
+            fun flip(chain: IntChain) = sum(-chain.steps[0].n, -chain.steps[1].n)
+            StepPreference.Choice(flip(row.declined), flip(row.kept))
+        }
+        val options = listOf(sum(-12, -24), sum(-18, -18))
+        assertNull(StepPreference.suggest(history, options))
+        assertNull(StepPreference.suggest(history + switched.take(2), options))
+        val mixed = history + switched.take(3)
+        assertEquals(1, StepPreference.suggest(mixed, options)?.option)
+        assertEquals(0, StepPreference.suggest(mixed, listOf(sum(12, 24), sum(18, 18)))?.option)
+        val decision = ForkReview.decide(ForkReview.Goal(Mode.CREATE, -36), options, history)
+        assertEquals(options.first().code, decision.proposal?.code)
+        assertTrue("того же знака" in decision.message)
+    }
 }
