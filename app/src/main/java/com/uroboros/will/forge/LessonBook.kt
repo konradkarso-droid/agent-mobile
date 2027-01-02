@@ -1,8 +1,14 @@
 package com.uroboros.will.forge
 
+import com.uroboros.memory.ActionGate
+import com.uroboros.memory.ActionProvenance
+import com.uroboros.memory.ActionRequest
+import com.uroboros.memory.ActionType
+import com.uroboros.memory.GateResult
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import org.json.JSONArray
 import org.json.JSONObject
@@ -79,6 +85,96 @@ internal class LessonBook private constructor(
             }
             return LessonBook(dir, list("accepted", false), list("rejected", true))
         }
+
+        const val RESEARCH = "probe-lessons-v1.json"
+
+        /** Общая с ремонтами публикация. Незавершённая запись никогда не
+         * заменяет предыдущую. Проверку допуска повторяем перед переносом. */
+        private fun replace(target: File, tempDir: File, bytes: ByteArray, allowed: () -> Boolean): Boolean {
+            require(bytes.size in 1..BYTES)
+            if (!allowed()) return false
+            val temp = File.createTempFile(".lessons-", ".tmp", tempDir)
+            try {
+                FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
+                if (!allowed()) return false
+                Files.move(temp.toPath(), target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                return true
+            } finally {
+                temp.delete()
+            }
+        }
+
+        // Для Кузницы хранится последовательность попаданий и отказов.
+        // В отличие от правки числа у неё нет исходника, номера заказа
+        // или места замены. Обе части опыта попадают на диск вместе.
+        private fun encode(revision: String, records: Map<String, ProbeResearch.Trace>): ByteArray {
+            require(records.size in 1..LIMIT)
+            val rows = JSONArray()
+            records.toSortedMap().forEach { (key, value) ->
+                rows.put(JSONArray().put(key).put(value.bits).put(value.stop.name))
+            }
+            val body = JSONArray().put(1).put(revision).put(rows).toString()
+            return JSONObject().put("body", body).put("hash", ForgeIntake.checklistRef(body))
+                .toString().toByteArray()
+        }
+
+        private fun readResearch(path: File, revision: String): Map<String, ProbeResearch.Trace> {
+            if (Files.notExists(path.toPath(), LinkOption.NOFOLLOW_LINKS)) return emptyMap()
+            require(Files.isRegularFile(path.toPath(), LinkOption.NOFOLLOW_LINKS))
+            require(path.length() in 1L..BYTES.toLong())
+            val data = JSONObject(path.readText())
+            val body = data.getString("body")
+            require(data.getString("hash") == ForgeIntake.checklistRef(body))
+            val parts = JSONArray(body)
+            require(parts.length() == 3 && parts.getInt(0) == 1)
+            val origin = parts.getString(1)
+            require(origin.matches(Regex("[a-f0-9]{40}")))
+            val rows = parts.getJSONArray(2)
+            require(rows.length() in 1..LIMIT)
+            val records = mutableMapOf<String, ProbeResearch.Trace>()
+            for (i in 0 until rows.length()) {
+                val row = rows.getJSONArray(i)
+                val key = row.getString(0)
+                require(row.length() == 3 && key.matches(Regex("sha256:[a-f0-9]{64}")) && key !in records)
+                records[key] = ProbeResearch.Trace(row.getString(1), ProbeResearch.Stop.valueOf(row.getString(2)))
+            }
+            return if (origin == revision) records else emptyMap()
+        }
+
+        /** Только в личном каталоге приложения, на IO. Повреждение не
+         * затираем. На каждом старте проверяем выигрыш на отдельных примерах.
+         * Содержимое файла не даёт разрешения на действие. */
+        @Synchronized fun research(
+            directory: File, revision: String, allowed: () -> Boolean,
+        ): SequenceReview.Library? {
+            if (!allowed()) return null
+            return try {
+                require(revision.matches(Regex("[a-f0-9]{40}")))
+                val root = directory.toPath().toAbsolutePath().normalize()
+                val parent = generateSequence(root) { it.parent }.first { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
+                require(Files.isDirectory(parent, LinkOption.NOFOLLOW_LINKS) && parent.toRealPath() == parent)
+                val file = root.resolve(RESEARCH).toFile()
+                val prior = readResearch(file, revision)
+                val note = if (prior.isEmpty()) "\nУчебный опыт сохранён." else "\nУчебный опыт восстановлен."
+                val current = SequenceReview.Library(prior, note)
+                val next = current.snapshot(allowed) ?: return null
+                if (prior.isNotEmpty()) require(prior.keys.containsAll(next.keys))
+                if (prior != next) {
+                    fun mayWrite() = allowed() && ActionGate.evaluate(ActionRequest(ActionType.FILE_WRITE,
+                        "ForgeResearch", provenance = ActionProvenance.CODE,
+                        crossesDeviceBoundary = false, isReversible = true)).result == GateResult.ALLOW
+                    if (!mayWrite()) return null
+                    Files.createDirectories(root)
+                    require(root.toRealPath() == root)
+                    if (!replace(file, root.toFile(), encode(revision, next), ::mayWrite)) return null
+                }
+                current.takeIf { allowed() }
+            } catch (_: Exception) {
+                if (allowed()) SequenceReview.Library(note =
+                    "\nНе удалось проверить или записать библиотеку. Опыт только в этом сеансе.") else null
+            }
+        }
     }
 
     fun blocked(edit: LessonEdit) = rejected.any { it.sameRepair(edit) }
@@ -95,15 +191,7 @@ internal class LessonBook private constructor(
         val bytes = JSONObject().put("schema", 2)
             .put("accepted", JSONArray(positive.map { it.json() }))
             .put("rejected", JSONArray(negative.map { it.json() })).toString().toByteArray()
-        require(bytes.size <= BYTES)
-        val temp = File(dir, ".lessons.tmp")
-        try {
-            FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
-            Files.move(temp.toPath(), File(dir.parentFile, FILE).toPath(),
-                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            File(dir.parentFile, LEGACY).delete()
-        } finally {
-            temp.delete()
-        }
+        replace(File(dir.parentFile, FILE), dir, bytes) { true }
+        File(dir.parentFile, LEGACY).delete()
     }
 }

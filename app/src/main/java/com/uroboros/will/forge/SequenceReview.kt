@@ -55,10 +55,13 @@ internal object SequenceReview {
     ): SequenceProbe.Report<I, O> {
         if (report.cut || report.unknown != 0 || report.found.any { it.edit.kind == Change.SWAP }) return report
         val room = ForgeCore.Profile.MOBILE.budget - report.spent
-        if (room < 4) return report
+        if (room < maxOf(4, steps.size)) return report
         val (x, expected) = extra() ?: return report
         if (x in inputs) return report
-        val trial = SequenceProbe.inspect(steps, listOf(x), swap, room, observe = observe)
+        // Если перед парой есть приходы, прогноз относится только к
+        // последней паре. Различие в другом месте его не подтверждает.
+        val trial = SequenceProbe.inspect(steps, listOf(x), swap, room,
+            relevant = { it.index == steps.size - 2 }, observe = observe)
         val actual = trial.measurement().hit
         return SequenceProbe.Report(report.found + trial.found, report.spent + trial.spent,
             trial.cut, report.unknown + trial.unknown, RepairMirror.Check(expected, actual))
@@ -99,7 +102,8 @@ internal object SequenceReview {
             val to = change.replacement?.singleOrNull() ?: return@extend null
             val symbols = FirstDraft.separatorSymbols
             if (from == to || from !in symbols || to !in symbols) return@extend null
-            frame(from)?.let { Prediction(it, groups[from]?.let { a -> groups[to]?.let { b -> a != b } }) }
+            val current = library
+            current.frame(from)?.let { Prediction(it, current.difference(from, to)) }
         }, ::transform)
     }
 
@@ -120,7 +124,7 @@ internal object SequenceReview {
                 append("\n$change меняет результат для " + hit.input.visible() + ". Было " +
                     hit.before.visible() + ", стало " + hit.after.visible() + ".")
             }
-            report.forecast?.let { append("\nИзменится ли результат при перестановке? Проба из библиотеки Кузницы · " + it.describe()) }
+            report.forecast?.let { append("\nИзменится ли результат при перестановке? Проба из библиотеки Кузницы · " + it.describe() + library.note) }
             if (report.cut) append("\nДостигнут предел проб.")
             if (report.unknown > 0) append("\nЧасть сравнений недоступна.")
             if (report.found.size < Change.entries.size)
@@ -149,17 +153,14 @@ internal object SequenceReview {
         val inputs = listOf(sample.initial, 0L).distinct()
         val report = SequenceProbe.inspect(steps, inputs, swap, observe = ::movement)
         return extend(report, steps, inputs, {
-            if (steps.size != 2 || sample.steps.all { it.incoming }) null else {
-                val book = if (sample.steps.any { it.incoming }) exchange else withdrawals
-                book.method?.let { Prediction(it.amount(sample.steps.map { step -> step.amount }), true) }
-            }
+            library.stockInput(sample.steps)?.let { Prediction(it, true) }
         }, ::movement)
     }
 
     private fun stockNote(sample: StockExample): String {
         val report = stock(sample)
         val hit = report.found.firstOrNull() ?: return when {
-            report.forecast != null -> "Проба из библиотеки Кузницы · " + report.forecast.describe()
+            report.forecast != null -> "Проба из библиотеки Кузницы · " + report.forecast.describe() + library.note
             report.cut -> "Для сравнения порядка движений не хватило проб."
             report.unknown > 0 -> "Часть перестановок движений не удалось проверить."
             else -> "На проверенных перестановках соседних движений остаток и отказы совпали."
@@ -174,41 +175,11 @@ internal object SequenceReview {
             "остаток меняется с " + hit.before.balance + " на " + hit.after.balance
         else "остаток совпадает, но отказ относится к другой операции"
         return "$prefix при обмене движений $n и " + (n + 1) + " местами $effect." +
-            report.forecast?.let { " Проба из библиотеки Кузницы · " + it.describe() }.orEmpty()
+            report.forecast?.let { " Проба из библиотеки Кузницы · " + it.describe() + library.note }.orEmpty()
     }
 
-    // Отдельные книги учебных серий. В процессе остаются только способы,
-    // итоги и причины остановки. Записи Суда и тексты владельца не читаем.
+    // Короткий опыт на текущей платформе. Состав пар задаёт порядок замеров.
     private val replacements = listOf('.' to ',', '-' to ' ', ',' to '_', '_' to ' ', ',' to '-')
-    private val letters by lazy {
-        val frames = listOf("АΣ", "ΣА").flatMap { word ->
-            (0..word.length).map { i -> word.take(i) + "#" + word.drop(i) }
-        }
-        ProbeResearch.study(
-            train = replacements.take(3), fresh = replacements.drop(3),
-            ideas = frames, standard = { (a, _) -> a.toString() },
-            make = { (a, _), frame -> frame.replace('#', a) },
-        ) { (a, b), input, left ->
-            val code = "fun f(x: String): String = x.lowercase().replace('$a', '$b')"
-            val ops = StringExamples.operations(code) ?: return@study ProbeResearch.Measurement(null, 1)
-            SequenceProbe.inspect(ops, listOf(input), swap, left, observe = ::transform).measurement()
-        }
-    }
-
-    // На каждом из пяти рёбер выбранный способ показал разницу. Пробуем
-    // объяснить её двумя классами разделителей. Привязываем первый класс
-    // к одному символу, чтобы переименование не давало второго решения.
-    // Это только прогноз. Даже при прогнозе совпадения проверяем оба порядка.
-    private val groups: Map<Char, Int> by lazy {
-        if (letters.method == null) return@lazy emptyMap()
-        val symbols = replacements.flatMap { listOf(it.first, it.second) }.distinct()
-        val selection = ForgeCore.select(List(symbols.size - 1) { 2 }, ForgeCore.Profile.MOBILE) { picks ->
-            val known = symbols.zip(listOf(0) + picks).toMap()
-            replacements.all { (a, b) -> a !in known || b !in known || known[a] != known[b] }
-        }
-        if (selection.decision == ForgeCore.Decision.UNIQUE) symbols.zip(listOf(0) + selection.picks).toMap()
-        else emptyMap()
-    }
 
     /** Библиотека возможных способов одна для разных движений. Какой из них
      * работает, проверяем отдельно. На входе только положительные величины. */
@@ -224,33 +195,164 @@ internal object SequenceReview {
         }
     }
 
-    private fun studyStock(firstIncoming: Boolean, rows: List<List<Long>>) = ProbeResearch.study(
-        train = rows.take(3), fresh = rows.drop(3), ideas = Start.entries,
-        standard = { 0L }, make = { amounts, start -> start.amount(amounts) },
-    ) { amounts, input, left ->
-        val steps = amounts.mapIndexed { i, n -> StockExample.Step(firstIncoming && i == 0, n, false, 0) }
-        SequenceProbe.inspect(steps.withIndex().toList(), listOf(input), swap, left,
-            observe = ::movement).measurement()
+    /** Составляем новый способ из прежнего и действия над поправкой.
+     * Порядок задаётся внешней пробой. При повторном списании и при
+     * поступлении перед списанием один и тот же способ может быть неверен. */
+    private data class Extension(val base: Start, val adjust: Start) {
+        fun amount(numbers: List<Long>): Long? {
+            var prefix = 0L
+            for (n in numbers.dropLast(2)) {
+                if (n <= 0L || prefix > Long.MAX_VALUE - n) return null
+                prefix += n
+            }
+            val target = base.amount(numbers.takeLast(2))
+            // Когда приход уже покрыл цель пробы, эта поправка неприменима.
+            if (prefix >= target) return null
+            return adjust.amount(listOf(target, prefix))
+        }
     }
 
-    private val withdrawals by lazy {
-        studyStock(false, listOf(listOf(2L, 3L), listOf(7L, 1L), listOf(4L, 6L),
-            listOf(8L, 5L), listOf(9L, 12L)))
+    /** По одному разделу на опыт. Ключом служит редакция вместе с задачей,
+     * словарём и порядком учебных и отложенных пар. Содержимое заказов
+     * в книгу не попадает. Восстановление всегда заново проверяет прогноз. */
+    class Library(
+        private val past: Map<String, ProbeResearch.Trace> = emptyMap(),
+        val note: String = "",
+    ) {
+        private fun <C : Any, H : Any, I : Any> study(
+            name: String, rows: List<C>, ideas: List<H>, standard: (C) -> I, make: (C, H) -> I,
+            measure: (C, I, Int) -> ProbeResearch.Measurement,
+        ): ProbeResearch.Book<H> {
+            val key = ForgeIntake.checklistRef("$name|$rows|$ideas")
+            return ProbeResearch.study(rows.take(3), rows.drop(3), ideas, standard, make,
+                prior = past[key], save = { synchronized(records) { records[key] = it } }, measure = measure)
+        }
+
+        private val records = mutableMapOf<String, ProbeResearch.Trace>()
+
+        private val letters by lazy {
+            val frames = listOf("АΣ", "ΣА").flatMap { word ->
+                (0..word.length).map { i -> word.take(i) + "#" + word.drop(i) }
+            }
+            study("lower", replacements, frames, { (a, _) -> a.toString() },
+                { (a, _), frame -> frame.replace('#', a) }) { (a, b), input, left ->
+                val code = "fun f(x: String): String = x.lowercase().replace('$a', '$b')"
+                val ops = StringExamples.operations(code) ?: return@study ProbeResearch.Measurement(null, 1)
+                SequenceProbe.inspect(ops, listOf(input), swap, left, observe = ::transform).measurement()
+            }
+        }
+
+        // На каждом из пяти рёбер выбранный способ показал разницу. Пробуем
+        // объяснить её двумя классами разделителей. Привязываем первый класс
+        // к одному символу, чтобы переименование не давало второго решения.
+        // Это только прогноз. Даже при прогнозе совпадения проверяем оба порядка.
+        private val groups: Map<Char, Int> by lazy {
+            if (letters.method == null) return@lazy emptyMap()
+            val symbols = replacements.flatMap { listOf(it.first, it.second) }.distinct()
+            val selection = ForgeCore.select(List(symbols.size - 1) { 2 }, ForgeCore.Profile.MOBILE) { picks ->
+                val known = symbols.zip(listOf(0) + picks).toMap()
+                replacements.all { (a, b) -> a !in known || b !in known || known[a] != known[b] }
+            }
+            if (selection.decision == ForgeCore.Decision.UNIQUE) symbols.zip(listOf(0) + selection.picks).toMap()
+            else emptyMap()
+        }
+
+        private fun studyStock(firstIncoming: Boolean, rows: List<List<Long>>) =
+            study("pair-$firstIncoming", rows, Start.entries, { 0L },
+                { amounts, start -> start.amount(amounts) }) { amounts, input, left ->
+                val steps = amounts.mapIndexed { i, n -> StockExample.Step(firstIncoming && i == 0, n, false, 0) }
+                SequenceProbe.inspect(steps.withIndex().toList(), listOf(input), swap, left,
+                    observe = ::movement).measurement()
+            }
+
+        private val withdrawals by lazy {
+            studyStock(false, listOf(listOf(2L, 3L), listOf(7L, 1L), listOf(4L, 6L),
+                listOf(8L, 5L), listOf(9L, 12L)))
+        }
+
+        private val exchange by lazy {
+            studyStock(true, listOf(listOf(2L, 7L), listOf(5L, 6L), listOf(3L, 8L),
+                listOf(1L, 9L), listOf(7L, 12L)))
+        }
+
+        // Старый способ определяет контрольную пробу на последних двух
+        // движениях. Только там, где он подвёл, ищем поправку. Отвергнутая
+        // операция может пригодиться на другом месте с другими аргументами.
+        private fun compose(
+            parent: ProbeResearch.Book<Start>, incoming: Boolean, rows: List<List<Long>>,
+        ): ProbeResearch.Book<Extension>? {
+            val base = parent.method ?: return null
+            val ideas = (parent.rejected + base).sortedBy { it.name }.map { Extension(base, it) }
+            return study("prefix-$incoming", rows, ideas, { base.amount(it.takeLast(2)) },
+                { amounts, rule -> checkNotNull(rule.amount(amounts)) }) { amounts, input, left ->
+                val steps = amounts.mapIndexed { i, n ->
+                    StockExample.Step(i < amounts.size - 2 || (incoming && i == amounts.size - 2), n, false, 0)
+                }
+                SequenceProbe.inspect(steps.withIndex().toList(), listOf(input), swap, left,
+                    relevant = { it.index == steps.size - 2 }, observe = ::movement).measurement()
+            }
+        }
+
+        private val beforeWithdrawals by lazy {
+            compose(withdrawals, false, listOf(listOf(7L, 9L, 3L), listOf(9L, 12L, 4L), listOf(5L, 7L, 2L),
+                listOf(2L, 6L, 11L, 4L), listOf(4L, 5L, 3L, 16L, 7L)))
+        }
+
+        private val beforeExchange by lazy {
+            compose(exchange, true, listOf(listOf(7L, 3L, 12L), listOf(8L, 2L, 13L), listOf(6L, 3L, 11L),
+                listOf(2L, 6L, 4L, 15L), listOf(4L, 5L, 3L, 1L, 16L)))
+        }
+
+        fun stockInput(steps: List<StockExample.Step>): Long? {
+            if (steps.size < 2 || steps.takeLast(2).all { it.incoming }) return null
+            val amounts = steps.map { it.amount }
+            if (steps.size == 2) {
+                val book = if (steps.any { it.incoming }) exchange else withdrawals
+                return book.method?.amount(amounts)
+            }
+            if (steps.last().incoming || !steps.dropLast(2).all { it.incoming }) return null
+            val penultimate = steps[steps.size - 2]
+            // Приход сам покрывает списание. Если при нуле различий нет,
+            // увеличение начального остатка их уже не создаст.
+            if (penultimate.incoming && penultimate.amount >= steps.last().amount) return null
+            val book = if (penultimate.incoming) beforeExchange else beforeWithdrawals
+            return book?.method?.amount(amounts)
+        }
+
+        fun frame(symbol: Char) = letters.method?.replace('#', symbol)
+
+        fun difference(from: Char, to: Char): Boolean? =
+            groups[from]?.let { a -> groups[to]?.let { b -> a != b } }
+
+        fun snapshot(allowed: () -> Boolean): Map<String, ProbeResearch.Trace>? {
+            for (lesson in listOf({ letters }, { withdrawals }, { exchange }, { beforeWithdrawals }, { beforeExchange })) {
+                if (!allowed()) return null
+                val result = lesson() ?: continue
+                if (!result.stop.recordable) return null
+            }
+            return synchronized(records) { records.toMap() }
+        }
+
+        private fun extra(book: ProbeResearch.Book<Extension>?): String {
+            if (book == null) return "нет проверенной пробы для пары."
+            return book.method?.let { it.adjust.label + " для пары («" + it.base.label +
+                "», сумма предыдущих приходов), " }.orEmpty() + book.describe()
+        }
+
+        fun describe() = "Кузница проверила способы выявить зависимость от порядка на учебных парах." +
+            "\nНижний регистр и замена · " + letters.method?.let { "шаблон «$it», " }.orEmpty() + letters.describe() +
+            "\nДва списания · " + withdrawals.method?.let { "начальный остаток — " + it.label + ", " }.orEmpty() +
+            withdrawals.describe() +
+            "\nПриход и списание · " + exchange.method?.let { "начальный остаток — " + it.label + ", " }.orEmpty() +
+            exchange.describe() +
+            "\nДо двух списаний были приходы · " + extra(beforeWithdrawals) +
+            "\nДо прихода и списания были ещё приходы · " + extra(beforeExchange)
     }
 
-    private val exchange by lazy {
-        studyStock(true, listOf(listOf(2L, 7L), listOf(5L, 6L), listOf(3L, 8L),
-            listOf(1L, 9L), listOf(7L, 12L)))
-    }
-
-    fun frame(symbol: Char) = letters.method?.replace('#', symbol)
-
-    fun research() = "Кузница проверила способы выявить зависимость от порядка на учебных парах." +
-        "\nНижний регистр и замена · " + letters.method?.let { "шаблон «$it», " }.orEmpty() + letters.describe() +
-        "\nДва списания · " + withdrawals.method?.let { "начальный остаток — " + it.label + ", " }.orEmpty() +
-        withdrawals.describe() +
-        "\nПриход и списание · " + exchange.method?.let { "начальный остаток — " + it.label + ", " }.orEmpty() +
-        exchange.describe()
+    @Volatile private var library = Library()
+    fun install(value: Library) { library = value }
+    fun frame(symbol: Char) = library.frame(symbol)
+    fun research() = library.run { describe() + note }
 
     /** Проверяем порядок получения данных. Граф допуска остаётся нетронутым. */
     fun plan(plan: ApplicationPlan): String? {

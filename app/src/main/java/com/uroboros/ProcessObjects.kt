@@ -9,6 +9,9 @@ import com.uroboros.will.tasks.ForgeTask
 import com.uroboros.will.forge.ForgeWiring
 import com.uroboros.will.forge.ForgePace
 import com.uroboros.will.forge.FragmentBook
+import com.uroboros.will.forge.ForgeLayout
+import com.uroboros.will.forge.LessonBook
+import com.uroboros.will.forge.SequenceReview
 import com.uroboros.will.forge.ForgeArchive
 import com.uroboros.will.forge.CodePrototype
 import com.uroboros.llm.LiveReadOrder
@@ -259,6 +262,10 @@ object ProcessObjects {
                 .getOrNull() ?: return@launch
             fragments.refresh(app.filesDir, revision, ::canStudy)
             questions.refresh(app.filesDir, ::canStudy)
+            if (!canStudy()) return@launch
+            val home = runCatching { app.filesDir.canonicalFile }.getOrNull() ?: return@launch
+            val research = File(home, ForgeLayout.ROOT)
+            LessonBook.research(research, revision, ::canStudy)?.let { if (canStudy()) SequenceReview.install(it) }
         }
         val forge = ForgeTask(processScope, watchdog, safeToWork = {
             !EmergencyStop.isActive() && watchdog.zoneObservation().powerLastAtMs != null &&

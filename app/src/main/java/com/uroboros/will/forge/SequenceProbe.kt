@@ -86,15 +86,26 @@ internal object ProbeResearch {
         VERIFIED("прогноз подтвердился"), DUPLICATE("примеры повторяются"),
         LIMIT("не хватило проб"), UNKNOWN("неполное измерение"),
         NO_GAIN("нет устойчивого выигрыша"), TIE("осталось несколько способов"),
-        EARLY("мало подтверждений"), MISS("прогноз опровергнут")
+        EARLY("мало подтверждений"), MISS("прогноз опровергнут");
+
+        val recordable get() = this == VERIFIED || this == NO_GAIN || this == TIE || this == MISS
     }
 
     data class Measurement(val hit: Boolean?, val spent: Int, val cut: Boolean = false)
+    /** Только исходы учебных сравнений в фиксированном порядке. Сверка
+     * на отложенных примерах не попадает в ленту даже при отзыве. */
+    data class Trace(val bits: String, val stop: Stop) {
+        init {
+            require(bits.length in 1..ForgeCore.Profile.MOBILE.budget && bits.all { it == '0' || it == '1' })
+            require(stop.recordable)
+        }
+    }
+
     data class Book<H : Any>(
         val method: H?, val rejected: Set<H>, val checks: List<RepairMirror.Check>,
-        val spent: Int, val stop: Stop,
+        val spent: Int, val stop: Stop, val restored: Int = 0,
     ) {
-        fun describe() = stop.note + ". Замеров с повторами — " + spent +
+        fun describe() = stop.note + (if (restored > 0) ". Из памяти — " + restored else "") + ". Замеров с повторами — " + spent +
             ", отклонено способов — " + rejected.size + "." +
             if (checks.isEmpty()) " До сверки не дошло." else " Сверка на новых примерах — " +
                 checks.count { it.verdict == "MATCH" } + " из " + checks.size + "."
@@ -106,14 +117,27 @@ internal object ProbeResearch {
     fun <C : Any, H : Any, I : Any> study(
         train: List<C>, fresh: List<C>, ideas: List<H>, standard: (C) -> I, make: (C, H) -> I,
         budget: Int = ForgeCore.Profile.MOBILE.budget,
-        measure: (C, I, Int) -> Measurement,
+        prior: Trace? = null, save: (Trace) -> Unit = {}, measure: (C, I, Int) -> Measurement,
     ): Book<H> {
         require(budget in 0..ForgeCore.Profile.MOBILE.budget)
         var spent = 0
         val rejected = linkedSetOf<H>()
         val checks = mutableListOf<RepairMirror.Check>()
-        fun finish(stop: Stop, method: H? = null) =
-            Book(method, rejected.toSet(), checks.toList(), spent, stop)
+        val training = StringBuilder()
+        fun finish(stop: Stop, method: H? = null): Book<H> {
+            // Порядок измерений нужен для восстановления. Равенство выводов
+            // на переставленном словаре от порядка измерений не зависит.
+            if (stop.recordable && training.isNotEmpty()) {
+                val trace = Trace(training.toString(), stop)
+                if (prior != null) {
+                    require(prior.bits == trace.bits)
+                    require(stop == prior.stop || (prior.stop == Stop.VERIFIED && stop == Stop.MISS))
+                }
+                save(trace)
+            }
+            return Book(method, rejected.toSet(), checks.toList(), spent, stop,
+                if (prior == null) 0 else training.length)
+        }
         if (ideas.size > budget || train.size > budget || fresh.size > budget) return finish(Stop.LIMIT)
         if (train.isEmpty() || fresh.isEmpty()) return finish(Stop.EARLY)
         if (ideas.isEmpty()) return finish(Stop.NO_GAIN)
@@ -132,9 +156,17 @@ internal object ProbeResearch {
             return result.hit
         }
 
+        fun lesson(row: C, x: I): Boolean? {
+            if (training.length >= budget) { failure = Stop.LIMIT; return null }
+            val hit = if (prior == null) read(row, x) ?: return null
+                else requireNotNull(prior.bits.getOrNull(training.length)) == '1'
+            training.append(if (hit) '1' else '0')
+            return hit
+        }
+
         for (row in train) {
             val base = standard(row)
-            val known = read(row, base) ?: return finish(failure)
+            val known = lesson(row, base) ?: return finish(failure)
             if (known) continue
             val seen = mutableMapOf(base to false)
             val it = active.iterator()
@@ -142,7 +174,7 @@ internal object ProbeResearch {
                 val method = it.next()
                 val turn = priority.Turn(method, choices)
                 val x = make(row, method)
-                val hit = seen.getOrPut(x) { read(row, x) ?: return finish(failure) }
+                val hit = seen.getOrPut(x) { lesson(row, x) ?: return finish(failure) }
                 turn.verified(hit, startedEmpty = true)
                 if (!hit) {
                     rejected.add(method)
@@ -154,6 +186,12 @@ internal object ProbeResearch {
         // Закрываем выбор до первого нового наблюдения. При промахе
         // не подбираем другую гипотезу на той же проверочной серии.
         val winner = active.singleOrNull() ?: return finish(Stop.TIE)
+        // Отзыв относится к тому же словарю и тем же примерам. Нельзя
+        // получить ещё один голос, просто открыв приложение заново.
+        if (prior?.stop == Stop.MISS) {
+            rejected.add(winner)
+            return finish(Stop.MISS)
+        }
         for (row in fresh) {
             val turn = priority.Turn(winner, choices)
             val forecast = choices[turn.order.first()]
