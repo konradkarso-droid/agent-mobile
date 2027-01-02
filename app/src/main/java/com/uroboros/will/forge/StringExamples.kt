@@ -95,6 +95,15 @@ internal object StringExamples {
     // Данные о них применимы лишь после успешного разбора всего объявления.
     fun read(code: String, afterLower: ((MatchResult) -> Unit)?,
              onLimit: (Limit) -> Unit = {}): ((String) -> String)? {
+        val ops = operations(code, afterLower, onLimit) ?: return null
+        return { input -> ops.fold(input) { text, op -> op.apply(text) } }
+    }
+
+    // Данные для проб берём из того же полного разбора, что и при проверке кода.
+    class Operation(val apply: (String) -> String, val literal: String? = null, val replacement: String? = null)
+
+    fun operations(code: String, afterLower: ((MatchResult) -> Unit)? = null,
+                   onLimit: (Limit) -> Unit = {}): List<Operation>? {
         if (code.length > MAX_LENGTH) {
             onLimit(Limit.LENGTH)
             return null
@@ -106,7 +115,7 @@ internal object StringExamples {
             if (!source.endsWith('}')) return null
             source.dropLast(1).trimEnd()
         }
-        val ops = mutableListOf<(String) -> String>()
+        val ops = mutableListOf<Operation>()
         var pos = head.range.last + 1
         var lower = false
         while (pos < body.length) {
@@ -118,9 +127,9 @@ internal object StringExamples {
             if (simple != null) {
                 lower = simple.groupValues[1] == "lowercase"
                 when (simple.groupValues[1]) {
-                    "lowercase" -> ops.add { it.lowercase() }
-                    "uppercase" -> ops.add { it.uppercase() }
-                    "trim" -> ops.add { it.trim() }
+                    "lowercase" -> ops.add(Operation({ it.lowercase() }))
+                    "uppercase" -> ops.add(Operation({ it.uppercase() }))
+                    "trim" -> ops.add(Operation({ it.trim() }))
                     else -> return null
                 }
                 pos = simple.range.last + 1
@@ -130,12 +139,12 @@ internal object StringExamples {
                 val to = change.groupValues[3]
                 if (from.length != to.length || from.any { it.isSurrogate() } || to.any { it.isSurrogate() } ||
                     (change.groupValues[1] == "'" && from.length != 1)) return null
-                ops.add { it.replace(from, to) }
+                ops.add(Operation({ it.replace(from, to) }, from, to))
                 if (lower) afterLower?.invoke(change)
                 lower = false
                 pos = change.range.last + 1
             }
         }
-        return { input -> ops.fold(input) { text, op -> op(text) } }
+        return ops
     }
 }
