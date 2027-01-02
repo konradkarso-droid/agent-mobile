@@ -1,0 +1,87 @@
+package com.uroboros.will.forge
+
+import com.uroboros.will.forge.ForkReview.Mode
+import com.uroboros.will.forge.ForkReview.Result
+
+/** Разбираем просьбу целиком. Неизвестный хвост может менять условия задачи.
+ * Чужой текст видит только ограниченный разборщик выражений IntExamples. */
+internal object ForkRequest {
+    private val request = Regex(
+        """(?:кузница,? )?(разбери (?:функцию|код)|восстанови (?:исходник функции|функцию дословно|""" +
+            """поведение функции|функционал функции|функцию)|(?:создай|сделай|напиши) функцию|кузница(?=[:,]? (?:прибавь|добавь) ))[:,]? (.*)""",
+        RegexOption.IGNORE_CASE)
+    private const val number = """-?(?:0|[1-9][0-9]{0,2})"""
+    private val goal = Regex(
+        """(?:которая |должна )?(?:прибавь|прибавить|прибавляет|добавь|добавить) ($number) """ +
+            """(?:в|за) (?:два|2) шага(,? поровну)?(?:,? сначала (?:прибавь |прибавить )?($number))?""")
+    private val split = Regex("""($number) *\+ *($number)""")
+    private val two = Regex("""(?:в|за) (?:два|2) шага\b""")
+
+    private fun read(text: String) = if (text.length in 1..1600)
+        request.matchEntire(text.trim()) else null
+
+    private fun mode(lead: String) = when (lead.lowercase()) {
+        "разбери функцию", "разбери код" -> Mode.ANALYSE
+        "восстанови исходник функции", "восстанови функцию дословно" -> Mode.ORIGINAL
+        "восстанови поведение функции", "восстанови функционал функции" -> Mode.BEHAVIOUR
+        "восстанови функцию" -> Mode.UNKNOWN
+        else -> Mode.CREATE
+    }
+
+    /** Не перехватываем обсуждение кода и другие типы заказов. */
+    fun requested(text: String): Boolean {
+        val (_, lead, body) = read(text)?.groupValues ?: return false
+        return two.containsMatchIn(body.lowercase()) || mode(lead) == Mode.ANALYSE && body.startsWith("fun ")
+    }
+
+    private fun chain(text: String): IntChain? {
+        val (a, b) = split.matchEntire(text)?.destructured ?: return null
+        return ForkReview.sum(a.toInt(), b.toInt())
+    }
+
+    private fun choices(text: String): List<StepPreference.Choice>? {
+        val rows = text.split(", ", limit = 13)
+        if (rows.size !in StepPreference.size) return null
+        return rows.map { row ->
+            val left = chain(row.substringBefore(" вместо ")) ?: return null
+            val right = chain(row.substringAfter(" вместо ", "")) ?: return null
+            StepPreference.Choice(left, right)
+        }
+    }
+
+    private fun inspect(code: String): Result {
+        val eval = IntExamples.operation(code)
+        val observations = listOf(-1, 0, 1).map { x ->
+            val output = eval?.invoke(x) ?: return Result("Не смог разобрать выражение Int. Код не запускал.")
+            "$x → $output"
+        }
+        return Result("Разбор выражения без запуска. " + observations.joinToString(", ") +
+            ". По трём примерам замысел автора неизвестен.")
+    }
+
+    fun review(text: String, selected: Boolean = false): Result? {
+        val (_, lead, body) = read(text)?.groupValues ?: return null
+        val mode = mode(lead)
+        if (mode == Mode.ANALYSE && body.startsWith("fun ")) return inspect(body)
+        if (!two.containsMatchIn(body.lowercase())) return null
+        val raw = body.lowercase().trimEnd('.', '!').replace('−', '-')
+        val before = raw.substringBefore(". прежний выбор: ")
+        val history = if (before == raw) emptyList() else choices(raw.substringAfter(". прежний выбор: "))
+            ?: return Result("Укажи от 3 до 12 прошлых выборов парами «4+8 вместо 5+7» через запятую.")
+        val task = before.substringBefore(". варианты: ")
+        val match = goal.matchEntire(task)
+            ?: return Result("Не разобрал все условия. Укажи сумму за два шага и при необходимости первое слагаемое.")
+        val amount = match.groupValues[1].toInt()
+        val equal = match.groupValues[2].isNotEmpty()
+        val first = match.groupValues[3].toIntOrNull()
+        val options = if (task != before) {
+            val pair = before.substringAfter(". варианты: ").split(" или ", limit = 3)
+            if (pair.size != 2) return Result("Укажи два варианта через «или».")
+            pair.map { chain(it) ?: return Result("Для каждого варианта нужны два слагаемых.") }
+        } else {
+            // Два пробных разложения. Они не ограничивают поиск при заданном первом шаге.
+            listOf(amount / 2, amount / 3).mapNotNull { ForkReview.sum(it, amount - it) }.distinctBy { it.steps }
+        }
+        return ForkReview.decide(ForkReview.Goal(mode, amount, first, equal), options, history, selected)
+    }
+}

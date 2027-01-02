@@ -5,6 +5,7 @@ import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.ForkRequest
 import com.uroboros.will.forge.ForgeOrder
 import com.uroboros.will.forge.KotlinModule
 import com.uroboros.will.forge.ExampleSearch
@@ -153,7 +154,7 @@ internal object ChatTaskPlan {
         val phrase = TextFold.fold(text.trim())
         if (phrase.length > 1600 || ForgeOrder.mentionsOrder(phrase) ||
             quoted.matchesAt(phrase, 0) || SearchIntent.hasLink(phrase) || phrase.endsWith('?')) return false
-        if (applicationRequest(phrase)) return true
+        if (applicationRequest(phrase) || ForkRequest.requested(text)) return true
         // Кавычки разрешаем только в полностью разобранных парах после просьбы.
         // Слова внутри примеров не могут превратить обсуждение в поручение.
         if (':' in phrase && quoted.containsMatchIn(phrase)) {
