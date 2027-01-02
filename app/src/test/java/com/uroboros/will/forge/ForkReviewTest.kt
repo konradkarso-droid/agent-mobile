@@ -39,7 +39,10 @@ class ForkReviewTest {
         assertTrue(learned.message, learned.message.contains("Оба варианта"))
         assertEquals(1, learned.hint?.option)
         assertEquals(0, ForkRequest.review(request + ". Варианты: 12+24 или 18+18" + history)?.hint?.option)
-        assertEquals(both.proposal?.code, learned.proposal?.code)
+        assertEquals(sum(18, 18).code, both.proposal?.code)
+        assertEquals(sum(12, 24).code, learned.proposal?.code)
+        assertEquals(sum(12, 24).description, learned.passes.first().byId["5"]?.evidence)
+        assertEquals(sum(12, 24).description, learned.passes.last().byId["5"]?.evidence)
     }
 
     @Test fun constraintsCanKillBothBranchesAndProduceAnother() {
@@ -183,7 +186,100 @@ class ForkReviewTest {
         assertEquals(1, StepPreference.suggest(mixed, options)?.option)
         assertEquals(0, StepPreference.suggest(mixed, listOf(sum(12, 24), sum(18, 18)))?.option)
         val decision = ForkReview.decide(ForkReview.Goal(Mode.CREATE, -36), options, history)
-        assertEquals(options.first().code, decision.proposal?.code)
+        assertEquals(sum(-18, -18).code, decision.proposal?.code)
         assertTrue("того же знака" in decision.message)
+    }
+
+    @Test fun selectedStepsReachTheActualTaskWithoutLearningFromTheProposal() {
+        for (start in listOf(request, "Восстанови поведение функции, прибавь 36 в два шага")) {
+            for (pair in listOf(choices, ". Варианты: 12+24 или 18+18")) {
+                val dialogue = ForgeDialogue()
+                val learned = chat(start + pair + history, dialogue)
+                assertTrue(learned.message, "прежние примеры" in learned.message)
+                val task = checkNotNull(learned.task)
+                assertFalse("вместо" in task)
+                val spec = checkNotNull(TaskExamples.parse(task))
+                assertEquals(sum(12, 24).code, FirstDraft.create(spec))
+                assertEquals(1, spec.check(sum(12, 24).code, hidden = true)?.matched)
+                val plain = chat(start + pair, dialogue)
+                assertTrue(plain.message, "по величине" in plain.message)
+                val next = checkNotNull(TaskExamples.parse(checkNotNull(plain.task)))
+                assertEquals(sum(18, 18).code, FirstDraft.create(next))
+                val hard = chat(start + " поровну" + pair + history)
+                assertEquals(sum(18, 18).code, FirstDraft.create(checkNotNull(TaskExamples.parse(checkNotNull(hard.task)))))
+            }
+        }
+    }
+
+    @Test fun stableChoiceWithTiesAndOverflows() {
+        val edges = listOf(Int.MIN_VALUE, Int.MIN_VALUE + 1, -1, 0, 1, Int.MAX_VALUE - 1, Int.MAX_VALUE)
+        for ((amount, a, b) in listOf(Triple(36, 12, 24), Triple(-36, -12, -24),
+            Triple(0, -9, 9), Triple(999, 499, 500), Triple(-999, -499, -500))) {
+            val goal = ForkReview.Goal(Mode.CREATE, amount)
+            val pair = listOf(sum(a, b), sum(b, a))
+            for (offered in listOf(pair, pair.reversed())) {
+                val result = ForkReview.decide(goal, offered)
+                val chosen = checkNotNull(result.proposal)
+                assertEquals(sum(a, b).code, chosen.code)
+                assertNull(result.hint)
+                for (x in edges) assertEquals(x + amount, chosen.apply(x))
+            }
+        }
+    }
+
+    @Test fun historyCannotGrantPermissionOrChangeExplicitConditions() {
+        val selected = checkNotNull(ForkRequest.review(request + choices + history, selected = true))
+        assertNull(selected.hint)
+        assertNull(selected.proposal)
+        for (lead in listOf("Разбери функцию", "Восстанови функцию", "Восстанови функцию дословно")) {
+            val reply = checkNotNull(ForkRequest.review(lead + ", прибавь 36 в два шага" + choices + history))
+            assertNull(reply.hint)
+            assertNull(reply.proposal)
+        }
+        assertNull(chat(request + ", только если сумма кратна пяти" + choices + history).task)
+        val forced = checkNotNull(ForkRequest.review(request + ", сначала 18" + choices + history))
+        assertNull(forced.hint)
+        assertEquals(sum(18, 18).code, forced.proposal?.code)
+        val repeated = checkNotNull(ForkRequest.review(request + choices + history + ", 4+8 вместо 5+7"))
+        assertNull(repeated.hint)
+        assertEquals(sum(18, 18).code, repeated.proposal?.code)
+    }
+
+    @Test fun changingUnstatedStyleLeavesTheDeclaredFunctionIntact() {
+        // До первого расхождения меньший первый шаг и отказ от второго
+        // шага 120 дают один и тот же выбор. Автор может менять предпочтение.
+        val past = (280..286).map { total ->
+            val first = if (total % 2 == 0) 40 else 130
+            StepPreference.Choice(sum(first, total - first), sum(total - 120, 120))
+        }
+        fun alternatives(total: Int) = listOf(sum(total - 120, 120), sum(total - total / 3, total / 3))
+        fun choice(total: Int, other: Boolean): StepPreference.Choice {
+            val (small, large) = alternatives(total)
+            return if (other) StepPreference.Choice(large, small) else StepPreference.Choice(small, large)
+        }
+        for (anchor in listOf(232, 235)) for (other in listOf(false, true)) {
+            val rows = past + choice(anchor, other)
+            for (total in 181..228) {
+                val goal = ForkReview.Goal(Mode.BEHAVIOUR, total)
+                val offered = alternatives(total)
+                for (pair in listOf(offered, offered.reversed())) {
+                    val result = ForkReview.decide(goal, pair, rows)
+                    val plan = checkNotNull(result.proposal)
+                    assertEquals(choice(total, other).kept.steps, plan.steps)
+                    assertTrue(ForkReview.verify(goal, plan, plan.code))
+                    val explicit = choice(total, !other).kept
+                    val revised = ForkReview.decide(goal.copy(first = explicit.steps.first().n), pair, rows)
+                    assertEquals(explicit.steps, revised.proposal?.steps)
+                    assertNull(revised.hint)
+                }
+            }
+        }
+        val conflict = past + choice(232, false) + choice(235, true)
+        val pair = alternatives(200)
+        for (options in listOf(pair, pair.reversed())) {
+            val decision = ForkReview.decide(ForkReview.Goal(Mode.CREATE, 200), options, conflict)
+            assertNull(decision.hint?.option)
+            assertEquals(sum(80, 120).steps, decision.proposal?.steps)
+        }
     }
 }

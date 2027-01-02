@@ -41,6 +41,17 @@ internal object ForkReview {
             (first == null || chain.steps.first().n == first) &&
             (!equal || chain.steps.first().n == chain.steps.last().n)
 
+    // У двух допустимых разложений совпадают итог для каждого Int и все
+    // заданные условия. Только здесь можно пренебречь неизвестным вкусом
+    // автора. При ничьей предпочитаем меньший максимальный модуль шага,
+    // затем меньший модуль первого и само первое число. Это соглашение
+    // для устойчивости к перестановке, без обещания ускорения.
+    private val byStep = compareBy<IntChain>(
+        { chain -> chain.steps.maxOf { kotlin.math.abs(it.n) } },
+        { kotlin.math.abs(it.steps.first().n) },
+        { it.steps.first().n }
+    )
+
     private fun Goal.alternative(): IntChain? {
         val a = first ?: (amount / 2)
         return sum(a, amount - a)?.takeIf { fits(it) }
@@ -98,13 +109,21 @@ internal object ForkReview {
                             ", гипотез " + (hint?.alternatives ?: 0)
                     }
                     5 -> {
-                        // Гипотеза не устраняет ни одну допустимую ветку.
-                        if (allowed) choice = matches.firstOrNull()
+                        // Индекс относится к уже проверенным вариантам первого
+                        // прохода. При повторе сверяем именно выбранную запись.
+                        if (allowed) choice = when {
+                            matches.size == 2 -> hint?.option?.let { matches[it] } ?: matches.minWithOrNull(byStep)
+                            else -> matches.singleOrNull()
+                        }
                         if (choice == null && mayCorrect) choice = goal.alternative()
                         choice?.description ?: "Нет предложения"
                     }
                     6 -> {
                         reason = when {
+                            matches.size > 1 && allowed && hint?.option != null ->
+                                "Оба варианта подходят. Для автовыбора учёл прежние примеры."
+                            matches.size > 1 && allowed ->
+                                "Оба варианта подходят. Автовыбор по величине шагов, при равенстве сравниваю первый шаг."
                             matches.size > 1 -> "Оба варианта подходят. Разница в промежуточном числе."
                             matches.size == 1 -> "Подходит один вариант."
                             choice != null -> "Исходные варианты не подходят. Нашёл другое разложение."
@@ -157,8 +176,7 @@ internal object ForkReview {
         val index = advice?.option
         val note = when {
             index != null -> " В прежних выборах повторялось " + advice.rule +
-                " (a и b — шаги). Под это правило подходит " +
-                offered[index].description + ". Это подсказка."
+                " (a и b — шаги). Это подсказка о предпочтении. Оба варианта дают один результат."
             advice?.alternatives == 0 -> " Общего признака в прошлых выборах не нашёл."
             advice != null -> " Правила расходятся или не различают варианты."
             history.isNotEmpty() -> " Прежние выборы не применял. Нужны два допустимых варианта и хотя бы три разные суммы того же знака."
