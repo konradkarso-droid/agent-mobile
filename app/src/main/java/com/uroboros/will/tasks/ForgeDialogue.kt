@@ -10,6 +10,7 @@ import com.uroboros.memory.nav.LemmaHolder
 import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
+import com.uroboros.will.forge.ForkRequest
 import com.uroboros.will.forge.StockExample
 import com.uroboros.will.forge.ExampleFields
 import com.uroboros.will.forge.ExampleReview
@@ -235,6 +236,17 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
 
     private fun goal(text: String, selected: String?): Reply {
         if (!ForgeRepair.validTask(text)) return Reply("Слишком длинная задача. Опиши её короче.")
+        ForkRequest.review(text, selected != null)?.let { review ->
+            clear()
+            val chain = review.proposal ?: return Reply(review.message)
+            val normalized = chain.steps.joinToString(", затем ") { it.describe() }
+            val reply = prepare(normalized, null)
+            return reply.copy(message = review.message + " " + reply.message)
+        }
+        return prepare(text, selected)
+    }
+
+    private fun prepare(text: String, selected: String?): Reply {
         val label = text.substringBefore(':').trim()
         val repair = selected != null
         val pairs = text.substringAfter(':', "").trim().removeSuffix(".").trimEnd()
