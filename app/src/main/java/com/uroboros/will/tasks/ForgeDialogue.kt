@@ -11,6 +11,7 @@ import com.uroboros.memory.nav.SemanticFeatures
 import com.uroboros.util.TextFold
 import com.uroboros.will.forge.ApplicationPlan
 import com.uroboros.will.forge.ForkRequest
+import com.uroboros.will.forge.SequenceReview
 import com.uroboros.will.forge.StockExample
 import com.uroboros.will.forge.ExampleFields
 import com.uroboros.will.forge.ExampleReview
@@ -305,7 +306,8 @@ internal class ForgeDialogue(private val fragments: () -> List<ForgeFragment> = 
         draft = if (plan.proposed == null && plan.example == null)
             Draft(plan.goal, null, application = true, review = plan.review) else null
         val project = ExpenseProject.from(plan)
-        return Reply(plan.describe() + (project?.let { "\n\n" + it.summary } ?: ""), project = project,
+        val order = SequenceReview.plan(plan)?.let { "\n" + it }.orEmpty()
+        return Reply(plan.describe() + order + (project?.let { "\n\n" + it.summary } ?: ""), project = project,
             stockExample = plan.stockExample)
     }
 

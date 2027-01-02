@@ -4,7 +4,7 @@ import com.uroboros.will.forge.ForkReview.Mode
 import com.uroboros.will.forge.ForkReview.Result
 
 /** Разбираем просьбу целиком. Неизвестный хвост может менять условия задачи.
- * Чужой текст видит только ограниченный разборщик выражений IntExamples. */
+ * Чужой текст видят только ограниченные разборщики выражений. */
 internal object ForkRequest {
     private val request = Regex(
         """(?:кузница,? )?(разбери (?:функцию|код)|восстанови (?:исходник функции|функцию дословно|""" +
@@ -50,9 +50,10 @@ internal object ForkRequest {
     }
 
     private fun inspect(code: String): Result {
+        SequenceReview.text(code)?.let { return Result(it) }
         val eval = IntExamples.operation(code)
         val observations = listOf(-1, 0, 1).map { x ->
-            val output = eval?.invoke(x) ?: return Result("Не смог разобрать выражение Int. Код не запускал.")
+            val output = eval?.invoke(x) ?: return Result("Не смог разобрать выражение Int или String. Код не запускал.")
             "$x → $output"
         }
         return Result("Разбор выражения без запуска. " + observations.joinToString(", ") +
